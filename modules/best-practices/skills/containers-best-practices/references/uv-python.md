@@ -12,9 +12,12 @@
 - UV-007 — Use `UV_PROJECT_ENVIRONMENT` / `UV_PYTHON_DOWNLOADS=0` for system-Python builds
 - UV-008 — Workspace pattern: `--no-install-workspace` on pass 1, then `--locked` on pass 2
 - UV-009 — Set `UV_TOOL_BIN_DIR=/usr/local/bin` for images that install uv tools
-- UV-010 — Use `ENV UV_NO_DEV=1` and `UV_NO_INSTALL_*` instead of repeating flags
+- UV-010 — Set production builder `UV_*` env vars once instead of repeating CLI flags
 - UV-011 — Migrate off the removed `bookworm` uv base tags to `trixie`
 - UV-012 — Shield the image's `.venv` with an anonymous volume when bind-mounting a uv project
+- UV-013 — Never run `uv run` as production PID 1; put `.venv/bin` on `PATH` and set runtime Python env vars
+- UV-014 — Share a single pinned `FROM ... AS base` stage across Python builder and runtime
+- UV-015 — Legacy plain `pip` builds (strongly prefer migrating to `uv`): isolated `/opt/venv`, two-pass install, and never combine `PIP_NO_CACHE_DIR=1` with a cache mount
 <!-- /toc -->
 
 Detailed explanation for each `UV-NNN` rule. These are Python-and-uv-specific
@@ -29,7 +32,7 @@ is called out. The biggest cross-cuts:
 - Layer ordering (DOCKER-003)
 - BuildKit cache mounts (DOCKER-009)
 - Digest pinning (DOCKER-002, SEC-010)
-- `.venv` in `.dockerignore` (SEC-011)
+- `.venv` in `.dockerignore` (SEC-015)
 
 ---
 
@@ -39,7 +42,7 @@ is called out. The biggest cross-cuts:
 distroless uv image as a source stage and copy the binary out:
 
 ```dockerfile
-COPY --from=ghcr.io/astral-sh/uv:0.12.17@sha256:10787c682e4184e4f290de1171fd4703dc63de99221f10fe1c99002ce7fa9acc /uv /uvx /bin/
+COPY --from=ghcr.io/astral-sh/uv:0.13.7@sha256:96f40d3904aad8d0bd010539001d36c8e2188b981e1334471a90c4a1d93bb490 /uv /uvx /bin/
 ```
 
 **Why.** Three reasons:
@@ -52,28 +55,28 @@ COPY --from=ghcr.io/astral-sh/uv:0.12.17@sha256:10787c682e4184e4f290de1171fd4703
 
 ```dockerfile
 # syntax=docker/dockerfile:1
-FROM python:3.12-slim@sha256:... AS base
+FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS base
 
 # Astral's uv image is distroless — just the binary
-COPY --from=ghcr.io/astral-sh/uv:0.12.17@sha256:10787c682e4184e4f290de1171fd4703dc63de99221f10fe1c99002ce7fa9acc /uv /uvx /bin/
+COPY --from=ghcr.io/astral-sh/uv:0.13.7@sha256:96f40d3904aad8d0bd010539001d36c8e2188b981e1334471a90c4a1d93bb490 /uv /uvx /bin/
 ```
 
-Pin the literal version (`0.12.17`) and digest as a single pair (SEC-010).
-Bumping `0.12.17` → `0.12.18` without updating the digest will silently
-pull `0.12.17` (the digest wins). Renovate's Dockerfile manager handles
+Pin the literal version (`0.13.7`) and digest as a single pair (SEC-010).
+Bumping `0.13.7` → `0.13.8` without updating the digest will silently
+pull `0.13.7` (the digest wins). Renovate's Dockerfile manager handles
 this lockstep if you configure it. It reads image references in
 `COPY --from` and `RUN --mount=from=` as well as `FROM` (its docs example
 for the latter is `ghcr.io/astral-sh/uv`), so this line is covered
 ([Renovate Dockerfile manager](https://docs.renovatebot.com/modules/manager/dockerfile/)).
 (The pair above is the multi-arch index
-digest of `ghcr.io/astral-sh/uv:0.12.17`, checked with
+digest of `ghcr.io/astral-sh/uv:0.13.7`, checked with
 `docker buildx imagetools inspect`; resolve your own pin the same way.)
 
 Verify the image's provenance before trusting a new pin — Astral publishes
 GitHub attestations for its images:
 
 ```bash
-gh attestation verify --owner astral-sh oci://ghcr.io/astral-sh/uv:0.12.17
+gh attestation verify --owner astral-sh oci://ghcr.io/astral-sh/uv:0.13.7
 ```
 
 Cite: [uv Docker guide](https://docs.astral.sh/uv/guides/integration/docker/).
@@ -130,8 +133,8 @@ Reinforces DOCKER-001 (layer ordering) for the Python ecosystem.
 
 ```dockerfile
 # syntax=docker/dockerfile:1
-FROM python:3.12-slim AS base
-COPY --from=ghcr.io/astral-sh/uv:0.11.16@sha256:... /uv /uvx /bin/
+FROM python:3.13-slim-trixie AS base
+COPY --from=ghcr.io/astral-sh/uv:0.13.7@sha256:96f40d3904aad8d0bd010539001d36c8e2188b981e1334471a90c4a1d93bb490 /uv /uvx /bin/
 WORKDIR /app
 # Predefined platform ARGs are global-only; without this line the cache id
 # below always expands to its default (uv-amd64) on every platform.
@@ -339,10 +342,10 @@ referenced — you can copy the venv alone into a minimal final stage.
 # syntax=docker/dockerfile:1
 # One pinned base for both stages: the venv's interpreter must exist at the
 # same path, same version, in the final stage.
-FROM python:3.12-slim@sha256:... AS base
+FROM python:3.13-slim-trixie@sha256:... AS base
 
 FROM base AS builder
-COPY --from=ghcr.io/astral-sh/uv:0.11.16@sha256:... /uv /uvx /bin/
+COPY --from=ghcr.io/astral-sh/uv:0.13.7@sha256:96f40d3904aad8d0bd010539001d36c8e2188b981e1334471a90c4a1d93bb490 /uv /uvx /bin/
 ENV UV_LINK_MODE=copy UV_COMPILE_BYTECODE=1 UV_PYTHON_DOWNLOADS=0
 WORKDIR /app
 
@@ -360,14 +363,16 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-editable --no-dev
 
 # Final stage: just the venv. No uv, no compiler, no source.
-FROM base
+FROM base AS final
 WORKDIR /app
-COPY --from=builder /app/.venv /app/.venv
-ENV PATH="/app/.venv/bin:$PATH"
 
-# Non-root user (DOCKER-005)
-RUN useradd --system --uid 10001 --no-create-home app
-USER 10001
+# Non-root user with explicit numeric UID:GID (DOCKER-005, DOCKER-040)
+RUN groupadd --system --gid 10001 app \
+ && useradd --system --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin app
+
+COPY --from=builder --link --chown=10001:10001 /app/.venv /app/.venv
+ENV PATH="/app/.venv/bin:$PATH"
+USER 10001:10001
 
 ENTRYPOINT ["python", "-m", "myapp"]
 ```
@@ -446,8 +451,8 @@ system site-packages.
 
 ```dockerfile
 # safe — python:slim only ships pip/setuptools/wheel in site-packages
-FROM python:3.12-slim AS final
-COPY --from=ghcr.io/astral-sh/uv:0.11.16@sha256:... /uv /uvx /bin/
+FROM python:3.13-slim-trixie AS final
+COPY --from=ghcr.io/astral-sh/uv:0.13.7@sha256:96f40d3904aad8d0bd010539001d36c8e2188b981e1334471a90c4a1d93bb490 /uv /uvx /bin/
 ENV UV_PYTHON_DOWNLOADS=0 \
     UV_PROJECT_ENVIRONMENT=/usr/local \
     UV_LINK_MODE=copy
@@ -502,8 +507,8 @@ install external dependencies based on the lockfile alone.
 
 ```dockerfile
 # syntax=docker/dockerfile:1
-FROM python:3.12-slim AS base
-COPY --from=ghcr.io/astral-sh/uv:0.11.16@sha256:... /uv /uvx /bin/
+FROM python:3.13-slim-trixie AS base
+COPY --from=ghcr.io/astral-sh/uv:0.13.7@sha256:96f40d3904aad8d0bd010539001d36c8e2188b981e1334471a90c4a1d93bb490 /uv /uvx /bin/
 ENV UV_LINK_MODE=copy
 WORKDIR /app
 # Redeclare in the stage, or the cache id is always uv-amd64 (UV-002).
@@ -587,8 +592,8 @@ Cite: [uv guide — using uv tool install in Docker](https://docs.astral.sh/uv/g
 
 ```dockerfile
 # syntax=docker/dockerfile:1
-FROM python:3.12-slim
-COPY --from=ghcr.io/astral-sh/uv:0.11.16@sha256:... /uv /uvx /bin/
+FROM python:3.13-slim-trixie
+COPY --from=ghcr.io/astral-sh/uv:0.13.7@sha256:96f40d3904aad8d0bd010539001d36c8e2188b981e1334471a90c4a1d93bb490 /uv /uvx /bin/
 
 # Install CLI tools so they land on PATH for every subsequent stage
 ENV UV_TOOL_BIN_DIR=/usr/local/bin \
@@ -636,17 +641,18 @@ user, install during the builder stage *or* `chown` the bin directory
 after install:
 
 ```dockerfile
-FROM python:3.12-slim AS final
-COPY --from=ghcr.io/astral-sh/uv:0.11.16@sha256:... /uv /uvx /bin/
+FROM python:3.13-slim-trixie AS final
+COPY --from=ghcr.io/astral-sh/uv:0.13.7@sha256:96f40d3904aad8d0bd010539001d36c8e2188b981e1334471a90c4a1d93bb490 /uv /uvx /bin/
 
-RUN useradd --system --uid 10001 --create-home app
+RUN groupadd --system --gid 10001 app \
+ && useradd --system --uid 10001 --gid 10001 --create-home app
 
 ENV UV_TOOL_BIN_DIR=/usr/local/bin
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv tool install ruff
 # /usr/local/bin is already on PATH for every user; no extra wiring needed
 
-USER 10001
+USER 10001:10001
 ENTRYPOINT ["ruff", "check"]
 ```
 
@@ -659,38 +665,50 @@ ENTRYPOINT ["ruff", "check"]
 
 ---
 
-## UV-010 — Use `ENV UV_NO_DEV=1` and `UV_NO_INSTALL_*` instead of repeating flags
+## UV-010 — Set production builder `UV_*` env vars once instead of repeating CLI flags
 
 **Requires.** uv>=0.11.20
 
-**What.** Since uv 0.8.7, `UV_NO_DEV=1` is a first-class environment
-variable (the official Docker guide now leads with it), and
-`UV_NO_INSTALL_PROJECT` / `UV_NO_INSTALL_WORKSPACE` (uv 0.11.20) express
-the two-pass split (UV-002 / UV-008) via env rather than per-command
-flags.
+**What.** Configure production `uv` behavior once at the top of the `builder`
+stage via environment variables — `UV_LINK_MODE=copy`, `UV_COMPILE_BYTECODE=1`,
+`UV_PYTHON_DOWNLOADS=0`, `UV_NO_MANAGED_PYTHON=1`, `UV_LOCKED=1`, `UV_NO_DEV=1`,
+`UV_NO_EDITABLE=1`, and (when needed) `UV_NO_INSTALL_PROJECT` /
+`UV_NO_INSTALL_WORKSPACE` (added in uv 0.11.20) — instead of repeating flags on
+every `uv sync` invocation.
 
-**Why.** Repeating `--no-dev` / `--no-install-project` on every `uv sync`
-invocation across a multi-stage Dockerfile is easy to get out of sync
-between the dependency pass and the source pass — one drifts and you
-either ship dev deps or fail to install the project. Setting the env once
-in the stage keeps both passes consistent.
+**Why.** Repeating `--locked`, `--no-dev`, `--no-editable`, or
+`--no-install-project` across a multi-stage Dockerfile is easy to get out of
+sync between pass 1 and pass 2 — one drifts and you either ship dev deps, break
+non-editable venv copies, or let `uv` download a managed Python absent from the
+final stage. Setting the env vars once in `builder` keeps both passes consistent.
 
 **How.**
 
 ```dockerfile
-ENV UV_NO_DEV=1 UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy
-RUN --mount=type=cache,target=/root/.cache/uv \
+ENV UV_LINK_MODE=copy \
+    UV_COMPILE_BYTECODE=1 \
+    UV_PYTHON_DOWNLOADS=0 \
+    UV_NO_MANAGED_PYTHON=1 \
+    UV_LOCKED=1 \
+    UV_NO_DEV=1 \
+    UV_NO_EDITABLE=1
+
+RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
     --mount=type=bind,source=uv.lock,target=uv.lock \
     --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
-    uv sync --locked --no-install-project
-COPY . /app
-RUN uv sync --locked
+    uv sync --no-install-project
+COPY pyproject.toml uv.lock README.md ./
+COPY src/ ./src/
+RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
+    uv sync
 ```
 
+*(For workspaces, omit `UV_LOCKED=1` globally and pass `--frozen --no-install-workspace` on pass 1 and `--locked` on pass 2 per UV-008.)*
+
 **When NOT to apply.** Multi-target Dockerfiles that build both a
-test/dev image (needs dev deps) and a production image from shared stages
-— there, set the env per-stage or keep explicit per-command flags so the
-test stage still gets dev dependencies.
+test/dev image (needs dev deps or editable installs) and a production image
+from shared stages — there, set the env vars on the `prod-builder` stage or
+keep explicit per-command flags so the test/dev stage still gets dev deps.
 
 ---
 
@@ -781,5 +799,106 @@ Cite: [uv Docker guide — developing in a container](https://docs.astral.sh/uv/
 directory (`UV_PROJECT_ENVIRONMENT=/usr/local` or another path, UV-007),
 or no bind mount at all (production images, compose `develop.watch`
 with `.venv/` ignored).
+
+---
+
+## UV-013 — Never run `uv run` as production PID 1; put `.venv/bin` on `PATH` and set runtime Python env vars
+
+**What.** In the final production stage, put `/app/.venv/bin` on `PATH`, set
+`ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1`, and invoke the Python
+process or installed console script directly behind `tini`
+(`ENTRYPOINT ["/usr/bin/tini", "--"]`, `CMD ["python", "-m", "myapp"]`). Never
+use `CMD ["uv", "run", ...]` as the production container entrypoint.
+
+**Why.** Using `uv run` in production forces you to ship `uv` in the final
+image, adds a wrapper process between PID 1 and your app, and risks `uv`
+attempting to check or re-sync the environment on startup unless `--no-sync` is
+passed. Meanwhile, omitting `PYTHONUNBUFFERED=1` buffers stdout/stderr so crash
+tracebacks vanish on `OOMKill`/`SIGKILL`, and setting `PYTHONDONTWRITEBYTECODE=1`
+at runtime (after pre-compiling `.pyc` via `UV_COMPILE_BYTECODE=1` in the
+builder) keeps the container compatible with `--read-only` rootfs (DOCKER-045).
+
+**How.**
+
+```dockerfile
+FROM base AS final
+COPY --from=builder --link --chown=10001:10001 /app/.venv /app/.venv
+ENV PATH="/app/.venv/bin:$PATH" \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1
+USER 10001:10001
+ENTRYPOINT ["/usr/bin/tini", "--"]
+CMD ["python", "-m", "myapp"]
+```
+
+**When NOT to apply.** Local development targets (`--target dev`) or ad-hoc
+`docker compose run` developer scripts where `uv run` convenience outweighs
+runtime minimalism.
+
+---
+
+## UV-014 — Share a single pinned `FROM ... AS base` stage across Python builder and runtime
+
+**What.** In multi-stage Python builds that copy `/app/.venv` (or `/opt/venv`)
+from `builder` to `final`, declare one shared pinned base stage
+(`FROM python:3.13-slim-trixie@sha256:... AS base`) and inherit both `builder`
+and `final` from `base`.
+
+**Why.** A Python virtual environment is not self-contained: `.venv/bin/python`
+is an absolute symlink to the builder's interpreter (`/usr/local/bin/python3`),
+and `pyvenv.cfg` records that interpreter's `home`. When `builder` and `final`
+use separate `FROM python:...` lines, updating one line without the other (or
+mixing `python:3.13-slim` with a distroless `/usr/bin/python3` base) produces a
+copied `.venv` pointing at a missing or ABI-incompatible interpreter. Sharing
+one `base` stage guarantees both stages move in lockstep (see UV-010 for
+standardizing the builder's `UV_*` environment variables).
+
+**How.**
+
+```dockerfile
+# syntax=docker/dockerfile:1
+FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS base
+WORKDIR /app
+
+FROM base AS builder
+# ... install uv and build /app/.venv ...
+
+FROM base AS final
+COPY --from=builder --link --chown=10001:10001 /app/.venv /app/.venv
+```
+
+**When NOT to apply.** Native C-extension builds that deliberately use the full
+official image (`python:3.13-trixie`) in `builder` and `python:3.13-slim-trixie`
+in `final` (DOCKER-044) — there, keep both stages on the exact same Python
+minor version and Debian codename so `/usr/local/bin/python3` still matches.
+
+---
+
+## UV-015 — Legacy plain `pip` builds (strongly prefer migrating to `uv`): isolated `/opt/venv`, two-pass install, and never combine `PIP_NO_CACHE_DIR=1` with a cache mount
+
+**What.** **Strongly prefer migrating to `uv`** (10–100× faster installs,
+universal hash-pinned `uv.lock`, native `--no-install-project` /
+`--no-editable` / `--compile-bytecode`, distroless single-binary copy, zero
+`pip`/`setuptools` CVE surface in production). When maintaining a legacy repo
+that must stay on `pip`:
+1. Share a pinned `FROM python:3.13-slim-trixie@sha256:... AS base` stage.
+2. Create an isolated `venv` (`python -m venv /opt/venv`), prepend `ENV PATH="/opt/venv/bin:$PATH" PIP_DISABLE_PIP_VERSION_CHECK=1`, and never run `pip install --upgrade pip` on every build (DOCKER-048).
+3. Use a two-pass install: bind-mount `requirements.txt` with `--mount=type=cache,id=pip-${TARGETARCH:-amd64},target=/root/.cache/pip,sharing=locked` for `pip install --require-hashes -r requirements.txt`, then copy source and run `pip install --no-deps . && python -m compileall -q /opt/venv` (omit `--no-build-isolation` unless build backends like `hatchling`/`setuptools` are already installed in `/opt/venv`).
+4. **Never** set `ENV PIP_NO_CACHE_DIR=1` (or `--no-cache-dir`) when using a `/root/.cache/pip` BuildKit cache mount — it silently disables the cache mount!
+5. Optionally uninstall `pip`/`setuptools`/`wheel` from `/opt/venv` at the end of `builder` before copying `/opt/venv` into `final`.
+
+**Why.** Installing globally into `/usr/local` makes clean multi-stage copies
+fragile. Setting `PIP_NO_CACHE_DIR=1` alongside `--mount=type=cache,target=/root/.cache/pip`
+is one of the most common silent performance bugs in Python Dockerfiles: pip
+ignores the mount and re-downloads every wheel on every rebuild. Unpinned
+`requirements.txt` without `--require-hashes` allows transitive updates to
+silently break builds.
+
+**How.** See [`examples/python-pip.Dockerfile`](../examples/python-pip.Dockerfile)
+for the complete legacy `pip` template, or migrate to
+[`examples/python-uv.Dockerfile`](../examples/python-uv.Dockerfile) (recommended).
+
+**When NOT to apply.** Any new Python project or repo able to adopt `uv` — use
+UV-001 through UV-014 instead.
 
 ---
