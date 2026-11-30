@@ -1,7 +1,7 @@
 ---
 name: uv-best-practices
 description: Use when working with uv, Astral's Python package and project manager — `uv sync` / `add` / `lock` / `run` / `tool` / `build` / `publish` / `audit` / `export` / `version`, `uvx`, `uv.lock`, `.python-version`, PEP 723 inline scripts, or a `pyproject.toml` with `[tool.uv]` or `[dependency-groups]`. Covers workspaces, named private indexes, keyring/TLS auth, release cooldowns (`exclude-newer`), `UV_MALWARE_CHECK`, `no-build`, `build-constraint-dependencies`, `pylock.toml`, OIDC trusted publishing, `uv_build`, CI caching, and migrating from pip, Poetry, PDM, or Hatch (`UVP-*`). For uv inside a Dockerfile, use containers-best-practices.
-user-invocable: false
+user-invocable: true
 ---
 
 # uv best practices

@@ -1,7 +1,7 @@
 ---
 name: grpc-best-practices
 description: Use when working with gRPC — .proto files and Protobuf Editions / proto3 schema design, buf or protoc generation, protovalidate, grpc-go / grpcio / grpclib servers and clients, google.rpc status codes and rich errors, deadlines, retries, streaming RPCs, interceptors, otelgrpc StatsHandler, TLS / mTLS credentials, server reflection and grpcurl, health checking, channelz, grpc.NewClient, keepalive, message-size limits, or Connect / gRPC-Web gateways. Covers the GRPC- rule family; protocol rules apply to any language and code examples use grpc-go. For the Go language itself, see go-best-practices.
-user-invocable: false
+user-invocable: true
 ---
 
 # gRPC best practices

@@ -1,7 +1,7 @@
 ---
 name: fastapi-best-practices
 description: Use when building or reviewing FastAPI services — APIRouter layout, create_app() factories, lifespan/TypedDict state, Pydantic v2 models, PATCH exclude_unset, Query() models, UploadFile streaming, WebSockets, Depends()/Security() async vs sync, OAuth2/JWT/Argon2 auth, pydantic-settings, async SQLAlchemy/async_sessionmaker/Alembic, TestClient/httpx/LifespanManager tests, RFC 9457 problem+json errors, OpenAPI client generation, Uvicorn proxy/body-limit/graceful-shutdown deployment, CORS, OpenTelemetry, request-id middleware, and /healthz /readyz probes (`FAPI-*`, `OBS-*`, `API-*`). General Python rules live in python-best-practices; database rules in databases-best-practices.
-user-invocable: false
+user-invocable: true
 ---
 
 # FastAPI best practices
