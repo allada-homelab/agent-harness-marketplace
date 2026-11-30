@@ -21,14 +21,17 @@ and follow rule 1 by hand, because the lease rule is not enforced.
 
 ## Rules
 
-1. **A shared resource is a lease.** Before you start, stop, take over, reset or migrate it:
-   `switchboard stack status` (it also reports what is *actually* running and flags a mismatch).
-   Then `stack join --est <min> --purpose "<what you will prove>"`, run `stack wait` in the
+1. **A shared resource is a lease.** Before you start, stop, take over, reset or migrate it,
+   check its status (`switchboard stack status` when one adapter is installed, or
+   `switchboard lease <resource> status` when there are multiple adapters or an unadapted
+   resource — it also reports what is *actually* running and flags a mismatch).
+   Then `join --est <min> --purpose "<what you will prove>"`, run `wait` in the
    background where your shell tool can, and keep doing other work until it returns. Release as soon as you are done:
-   `stack release --result "pass: … | fail: … ; left running: …"`. Join only when you can use it the
+   `release --result "pass: … | fail: … ; left running: …"`. Join only when you can use it the
    moment it is yours; setup work (worktree bootstrap, a plain image build) happens before you
-   join. When it is free and nobody is queued, `stack acquire --purpose "…"` takes it at once.
-   `stack` is short for `lease <resource>` when exactly one adapter is installed.
+   join. When it is free and nobody is queued, `acquire --purpose "…"` takes it at once.
+   `switchboard stack <verb>` is shorthand for `switchboard lease <resource> <verb>` only when
+   exactly one adapter is installed.
 2. **Never stop or take over what someone else runs.** If `status` shows it running under
    another session or with no lease, ask that session (rule 5) or the user. Take it over only
    once you hold the lease and they agree.

@@ -93,13 +93,13 @@ use line numbers.
 ## okf.py
 
 `./okf.py` beside this file (resolve it against this skill's directory, not the repo). Run it
-with `python3` from anywhere inside the repository. The last line is always
-`okf: <verb> <verdict> [detail]`; act on it.
+with `python3` (passing `--root <path>` before the verb when targeting another checkout) from
+anywhere inside the repository. The last line is always `okf: <verb> <verdict> [detail]`; act on it.
 
 | Verb | Use |
 |---|---|
-| `new <type> <slug> [--title T]` | scaffold a concept; exit 3 lists near-duplicates to update instead (`--force` only when they truly differ) |
-| `stamp <id> [--by <actor>] [--generated] [--verified]` | after a content change pass both; after a re-check pass `--verified`; it refuses while anchors fail. A check older than the last `--generated` no longer counts (OKF v0.3 §5.3), so `--generated` alone leaves the concept UNVERIFIED |
+| `new <type> <slug> [--title T] [--check] [--force]` | scaffold a concept; `--check` tests availability without writing; exit 3 lists near-duplicates to update instead (`--force` only when they truly differ) |
+| `stamp <id> [--by <actor>] [--generated] [--verified] [--human-confirmed]` | after a content change pass both; after a re-check pass `--verified`; `--human-confirmed` is required with `human:<id>`; it refuses while anchors fail. A check older than the last `--generated` no longer counts (OKF v0.3 §5.3), so `--generated` alone leaves the concept UNVERIFIED |
 | `validate [ids]` | conformance; fix every ERROR |
 | `anchor <id>` | evaluate the Verify anchors |
 | `fresh [ids]` | FRESH / TOUCHED / STALE / UNANCHORED / UNVERIFIED from git: TOUCHED means an anchor file changed but the anchors still pass (not ⚠); STALE (⚠) means an anchor failed or its matched text changed |
@@ -111,7 +111,7 @@ with `python3` from anywhere inside the repository. The last line is always
 | `migrate <dir> [--dry-run]` | import another OKF or llm-wiki bundle |
 | `migrate --anchors-from-legacy [--dry-run]` | turn a migrated concept's Legacy verification grep/path lines into anchors that pass; idempotent |
 | `fanout [--fanout N]` | parallel width: flag, else `OKF_WIKI_FANOUT`, else 4 |
-| `stats [--mark]` | effectiveness counts for the reflect skill; act on `transcripts.read`/`never_cited` only when `transcripts.capabilities.reads` is true |
+| `stats [--days N] [--mark]` | effectiveness counts for the reflect skill (`--days` defaults to 60); act on `transcripts.read`/`never_cited` only when `transcripts.capabilities.reads` is true |
 
 Never edit `.wiki/index.md` by hand; `new`, `stamp`, `mv` and the hooks rebuild it, and
 `validate` fails a stale one (fix: `okf.py index`). There is no `log.md`: history is
@@ -135,17 +135,22 @@ The agents are `okf-wiki:scribe`, `okf-wiki:explorer`, `okf-wiki:auditor` and
 `okf-wiki:lander`. On Claude Code use the Agent tool with that
 `subagent_type`, in the background for the scribe and the lander. On pi and dsh use
 `delegate_agent` with that `agent_type`; on dsh also pass `run_in_background: true` for the
-scribe and the lander. On Hermes, `delegate_task` has no agent types: one `tasks` entry per
+scribe and the lander. On `pi` subagents run synchronously with a timeout, so avoid dispatching
+a 1-hour blocking `lander` child there (run `pr-flow` watch directly or skip background
+`lander`). On Hermes, `delegate_task` has no agent types: one `tasks` entry per
 agent, `goal` is the brief, `context` is the body of `../../agents/<name>.md` (scribe and
-lander in the background). Every brief but the lander's must include the absolute path of
-`okf.py`. If no agent tool exists, follow the agent's steps yourself from
-`../../agents/<name>.md`.
+lander in the background). Scribe briefs must include the absolute path of `okf.py`. If no
+agent tool exists, follow the agent's steps yourself from `../../agents/<name>.md`.
 
-A backgrounded scribe takes roughly 2–5 minutes. A `.wiki/<id>.md` with an unfilled `<fill:`
-placeholder means its scribe is still writing, not stalled — the Stop hook already stays quiet
-about it rather than nudging you to commit it. Never interrupt, revert or hand-finish a scribe
-based on the file's on-disk state; wait for its completion notice (the tool call/message
-returning) and its receipt line.
+**Stall rule.** A backgrounded scribe takes roughly 2–5 minutes, and cold starts or
+history-reading explorers can take minutes with nothing on disk. A `.wiki/<id>.md` with an
+unfilled `<fill:` placeholder means its scribe is still writing, not stalled — the Stop hook
+already stays quiet about it rather than nudging you to commit it. Never interrupt, revert,
+re-dispatch or hand-finish an agent based on on-disk state before about 30 minutes of
+wall-clock time since dispatch, and not even then without evidence of no progress (no receipt,
+and for a scribe its `.wiki/<id>.md` absent or with an mtime unchanged for that whole stretch).
+Past that bar, stop that one agent first before redoing its work (a new agent, or inline with
+` (inline)`), so two writers never share a file.
 
 The scribe's "only `.wiki/`" limit is an instruction, not a sandbox (a plugin agent cannot
 carry its own hooks or permission mode), so check it before you commit. Run

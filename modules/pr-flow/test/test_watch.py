@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from conftest import git, run
+from pr_flow_testlib import git, run
 
 
 def pr(state="OPEN", checks=(), mergeable="MERGEABLE", review="", head="h1", number=7,
@@ -414,7 +414,7 @@ def test_no_workflow_runs_and_clean_is_verified_green_and_merges(repo):
     # grace-window guess, so --merge must proceed.
     _, wt = opened(repo)
     r = run("watch", "--merge", "--no-runs-confirm", "0", cwd=wt,
-            replay={"pr_view": [pr(checks=[])], "workflow_runs": 0})
+            replay={"pr_view": [pr(checks=[], head=git("rev-parse", "HEAD", cwd=wt))], "workflow_runs": 0})
     assert r.returncode == 0, r.stderr
     assert "no CI applies" in r.stdout
     assert "refusing --merge" not in r.stdout
@@ -489,3 +489,153 @@ def test_empty_rollup_caps_poll_interval_instead_of_backing_off(repo):
     assert r.returncode == 0, r.stderr
     waits = [line.split("next poll in ")[1].rstrip("s") for line in r.stderr.splitlines() if "next poll in" in line]
     assert waits == ["15", "15", "15"]
+
+
+@pytest.mark.parametrize(("yaml_body", "expect_unfiltered"), [
+    # paths under push does NOT filter pull_request
+    ("on:\n  push:\n    paths:\n      - 'src/**'\n  pull_request:\n    branches: [main]\njobs: {}\n", True),
+    # commented-out paths under pull_request is stripped -> still unfiltered
+    ("on:\n  pull_request:\n    # paths:\n    #   - 'src/**'\n    branches: [main]\njobs: {}\n", True),
+    # commented-out pull_request under push is stripped -> NOT unfiltered
+    ("on:\n  push:\n    # pull_request\n    branches: [main]\njobs: {}\n", False),
+    # inline list and inline scalar forms
+    ("on: [push, pull_request]\njobs: {}\n", True),
+    ("on: pull_request\njobs: {}\n", True),
+    # pull_request_target with paths-ignore is filtered
+    ("on:\n  pull_request_target:\n    paths-ignore:\n      - 'docs/**'\njobs: {}\n", False),
+])
+def test_unfiltered_pr_workflow_parsing_edge_cases(repo, yaml_body, expect_unfiltered):
+    _, wt = opened(repo)
+    wf = wt / ".github" / "workflows"
+    wf.mkdir(parents=True)
+    (wf / "ci.yml").write_text(yaml_body)
+    r = run("watch", "--merge", "--no-runs-confirm", "0", "--no-checks-grace", "0", cwd=wt,
+            replay={"pr_view": [pr(checks=[])], "workflow_runs": 0})
+    assert r.returncode == 0, r.stderr
+    if expect_unfiltered:
+        assert "refusing --merge" in r.stdout
+    else:
+        assert "no CI applies" in r.stdout
+        assert last(r).startswith("pr-flow: watch merged")
+
+
+def test_review_verdict_prints_threads_and_changes_requested_alongside_blocked(repo):
+    _, wt = opened(repo)
+    r = run("watch", cwd=wt,
+            replay={"pr_view": [pr(checks=[check("SUCCESS")], mergeStateStatus="BLOCKED")],
+                    "threads_unresolved": 2})
+    assert r.returncode == 12
+    assert "2 unresolved review thread(s)" in r.stdout
+    assert "blocked by branch protection" in r.stdout
+
+    r2 = run("watch", cwd=wt,
+             replay={"pr_view": [pr(checks=[check("SUCCESS")], review="CHANGES_REQUESTED",
+                                    mergeStateStatus="BLOCKED")]})
+    assert r2.returncode == 12
+    assert "reviewDecision=CHANGES_REQUESTED" in r2.stdout
+    assert "blocked by branch protection" in r2.stdout
+
+
+def test_grace_expired_resets_when_head_changes(repo):
+    root, wt = opened(repo)
+    (wt / "f").write_text("x\n")
+    git("add", "f", cwd=wt)
+    git("commit", "-q", "-m", "c", cwd=wt)
+    git("push", "-q", "-u", "origin", "feat/w", cwd=wt)
+    pushed = git("rev-parse", "HEAD", cwd=wt)
+    # First poll: stale head with pending check + grace=0 sets grace_expired=True while still polling.
+    # Second poll: headRefOid catches up to pushed with green checks -> grace_expired resets -> merges!
+    views = [pr(checks=[check("", "IN_PROGRESS")], head="stale"),
+             pr(checks=[check("SUCCESS")], head=pushed)]
+    r = run("watch", "--merge", "--interval", "0", "--no-checks-grace", "0", cwd=wt,
+            replay={"pr_view": views})
+    assert r.returncode == 0, r.stderr
+    assert "refusing --merge" not in r.stdout
+    assert last(r).startswith("pr-flow: watch merged")
+
+
+def test_graphql_errors_and_null_pr_retry_cleanly(repo):
+    _, wt = opened(repo)
+    gql = [
+        {"errors": [{"message": "API rate limit"}]},
+        {"data": {"repository": {"pullRequest": None}}},
+        {"data": {"repository": {"pullRequest": {
+            "reviewThreads": {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": []}}}}},
+    ]
+    r = run("watch", "--interval", "0", cwd=wt,
+            replay={"pr_view": [pr(checks=[check("SUCCESS")])], "graphql_responses": gql})
+    assert r.returncode == 0, r.stderr
+    assert "graphql errors" in r.stderr
+    assert "missing from graphql response" in r.stderr
+    assert last(r) == "pr-flow: watch green https://github.com/o/r/pull/7"
+
+
+def test_graphql_review_threads_paginates_across_pages(repo):
+    _, wt = opened(repo)
+    gql = [
+        {"data": {"repository": {"pullRequest": {
+            "reviewThreads": {
+                "pageInfo": {"hasNextPage": True, "endCursor": "cur1"},
+                "nodes": [{"isResolved": True, "isOutdated": False}],
+            }}}}},
+        {"data": {"repository": {"pullRequest": {
+            "reviewThreads": {
+                "pageInfo": {"hasNextPage": False, "endCursor": None},
+                "nodes": [{"isResolved": False, "isOutdated": False}],
+            }}}}},
+    ]
+    r = run("watch", cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS")])], "graphql_responses": gql})
+    assert r.returncode == 12
+    assert "1 unresolved review thread(s)" in r.stdout
+    calls = [json.loads(l) for l in (wt / ".gh-log").read_text().splitlines()]
+    # Owner/repo parsed from pr["url"], so gh repo view was never needed!
+    assert not any(c[:2] == ["repo", "view"] for c in calls)
+    gql_calls = [c for c in calls if c[:2] == ["api", "graphql"]]
+    assert len(gql_calls) == 2 and "c=cur1" in gql_calls[1]
+
+
+def test_stale_head_caps_poll_interval_with_no_checks_poll(repo):
+    root, wt = opened(repo)
+    (wt / "f").write_text("x\n")
+    git("add", "f", cwd=wt)
+    git("commit", "-q", "-m", "c", cwd=wt)
+    git("push", "-q", "-u", "origin", "feat/w", cwd=wt)
+    pushed = git("rev-parse", "HEAD", cwd=wt)
+    views = [pr(checks=[check("SUCCESS")], head="stale"),
+             pr(checks=[check("SUCCESS")], head="stale"),
+             pr(checks=[check("SUCCESS")], head=pushed)]
+    r = run("watch", "--interval", "60", "--interval-max", "300", "--no-checks-poll", "12", cwd=wt,
+            replay={"pr_view": views})
+    assert r.returncode == 0, r.stderr
+    waits = [line.split("next poll in ")[1].rstrip("s") for line in r.stderr.splitlines() if "next poll in" in line]
+    assert waits == ["12", "12"]
+
+
+def test_workflow_runs_deferred_until_no_runs_confirm_elapsed(repo):
+    _, wt = opened(repo)
+    r = run("watch", "--interval", "0", "--no-runs-confirm", "999", cwd=wt,
+            replay={"pr_view": [pr(checks=[]), pr(checks=[check("SUCCESS")])], "workflow_runs": 0})
+    assert r.returncode == 0, r.stderr
+    calls = [json.loads(l) for l in (wt / ".gh-log").read_text().splitlines()]
+    assert not any(c[0] == "api" and "/actions/runs" in c[1] for c in calls)
+
+
+def test_attempts_exhausted_uses_dynamic_round_count_past_six(repo):
+    _, wt = opened(repo)
+    for _ in range(6):
+        run("watch", cwd=wt, replay={"pr_view": [pr(checks=[check("FAILURE")])]})
+    r = run("watch", cwd=wt, replay={"pr_view": [pr(checks=[check("FAILURE")])]})
+    assert r.returncode == 15
+    assert "6 fix rounds" in r.stdout and "seventh" in r.stdout
+
+
+def test_merged_verdict_keeps_a_worktree_with_commits_the_pr_lacks(repo):
+    _, wt = opened(repo)
+    merged_head = git("rev-parse", "HEAD", cwd=wt)
+    (wt / "followup.txt").write_text("not pushed\n")
+    git("add", "followup.txt", cwd=wt)
+    git("commit", "-q", "-m", "follow-up", cwd=wt)
+    r = run("watch", cwd=wt, replay={"pr_view": [pr(state="MERGED", head=merged_head)]})
+    assert r.returncode == 0 and last(r).startswith("pr-flow: watch merged")
+    assert "local commits the merged PR does not hold" in r.stderr
+    assert (wt / "followup.txt").exists()

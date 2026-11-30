@@ -37,3 +37,7 @@ wiki-pr: <verdict> <pr URL>
 but did not merge: say the first path outside the prefix, or why `--merge` refused. On
 `review`, add one line per unresolved review thread, bot or human: `- <author>: <first line
 of the comment>` (from the watch output, else read them with `gh`; never reply or resolve).
+
+Note for callers on harnesses where subagents run synchronously with a timeout (such as `pi`):
+do not dispatch `lander` as a blocking 1-hour child — run `pr-flow -C <root> watch --merge-if-only .wiki/`
+directly or skip background `lander`.

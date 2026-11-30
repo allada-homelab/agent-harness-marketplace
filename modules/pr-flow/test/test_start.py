@@ -1,7 +1,7 @@
 import os
 
 import pytest
-from conftest import git, popen, run
+from pr_flow_testlib import git, popen, run
 
 
 def test_start_creates_branch_worktree_and_symlink(repo):
@@ -258,3 +258,158 @@ def test_start_worktreeinclude_refuses_a_virtualenv(repo, pattern):
     r = run("start", "venv", cwd=root)
     assert r.returncode == 2 and "virtualenv" in r.stderr
     assert not (root / ".claude" / "worktrees" / "feat-venv").exists()
+
+
+def test_start_refuses_protected_slug_before_prefixing(repo):
+    root, _ = repo
+    r = run("start", "main", cwd=root)
+    assert r.returncode == 2
+    assert "protected" in r.stderr
+    assert not (root / ".claude" / "worktrees" / "feat-main").exists()
+
+
+def test_start_carry_resolves_path_relative_to_cwd_subdir(repo):
+    root, _ = repo
+    sub = root / "pkg"
+    sub.mkdir()
+    (sub / "mod.py").write_text("x = 1\n")
+    (root / "other.txt").write_text("other\n")
+    r = run("start", "subcarry", "--carry", "mod.py", cwd=sub)
+    assert r.returncode == 0, r.stderr
+    wt = root / ".claude" / "worktrees" / "feat-subcarry"
+    assert (wt / "pkg" / "mod.py").read_text() == "x = 1\n"
+    assert not (wt / "other.txt").exists()
+    assert not (sub / "mod.py").exists()
+    assert (root / "other.txt").read_text() == "other\n"
+
+
+def test_start_carry_refuses_file_inside_worktreeinclude_dir(repo):
+    root, _ = repo
+    (root / "secrets").mkdir()
+    (root / "secrets" / "api.key").write_text("k\n")
+    (root / ".worktreeinclude").write_text("secrets\n")
+    git("add", ".worktreeinclude", cwd=root)
+    git("commit", "-q", "-m", "wti-dir", cwd=root)
+    git("push", "-q", cwd=root)
+    (root / "README.md").write_text("edited\n")
+    r = run("start", "sec", "--carry", "secrets/api.key", cwd=root)
+    assert r.returncode == 2
+    assert "worktreeinclude" in r.stderr
+    assert (root / "secrets" / "api.key").read_text() == "k\n"
+
+
+def test_start_worktreeinclude_allows_claude_settings_but_skips_worktrees(repo):
+    root, _ = repo
+    (root / ".claude").mkdir(exist_ok=True)
+    (root / ".claude" / "settings.local.json").write_text('{"ok": true}\n')
+    (root / ".worktreeinclude").write_text(".claude/settings.local.json\n.claude/worktrees/**\n")
+    git("add", ".worktreeinclude", cwd=root)
+    git("commit", "-q", "-m", "wti-claude", cwd=root)
+    git("push", "-q", cwd=root)
+    r = run("start", "clset", cwd=root)
+    assert r.returncode == 0, r.stderr
+    wt = root / ".claude" / "worktrees" / "feat-clset"
+    assert (wt / ".claude" / "settings.local.json").read_text() == '{"ok": true}\n'
+    assert not (wt / ".claude" / "worktrees").exists()
+
+
+def test_start_worktreeinclude_symlinks_top_level_and_inside_dir(repo):
+    root, _ = repo
+    (root.parent / "secret.txt").write_text("outside\n")
+    (root / "config").mkdir()
+    (root / "config" / "dev.env").write_text("A=1\n")
+    (root / ".git" / "info" / "exclude").open("a").write("config/\n")
+    (root / "local.env").symlink_to("config/dev.env")
+    (root / "dirinc").mkdir()
+    (root / "dirinc" / "ext-link").symlink_to(root.parent / "secret.txt")
+    (root / ".worktreeinclude").write_text("local.env\ndirinc\n")
+    git("add", ".worktreeinclude", cwd=root)
+    git("commit", "-q", "-m", "wti-sym", cwd=root)
+    git("push", "-q", cwd=root)
+    r = run("start", "sym", cwd=root)
+    assert r.returncode == 0, r.stderr
+    wt = root / ".claude" / "worktrees" / "feat-sym"
+    # Top-level symlink copied to its link's repo-relative path, not the resolved target path.
+    assert (wt / "local.env").read_text() == "A=1\n"
+    assert not (wt / "config" / "dev.env").exists()
+    # Symlink inside matched directory preserved as symlink (symlinks=True), not dereferenced copy.
+    assert (wt / "dirinc" / "ext-link").is_symlink()
+
+
+def test_start_refuses_worktree_path_collision(repo):
+    root, _ = repo
+    assert run("start", "feat/a-b", cwd=root).returncode == 0
+    r = run("start", "feat/a/b", cwd=root)
+    assert r.returncode == 2
+    assert "already exists for another branch" in r.stderr
+
+
+def test_start_carry_rolls_back_stash_when_failure_happens_after_stashing(repo, tmp_path):
+    # Trigger a real failure AFTER git stash push has succeeded (during `git config`),
+    # proving the stashed edits are restored to main and no partial worktree/branch/stash remains.
+    root, _ = repo
+    (root / "README.md").write_text("edited-after-stash\n")
+    (root / "new.txt").write_text("untracked\n")
+    fake_git = tmp_path / "fake-git"
+    fake_git.write_text(
+        "#!/bin/sh\n"
+        "if [ \"$1\" = \"config\" ] && echo \"$2\" | grep -q 'pr-flow-base'; then\n"
+        "  echo 'simulated config failure' >&2\n"
+        "  exit 1\n"
+        "fi\n"
+        "exec git \"$@\"\n"
+    )
+    fake_git.chmod(0o755)
+    r = run("start", "rollback", "--carry", cwd=root, env={"PR_FLOW_GIT": str(fake_git)})
+    assert r.returncode == 2
+    assert "simulated config failure" in r.stderr
+    assert (root / "README.md").read_text() == "edited-after-stash\n"
+    assert (root / "new.txt").read_text() == "untracked\n"
+    assert git("stash", "list", cwd=root) == ""
+    assert not (root / ".claude" / "worktrees" / "feat-rollback").exists()
+    assert "feat/rollback" not in git("branch", "--list", cwd=root)
+
+
+@pytest.mark.parametrize("pattern", [".claude", ".claude/", ".claude/**"])
+def test_start_worktreeinclude_naming_dot_claude_never_copies_worktrees(repo, pattern):
+    root, _ = repo
+    assert run("start", "first", cwd=root).returncode == 0  # an existing worktree, with its own venv
+    venv = root / ".claude" / "worktrees" / "feat-first" / ".venv"
+    venv.mkdir()
+    (venv / "pyvenv.cfg").write_text("home = /usr\n")
+    (root / ".claude" / "settings.local.json").write_text("{}\n")
+    (root / ".worktreeinclude").write_text(pattern + "\n")
+    git("add", ".worktreeinclude", cwd=root)
+    git("commit", "-q", "-m", "inc", cwd=root)
+    git("push", "-q", "origin", "main", cwd=root)
+    r = run("start", "second", cwd=root)
+    assert r.returncode == 0, r.stderr
+    wt = root / ".claude" / "worktrees" / "feat-second"
+    assert (wt / ".claude" / "settings.local.json").read_text() == "{}\n"
+    assert not (wt / ".claude" / "worktrees").exists()
+
+
+def test_start_carry_takes_a_deleted_root_relative_path_from_a_subdir(repo):
+    root, _ = repo
+    (root / "docs").mkdir()
+    (root / "docs" / "old.md").write_text("old\n")
+    (root / "pkg").mkdir()
+    (root / "pkg" / "keep.py").write_text("x = 1\n")
+    git("add", "docs", "pkg", cwd=root)
+    git("commit", "-q", "-m", "files", cwd=root)
+    git("push", "-q", "origin", "main", cwd=root)
+    (root / "docs" / "old.md").unlink()
+    r = run("start", "del", "--carry", "docs/old.md", cwd=root / "pkg")
+    assert r.returncode == 0, r.stderr
+    wt = root / ".claude" / "worktrees" / "feat-del"
+    assert not (wt / "docs" / "old.md").exists()
+    assert not git("status", "--porcelain", cwd=root)
+
+
+def test_start_carry_moves_a_symlink_not_its_target(repo):
+    root, _ = repo
+    (root / "link").symlink_to("README.md")
+    r = run("start", "ln", "--carry", "link", cwd=root)
+    assert r.returncode == 0, r.stderr
+    wt = root / ".claude" / "worktrees" / "feat-ln"
+    assert (wt / "link").is_symlink() and not (root / "link").exists()

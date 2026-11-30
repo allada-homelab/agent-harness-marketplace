@@ -47,7 +47,8 @@ Report one table:
 
 ## 4. Act
 
-- **Wiki content** (apply now, with receipts): rewrite descriptions of concepts that were
+- **Wiki content** (apply now, with receipts; brief scribes per `../capture/SKILL.md` §2–5,
+  `root:` line included): rewrite descriptions of concepts that were
   rediscovered instead of used, deprecate concepts never cited in the window that fail the
   capture bar, merge duplicates, capture what the auditors found missing. NEVER deprecate on
   `never_cited` unless `transcripts.capabilities.reads` is true: without Read data an unused

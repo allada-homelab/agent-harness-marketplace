@@ -1,7 +1,7 @@
 # switchboard commands
 
-Every command acts as the current session (`CLAUDE_CODE_SESSION_ID`, `PI_SESSION_ID` or
-`DSH_SESSION_ID`, whichever the harness sets). Run from a plain terminal,
+Every command acts as the current session (`PI_SESSION_ID`, `DSH_SESSION_ID` or
+`CLAUDE_CODE_SESSION_ID`, whichever the harness sets). Run from a plain terminal,
 it acts as `<user>-terminal`, which can hold leases and post like any session.
 
 | Command | Does |
@@ -15,9 +15,9 @@ it acts as `<user>-terminal`, which can hold leases and post like any session.
 | `post "<text>" [--to <session>] [--topic <t>] [--wait <dur>]` | Post to the feed; `--to` delivers to one live session only (name or id prefix) and says when it will land and, for a Claude Code session, the `SendMessage` name that wakes it (a pi or dsh session cannot be woken). `--wait` blocks until that session replies, printing the reply; exit 3 at the timeout. |
 | `reply <id> "<text>"` | Answer post `#<id>`; it goes to that post's author only, marked `(re #<id>)`. |
 | `feed [-n N] [--all] [--id N]` | Recent posts to everyone and to you (`--all`: every post); `--id` prints one post in full (delivered posts are cut at 300 characters and name it). |
-| `todo add "<title>" [--project P] [--link URL] [--note N] [--take \| --owner <session>]` | Add a board item; `--take` owns it and marks it `doing`; `--owner` assigns it to another session. |
+| `todo add "<title>" [--project P] [--link URL] [--note N] [--take] [--owner <session>]` | Add a board item; `--take` owns it and marks it `doing`; `--owner` assigns it to another live session (combining `--owner` and `--take` assigns it to that session as `doing`). |
 | `todo ls [--mine] [--project P] [--all]` | Open items (`todo`, `doing`, `blocked`); `--all` adds `done` and `dropped`. |
-| `todo take <id> [--force]` | Own an item. Refuses one another live owner has open, unless `--force`. |
+| `todo take <id> [--note N] [--force]` | Own an item. Refuses one another live owner has open, unless `--force`. |
 | `todo set <id> [--status S] [--title T] [--link URL] [--note N] [--release]` | Edit an item; `--release` clears its owner. |
 | `todo done <id> [--note N]`, `todo drop <id> [--note N]` | Close an item; posts it. |
 | `ledger add "<what>" [--resource R] [--rollback "<undo>"]` | Record a change to shared state; with `--resource` it is also posted. |
@@ -30,7 +30,7 @@ it acts as `<user>-terminal`, which can hold leases and post like any session.
 | `lease <resource> acquire [--purpose P] [--ttl <dur>]` | Take it now if it is free and you are first in the queue (or the queue is empty). Exit 1 otherwise, with the reason. |
 | `lease <resource> renew [--ttl <dur>]` | Extend your lease (default 60m). |
 | `lease <resource> release --result "<r>"` | Give it up; records the result and an observed snapshot, posts it, and tells the next in queue. `--note` and `--summary` are aliases. |
-| `lease <resource> kick --note "<why>"` | Remove someone else's lease and tell them directly. Ask them or the user first; it does not stop their processes. `--reason` is an alias. |
+| `lease <resource> kick --note "<why>"` | Remove someone else's lease and tell them directly. Ask them or the user first; it does not stop their processes. `--reason` and `--result` are aliases. |
 | `digest` | What a new session is shown at start. |
 
 A duration `<dur>` is minutes (`90`) or `90m`, `2h`, `1h30m`; `--ttl`, `--minutes` and `--est` are

@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from conftest import git
+from pr_flow_testlib import git
 
 HOOK = Path(__file__).resolve().parents[1] / "hooks" / "protected-branch.py"
 
@@ -211,3 +211,91 @@ def test_every_push_is_told_to_watch_before_reporting(tmp_path, command):
 @pytest.mark.parametrize("command", ["git status", "pr-flow -C /w watch", "echo push"])
 def test_no_push_hint_for_other_commands(tmp_path, command):
     assert after_bash(tmp_path, command) is None
+
+
+def test_guard_and_hint_work_in_repo_path_with_spaces(tmp_path):
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", origin], check=True)
+    spaced = tmp_path / "my repo with spaces"
+    subprocess.run(["git", "clone", "-q", str(origin), str(spaced)], check=True)
+    git("config", "user.email", "t@example.com", cwd=spaced)
+    git("config", "user.name", "t", cwd=spaced)
+    (spaced / "README.md").write_text("hi\n")
+    git("add", "README.md", cwd=spaced)
+    git("commit", "-q", "-m", "init", cwd=spaced)
+    assert guard(spaced, "git commit -m x")[0] == 2
+    assert guard(tmp_path, f'git -C "{spaced}" commit -m x')[0] == 2
+    assert guard(tmp_path, f'git -C"{spaced}" commit -m x')[0] == 2
+    assert guard(tmp_path, f'cd "{spaced}" && git commit -m x')[0] == 2
+    hint = fire(tmp_path, spaced / "README.md")
+    assert hint and "pr-flow start" in hint
+
+
+@pytest.mark.parametrize("command", [
+    "git --no-pager commit -m x",
+    "git --no-pager -c core.pager=cat reset --hard",
+    "git pull --no-ff-only",
+])
+def test_guard_handles_global_flags_and_no_ff_only(repo, command):
+    root, _ = repo
+    assert guard(root, command)[0] == 2
+
+
+def test_guard_handles_attached_dash_c_and_chained_cd(repo, tmp_path):
+    root, _ = repo
+    sub = root / "sub"
+    sub.mkdir()
+    assert guard(tmp_path, f"git -C{root} commit -m x")[0] == 2
+    assert guard(tmp_path, f"cd {root.parent} && cd {root.name} && cd sub && git commit -m x")[0] == 2
+
+
+def test_guard_and_push_hint_ignore_heredocs_and_multiline_strings(repo):
+    root, _ = repo
+    heredoc_cmd = "cat <<'EOF' > /dev/null\ngit worktree add ../x\ngit stash pop\ngit commit -m x\ngit push\nEOF\n"
+    assert guard(root, heredoc_cmd)[0] == 0
+    assert after_bash(root, heredoc_cmd) is None
+
+    multiline_str = 'echo "line 1\ngit worktree add ../x\ngit stash pop\ngit push\n"'
+    assert guard(root, multiline_str)[0] == 0
+    assert after_bash(root, multiline_str) is None
+
+
+@pytest.mark.parametrize("command", [
+    "bash <<'EOF'\ngit commit -m x\nEOF",
+    "sh -s <<EOF\ngit reset --hard HEAD~1\nEOF",
+    "cat <<EOF | bash\ngit commit -m x\nEOF",
+    'bash -c "git fetch && git commit -m x"',
+    "/bin/sh -ec 'git reset --hard'",
+])
+def test_guard_sees_git_run_through_a_nested_shell(repo, command):
+    root, _ = repo
+    assert guard(root, command)[0] == 2
+
+
+def test_guard_keeps_a_heredoc_written_to_a_script_file_ignored(repo, tmp_path):
+    root, _ = repo
+    assert guard(root, f"cat > {tmp_path}/x.sh <<'EOF'\ngit commit -m x\nEOF")[0] == 0
+
+
+@pytest.mark.parametrize("command", [
+    "x=$((1<<4))\ngit commit -m x",
+    "(( y = 1 << 2 ))\ngit commit -m x",
+    'echo "a\nb << c"\ngit commit -m x',
+    "cat <<NEVER_CLOSED\ngit commit -m x",
+])
+def test_guard_reads_on_after_a_shift_or_an_unterminated_heredoc(repo, command):
+    root, _ = repo
+    assert guard(root, command)[0] == 2
+
+
+def test_guard_resolves_an_absolute_cd_after_an_unresolvable_one(repo, tmp_path):
+    root, _ = repo
+    assert guard(tmp_path, f'cd "$SCRATCH" && ls; cd {root} && git commit -m x')[0] == 2
+    assert guard(tmp_path, f"cd not-there-yet; git -C {root} commit -m x")[0] == 2
+
+
+def test_hint_handles_session_id_with_slashes(repo, tmp_path):
+    root, _ = repo
+    hint = fire(tmp_path, root / "README.md", session="org/user/session-1")
+    assert hint and "pr-flow start" in hint
+    assert fire(tmp_path, root / "README.md", session="org/user/session-1") is None

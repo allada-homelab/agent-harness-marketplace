@@ -28,7 +28,7 @@ One block per concept, three to seven lines:
 
 ```
 okf: <absolute path of ../wiki/okf.py>
-root: <absolute path of the checkout the change lives in — your task's worktree>
+root: <absolute path of the checkout the change lives in — your task's worktree or repo root>
 mode: create | update <id> | re-verify <id>
 type: gotcha
 claim: <one sentence, the description to write>
@@ -41,8 +41,10 @@ One scribe brief may carry several concepts in sequence: `okf:` and `root:` once
 
 `root` is not optional when you work in a worktree: without it the scribe writes into the
 `.wiki/` of whatever checkout its own working directory is in, which can be the shared main
-checkout another session is using.
-The scribe refuses a `root` that is a main checkout (its `git-dir` equals its `git-common-dir`).
+checkout another session is using. When linked worktrees are active (`git worktree list
+--porcelain` shows more than one worktree), the scribe refuses a `root` that is the main
+checkout (`git-dir` equals `git-common-dir`); in a normal single-checkout clone, passing the
+repo root works directly.
 
 ## 3. Dispatch
 
@@ -51,12 +53,7 @@ contract). For several briefs run `python3 <okf> fanout` and keep at most that m
 in flight; give each a different concept so no two write the same file. Pass `--fanout N`
 from the arguments through to `fanout` if the user gave one.
 
-**Stall rule.** A scribe that has not answered is working, not wedged: a cold start alone can
-take minutes with nothing on disk. Do not interrupt, re-dispatch or hand-write its concept
-before about 30 minutes of wall-clock time since dispatch, and not even then without evidence
-of no progress — no receipt, and its `.wiki/<id>.md` absent or with an mtime unchanged for
-that whole stretch. Past that bar, stop that one scribe first, then redo its concept (a new
-scribe, or inline with ` (inline)`), so two writers never share a file.
+Follow the stall rule in `../wiki/SKILL.md` before interrupting or redoing any scribe.
 
 ## 4. Receipt
 
@@ -73,7 +70,7 @@ validate <id>` must pass first. Once every receipt is in, commit `.wiki/` in `<r
 commit that carries the change that taught it or on this branch right after, so the knowledge
 ships in the same PR. A capture with no work branch to ride on (the work already merged)
 goes up as its own PR, one per session rather than one per concept — stage the
-`.wiki/index.md` that `validate` regenerates, or the index
+`.wiki/index.md` that `stamp` (or `index`) regenerates, or the index
 drifts from the concept. When the user's instructions standing-approve wiki-only PRs, do not
 watch it yourself or wait for a per-PR yes: once `pr-flow open` prints the URL, hand it to
 `okf-wiki:lander` in the background (see "Dispatching" in the wiki contract) and go on with
@@ -85,8 +82,11 @@ pr: <full PR URL>
 watch: pr-flow -C <root> watch --merge-if-only .wiki/
 ```
 
-On pi and dsh, where `pr-flow` is not on `PATH`, the `watch:` line runs the pr-flow skill's
-`pr-flow.py` with `python3` instead. One lander per PR. Until it returns, do not push to that
+Claude Code, pi and dsh all put enabled module `bin/` commands on `PATH`; fall back to running
+the pr-flow skill's `pr-flow.py` with `python3` only if `pr-flow` is not on `PATH`. On `pi`
+(where background subagents run synchronously with a timeout), avoid dispatching a 1-hour
+blocking `lander` child — run the `pr-flow` watch command directly or skip background `lander`.
+One lander per PR. Until it returns, do not push to that
 branch or remove its worktree. Print its receipt (`wiki-pr: merged <url>`); on any other
 verdict, fix or report it as pr-flow says, and dispatch a new lander after each push.
 Never `rm` or otherwise delete a concept file in a shared checkout (the

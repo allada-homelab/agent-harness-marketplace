@@ -3,9 +3,9 @@
 State is one SQLite file under $SWITCHBOARD_HOME (default ~/.switchboard). Commands:
 
   who [--all] | show SESSION | find TERM | whoami | doing TEXT | name NEW
-  post TEXT [--to NAME] [--topic T] | feed [-n N] [--all] [--id N]
+  post TEXT [--to NAME] [--topic T] [--wait DUR] | reply ID TEXT | feed [-n N] [--all] [--id N]
   todo add|ls|take|set|done|drop ...
-  ledger add TEXT [--rollback R] [--resource RES] | ledger ls [-n N] [--resource RES]
+  ledger add TEXT [--rollback R] [--resource RES] | ledger ls [-n N] [--resource RES] [-v]
   stack|lease RES  status|join|leave|wait|acquire|renew|release|kick ...
   digest
   hook session-start|prompt|pre-tool|post-tool|stop   (reads hook JSON on stdin)
@@ -47,6 +47,8 @@ IDLE_HIDE_SECS = 6 * 3600
 # A session this old with an unset or outdated `doing` is reminded, at most this often.
 STATUS_NUDGE_AFTER_SECS = 10 * 60
 STATUS_NUDGE_EVERY_SECS = 3600
+EXPIRED_LEASE_WARN_EVERY_SECS = 15 * 60
+LAST_SEEN_THROTTLE_SECS = 30
 PROMPT_MAX_CHARS = 300
 
 TICKET = re.compile(r"\b(?!(?:UTF|SHA|ISO|RFC|HTTP|TLS|PEP|GPT|CVE)-)[A-Z][A-Z0-9]{1,5}-\d{2,6}\b")
@@ -114,6 +116,12 @@ SCHEMA = [
     ALTER TABLE sessions ADD COLUMN harness TEXT;
     PRAGMA user_version = 4;
     """,
+    # Speed up live-session lookup by pid; throttle repeated expired-lease warnings.
+    """
+    CREATE INDEX IF NOT EXISTS sessions_live_pid ON sessions (pid) WHERE ended_at IS NULL;
+    ALTER TABLE leases ADD COLUMN warned_at REAL;
+    PRAGMA user_version = 5;
+    """,
 ]
 
 
@@ -152,21 +160,28 @@ def ago(ts: float | None) -> str:
 
 
 def connect() -> sqlite3.Connection:
-    HOME.mkdir(parents=True, exist_ok=True)
-    HOME.chmod(0o700)  # it stores the user's prompts
+    is_new = not DB_PATH.exists()
+    if is_new:
+        HOME.mkdir(parents=True, exist_ok=True)
+        HOME.chmod(0o700)  # it stores the user's prompts
     db = sqlite3.connect(DB_PATH, timeout=10, isolation_level=None)
     db.row_factory = sqlite3.Row
-    db.execute("PRAGMA journal_mode=WAL")
-    db.execute("PRAGMA busy_timeout=10000")
+    db.execute("PRAGMA synchronous=NORMAL")
     version = db.execute("PRAGMA user_version").fetchone()[0]
+    if is_new or version < len(SCHEMA):
+        db.execute("PRAGMA journal_mode=WAL")
     if version < len(SCHEMA):
         db.execute("BEGIN IMMEDIATE")
-        version = db.execute("PRAGMA user_version").fetchone()[0]
-        for i in range(version, len(SCHEMA)):
-            for stmt in SCHEMA[i].split(";"):
-                if stmt.strip():
-                    db.execute(stmt)
-        db.execute("COMMIT")
+        try:
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            for i in range(version, len(SCHEMA)):
+                for stmt in SCHEMA[i].split(";"):
+                    if stmt.strip():
+                        db.execute(stmt)
+            db.execute("COMMIT")
+        except BaseException:
+            db.execute("ROLLBACK")
+            raise
     return db
 
 
@@ -195,21 +210,45 @@ def pid_alive(pid: int | None) -> bool:
     return True
 
 
+def _proc_ppid_comm(pid: int) -> tuple[int, str] | None:
+    if sys.platform.startswith("linux"):
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text()
+        except OSError:
+            return None
+        lpar = stat.find("(")
+        rpar = stat.rfind(")")
+        if lpar == -1 or rpar == -1:
+            return None
+        comm = stat[lpar + 1 : rpar]
+        rest = stat[rpar + 2 :].split()
+        if len(rest) < 2 or not rest[1].isdigit():
+            return None
+        return int(rest[1]), comm
+    out = run(["ps", "-o", "ppid=,comm=", "-p", str(pid)], timeout=2)
+    if not out:
+        return None
+    ppid, _, comm = out.strip().partition(" ")
+    if not ppid.strip().isdigit():
+        return None
+    return int(ppid), os.path.basename(comm.strip())
+
+
 def claude_pid() -> int | None:
     env = os.environ.get("CLAUDE_PID")
     if env and env.isdigit():
         return int(env)
     pid = os.getppid()
     for _ in range(8):
-        out = run(["ps", "-o", "ppid=,comm=", "-p", str(pid)], timeout=2)
-        if not out:
+        info = _proc_ppid_comm(pid)
+        if not info:
             return None
-        ppid, _, comm = out.strip().partition(" ")
-        if os.path.basename(comm.strip()) == "claude":
+        ppid, comm = info
+        if comm == "claude":
             return pid
-        if not ppid.strip().isdigit() or int(ppid) <= 1:
+        if ppid <= 1:
             return None
-        pid = int(ppid)
+        pid = ppid
     return None
 
 
@@ -234,23 +273,68 @@ def claude_registry(pid: int | None) -> dict:
 # ---------------------------------------------------------------- adapters
 
 
+_ADAPTER_CACHE: dict[tuple[Path, str], list] = {}
+
+
 def load_adapters() -> list:
-    wanted = os.environ.get("SWITCHBOARD_ADAPTERS")
+    wanted = os.environ.get("SWITCHBOARD_ADAPTERS") or ""
     if wanted == "none":
         return []
+    key = (ADAPTER_DIR, wanted)
+    if key in _ADAPTER_CACHE:
+        return _ADAPTER_CACHE[key]
     mods = []
-    for path in sorted(ADAPTER_DIR.glob("*.py")):
-        if wanted and path.stem not in wanted.split(","):
-            continue
-        spec = importlib.util.spec_from_file_location(f"switchboard_adapter_{path.stem}", path)
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        mods.append(mod)
+    if ADAPTER_DIR.is_dir():
+        for path in sorted(ADAPTER_DIR.glob("*.py")):
+            if wanted and path.stem not in wanted.split(","):
+                continue
+            try:
+                spec = importlib.util.spec_from_file_location(f"switchboard_adapter_{path.stem}", path)
+                if not spec or not spec.loader:
+                    continue
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                mods.append(mod)
+            except Exception as exc:
+                print(f"switchboard: adapter {path.name} failed to load: {exc}", file=sys.stderr)
+    _ADAPTER_CACHE[key] = mods
     return mods
 
 
+def _adapter_applies(adapter, cwd: str) -> bool:
+    try:
+        return bool(adapter.applies(cwd))
+    except Exception:
+        return False
+
+
+def _adapter_classify(adapter, cmd: str) -> str | None:
+    try:
+        return adapter.classify(cmd)
+    except Exception:
+        return None
+
+
+def _adapter_warn(adapter, cmd: str, cwd: str) -> str | None:
+    if not hasattr(adapter, "warn"):
+        return None
+    try:
+        return adapter.warn(cmd, cwd)
+    except Exception:
+        return None
+
+
+def _adapter_shared_writes(adapter, cmd: str) -> list[str]:
+    if not hasattr(adapter, "shared_writes"):
+        return []
+    try:
+        return list(adapter.shared_writes(cmd) or ())
+    except Exception:
+        return []
+
+
 def adapter_for(resource: str):
-    return next((a for a in load_adapters() if a.RESOURCE == resource), None)
+    return next((a for a in load_adapters() if getattr(a, "RESOURCE", None) == resource), None)
 
 
 def default_resource() -> str:
@@ -263,12 +347,32 @@ def default_resource() -> str:
 # ---------------------------------------------------------------- identity
 
 
+def _proc_env(pid: int, var: str) -> str | None:
+    """`var` in the environment process `pid` was started with; None when unset or unreadable
+    (no /proc off Linux)."""
+    try:
+        data = Path(f"/proc/{pid}/environ").read_bytes()
+    except OSError:
+        return None
+    for item in data.split(b"\0"):
+        key, _, value = item.partition(b"=")
+        if key == var.encode():
+            return value.decode(errors="replace")
+    return None
+
+
 def my_session_id() -> str:
-    # Each harness exports its session id to the agent's shell commands under its own name.
-    for var in ("CLAUDE_CODE_SESSION_ID", "PI_SESSION_ID", "DSH_SESSION_ID", "SWITCHBOARD_SESSION_ID"):
-        if os.environ.get(var):
-            return os.environ[var]
-    return f"human:{os.environ.get('USER', 'user')}"
+    # Each harness exports its session id to the agent's shell commands under its own name, and
+    # a nested harness inherits the outer one's too. A pi or dsh id wins over a Claude id (pi or
+    # dsh launched from Claude) unless the Claude process itself was started with that same pi
+    # or dsh id: then Claude is the inner session and the pi/dsh id is the inherited one.
+    claude = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    for var in ("PI_SESSION_ID", "DSH_SESSION_ID"):
+        sid = os.environ.get(var)
+        if sid:
+            pid = claude_pid() if claude else None
+            return claude if pid and _proc_env(pid, var) == sid else sid
+    return claude or os.environ.get("SWITCHBOARD_SESSION_ID") or f"human:{os.environ.get('USER', 'user')}"
 
 
 def harness_of(sid: str) -> str:
@@ -311,29 +415,36 @@ def unique_name(db, want: str, sid: str) -> str:
 
 def upsert_session(db, sid: str, cwd: str | None, pid: int | None) -> sqlite3.Row:
     repo, branch = git_info(cwd)
-    row = db.execute("SELECT * FROM sessions WHERE id = ?", (sid,)).fetchone()
+    harness = None if sid.startswith("human:") else harness_of(sid)
+    reg_name = claude_registry(pid).get("name") if harness == "claude" else None
     t = now()
-    if row:
-        db.execute(
-            "UPDATE sessions SET pid=coalesce(?, pid), cwd=coalesce(?, cwd), repo=coalesce(?, repo),"
-            " branch=coalesce(?, branch), last_seen=?, ended_at=NULL, end_reason=NULL WHERE id=?",
-            (pid, cwd, repo, branch, t, sid),
-        )
-    else:
-        harness = None if sid.startswith("human:") else harness_of(sid)
-        if sid.startswith("human:"):
-            want = f"{sid[6:]}-terminal"
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        row = db.execute("SELECT * FROM sessions WHERE id = ?", (sid,)).fetchone()
+        if row:
+            db.execute(
+                "UPDATE sessions SET pid=coalesce(?, pid), cwd=coalesce(?, cwd), repo=coalesce(?, repo),"
+                " branch=coalesce(?, branch), last_seen=?, ended_at=NULL, end_reason=NULL WHERE id=?",
+                (pid, cwd, repo, branch, t, sid),
+            )
         else:
-            # pi ids are UUIDv7: the leading chars are a timestamp every session shares.
-            tag = sid[-4:] if harness == "pi" else sid[:4]
-            want = claude_registry(pid).get("name") or f"{Path(repo or cwd or 'session').name}-{tag}"
-        # A new session sees posts from here on; the digest shows it the recent ones.
-        cursor = db.execute("SELECT coalesce(max(id), 0) FROM posts").fetchone()[0]
-        db.execute(
-            "INSERT INTO sessions (id, name, pid, cwd, repo, branch, started_at, last_seen, feed_cursor, harness)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?)",
-            (sid, unique_name(db, want, sid), pid, cwd, repo, branch, t, t, cursor, harness),
-        )
+            if sid.startswith("human:"):
+                want = f"{sid[6:]}-terminal"
+            else:
+                # pi ids are UUIDv7: the leading chars are a timestamp every session shares.
+                tag = sid[-4:] if harness == "pi" else sid[:4]
+                want = reg_name or f"{Path(repo or cwd or 'session').name}-{tag}"
+            # A new session sees posts from here on; the digest shows it the recent ones.
+            cursor = db.execute("SELECT coalesce(max(id), 0) FROM posts").fetchone()[0]
+            db.execute(
+                "INSERT INTO sessions (id, name, pid, cwd, repo, branch, started_at, last_seen, feed_cursor, harness)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (sid, unique_name(db, want, sid), pid, cwd, repo, branch, t, t, cursor, harness),
+            )
+        db.execute("COMMIT")
+    except BaseException:
+        db.execute("ROLLBACK")
+        raise
     return db.execute("SELECT * FROM sessions WHERE id = ?", (sid,)).fetchone()
 
 
@@ -358,8 +469,15 @@ def live_sessions(db) -> list[sqlite3.Row]:
     return live
 
 
-def display_name(row: sqlite3.Row) -> str:
-    reg = claude_registry(row["pid"])
+def _claude_reg_for(row: sqlite3.Row) -> dict:
+    if row["harness"] not in (None, "claude"):
+        return {}
+    return claude_registry(row["pid"])
+
+
+def display_name(row: sqlite3.Row, reg: dict | None = None) -> str:
+    if reg is None:
+        reg = _claude_reg_for(row)
     if reg.get("name") and reg["name"] != row["name"]:
         return f"{row['name']} (msg: {reg['name']})"
     return row["name"]
@@ -374,7 +492,9 @@ def find_session(db, key: str, live: bool = True) -> sqlite3.Row:
     row = db.execute(f"SELECT * FROM sessions WHERE {alive} (name = ? OR id = ?) {order}", (key, key)).fetchone()
     if row:
         return row
-    rows = db.execute(f"SELECT * FROM sessions WHERE {alive} id LIKE ? {order}", (key + "%",)).fetchall()
+    rows = db.execute(
+        f"SELECT * FROM sessions WHERE {alive} substr(id, 1, length(?)) = ? {order}", (key, key)
+    ).fetchall()
     if len(rows) > 1:
         die(f"{key!r} matches {len(rows)} sessions: " + ", ".join(r["name"] for r in rows[:6]))
     if not rows:
@@ -427,15 +547,23 @@ def track_tool(db, row: sqlite3.Row, data: dict) -> list[str]:
     tool, inp = data.get("tool_name") or "", data.get("tool_input") or {}
     sid, posts = row["id"], []
     path = inp.get("file_path") or inp.get("notebook_path")
-    if path and tool in ("Edit", "Write", "NotebookEdit"):  # edits by absolute path into another worktree
+    if path and tool in ("Edit", "Write", "NotebookEdit"):  # edits into another worktree
+        base_cwd = data.get("cwd") or row["cwd"] or os.getcwd()
+        resolved = os.path.realpath(os.path.join(base_cwd, path))
         where = latest(db, sid, "worktree")
-        if not where or not path.startswith(where["value"] + "/"):
-            note_place(db, sid, *git_info(os.path.dirname(path)))
+        where_real = os.path.realpath(where["value"]) if where else None
+        if not where_real or not _under(resolved, where_real):
+            note_place(db, sid, *git_info(os.path.dirname(resolved)))
     if tool != "Bash":
         return posts
     cmd = inp.get("command") or ""
     resp = data.get("tool_response")
-    out = resp if isinstance(resp, str) else "\n".join(str((resp or {}).get(k) or "") for k in ("stdout", "stderr"))
+    if isinstance(resp, str):
+        out = resp
+    elif isinstance(resp, dict):
+        out = "\n".join(str(resp.get(k) or "") for k in ("stdout", "stderr"))
+    else:
+        out = ""
     if MOVES.search(cmd):
         started = re.search(r"pr-flow: start ok (\S+)", out)
         note_place(db, sid, *git_info(started.group(1) if started else data.get("cwd")))
@@ -445,6 +573,10 @@ def track_tool(db, row: sqlite3.Row, data: dict) -> list[str]:
 
 
 # ---------------------------------------------------------------- feed
+
+
+def session_names(db) -> dict[str, str]:
+    return dict(db.execute("SELECT id, name FROM sessions").fetchall())
 
 
 def post(db, author: sqlite3.Row, body: str, topic: str | None = None, to: str | None = None,
@@ -459,12 +591,19 @@ def post(db, author: sqlite3.Row, body: str, topic: str | None = None, to: str |
     return cur.lastrowid
 
 
-def fmt_post(p: sqlite3.Row, width: int = 300) -> str:
+def fmt_post(p: sqlite3.Row, width: int = 300, me_id: str | None = None, names: dict[str, str] | None = None) -> str:
     body = " ".join(p["body"].split())
     if len(body) > width:
         body = body[: width - 1] + f"… (`switchboard feed --id {p['id']}`)"
     tag = f"[{p['topic']}] " if p["topic"] else ""
-    to = f" → you #{p['id']}" if p["to_session"] else ""
+    if p["to_session"]:
+        if me_id and p["to_session"] == me_id:
+            to = f" → you #{p['id']}"
+        else:
+            recip = (names or {}).get(p["to_session"], p["to_session"])
+            to = f" → {recip} #{p['id']}"
+    else:
+        to = ""
     re_ = f" (re #{p['reply_to']})" if p["reply_to"] else ""
     return f"- {hhmm(p['ts'])} {p['author_name']}{to}{re_}: {tag}{body}"
 
@@ -520,6 +659,8 @@ def ledger(db, who: sqlite3.Row, kind: str, body: str, resource=None, rollback=N
 
 
 def try_acquire(db, resource: str, row: sqlite3.Row, purpose: str | None, ttl_min: int | None) -> tuple[bool, str]:
+    if ttl_min is not None and ttl_min <= 0:
+        die("--ttl must be greater than 0")
     db.execute("BEGIN IMMEDIATE")
     try:
         lease = lease_row(db, resource)
@@ -600,19 +741,29 @@ def release_warnings(db, row: sqlite3.Row, resource: str, lease: sqlite3.Row, ob
 # ---------------------------------------------------------------- reporting
 
 
+def _under(path: str | None, root: str) -> bool:
+    if not path or not root:
+        return False
+    root_norm = root.rstrip("/")
+    if not root_norm:
+        return path.startswith("/")
+    return path == root_norm or path.startswith(root_norm + "/")
+
+
 def reality_lines(db, resource: str, observed: dict | None, lease: sqlite3.Row | None) -> list[str]:
     if observed is None:
         return []
     lines = [f"observed: {observed.get('summary', '?')}"]
     served = observed.get("served_from") or []
-    if observed.get("running") and not holder_live(db, lease):
-        users = [s["name"] for s in live_sessions(db) if any((s["cwd"] or "").startswith(p) for p in served)]
+    live = holder_live(db, lease)
+    if observed.get("running") and not live:
+        users = [s["name"] for s in live_sessions(db) if any(_under(s["cwd"], p) for p in served)]
         hint = f"; sessions working there: {', '.join(users)}" if users else ""
         left = last_holder(db, resource)
         if left:
             hint += f"; last held by {left['name']} ({left['kind']} {ago(left['ts'])}: {left['body'][:120]})"
         lines.append(f"MISMATCH: {resource} is running but nobody holds the lease{hint}")
-    elif holder_live(db, lease) and served:
+    elif live and served:
         holder = db.execute("SELECT * FROM sessions WHERE id = ?", (lease["holder"],)).fetchone()
         repo = holder["repo"] if holder else None
         if repo and repo not in served:
@@ -622,7 +773,8 @@ def reality_lines(db, resource: str, observed: dict | None, lease: sqlite3.Row |
 
 def lease_lines(db, resource: str, me_id: str | None = None) -> list[str]:
     lease = lease_row(db, resource)
-    if holder_live(db, lease):
+    live = holder_live(db, lease)
+    if live:
         head = f"{resource}: held by {lease['holder_name']} since {hhmm(lease['since'])}, until {hhmm(lease['expires'])} — {lease['purpose'] or 'no purpose'}"
     elif lease:
         head = f"{resource}: free (last lease, {lease['holder_name']}'s, lapsed)"
@@ -631,7 +783,7 @@ def lease_lines(db, resource: str, me_id: str | None = None) -> list[str]:
     lines = [head]
     queue = prune_queue(db, resource)
     if queue:
-        start = max(now(), lease["expires"]) if holder_live(db, lease) else now()
+        start = max(now(), lease["expires"]) if live else now()
         parts = []
         for i, q in enumerate(queue, 1):
             you = " (you)" if q["session"] == me_id else ""
@@ -642,8 +794,12 @@ def lease_lines(db, resource: str, me_id: str | None = None) -> list[str]:
 
 
 def live_holders(db) -> dict[str, str]:
-    """session id -> the resource whose live lease it holds."""
-    return {r["holder"]: r["resource"] for r in db.execute("SELECT * FROM leases") if holder_live(db, r)}
+    """session id -> comma-separated resource(s) whose live lease it holds."""
+    out: dict[str, list[str]] = {}
+    for r in db.execute("SELECT * FROM leases ORDER BY resource"):
+        if holder_live(db, r):
+            out.setdefault(r["holder"], []).append(r["resource"])
+    return {k: ", ".join(v) for k, v in out.items()}
 
 
 def is_quiet(s: sqlite3.Row, holders: dict) -> bool:
@@ -664,10 +820,9 @@ def status_of(db, s: sqlite3.Row) -> str:
     return f"last ask: {asked['value'][:120]}" if asked else "doing: not set"
 
 
-def lease_report(db, adapter, me_id: str) -> list[str]:
-    """An adapter's lease, queue, and what it observes running."""
-    res = adapter.RESOURCE
-    return lease_lines(db, res, me_id) + reality_lines(db, res, observe(res), lease_row(db, res))
+def lease_report(db, resource: str, me_id: str) -> list[str]:
+    """A resource's lease, queue, and what its adapter observes running."""
+    return lease_lines(db, resource, me_id) + reality_lines(db, resource, observe(resource), lease_row(db, resource))
 
 
 def digest_text(db, row: sqlite3.Row, probe: bool) -> str:
@@ -681,12 +836,12 @@ def digest_text(db, row: sqlite3.Row, probe: bool) -> str:
         for s in active[:8]:
             lines.append(f"- {display_name(s)} ({place_of(db, s)}, {ago(s['last_seen'])}): {status_of(db, s)}")
     for adapter in load_adapters():
-        if probe and adapter.applies(row["cwd"] or os.getcwd()):
-            lines += lease_report(db, adapter, row["id"])
+        if probe and _adapter_applies(adapter, row["cwd"] or os.getcwd()):
+            lines += lease_report(db, adapter.RESOURCE, row["id"])
     recent = db.execute("SELECT * FROM posts WHERE to_session IS NULL ORDER BY id DESC LIMIT 4").fetchall()
     if recent:
         lines.append("recent posts:")
-        lines += [fmt_post(p, 160) for p in reversed(recent)]
+        lines += [fmt_post(p, 160, me_id=row["id"]) for p in reversed(recent)]
     mine = db.execute(
         "SELECT * FROM todos WHERE owner = ? AND status IN ('todo','doing','blocked') ORDER BY id", (row["id"],)
     ).fetchall()
@@ -717,24 +872,51 @@ def deliver(db, row: sqlite3.Row) -> str:
         db.execute("UPDATE sessions SET feed_cursor = ? WHERE id = ?", (posts[-1]["id"], row["id"]))
         # Lease and ledger chatter only concerns sessions working where an adapter's resource lives.
         adapters = load_adapters()
-        if adapters and not any(a.applies(row["cwd"] or "") for a in adapters):
+        if adapters and not any(_adapter_applies(a, row["cwd"] or "") for a in adapters):
             posts = [p for p in posts if p["to_session"] or p["topic"] not in ("lease", "ledger")]
     if posts:
-        shown = posts[-FEED_MAX_DELIVER:]
+        direct = [p for p in posts if p["to_session"] == row["id"]]
+        broadcast = [p for p in posts if p["to_session"] != row["id"]]
+        b_slots = max(0, FEED_MAX_DELIVER - len(direct))
+        shown_broadcast = broadcast[-b_slots:] if b_slots else []
+        shown = sorted([*direct, *shown_broadcast], key=lambda p: p["id"])
         lines.append(f"switchboard: {len(posts)} new post(s) from other sessions:")
         if len(posts) > len(shown):
             lines.append(f"(… {len(posts) - len(shown)} older: `switchboard feed`)")
-        lines += [fmt_post(p) for p in shown]
-        if any(p["to_session"] for p in shown):
+        lines += [fmt_post(p, me_id=row["id"]) for p in shown]
+        if any(p["to_session"] == row["id"] for p in shown):
             lines.append("(answer one addressed to you with `switchboard reply <#id> \"…\"`)")
     for q in db.execute("SELECT * FROM queue WHERE session = ?", (row["id"],)).fetchall():
         queue = prune_queue(db, q["resource"])
         if queue and queue[0]["session"] == row["id"] and not holder_live(db, lease_row(db, q["resource"])):
             lines.append(f"switchboard: {q['resource']} is free and you are first in the queue: `switchboard lease {q['resource']} acquire`.")
-    lease = db.execute("SELECT * FROM leases WHERE holder = ?", (row["id"],)).fetchone()
-    if lease and lease["expires"] < now():
-        lines.append(f"switchboard: your {lease['resource']} lease expired at {hhmm(lease['expires'])}; renew or release it.")
+    t = now()
+    for lease in db.execute("SELECT * FROM leases WHERE holder = ? ORDER BY resource", (row["id"],)).fetchall():
+        if lease["expires"] < t:
+            warned_at = lease["warned_at"]
+            if not warned_at or warned_at < lease["expires"] or t - warned_at >= EXPIRED_LEASE_WARN_EVERY_SECS:
+                db.execute(
+                    "UPDATE leases SET warned_at = ? WHERE resource = ? AND holder = ? AND since = ?",
+                    (t, lease["resource"], lease["holder"], lease["since"]),
+                )
+                lines.append(f"switchboard: your {lease['resource']} lease expired at {hhmm(lease['expires'])}; acquire it again or release it.")
     return "\n".join(lines)
+
+
+_CD_RE = re.compile(r"""(?:^|[;&|(\n])\s*cd\s+(?:--\s+)?(?:"([^"]+)"|'([^']+)'|([^\s;&|()]+))""")
+_GIT_C_RE = re.compile(r"""\bgit\s+-C\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|()]+))""")
+
+
+def _command_dirs(cmd: str, cwd: str) -> list[str]:
+    dirs = [cwd]
+    for pattern in (_CD_RE, _GIT_C_RE):
+        for m in pattern.finditer(cmd):
+            raw = next(g for g in m.groups() if g is not None)
+            expanded = os.path.expanduser(raw)
+            resolved = os.path.normpath(os.path.join(cwd, expanded))
+            if resolved not in dirs:
+                dirs.append(resolved)
+    return dirs
 
 
 def gate(db, row: sqlite3.Row, tool: str, tool_input: dict, cwd: str) -> str:
@@ -743,9 +925,11 @@ def gate(db, row: sqlite3.Row, tool: str, tool_input: dict, cwd: str) -> str:
     if tool != "Bash" or Path("/.dockerenv").exists():
         return ""
     cmd = tool_input.get("command") or ""
-    for adapter in load_adapters():
-        what = adapter.classify(cmd)
-        if not what or not adapter.applies(cwd):
+    adapters = load_adapters()
+    dirs = _command_dirs(cmd, cwd)
+    for adapter in adapters:
+        what = _adapter_classify(adapter, cmd)
+        if not what or not any(_adapter_applies(adapter, d) for d in dirs):
             continue
         lease = lease_row(db, adapter.RESOURCE)
         if holder_live(db, lease) and lease["holder"] == row["id"]:
@@ -753,10 +937,11 @@ def gate(db, row: sqlite3.Row, tool: str, tool_input: dict, cwd: str) -> str:
         state = f"held by {lease['holder_name']} until {hhmm(lease['expires'])}" if holder_live(db, lease) else "free"
         # Recorded so misfires can be found and turned into adapter tests.
         ledger(db, row, "deny", f"{what}: {' '.join(cmd.split())[:300]}", adapter.RESOURCE)
+        cmd_prefix = "switchboard stack" if len(adapters) == 1 else f"switchboard lease {adapter.RESOURCE}"
         return (
             f"switchboard: that command {what} the shared {adapter.RESOURCE}, whose lease this session doesn't hold "
-            f"(it is {state}). Take it first with `switchboard stack acquire --purpose \"...\"`; when it is held or others are queued, "
-            "`switchboard stack join --est <min> --purpose \"...\"` then `switchboard stack wait`. "
+            f"(it is {state}). Take it first with `{cmd_prefix} acquire --purpose \"...\"`; when it is held or others are queued, "
+            f"`{cmd_prefix} join --est <min> --purpose \"...\"` then `{cmd_prefix} wait`. "
             "If the command does not change it, the match is a bug in the adapter: tell the user, and don't take the lease to get past it."
         )
     return ""
@@ -809,8 +994,10 @@ def cmd_hook(event: str) -> None:
         note_place(db, sid, row["repo"], row["branch"])
         env_file = os.environ.get("CLAUDE_ENV_FILE")
         if env_file:
+            import shlex
+
             with open(env_file, "a") as fh:
-                fh.write(f"export SWITCHBOARD_SESSION_ID={sid}\n")
+                fh.write(f"export SWITCHBOARD_SESSION_ID={shlex.quote(sid)}\n")
         hook_out("SessionStart", digest_text(db, row, probe=True))
         return
     row = db.execute("SELECT * FROM sessions WHERE id = ?", (sid,)).fetchone()
@@ -819,7 +1006,7 @@ def cmd_hook(event: str) -> None:
     elif event == "prompt":
         repo, branch = git_info(cwd)
         db.execute("UPDATE sessions SET last_seen=?, cwd=?, repo=?, branch=? WHERE id=?", (now(), cwd, repo, branch, sid))
-    else:
+    elif now() - row["last_seen"] >= LAST_SEEN_THROTTLE_SECS:
         db.execute("UPDATE sessions SET last_seen=? WHERE id=?", (now(), sid))
     if event == "stop":
         # A direct post that arrived during the turn reaches the session before it goes idle, where
@@ -846,7 +1033,8 @@ def cmd_hook(event: str) -> None:
             print(json.dumps({"hookSpecificOutput": {
                 "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}}))
         elif command:
-            notes = [w for a in load_adapters() if hasattr(a, "warn") and a.applies(cwd) for w in [a.warn(command, cwd)] if w]
+            # Advisory PreToolUse additionalContext is honored by Claude Code (ignored on pi/dsh).
+            notes = [w for a in load_adapters() if _adapter_applies(a, cwd) for w in [_adapter_warn(a, command, cwd)] if w]
             hook_out("PreToolUse", "\n".join(f"switchboard: {n}" for n in notes))
         return
     if event == "post-tool":
@@ -857,13 +1045,16 @@ def cmd_hook(event: str) -> None:
         t = now()
         db.execute(
             "UPDATE leases SET expires = ? WHERE holder = ? AND expires > ? AND expires < ?",
-            (t + MIN_LEASE_MIN * 60, row["id"], t, t + MIN_LEASE_MIN * 60),
+            (t + MIN_LEASE_MIN * 60, row["id"], t, t + (MIN_LEASE_MIN - 5) * 60),
         )
-        for res in sorted({r for a in load_adapters() if hasattr(a, "shared_writes") for r in a.shared_writes(command)}):
-            ledger(db, row, "write", " ".join(command.split())[:300], res)
-            extra.append(f"switchboard: that wrote to the shared {res}. Record what changed and its exact undo: "
-                         f"`switchboard ledger add \"…\" --resource {res} --rollback \"…\"`.")
-    hook_out("UserPromptSubmit" if event == "prompt" else "PostToolUse", "\n".join(filter(None, [*extra, deliver(db, row)])))
+        if command:
+            for res in sorted({r for a in load_adapters() for r in _adapter_shared_writes(a, command)}):
+                ledger(db, row, "write", " ".join(command.split())[:300], res)
+                extra.append(f"switchboard: that wrote to the shared {res}. Record what changed and its exact undo: "
+                             f"`switchboard ledger add \"…\" --resource {res} --rollback \"…\"`.")
+    # A Claude subagent shares its parent's session_id; don't let its PostToolUse consume parent posts.
+    delivered = "" if (event == "post-tool" and data.get("agent_id")) else deliver(db, row)
+    hook_out("UserPromptSubmit" if event == "prompt" else "PostToolUse", "\n".join(filter(None, [*extra, delivered])))
 
 
 # ---------------------------------------------------------------- commands
@@ -878,11 +1069,11 @@ def cmd_who(args) -> None:
         if not args.all and s["id"] != me_row["id"] and is_quiet(s, holders):
             quiet += 1
             continue
-        reg = claude_registry(s["pid"])
+        reg = _claude_reg_for(s)
         mark = " (you)" if s["id"] == me_row["id"] else ""
         state = f", {reg['status']}" if reg.get("status") else ""
         hold = f", holds {holders[s['id']]}" if s["id"] in holders else ""
-        print(f"{display_name(s)}{mark}  {place_of(db, s)}  seen {ago(s['last_seen'])}{state}{hold}")
+        print(f"{display_name(s, reg)}{mark}  {place_of(db, s)}  seen {ago(s['last_seen'])}{state}{hold}")
         print(f"    {status_of(db, s)}")
         refs = [r["value"] for r in (latest(db, s["id"], "pr"), latest(db, s["id"], "ticket")) if r]
         if refs:
@@ -890,7 +1081,7 @@ def cmd_who(args) -> None:
     if quiet:
         print(f"(+{quiet} quiet for over {IDLE_HIDE_SECS // 3600}h: `switchboard who --all`)")
     for adapter in load_adapters():
-        print("\n".join(lease_report(db, adapter, me_row["id"])))
+        print("\n".join(lease_report(db, adapter.RESOURCE, me_row["id"])))
     open_todos = db.execute("SELECT count(*) FROM todos WHERE status IN ('todo', 'doing', 'blocked')").fetchone()[0]
     if open_todos:
         print(f"board: {open_todos} open item(s), `switchboard todo ls`")
@@ -898,7 +1089,8 @@ def cmd_who(args) -> None:
 
 def cmd_show(args) -> None:
     db = connect()
-    me(db)
+    me_row = me(db)
+    live_sessions(db)
     s = find_session(db, args.session, live=False)
     life = f"ended {ago(s['ended_at'])} ({s['end_reason']})" if s["ended_at"] else "live"
     print(f"{s['name']}  {life}  session={s['id']}  pid={s['pid'] or '-'}  started {hhmm(s['started_at'])}")
@@ -919,7 +1111,8 @@ def cmd_show(args) -> None:
     posts = db.execute("SELECT * FROM (SELECT * FROM posts WHERE author = ? ORDER BY id DESC LIMIT 5) ORDER BY id",
                        (s["id"],)).fetchall()
     if posts:
-        print("posts:\n" + "\n".join(fmt_post(p, 200) for p in posts))
+        names = session_names(db)
+        print("posts:\n" + "\n".join(fmt_post(p, 200, me_id=me_row["id"], names=names) for p in posts))
     entries = db.execute("SELECT * FROM (SELECT * FROM ledger WHERE session = ? ORDER BY id DESC LIMIT 5) ORDER BY id",
                          (s["id"],)).fetchall()
     if entries:
@@ -932,14 +1125,18 @@ def cmd_show(args) -> None:
         print("todos:\n" + "\n".join(f"- #{t['id']} [{t['status']}] {t['title']}" for t in todos))
 
 
+def _like_escape(term: str) -> str:
+    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 # Where `find` looks: (label, SQL selecting session id, ts, text where text matches ?).
 FIND_SOURCES = (
-    ("touched", "SELECT session, ts, kind || ': ' || value FROM activity WHERE kind != 'prompt' AND value LIKE ?"),
-    ("asked", "SELECT session, ts, value FROM activity WHERE kind = 'prompt' AND value LIKE ?"),
-    ("posted", "SELECT author, ts, body FROM posts WHERE body LIKE ?"),
-    ("ledger", "SELECT session, ts, kind || ': ' || body FROM ledger WHERE body LIKE ?"),
+    ("touched", "SELECT session, ts, kind || ': ' || value FROM activity WHERE kind != 'prompt' AND value LIKE ? ESCAPE '\\'"),
+    ("asked", "SELECT session, ts, value FROM activity WHERE kind = 'prompt' AND value LIKE ? ESCAPE '\\'"),
+    ("posted", "SELECT author, ts, body FROM posts WHERE body LIKE ? ESCAPE '\\'"),
+    ("ledger", "SELECT session, ts, kind || ': ' || body FROM ledger WHERE body LIKE ? ESCAPE '\\'"),
     ("todo", "SELECT owner, updated_at, title || ' ' || coalesce(link, '') FROM todos WHERE owner IS NOT NULL"
-             " AND (title LIKE ?1 OR link LIKE ?1 OR note LIKE ?1)"),
+             " AND (title LIKE ?1 ESCAPE '\\' OR link LIKE ?1 ESCAPE '\\' OR note LIKE ?1 ESCAPE '\\')"),
 )
 
 
@@ -947,10 +1144,12 @@ def cmd_find(args) -> None:
     """Which sessions touched TERM (a ticket, PR, branch, worktree, file or word), newest first."""
     db = connect()
     me(db)
+    live_sessions(db)
     term = " ".join(args.term)
+    pattern = f"%{_like_escape(term)}%"
     hits: dict[str, list] = {}
     for label, sql in FIND_SOURCES:
-        for sid, ts, text in db.execute(sql, (f"%{term}%",)):
+        for sid, ts, text in db.execute(sql, (pattern,)):
             hits.setdefault(sid, []).append((ts or 0, label, " ".join((text or "").split())))
     if not hits:
         print(f"no session touched {term!r}")
@@ -1003,7 +1202,7 @@ def cmd_post(args) -> None:
     print(f"posted #{pid}" + (f" to {target['name']}" if target else ""))
     if not target:
         return
-    reg = claude_registry(target["pid"])
+    reg = _claude_reg_for(target)
     if target["harness"] in ("pi", "dsh"):  # no idle state to read, and nothing can wake it
         when = "sees this at its next prompt or tool call, or before its current turn ends"
     elif reg.get("status") == "idle":
@@ -1021,7 +1220,7 @@ def cmd_post(args) -> None:
             print(f"no reply to #{pid} after {args.wait}m; it will reach you as a post if one comes")
             raise SystemExit(3)
         time.sleep(REPLY_POLL_SECS)
-    print(fmt_post(reply, POST_MAX_CHARS))
+    print(fmt_post(reply, POST_MAX_CHARS, me_id=row["id"]))
 
 
 def cmd_reply(args) -> None:
@@ -1037,11 +1236,12 @@ def cmd_reply(args) -> None:
 def cmd_feed(args) -> None:
     db = connect()
     row = me(db)
+    names = session_names(db)
     if args.id:
         p = db.execute("SELECT * FROM posts WHERE id = ?", (args.id,)).fetchone()
         if not p:
             die(f"no post #{args.id}")
-        print(fmt_post(p, POST_MAX_CHARS))
+        print(fmt_post(p, POST_MAX_CHARS, me_id=row["id"], names=names))
         return
     posts = db.execute(
         "SELECT * FROM (SELECT * FROM posts WHERE ? OR to_session IS NULL OR to_session = ? OR author = ?"
@@ -1049,7 +1249,7 @@ def cmd_feed(args) -> None:
         (args.all, row["id"], row["id"], args.n),
     ).fetchall()
     for p in posts:
-        print(fmt_post(p, 1000))
+        print(fmt_post(p, 1000, me_id=row["id"], names=names))
     if posts:
         db.execute("UPDATE sessions SET feed_cursor = max(feed_cursor, ?) WHERE id = ?", (posts[-1]["id"], row["id"]))
 
@@ -1094,7 +1294,9 @@ def cmd_todo(args) -> None:
         new = dict(item)
         if args.action == "take":
             if item["owner"] and item["owner"] != row["id"] and item["status"] in OPEN_STATUSES and not args.force:
-                die(f"#{item['id']} is owned by {item['owner_name']}; ask them, or --force")
+                owner_row = db.execute("SELECT * FROM sessions WHERE id = ?", (item["owner"],)).fetchone()
+                if owner_row and is_live(owner_row):
+                    die(f"#{item['id']} is owned by {item['owner_name']}; ask them, or --force")
             new.update(owner=row["id"], owner_name=row["name"], status="doing")
         elif args.action in ("done", "drop"):
             new["status"] = "done" if args.action == "done" else "dropped"
@@ -1148,9 +1350,7 @@ def cmd_lease(args) -> None:
     row = me(db)
     act = args.action
     if act == "status":
-        for line in lease_lines(db, resource, row["id"]):
-            print(line)
-        for line in reality_lines(db, resource, observe(resource), lease_row(db, resource)):
+        for line in lease_report(db, resource, row["id"]):
             print(line)
         recent = db.execute("SELECT * FROM ledger WHERE resource = ? ORDER BY id DESC LIMIT 3", (resource,)).fetchall()
         if recent:
@@ -1180,7 +1380,8 @@ def cmd_lease(args) -> None:
         raise SystemExit(0 if ok else 1)
     if act == "wait":
         if not db.execute("SELECT 1 FROM queue WHERE resource = ? AND session = ?", (resource, row["id"])).fetchone():
-            if not lease_row(db, resource) or lease_row(db, resource)["holder"] != row["id"]:
+            cur_lease = lease_row(db, resource)
+            if not (cur_lease and cur_lease["holder"] == row["id"] and holder_live(db, cur_lease)):
                 die(f"join the {resource} queue first: `switchboard lease {resource} join --est <min> --purpose ...`")
         deadline = now() + args.timeout * 60
         last = ""
@@ -1198,11 +1399,24 @@ def cmd_lease(args) -> None:
             time.sleep(WAIT_POLL_SECS)
     lease = lease_row(db, resource)
     if act == "renew":
-        if not lease or lease["holder"] != row["id"]:
-            die(f"you don't hold {resource}")
-        minutes = args.ttl or MIN_LEASE_MIN
-        db.execute("UPDATE leases SET expires = ? WHERE resource = ?", (now() + minutes * 60, resource))
-        print(f"renewed {resource} until {hhmm(now() + minutes * 60)}")
+        if args.ttl is not None and args.ttl <= 0:
+            die("--ttl must be greater than 0")
+        mins = args.ttl or MIN_LEASE_MIN
+        t = now()
+        new_expires = t + mins * 60
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            cur = db.execute(
+                "UPDATE leases SET expires = ? WHERE resource = ? AND holder = ? AND expires > ?",
+                (new_expires, resource, row["id"], t),
+            )
+            db.execute("COMMIT")
+        except BaseException:
+            db.execute("ROLLBACK")
+            raise
+        if cur.rowcount != 1:
+            die(f"you don't hold an active lease on {resource}")
+        print(f"renewed {resource} until {hhmm(new_expires)}")
         return
     if act in ("release", "kick"):
         if act == "release" and (not lease or lease["holder"] != row["id"]):
@@ -1212,7 +1426,18 @@ def cmd_lease(args) -> None:
         observed = observe(resource)
         text = args.result if act == "release" else f"kicked {lease['holder_name']}: {args.note}"
         warnings = release_warnings(db, row, resource, lease, observed) if act == "release" else []
-        db.execute("DELETE FROM leases WHERE resource = ?", (resource,))
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            cur = db.execute(
+                "DELETE FROM leases WHERE resource = ? AND holder = ? AND since = ?",
+                (resource, lease["holder"], lease["since"]),
+            )
+            db.execute("COMMIT")
+        except BaseException:
+            db.execute("ROLLBACK")
+            raise
+        if cur.rowcount != 1:
+            die(f"{resource} lease changed before {act} completed; run `switchboard lease {resource} status`")
         ledger(db, row, act, text, resource, observed=observed)
         facts = (observed or {}).get("facts") or {}
         tail = (" | left: " + ", ".join(f"{k}={v}" for k, v in facts.items())) if facts else ""
@@ -1343,7 +1568,7 @@ def main(argv: list[str] | None = None) -> None:
         a = lsub.add_parser("wait")
         a.add_argument("--timeout", type=minutes, default=240, help="90, 2h; exit 3 when reached")
         a = lsub.add_parser("renew")
-        a.add_argument("--ttl", "--minutes", dest="ttl", type=minutes)
+        a.add_argument("--ttl", "--minutes", "--est", dest="ttl", type=minutes)
         a = lsub.add_parser("release")
         a.add_argument("--result", "--note", "--summary", dest="result", required=True,
                        help="pass: … | fail: … | aborted: … and what you left running")

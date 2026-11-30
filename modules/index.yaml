@@ -491,7 +491,7 @@ modules:
       out the commit before a fix, re-implement it with pi-run from the issue alone, and grade the result
       against the merged change as ground truth (MATCH / PARTIAL / MISS).
 - name: okf-wiki
-  version: 0.2.0
+  version: 0.2.1
   kinds:
   - skills
   - dsh-plugin
@@ -587,7 +587,7 @@ modules:
     summary: Write an implementation plan that a less capable model (Sonnet, Haiku, a cheap subagent)
       will execute without the planner present.
 - name: pr-flow
-  version: 0.2.27
+  version: 0.2.28
   kinds:
   - skills
   - dsh-plugin
@@ -732,7 +732,7 @@ modules:
     summary: Write prose about 80% of the way to ASD-STE100 (Simplified Technical English), the controlled
       language from aerospace maintenance documentation.
 - name: switchboard
-  version: 0.7.3
+  version: 0.7.4
   kinds:
   - skills
   - dsh-plugin

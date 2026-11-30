@@ -70,9 +70,9 @@ class Switchboard(unittest.TestCase):
             env.update(DSH_SESSION_ID=f"sid-{who}")
         return env
 
-    def cli(self, who, *args, ok=True, adapters="none", harness="claude"):
+    def cli(self, who, *args, ok=True, adapters="none", harness="claude", inside=None):
         out = subprocess.run([sys.executable, str(BIN), *args], capture_output=True, text=True,
-                             env=self.env(who, adapters, harness), cwd=self.cwd)
+                             env=self.env(who, adapters, harness, inside=inside), cwd=self.cwd)
         if ok is not None:
             self.assertEqual(out.returncode == 0, ok, f"{args}: rc={out.returncode}\n{out.stdout}{out.stderr}")
         return out
@@ -441,6 +441,198 @@ class Switchboard(unittest.TestCase):
         out = self.cli("A", "post", "heads-up", "--to", c_name).stdout
         self.assertIn("sees this at its next prompt or tool call, or before its current turn ends", out)
 
+    # ------------------------------------------------------------ audit regressions
+
+    def test_nested_pi_and_dsh_cli_use_own_session_id(self):
+        self.hook("A", "session-start")
+        self.hook("B", "session-start", harness="pi", inside="A")
+        self.hook("C", "session-start", harness="dsh", inside="A")
+        self.assertIn("session=sid-B", self.cli("B", "whoami", harness="pi", inside="A").stdout)
+        self.assertIn("session=sid-C", self.cli("C", "whoami", harness="dsh", inside="A").stdout)
+
+    @unittest.skipUnless(os.path.isdir("/proc/self"), "reads /proc/<pid>/environ")
+    def test_claude_launched_from_dsh_or_pi_uses_its_own_session_id(self):
+        for harness, var in (("dsh", "DSH_SESSION_ID"), ("pi", "PI_SESSION_ID")):
+            with self.subTest(harness=harness):
+                # The Claude process was itself started inside the outer session, so it has that id.
+                claude = subprocess.Popen(["sleep", "600"], env={**os.environ, var: "sid-outer"})
+                self.addCleanup(claude.wait)
+                self.addCleanup(claude.kill)
+                env = {**self.env("A"), "CLAUDE_PID": str(claude.pid), var: "sid-outer"}
+                out = subprocess.run([sys.executable, str(BIN), "whoami"], capture_output=True, text=True,
+                                     env=env, cwd=self.cwd)
+                self.assertIn("session=sid-A", out.stdout, out.stderr)
+
+    def test_expired_lease_reminder_names_commands_that_still_work(self):
+        self.hook("A", "session-start")
+        self.cli("A", "lease", "box", "acquire", "--purpose", "t")
+        with self.db() as db:
+            db.execute("UPDATE leases SET expires = 1")
+        reminder = self.hook("A", "prompt", prompt="hi")
+        self.assertIn("acquire it again or release it", reminder)
+        self.cli("A", "lease", "box", "renew", ok=False)
+        self.cli("A", "lease", "box", "acquire", "--purpose", "t")
+
+    def test_claude_subagent_post_tool_does_not_steal_parent_posts(self):
+        self.hook("A", "session-start")
+        self.hook("B", "session-start")
+        a_name = self.cli("A", "whoami").stdout.split()[0]
+        self.cli("B", "post", "important for parent", "--to", a_name)
+        self.cli("B", "post", "broadcast for parent")
+        sub_out = self.hook("A", "post-tool", agent_id="sub-1", tool_name="Read", tool_input={"file_path": "x"})
+        self.assertEqual(sub_out, "")
+        parent_out = self.hook("A", "post-tool", tool_name="Read", tool_input={"file_path": "x"})
+        self.assertIn("important for parent", parent_out)
+        self.assertIn("broadcast for parent", parent_out)
+
+    def test_direct_post_preserved_when_many_broadcasts_follow(self):
+        self.hook("A", "session-start")
+        self.hook("B", "session-start")
+        b_name = self.cli("B", "whoami").stdout.split()[0]
+        self.cli("A", "post", "direct ping for B", "--to", b_name)
+        for i in range(10):
+            self.cli("A", "post", f"broadcast {i}")
+        got = self.hook("B", "prompt", prompt="?")
+        self.assertIn("direct ping for B", got)
+        self.assertIn("broadcast 9", got)
+        self.assertIn("3 older", got)
+        self.assertLess(got.index("direct ping for B"), got.index("broadcast 9"))
+
+    def test_expired_lease_warning_throttled_and_multiple_leases_shown(self):
+        self.hook("A", "session-start")
+        self.cli("A", "lease", "box1", "acquire")
+        self.cli("A", "lease", "box2", "acquire")
+        who = self.cli("A", "who").stdout
+        self.assertIn("holds box1, box2", who)
+        with self.db() as db:
+            db.execute("UPDATE leases SET expires = ?", (time.time() - 1,))
+        first = self.hook("A", "prompt", prompt="?")
+        self.assertIn("your box1 lease expired", first)
+        self.assertIn("your box2 lease expired", first)
+        second = self.hook("A", "post-tool", tool_name="Read", tool_input={"file_path": "x"})
+        self.assertNotIn("lease expired", second)
+
+    def test_fmt_post_is_viewer_aware(self):
+        for s in "ABC":
+            self.hook(s, "session-start")
+        a_name = self.cli("A", "whoami").stdout.split()[0]
+        b_name = self.cli("B", "whoami").stdout.split()[0]
+        self.cli("A", "post", "private to B", "--to", b_name)
+        a_feed = self.cli("A", "feed").stdout
+        self.assertIn(f"→ {b_name} #", a_feed)
+        self.assertNotIn("→ you", a_feed)
+        b_feed = self.cli("B", "feed").stdout
+        self.assertIn("→ you #", b_feed)
+        c_feed = self.cli("C", "feed", "--all").stdout
+        self.assertIn(f"→ {b_name} #", c_feed)
+        self.assertNotIn("→ you", c_feed)
+        c_show = self.cli("C", "show", a_name).stdout
+        self.assertIn(f"→ {b_name} #", c_show)
+        self.assertNotIn("→ you", c_show)
+
+    def test_dead_owner_liveness_in_find_show_and_todo_take(self):
+        self.hook("A", "session-start")
+        self.hook("B", "session-start")
+        a_name = self.cli("A", "whoami").stdout.split()[0]
+        self.hook("A", "prompt", prompt="working on AI-777")
+        self.cli("A", "todo", "add", "finish AI-777", "--take")
+        self.procs["A"].kill()
+        self.procs["A"].wait()
+        # Without running `who` first, find/show/todo take must reconcile A's dead pid.
+        self.assertIn(f"{a_name} (ended", self.cli("B", "find", "AI-777").stdout)
+        self.assertIn("ended", self.cli("B", "show", a_name).stdout)
+        self.cli("B", "todo", "take", "1")  # succeeds without --force
+
+    def test_track_tool_list_response_and_relative_file_path(self):
+        other = self.repo("relrepo", "feat/rel")
+        self.hook("A", "session-start")
+        a_name = self.cli("A", "whoami").stdout.split()[0]
+        self.hook("A", "post-tool", tool_name="Bash", tool_input={"command": "gh pr create --fill"},
+                  tool_response=["unexpected", "list"])
+        self.hook("A", "post-tool", cwd=str(other), tool_name="Edit", tool_input={"file_path": "README.md"})
+        shown = self.cli("A", "show", a_name).stdout
+        self.assertIn(f"worktree: {other.resolve()}", shown)
+
+    def test_like_wildcards_are_escaped_in_find_and_find_session(self):
+        self.hook("A", "session-start")
+        self.hook("B", "session-start")
+        a_name = self.cli("A", "whoami").stdout.split()[0]
+        b_name = self.cli("B", "whoami").stdout.split()[0]
+        self.cli("A", "post", "100% done alpha_beta")
+        self.cli("B", "post", "100x done alphaxbeta")
+        pct = self.cli("A", "find", "100%").stdout
+        self.assertIn(a_name, pct)
+        self.assertNotIn(b_name, pct)
+        under = self.cli("A", "find", "alpha_beta").stdout
+        self.assertIn(a_name, under)
+        self.assertNotIn(b_name, under)
+        self.cli("A", "show", "sid_", ok=False)  # '_' must not match '-' in 'sid-A'
+
+    def test_renew_est_alias_ttl_zero_rejected_and_wait_expired(self):
+        self.hook("A", "session-start")
+        self.assertIn("greater than 0", self.cli("A", "lease", "box", "acquire", "--ttl", "0", ok=False).stderr)
+        self.cli("A", "lease", "box", "acquire")
+        self.assertIn("greater than 0", self.cli("A", "lease", "box", "renew", "--ttl", "0", ok=False).stderr)
+        self.cli("A", "lease", "box", "renew", "--est", "45m")
+        with self.db() as db:
+            left = db.execute("SELECT expires FROM leases WHERE resource = 'box'").fetchone()[0] - time.time()
+        self.assertAlmostEqual(left / 60, 45, delta=1)
+        with self.db() as db:
+            db.execute("UPDATE leases SET expires = ? WHERE resource = 'box'", (time.time() - 1,))
+        self.assertIn("don't hold an active lease", self.cli("A", "lease", "box", "renew", ok=False).stderr)
+        self.assertIn("join the box queue first", self.cli("A", "lease", "box", "wait", "--timeout", "0", ok=False).stderr)
+
+    def test_gate_cd_bypass_multi_adapter_message_and_broken_adapter_isolation(self):
+        demo = self.cwd / "demo"
+        demo.mkdir()
+        (demo / ".demo-root").touch()
+        regex_adapter = """
+import os, re
+RESOURCE = "demo-stack"
+def applies(cwd): return os.path.exists(os.path.join(cwd, ".demo-root"))
+def probe(): return {"running": False, "summary": "stopped", "served_from": [], "facts": {}}
+def classify(command): return "starts or stops" if re.search(r"\\bmake\\s+up\\b", command) else None
+"""
+        second_adapter = """
+RESOURCE = "other-stack"
+def applies(cwd): return False
+def probe(): return {"running": False, "summary": "stopped", "served_from": [], "facts": {}}
+def classify(command): return None
+"""
+        broken_adapter = """
+RESOURCE = "broken-stack"
+def applies(cwd): raise RuntimeError("boom applies")
+def probe(): raise RuntimeError("boom probe")
+def classify(command): raise RuntimeError("boom classify")
+def warn(command, cwd): raise RuntimeError("boom warn")
+def shared_writes(command): raise RuntimeError("boom writes")
+"""
+        (self.home / "state" / "adapters" / "demo.py").write_text(regex_adapter)
+        (self.home / "state" / "adapters" / "other.py").write_text(second_adapter)
+        (self.home / "state" / "adapters" / "broken.py").write_text(broken_adapter)
+        self.hook("A", "session-start")
+        # cd into demo from outside must still be denied
+        data = {"session_id": "sid-A", "cwd": str(self.cwd), "tool_name": "Bash",
+                "tool_input": {"command": "cd demo && make up"}}
+        out = subprocess.run([sys.executable, str(BIN), "hook", "pre-tool"], input=json.dumps(data),
+                             capture_output=True, text=True, env=self.env("A", "demo,other,broken"), cwd=self.cwd)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        res = json.loads(out.stdout)["hookSpecificOutput"]
+        self.assertEqual(res["permissionDecision"], "deny")
+        self.assertIn("switchboard lease demo-stack acquire", res["permissionDecisionReason"])
+        # broken adapter must not crash post-tool either
+        self.hook("A", "post-tool", adapters="broken", tool_name="Bash", tool_input={"command": "echo hi"})
+
+    def test_claude_env_file_quotes_session_id(self):
+        env_file = self.home / "claude.env"
+        env = self.env("A")
+        env["CLAUDE_ENV_FILE"] = str(env_file)
+        data = {"session_id": "sid;touch /tmp/pwn", "cwd": str(self.cwd)}
+        out = subprocess.run([sys.executable, str(BIN), "hook", "session-start"], input=json.dumps(data),
+                             capture_output=True, text=True, env=env, cwd=self.cwd)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("export SWITCHBOARD_SESSION_ID='sid;touch /tmp/pwn'\n", env_file.read_text())
+
 
 class InProcess(unittest.TestCase):
     """Paths that need a running stack, driven in-process with the probe faked."""
@@ -478,6 +670,31 @@ class InProcess(unittest.TestCase):
         self.assertIn(f"adopting what {self.a['name']} left running", note)
         direct = self.db.execute("SELECT body FROM posts WHERE to_session = 'sid-A'").fetchone()
         self.assertIn("which you left running", direct["body"])
+
+    def test_reality_lines_respects_path_boundary(self):
+        self.db.execute("UPDATE sessions SET name = 'sess-alpha', cwd = '/w2' WHERE id = 'sid-A'")
+        self.db.execute("UPDATE sessions SET name = 'sess-beta', cwd = '/w/sub' WHERE id = 'sid-B'")
+        lines = self.sb.reality_lines(self.db, "box", self.facts, None)
+        mismatch = lines[-1]
+        self.assertIn("sess-beta", mismatch)
+        self.assertNotIn("sess-alpha", mismatch)
+
+    def test_release_does_not_delete_lease_taken_over_during_observe(self):
+        self.sb.try_acquire(self.db, "box", self.a, "seed", None)
+        # Simulate B taking over while A's observe() is running.
+        def hijack(_resource):
+            self.db.execute("UPDATE leases SET holder = ?, holder_name = ?, since = since + 10 WHERE resource = 'box'",
+                            (self.b["id"], self.b["name"]))
+            return self.facts
+        self.sb.observe = hijack
+        args = type("Args", (), {"resource": "box", "action": "release", "result": "done"})()
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "sid-A"}):
+            with self.assertRaises(SystemExit) as ctx:
+                self.sb.cmd_lease(args)
+        self.assertEqual(ctx.exception.code, 2)
+        lease = self.sb.lease_row(self.db, "box")
+        self.assertIsNotNone(lease)
+        self.assertEqual(lease["holder"], "sid-B")
 
 
 if __name__ == "__main__":
