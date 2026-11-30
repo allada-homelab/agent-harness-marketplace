@@ -1,7 +1,7 @@
 {
   "domain": "containers",
   "skill": "containers-best-practices",
-  "subject": "Dockerfiles, BuildKit and Buildx builds, Compose files and dev containers",
+  "subject": "Dockerfiles, BuildKit and Buildx builds, Compose files, dev containers, and language container builds (Python/uv, Go, Node.js/TypeScript/pnpm/Bun/Next.js/React, Rust, Distroless, unprivileged Nginx)",
   "sources": [
     {
       "name": "docker-docs",
@@ -32,9 +32,64 @@
       "repo": "https://github.com/astral-sh/uv",
       "ref": "latest-tag",
       "paths": ["docs/guides/integration/docker.md"]
+    },
+    {
+      "name": "distroless",
+      "repo": "https://github.com/GoogleContainerTools/distroless",
+      "ref": "default",
+      "paths": ["README.md", "cc/README.md"]
+    },
+    {
+      "name": "golang-docs",
+      "repo": "https://github.com/golang/website",
+      "ref": "default",
+      "paths": ["_content/doc/go1.25.md", "_content/doc/go1.26.md"]
+    },
+    {
+      "name": "docker-node",
+      "repo": "https://github.com/nodejs/docker-node",
+      "ref": "default",
+      "paths": ["docs/BestPractices.md"]
+    },
+    {
+      "name": "pnpm",
+      "repo": "https://github.com/pnpm/pnpm.io",
+      "ref": "default",
+      "paths": ["docs/docker.md", "docs/cli/deploy.md", "docs/cli/fetch.md"]
+    },
+    {
+      "name": "bun",
+      "repo": "https://github.com/oven-sh/bun",
+      "ref": "default",
+      "paths": ["docs/guides/ecosystem/docker.mdx", "docs/compiler/executables.mdx"]
+    },
+    {
+      "name": "nextjs",
+      "repo": "https://github.com/vercel/next.js",
+      "ref": "default",
+      "paths": ["docs/01-app/03-api-reference/05-config/01-next-config-js/output.mdx"]
+    },
+    {
+      "name": "nginx-unprivileged",
+      "repo": "https://github.com/nginx/docker-nginx-unprivileged",
+      "ref": "default",
+      "paths": ["README.md"]
+    },
+    {
+      "name": "cargo-chef",
+      "repo": "https://github.com/LukeMathWalker/cargo-chef",
+      "ref": "latest-tag",
+      "tag_prefix": "v",
+      "paths": ["README.md"]
+    },
+    {
+      "name": "cargo",
+      "repo": "https://github.com/rust-lang/cargo",
+      "ref": "default",
+      "paths": ["doc/book/src/reference/profiles.md", "doc/book/src/reference/registries.md"]
     }
   ],
-  "out_of_scope": "Kubernetes and other orchestrators, Python packaging outside a Dockerfile (python- and uv-best-practices own it), CI workflow plumbing beyond the build steps themselves (repo-best-practices owns workflow permissions and action pinning), and Docker Desktop, Docker Hub and Docker Scout product features.",
-  "live": "Use the docker CLI on this host; record `docker version`, `docker buildx version` and `docker compose version` first. Build only from fresh directories under the live directory, never push an image, never run a container with --privileged or a host mount outside that directory, and remove every image and container you create. `docker compose config` validates a compose file without running it. For a uv-in-Docker claim use the `ghcr.io/astral-sh/uv:{uv}` image.",
-  "floors": "the Dockerfile frontend (`# syntax=docker/dockerfile:1.N`), BuildKit, Buildx or Compose release that introduced the feature, from the version notes in the docs themselves; for uv, the uv release. Null when the docs give no version."
+  "out_of_scope": "Kubernetes and other orchestrators, Python packaging outside a Dockerfile (python- and uv-best-practices own it), Go/Rust/Node application architecture outside container builds (go-best-practices owns Go idioms), CI workflow plumbing beyond the build steps themselves (repo-best-practices owns workflow permissions and action pinning), and Docker Desktop, Docker Hub and Docker Scout product features.",
+  "live": "Use the docker CLI on this host; record `docker version`, `docker buildx version` and `docker compose version` first. Build only from fresh directories under the live directory, never push an image, never run a container with --privileged or a host mount outside that directory, and remove every image and container you create. `docker compose config` validates a compose file without running it. For a uv-in-Docker claim use `ghcr.io/astral-sh/uv:{uv}`; for Bun use `oven/bun:1-slim`; for cargo-chef use `lukemathwalker/cargo-chef:{cargo-chef}-rust-1-slim-trixie`. Run `modules/best-practices/tools/verify-container-examples.sh` to live-test the standalone Dockerfiles.",
+  "floors": "the Dockerfile frontend (`# syntax=docker/dockerfile:1.N`), BuildKit, Buildx or Compose release that introduced the feature, from the version notes in the docs themselves; for uv, bun, cargo-chef, Go, pnpm or Cargo, the respective tool or language release. Null when the docs give no version."
 }
