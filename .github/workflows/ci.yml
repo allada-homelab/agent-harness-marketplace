@@ -147,5 +147,8 @@ jobs:
             echo "::error::DOTFILES_DISPATCH_TOKEN is not set — the fleet pin waits for the daily cron"
             exit 1
           fi
-          gh workflow run modules-update.yml -R davidallada/.davidallada-developer-setup -f marketplace_only=true
+          # The REST call, not `gh workflow run`: without --ref that looks up the
+          # default branch over GraphQL, which an Actions-only token cannot read.
+          gh api -X POST repos/davidallada/.davidallada-developer-setup/actions/workflows/modules-update.yml/dispatches \
+            -f ref=main -f 'inputs[marketplace_only]=true'
           echo "dispatched the fleet bump for ${{ needs.tag.outputs.tag }}"
