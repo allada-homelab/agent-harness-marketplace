@@ -141,7 +141,7 @@ const extracted = await parallel(shards.map(s => () => agent(
 Read every one of these line ranges in full; paths are relative to ${root}:
 ${s.files.map(f => `- ${f.path} lines ${f.start}-${f.end}`).join('\n')}
 
-First read the current rule index in ${rulesDir}/SKILL.md so you can match items to existing rules.
+First read every topic's ${rulesDir}/references/<topic>/index.md (each existing rule's ID and one-line summary) so you can match items to existing rules.
 
 A best practice is advice a reviewer can check against a real repository: a setting or command to use, a footgun to avoid, a deprecation, a security, reproducibility or CI measure, a publishing step. Not a best practice: a description of a feature with no recommendation, installing the tool itself, internals with no user-facing consequence.
 Out of scope — record the section as out-of-scope and emit no item: ${out_of_scope}
@@ -149,7 +149,7 @@ Out of scope — record the section as out-of-scope and emit no item: ${out_of_s
 For each item:
 - quote: text copied verbatim from the file, 1-3 lines, that supports the item. No paraphrase. An item you cannot quote does not exist.
 - source: <path relative to ${root}>:<line of the quote's first line>.
-- topic: the closest of ${topics.join(', ')} (the reference files under ${rulesDir}/references/).
+- topic: the closest of ${topics.join(', ')} (the topic directories under ${rulesDir}/references/).
 - applies_when: "always" when it holds for any project in this domain; otherwise the repository condition that makes it relevant, written so it can be checked from files.
 - behavioral: true when correctness depends on what a tool does at runtime (a default value, a flag's effect, preview vs stable, an error) rather than on file content alone.
 - existing_rule: the rule ID that already states this practice, or null.
@@ -177,7 +177,7 @@ const perTopic = await pipeline(
   topic => agent(
     `You judge the \`${topic}\` topic of the ${domain} rule set against ${SRC}.
 
-Existing rules: ${rulesDir}/references/${topic}.md, indexed in ${rulesDir}/SKILL.md. Read both.
+Existing rules: one file each in ${rulesDir}/references/${topic}/ (<ID>--<slug>.md), listed in that directory's index.md. Read the index and every rule file.
 Candidates (JSON):
 ${JSON.stringify(items.filter(it => it.topic === topic))}
 

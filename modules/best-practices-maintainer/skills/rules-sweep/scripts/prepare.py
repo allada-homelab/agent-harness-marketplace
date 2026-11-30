@@ -122,7 +122,8 @@ def main() -> None:
         "root": str(root),
         "sources": sources,
         "shards": [{"id": f"s{i:02d}", "files": files} for i, files in enumerate(shards, 1)],
-        "topics": sorted(p.stem for p in (rules_dir / "references").glob("*.md")),
+        # One directory per topic, one <ID>--<slug>.md per rule (best-practices CONVENTIONS.md).
+        "topics": sorted(p.name for p in (rules_dir / "references").iterdir() if p.is_dir() and not p.name.startswith(".")),
         "rulesDir": str(rules_dir),
         "outDir": str(work / "out"),
     }, sys.stdout, indent=1)

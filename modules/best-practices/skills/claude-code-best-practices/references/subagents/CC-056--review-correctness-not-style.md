@@ -1,0 +1,22 @@
+---
+type: Best-Practice Rule
+title: Review subagents report correctness gaps, not style
+description: Review subagents report correctness and requirement gaps, not style.
+tags: [code-review]
+x-bp-when: subagents
+---
+
+**What.** A review subagent is told to report only correctness bugs or
+requirement gaps, not style.
+
+**Why.** A reviewer asked to find problems always finds some; without
+this scope the real defects are buried under preferences, and the parent
+spends turns on changes that don't matter.
+
+**How.**
+
+```markdown
+Report only bugs and unmet requirements, each with a concrete failure. Skip style.
+```
+
+**When NOT to apply.** A dedicated style reviewer, by design.

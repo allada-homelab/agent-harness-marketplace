@@ -45,24 +45,29 @@ Print a short summary of what was found, grouped by type. If nothing was found, 
 
 ## Step 2 — Load the rule set
 
-Read the `containers-best-practices` skill so its rule index is in context —
-it ships in this same module at `../containers-best-practices/SKILL.md`. Then
-read the relevant reference file for each *type* of file you discovered:
+Read the `containers-best-practices` skill — it ships in this same module at
+`../containers-best-practices/SKILL.md` — and run its `## Applicability` checks
+once. Its rules live one file each under
+`../containers-best-practices/references/<topic>/`. For each topic below, read
+the topic's `index.md` (every rule's one-line summary, grouped by applicability
+tag), then the rule files in its "Applies to every project" group plus the
+"When:" groups whose check matched. To read a whole topic in one call, `cat` its
+`*--*.md` files. Topics for each *type* of file you discovered:
 
-- Any Dockerfile → `../containers-best-practices/references/dockerfile.md`
-- Any `devcontainer.json` → `../containers-best-practices/references/devcontainer.md`
-- Any compose file → `../containers-best-practices/references/compose.md`
-- Always → `../containers-best-practices/references/security-build.md` (covers `.dockerignore`, BuildKit, scanning)
+- Any Dockerfile → `../containers-best-practices/references/dockerfile/`
+- Any `devcontainer.json` → `../containers-best-practices/references/devcontainer/`
+- Any compose file → `../containers-best-practices/references/compose/`
+- Always → `../containers-best-practices/references/security-build/` (covers `.dockerignore`, BuildKit, scanning)
 
 Also load:
 
-- `../containers-best-practices/references/uv-python.md` whenever the repo shows Python signals: `pyproject.toml` with `[tool.uv]`, `uv.lock`, `COPY --from=ghcr.io/astral-sh/uv`, `uv sync`, or legacy `pip install` / `requirements.txt`.
-- `../containers-best-practices/references/go.md` whenever a Dockerfile builds a Go binary (`FROM ... golang`, `go mod`, `go build`).
-- `../containers-best-practices/references/node-js.md` whenever a Dockerfile builds a Node.js, TypeScript, Bun, React, or Next.js app (`FROM ... node|oven/bun`, `npm ci`, `pnpm`, `bun install`, `vite`, `next`).
-- `../containers-best-practices/references/rust.md` whenever a Dockerfile builds a Rust crate (`FROM ... rust|cargo-chef`, `cargo build`, `cargo chef`).
-- `../containers-best-practices/references/buildx.md` when the repo has a `docker-bake.hcl`, a CI config using `docker/build-push-action` or `docker buildx`, or a `Dockerfile` with `RUN --mount=type=cache` (cache backend choice becomes relevant).
+- `../containers-best-practices/references/uv-python/` whenever the repo shows Python signals: `pyproject.toml` with `[tool.uv]`, `uv.lock`, `COPY --from=ghcr.io/astral-sh/uv`, `uv sync`, or legacy `pip install` / `requirements.txt`.
+- `../containers-best-practices/references/go/` whenever a Dockerfile builds a Go binary (`FROM ... golang`, `go mod`, `go build`).
+- `../containers-best-practices/references/node-js/` whenever a Dockerfile builds a Node.js, TypeScript, Bun, React, or Next.js app (`FROM ... node|oven/bun`, `npm ci`, `pnpm`, `bun install`, `vite`, `next`).
+- `../containers-best-practices/references/rust/` whenever a Dockerfile builds a Rust crate (`FROM ... rust|cargo-chef`, `cargo build`, `cargo chef`).
+- `../containers-best-practices/references/buildx/` when the repo has a `docker-bake.hcl`, a CI config using `docker/build-push-action` or `docker buildx`, or a `Dockerfile` with `RUN --mount=type=cache` (cache backend choice becomes relevant).
 
-Read only the rules relevant to what you found — don't load all files if only a Dockerfile is present.
+Read only the topics relevant to what you found — don't load every topic if only a Dockerfile is present.
 
 ## Step 3 — Analyze each file
 

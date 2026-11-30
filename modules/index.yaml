@@ -172,7 +172,7 @@ modules:
       tool — as one self-contained file the user opens locally; design, dataviz and diagramming guidance
       plus a check-and-deliver flow.
 - name: best-practices
-  version: 0.16.0
+  version: 0.17.0
   kinds:
   - skills
   - dsh-plugin
@@ -282,8 +282,11 @@ modules:
     - pi
     tags: []
     command: false
-    summary: Use when adding, editing, or reviewing rules in the best-practices library — covers rule-ID
-      format (PREFIX-NNN), severity scale, four-part What/Why/How/When-NOT-to-apply entries, Requires.
+    summary: Use when adding, editing, or reviewing rules in the best-practices library — covers the one-file-per-rule
+      OKF v0.3 layout (references/<topic>/<ID>--<slug>.md), rule-ID format (PREFIX-NNN), frontmatter keys
+      (tags, x-bp-when applicability, x-bp-requires version floors), severity scale, four-part What/Why/How/When-NOT-to-apply
+      bodies, SKILL.md shape, description-field rules, portable-skill lint rules, and the tools/rules.py
+      authoring script.
   - name: python-best-practices
     path: modules/best-practices/skills/python-best-practices/SKILL.md
     harness:
@@ -334,7 +337,7 @@ modules:
       / `lock` / `run` / `tool` / `build` / `publish` / `audit` / `export` / `version`, `uvx`, `uv.lock`,
       `.python-version`, PEP 723 inline scripts, or a `pyproject.toml` with `[tool.uv]` or `[dependency-groups]`.
 - name: best-practices-maintainer
-  version: 0.2.1
+  version: 0.3.0
   kinds:
   - skills
   - dsh-plugin
