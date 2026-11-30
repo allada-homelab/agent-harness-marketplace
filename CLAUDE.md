@@ -81,14 +81,18 @@ switching it on or off per harness — rendered by `render-modules.py` into
 is live on the fleet only after the paired dotfiles change. Six cases need one:
 
 1. **New module** → a `modules.tsv` row, or the fleet never installs it.
-2. **Any merge under `modules/`** → it cuts a tag; the fleet stays on its old
-   pin until the `ref` column is bumped and re-rendered.
+2. **Any merge under `modules/`** → it cuts a tag, and CI's `fleet-bump` job
+   dispatches the dotfiles `modules-update` workflow, which opens the pin bump
+   and merges it once its tests pass. Nothing to do by hand. If the pin lags
+   the newest tag, read that workflow's last run log. A run without the
+   `DOTFILES_DISPATCH_TOKEN` secret fails red, and the daily cron picks up the bump.
 3. **A port of an official Claude plugin** → disable `<name>@claude-plugins-official`
    in the fleet's `claude/settings.json`, or Claude registers the skill twice.
 4. **Removed module** → delete its row (decided 2026-09-16). Accepted cost: pi
    loses the `!modules/<m>/**` exclude, so a failed ref move can expose the
    old clone's copy until the move succeeds, and the renderer retracts the
-   Claude key only while another row for the marketplace survives.
+   Claude key only while another row for the marketplace survives. Until the
+   row goes, the automatic pin bump refuses to merge.
 5. **A contract change** (`agent-contract/`, `hook-contract/`,
    `workflow-contract/`, the `mcp.json` rules) → the executable corpus and the
    bridges live in dotfiles `agents/*-contract/`; land there first, then here.
