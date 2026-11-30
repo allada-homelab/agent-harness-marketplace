@@ -11,7 +11,7 @@ from mcp.client.session import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 
 PLUGIN = Path(__file__).resolve().parent.parent
-SERVER = PLUGIN / "server" / "server.py"
+SERVE = PLUGIN / "server" / "serve.sh"
 
 
 @pytest.fixture
@@ -22,7 +22,7 @@ def shim():
 
 def call(shim_url: str, fn):
     env = {**os.environ, "LW_DECISION_URL": shim_url}
-    params = StdioServerParameters(command="uv", args=["run", "--quiet", "--script", str(SERVER)], env=env)
+    params = StdioServerParameters(command="sh", args=[str(SERVE)], env=env)
 
     async def go():
         async with stdio_client(params) as (read, write), ClientSession(read, write) as session:

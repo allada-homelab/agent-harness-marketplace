@@ -20,7 +20,8 @@ are gone, since pi-run reaches the same models with one tier (`large-default`).
 
 ## Requirements
 
-- `uv` on PATH (the server runs as `uv run --script` with inline dependencies; no install step).
+- `uv` on PATH (`server/serve.sh` syncs the server's inline dependencies, then execs its Python, so no
+  uv process holds the uv cache lock while the server runs; no install step).
 - `pi` 1.4 or later on PATH, already configured, with the `llama-swap/large-default` model
   (`pi-run`'s default; `--model` overrides it).
 - `timeout` and `flock` (util-linux) on PATH.

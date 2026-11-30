@@ -2,12 +2,9 @@
   "mcpServers": {
     "local": {
       "type": "stdio",
-      "command": "uv",
+      "command": "sh",
       "args": [
-        "run",
-        "--quiet",
-        "--script",
-        "${CLAUDE_PLUGIN_ROOT}/server/server.py"
+        "${CLAUDE_PLUGIN_ROOT}/server/serve.sh"
       ],
       "env": {
         "LW_DECISION_URL": "${user_config.decision_url}",
