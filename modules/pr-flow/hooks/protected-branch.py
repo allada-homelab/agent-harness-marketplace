@@ -284,6 +284,9 @@ def _iter_git_commands(cmd, initial_cwd):
             if has_c and j < len(tokens):
                 yield from _iter_git_commands(tokens[j], current_cwd)
             continue
+        if tokens[0] == "eval":
+            yield from _iter_git_commands(" ".join(tokens[1:]), current_cwd)
+            continue
         if tokens[0] != "git":
             continue
         target = current_cwd

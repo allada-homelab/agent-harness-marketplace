@@ -491,7 +491,7 @@ modules:
       out the commit before a fix, re-implement it with pi-run from the issue alone, and grade the result
       against the merged change as ground truth (MATCH / PARTIAL / MISS).
 - name: okf-wiki
-  version: 0.2.1
+  version: 0.2.2
   kinds:
   - skills
   - dsh-plugin
@@ -587,7 +587,7 @@ modules:
     summary: Write an implementation plan that a less capable model (Sonnet, Haiku, a cheap subagent)
       will execute without the planner present.
 - name: pr-flow
-  version: 0.2.28
+  version: 0.2.29
   kinds:
   - skills
   - dsh-plugin

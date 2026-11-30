@@ -2042,7 +2042,7 @@ def _event_root(ev: dict) -> Path | None:
 
 
 FRESH_BUDGET = 1.5  # seconds of the SessionStart hook's 5 s timeout
-FRESH_LOGIC_VERSION = 2  # bump whenever freshness() classifies differently: it invalidates cached results
+FRESH_LOGIC_VERSION = 3  # bump whenever freshness() classifies differently: it invalidates cached results
 
 
 def cached_freshness(root: Path, concepts: list[Concept], tree: dict) -> dict[str, tuple[str, str]]:
