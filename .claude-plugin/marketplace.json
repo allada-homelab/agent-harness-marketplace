@@ -60,14 +60,14 @@
       "name": "feature-dev",
       "description": "Guided seven-phase feature development: explore the codebase with parallel specialist agents, ask clarifying questions, compare architectures, implement, then review. A harness-neutral port of Anthropic's feature-dev plugin whose agents dispatch on Claude Code, pi and dsh.",
       "category": "development",
-      "version": "0.1.5",
+      "version": "0.1.6",
       "source": "./modules/feature-dev"
     },
     {
       "name": "code-review",
       "description": "Automated pull-request review on every harness: a size gate sends a small or generated-only change to one combined reviewer, everything else to a five-lens fan-out plus batch scoring; anything under 80 is dropped, one comment posted with gh.",
       "category": "development",
-      "version": "0.2.2",
+      "version": "0.2.3",
       "source": "./modules/code-review"
     },
     {
