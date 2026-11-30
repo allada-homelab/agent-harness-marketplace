@@ -1,6 +1,6 @@
 ---
 name: scribe
-description: Writes the concepts in a short brief to a repo's .wiki/ (OKF v0.2) — create, update or re-verify — using okf.py for every deterministic step, and returns one receipt line per concept. Dispatched by the okf-wiki capture, ingest, tend and reflect skills.
+description: Writes the concepts in a short brief to a repo's .wiki/ (OKF v0.3) — create, update or re-verify — using okf.py for every deterministic step, and returns one receipt line per concept. Dispatched by the okf-wiki capture, ingest, tend and reflect skills.
 tools: Read, Write, Edit, Bash, Grep, Glob
 model: haiku
 ---
@@ -41,7 +41,7 @@ working directory. Run `python3 <okf> <verb>` for every step it covers; never ha
 - Quote any frontmatter value containing `#`, `:`, or other YAML-special characters (e.g.
   `title: "fix #76: quote the token"`) — unquoted, `#` starts a comment and silently truncates
   the field.
-- `generated`/`verified`/`stale_after` need an ISO 8601 timestamp with an offset;
+- `generated`/`verified`/`stale_after` need an RFC 3339 date-time with an offset, or a date;
   each `sources[]` entry needs a `resource`.
 
 ## create
@@ -70,7 +70,8 @@ Read the concept and the files its `## Verify` anchors name. `python3 <okf> anch
   `wiki: ~healed/<id>`. Stop.
 - Changed: fix the concept and its anchor to match the code, then "finish" (receipt
   `wiki: ~healed/<id>`).
-- Obsolete: set `status: deprecated`, add one sentence saying why, then
+- Obsolete: set `status: deprecated`, add one sentence saying why (and
+  `superseded_by: ./<id>.md` when another concept replaces it), then
   `python3 <okf> stamp <id> --generated`; receipt `wiki: -deprecated/<id>`.
 
 ## finish

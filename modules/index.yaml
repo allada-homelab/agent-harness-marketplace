@@ -491,7 +491,7 @@ modules:
       out the commit before a fix, re-implement it with pi-run from the issue alone, and grade the result
       against the merged change as ground truth (MATCH / PARTIAL / MISS).
 - name: okf-wiki
-  version: 0.1.20
+  version: 0.2.0
   kinds:
   - skills
   - dsh-plugin
@@ -561,7 +561,7 @@ modules:
     - pi
     tags: []
     command: false
-    summary: The contract for this repo's agent wiki at .wiki/ (Open Knowledge Format v0.2) — what belongs
+    summary: The contract for this repo's agent wiki at .wiki/ (Open Knowledge Format v0.3) — what belongs
       in it, the six concept types and their templates, the frontmatter and Verify-anchor rules, the okf.py
       script that does every deterministic step, and the receipt lines.
 - name: plan-for-dummies

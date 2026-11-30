@@ -1,6 +1,6 @@
 # okf-wiki
 
-A per-repo wiki for agents at `<repo>/.wiki/`, in Open Knowledge Format v0.2. It holds what
+A per-repo wiki for agents at `<repo>/.wiki/`, in Open Knowledge Format v0.3. It holds what
 the code cannot tell you (gotchas, decisions, runbooks, conventions, architecture, external
 references), keeps itself honest with grep-only Verify anchors checked against git, and
 learns in the background on cheap models.

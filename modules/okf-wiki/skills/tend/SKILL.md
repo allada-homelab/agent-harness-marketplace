@@ -14,7 +14,7 @@ instead). Read-only until the user agrees to a fix. Let `<okf>` be the absolute 
 1. `python3 <okf> todo`. If its last line is `okf: todo none`, report
    `tend: nothing to do in <repo>` and stop.
 2. `python3 <okf> validate` and `python3 <okf> fresh`.
-3. Orphans: concepts no other concept links to. Grep `.wiki/` for `](./<id>.md` for each id.
+3. Orphans: concepts no other concept links to. Grep `.wiki/` for `](./<id>.md` and `](/<id>.md` for each id.
 4. Likely duplicates: concepts whose titles and tags overlap heavily. Judge from `index.md`.
 5. Tags: `python3 <okf> tags --suggest` for spelling and plural variants, redundant and
    malformed tags. Then read `python3 <okf> tags` yourself for what a script cannot tell —
@@ -32,5 +32,6 @@ instead). Read-only until the user agrees to a fix. Let `<okf>` be the absolute 
    reads a commit that touches a concept as that concept being rewritten alongside its code,
    so retags folded into a code commit hide any drift that commit causes.
 
-Never delete a concept: deprecate it (`status: deprecated` plus the reason), so git keeps it
+Never delete a concept: deprecate it (`status: deprecated` plus the reason, and `superseded_by` when another
+concept replaces it), so git keeps it
 reviewable.
