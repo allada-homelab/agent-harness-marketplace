@@ -388,9 +388,9 @@ def cmd_start(a):
 
 def pr_for_head(cwd, head):
     """The newest PR whose head is `head` (`branch`, or `owner:branch` from a fork), as gh's
-    dict of url, state ("OPEN", "CLOSED", "MERGED"), headRefOid and number; {} when gh finds none."""
+    dict of url, state ("OPEN", "CLOSED", "MERGED") and headRefOid; {} when gh finds none."""
     try:
-        return json.loads(gh("pr", "view", head, "--json", "url,state,headRefOid,number", cwd=cwd))
+        return json.loads(gh("pr", "view", head, "--json", "url,state,headRefOid", cwd=cwd))
     except (Fail, ValueError):
         return {}
 
@@ -415,11 +415,10 @@ def tip_in_pr_head(root, branch, pr):
 
     try:
         rc = is_ancestor()
-        if rc not in (0, 1) and pr.get("number"):
-            # The head commit is not local yet. A fork clone's origin has no pull refs, so this
-            # stays False there until a fetch brings the head in.
-            subprocess.run([GIT, "fetch", "-q", "origin", f"refs/pull/{pr['number']}/head"], cwd=root,
-                           capture_output=True, timeout=120)
+        if rc not in (0, 1):
+            # The head commit is not local yet. Fetched by sha, not refs/pull/<n>/head: a fork
+            # clone's origin has no pull refs, and GitHub serves a commit after its branch is deleted.
+            subprocess.run([GIT, "fetch", "-q", "origin", head], cwd=root, capture_output=True, timeout=120)
             rc = is_ancestor()
     except subprocess.TimeoutExpired:
         return False
@@ -908,7 +907,7 @@ def pr_merged_on_github(root, branch):
     """
     try:
         p = subprocess.run(
-            [GH, "pr", "list", "--head", branch, "--state", "all", "--json", "state,headRefOid,number"],
+            [GH, "pr", "list", "--head", branch, "--state", "all", "--json", "state,headRefOid"],
             cwd=root, text=True, capture_output=True, timeout=60,
         )
     except subprocess.TimeoutExpired as e:
@@ -1125,9 +1124,10 @@ def cmd_watch(a):
         if time.time() >= deadline:
             verdict = "timeout"
             break
-        if no_checks_since is not None or stale_since is not None:
+        if no_checks_since is not None or (stale_since is not None and not grace_expired):
             # An empty rollup or lagging PR head resolves within seconds either way; backing off
-            # toward --interval-max here is what turned a ready PR into a multi-minute wait.
+            # toward --interval-max here is what turned a ready PR into a multi-minute wait. A head
+            # still stale past the grace window is not about to catch up, so it backs off again.
             interval = min(interval, a.no_checks_poll)
         warn(f"next poll in {interval:.0f}s")
         time.sleep(min(interval, max(0.0, deadline - time.time())) * SLEEP_SCALE)

@@ -266,6 +266,8 @@ def test_guard_and_push_hint_ignore_heredocs_and_multiline_strings(repo):
     "cat <<EOF | bash\ngit commit -m x\nEOF",
     'bash -c "git fetch && git commit -m x"',
     "/bin/sh -ec 'git reset --hard'",
+    'eval "git commit -m x"',
+    "eval git reset --hard",
 ])
 def test_guard_sees_git_run_through_a_nested_shell(repo, command):
     root, _ = repo

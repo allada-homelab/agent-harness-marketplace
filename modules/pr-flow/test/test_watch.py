@@ -639,3 +639,17 @@ def test_merged_verdict_keeps_a_worktree_with_commits_the_pr_lacks(repo):
     assert r.returncode == 0 and last(r).startswith("pr-flow: watch merged")
     assert "local commits the merged PR does not hold" in r.stderr
     assert (wt / "followup.txt").exists()
+
+
+def test_head_still_stale_past_the_grace_window_backs_off_again(repo):
+    root, wt = opened(repo)
+    (wt / "f").write_text("x\n")
+    git("add", "f", cwd=wt)
+    git("commit", "-q", "-m", "c", cwd=wt)
+    git("push", "-q", "-u", "origin", "feat/w", cwd=wt)
+    views = [pending("stale"), pending("stale"), pr(checks=[check("SUCCESS")], head="stale")]
+    r = run("watch", "--interval", "60", "--interval-max", "300", "--no-checks-poll", "12",
+            "--no-checks-grace", "0", cwd=wt, replay={"pr_view": views})
+    assert r.returncode == 0, r.stderr
+    waits = [line.split("next poll in ")[1].rstrip("s") for line in r.stderr.splitlines() if "next poll in" in line]
+    assert waits == ["60", "90"]

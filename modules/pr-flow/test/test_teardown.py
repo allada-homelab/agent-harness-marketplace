@@ -556,7 +556,7 @@ def squash_merged_after_github_moved_the_head(repo, name):
     git("commit", "-q", "--allow-empty", "-m", "Update branch", cwd=wt)
     pr_head = git("rev-parse", "HEAD", cwd=wt)
     git("reset", "-q", "--hard", "HEAD~1", cwd=wt)
-    return root, wt, {"prs_by_head": {f"feat/{name}": [{"state": "MERGED", "headRefOid": pr_head, "number": 7}]}}
+    return root, wt, {"prs_by_head": {f"feat/{name}": [{"state": "MERGED", "headRefOid": pr_head}]}}
 
 
 def test_teardown_accepts_a_merged_pr_whose_head_moved_past_the_local_tip(repo):
@@ -581,3 +581,24 @@ def test_teardown_refuses_local_commits_the_merged_pr_head_lacks(repo):
     r = run("teardown", "feat/extra", cwd=root, replay=replay)
     assert r.returncode == 2
     assert "not merged" in r.stderr and wt.exists()
+
+
+def test_teardown_fetches_a_merged_pr_head_it_does_not_have_locally(repo, tmp_path):
+    root, origin = repo
+    assert run("start", "remote", cwd=root).returncode == 0
+    wt = root / ".claude" / "worktrees" / "feat-remote"
+    (wt / "a.txt").write_text("a\n")
+    git("add", "a.txt", cwd=wt)
+    git("commit", "-q", "-m", "a", cwd=wt)
+    git("push", "-q", "-u", "origin", "feat/remote", cwd=wt)
+    # GitHub's Update branch: a commit on the PR head that this clone never fetched.
+    other = tmp_path / "other"
+    git("clone", "-q", "-b", "feat/remote", str(origin), str(other), cwd=tmp_path)
+    git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "Update branch",
+        cwd=other)
+    git("push", "-q", "origin", "feat/remote", cwd=other)
+    pr_head = git("rev-parse", "HEAD", cwd=other)
+    r = run("teardown", "feat/remote", cwd=root,
+            replay={"prs_by_head": {"feat/remote": [{"state": "MERGED", "headRefOid": pr_head}]}})
+    assert r.returncode == 0, r.stderr
+    assert not wt.exists()
