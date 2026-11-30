@@ -13,6 +13,12 @@ defines it; `switchboard who` lists the leases. One rule is enforced: a Bash com
 adapter says starts, stops, resets or migrates its resource is denied until this session holds
 that lease. The rest are yours to keep. Another skill may add rules for a specific resource.
 
+**On Hermes** the command is not on PATH and no hook runs. Call it as `./../../bin/switchboard`
+beside this skill, and start every call with `SWITCHBOARD_SESSION_ID=hermes-<id>`: one id you keep
+for the whole session (`$HERMES_SESSION_ID` when the shell has it). Nothing is recorded or
+delivered for you there: set `doing` yourself, read `feed` when you start and before you finish,
+and follow rule 1 by hand, because the lease rule is not enforced.
+
 ## Rules
 
 1. **A shared resource is a lease.** Before you start, stop, take over, reset or migrate it:
