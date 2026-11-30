@@ -6,10 +6,10 @@
 - GO-007 — Pass `context.Context` as the first parameter of blocking/I-O functions; never store it in a struct
 - GO-008 — Bound every goroutine's lifetime; a goroutine without a stop path is a leak
 - GO-009 — Use `golang.org/x/sync/errgroup` for fan-out that cancels on first error
-- GO-022 — Expose iteration as `iter.Seq`/`iter.Seq2`, not channels or callbacks; stop when `yield` returns false
+- GO-031 — Use `sync.WaitGroup.Go` instead of manual `Add(1)` / `defer Done()`
 <!-- /toc -->
 
-Detailed entries for `GO-007..GO-009`. Each follows the four-part
+Detailed entries for `GO-007..GO-009` and `GO-031`. Each follows the four-part
 **What / Why / How / When NOT to apply** shape.
 
 ---
@@ -19,7 +19,10 @@ Detailed entries for `GO-007..GO-009`. Each follows the four-part
 **What.** Any function that blocks, hits the network, or touches the filesystem
 takes `ctx context.Context` as its *first* parameter. Context is a flow value
 passed down the call graph; it must never be stored in a struct field, global,
-or one-off created per object and reused.
+or one-off created per object and reused. When post-request work (such as
+asynchronous audit logging) must outlive the request's cancellation while
+keeping its trace/request values, derive `context.WithoutCancel(ctx)` and
+immediately pair it with a bounded `context.WithTimeout`.
 
 **Why.** Storing ctx on a struct decouples cancellation from the flow that owns
 it. Two concurrent callers sharing one struct share one context — the faster or
@@ -33,11 +36,16 @@ linter exists.
 **How.**
 
 ```go
-func (s *Server) Run(ctx context.Context) error { ... }   // good: flow value
+func (s *Server) Run(ctx context.Context) error { ... } // good: flow value
+
+// Detached bounded cleanup that keeps trace/log values from ctx:
+flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+defer cancel()
+_ = audit.Flush(flushCtx)
 
 // WRONG — context stored, cancellation decoupled from the flow
 type Worker struct {
-    ctx context.Context
+	ctx context.Context
 }
 ```
 
@@ -45,43 +53,55 @@ Context is a value type — copying and passing it down as a parameter is *how*
 propagation works; the prohibition is on long-term storage in state.
 
 **When NOT to apply.** A background worker that owns its lifecycle may create
-one `context.WithCancel` in its constructor — but it still passes that ctx to
-each method rather than reading it from a field. `context.Background()` /
-`context.TODO()` in tests, `main`, and top-level setup is normal (that's where
-the root context comes from).
+one `context.WithCancel` in its `Start`/`Run` method — but it still passes that
+ctx down as a parameter rather than reading it from a field. Use `t.Context()`
+in tests (GO-024); reserve `context.Background()` / `context.TODO()` for
+`main`, top-level wiring, and post-cancellation cleanup.
 
 ---
 
 ## GO-008 — Bound every goroutine's lifetime; a goroutine without a stop path is a leak
 
-**What.** When you start a goroutine, you must be able to bound when it ends:
-an associated cancelable context, a `done` channel, a `sync.WaitGroup`, or an
-error group. Never fire `go func() { ... }()` fire-and-forget inside a request
-path.
+**What.** When you start a goroutine, you must be able to stop it *and* wait
+for it to exit: pass a cancelable `ctx` derived from the caller, and track
+completion with a `sync.WaitGroup` (`wg.Go` per GO-031), `errgroup`, or a
+`done` channel that you wait on before returning. Never fire `go func() { ...
+}()` fire-and-forget inside a request path. In containers, bound worker pools
+explicitly and rely on Go 1.25+ container-aware `GOMAXPROCS` + deploy-time
+`GOMEMLIMIT` (see
+[GOC-005](../../containers-best-practices/references/go.md#goc-005)).
 
 **Why.** Unbounded goroutines accumulate per request — each holds its stack and
 often a reference to request-scoped state. Under load you get goroutine counts
 and RSS climbing (visible in the pprof goroutine profile), log interleaving
 from half-dead workers still touching the context after the request returned,
 and — in the worst case — a server that does real work per abandoned request
-long after the client left. A stop path is the difference between "cleans up on
-cancel" and "leaks on cancel".
+long after the client left. Returning on `<-ctx.Done()` without waiting for the
+goroutine to exit still leaks the goroutine if `work(ctx)` ignores cancellation
+or is blocked on an unbuffered send.
 
 **How.**
 
 ```go
-ctx, cancel := context.WithCancel(context.Background())
-defer cancel()
+func runJob(ctx context.Context, job Job) error {
+	ctx, cancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	defer func() {
+		cancel()  // signal the goroutine to stop
+		wg.Wait() // wait until it has actually exited
+	}()
 
-done := make(chan struct{})
-go func() {
-    defer close(done)          // the stop signal
-    work(ctx)
-}()
+	resultCh := make(chan error, 1) // buffered so the worker never blocks on exit
+	wg.Go(func() {
+		resultCh <- work(ctx, job)
+	})
 
-select {
-case <-done:                   // completed normally
-case <-ctx.Done():             // canceled — bounded
+	select {
+	case err := <-resultCh:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 ```
 
@@ -90,8 +110,9 @@ hand-rolled channels.
 
 **When NOT to apply.** Truly fire-and-forget still needs a bound in practice:
 send metrics/telemetry through a buffered channel drained by one goroutine
-owned at process startup (bounded by process lifetime), rather than one
-goroutine per request that may never flush before the process exits.
+owned at process startup (bounded by process lifetime and drained on shutdown),
+rather than one goroutine per request that may never flush before the process
+exits.
 
 ---
 
@@ -99,88 +120,81 @@ goroutine per request that may never flush before the process exits.
 
 **What.** `errgroup.Group.Wait()` returns the first non-nil error from any
 goroutine while still waiting for all of them; `errgroup.WithContext` derives a
-child context canceled as soon as any goroutine returns a non-nil error. Use it
-for parallel work whose failure should stop the rest.
+child context canceled as soon as any goroutine returns a non-nil error. Name
+the derived context distinctly (`g, gctx := errgroup.WithContext(ctx)`) — never
+shadow the caller's `ctx`.
 
 **Why.** Hand-rolled `WaitGroup` + channel error plumbing has three recurring
 bugs: it deadlocks when an error path forgets to send or reads a channel nobody
 writes, it blocks forever reading a non-closed channel, and it *doesn't stop the
 other goroutines* — siblings keep doing wasted work after the first failure.
 `errgroup` encodes "first error cancels siblings" as the default, so siblings
-checking `ctx` (GO-007/GO-008) stop early instead of burning time and upstream
-quota.
+checking `gctx` (GO-007/GO-008) stop early instead of burning time and upstream
+quota. The shadowing trap (`g, ctx := errgroup.WithContext(ctx)`) is subtle:
+`errgroup` cancels `gctx` the moment `g.Wait()` returns, **even when every
+goroutine succeeded**, so any code after `g.Wait()` that reuses a shadowed
+`ctx` immediately fails with `context.Canceled`.
 
 **How.**
 
 ```go
 import "golang.org/x/sync/errgroup"
 
-g, ctx := errgroup.WithContext(ctx)
-g.Go(func() error { return fetch(ctx, a) })
-g.Go(func() error { return fetch(ctx, b) })
+g, gctx := errgroup.WithContext(ctx) // distinct name: gctx is canceled when g.Wait() returns
+g.SetLimit(8)                        // bound concurrency when fanning out over dynamic inputs
+g.Go(func() error { return fetch(gctx, a) })
+g.Go(func() error { return fetch(gctx, b) })
 if err := g.Wait(); err != nil {
-    return fmt.Errorf("fan-out failed: %w", err)
+	return fmt.Errorf("fan-out failed: %w", err)
 }
+// ctx is still live here for subsequent work; gctx is already canceled.
 ```
 
 **When NOT to apply.** When you want *all* results regardless of errors
-(partial-success semantics) — errgroup aborts propagation on the first error;
-use `errgroup.Group` without `WithContext` or a plain `WaitGroup` if you must
-collect every result. A group runs every `Go` call at once unless you bound it:
-call `g.SetLimit(n)` before the first `Go`, after which `Go` blocks until a slot
-frees and `TryGo` starts the function only if one is free
-([errgroup docs](https://pkg.go.dev/golang.org/x/sync/errgroup#Group.SetLimit)). For a
-trivial loop with no error path or I/O, a plain loop is simpler than any group.
+(partial-success semantics) — `errgroup.WithContext` aborts sibling contexts on
+the first error; use a plain `errgroup.Group` without `WithContext` or a
+`sync.WaitGroup` (GO-031) if you must collect every result. A group runs every
+`Go` call at once unless you call `g.SetLimit(n)` before the first `Go`, after
+which `Go` blocks until a slot frees and `TryGo` starts the function only if
+one is free ([errgroup docs](https://pkg.go.dev/golang.org/x/sync/errgroup#Group.SetLimit)).
+For a trivial loop with no error path or I/O, a plain loop is simpler than any
+group.
 
 ---
 
-## GO-022 — Expose iteration as `iter.Seq`/`iter.Seq2`, not channels or callbacks; stop when `yield` returns false
+## GO-031 — Use `sync.WaitGroup.Go` instead of manual `Add(1)` / `defer Done()`
 
-**What.** A function or method that walks a sequence returns
-`iter.Seq[V]` (or `iter.Seq2[K, V]` for pairs), so callers write `for v :=
-range s.All()` and can pass it to `slices.Collect` or other iterator
-adapters. Inside the iterator, return as soon as `yield` returns false.
-Name it after the sequence (`All`, `Backward`, `Lines`), following the
-`iter` package conventions.
+**Requires.** go>=1.25
 
-**Why.** The older shapes each have a cost. An iterator fed by a channel
-needs a producer goroutine, and that goroutine blocks forever when the
-consumer `break`s early: a leak (GO-008). A custom callback
-(`Walk(func(V) bool)`) makes every API invent its own stop protocol.
-`iter.Seq` is the one shape that `range` and the standard library accept.
-The rule inside the iterator is strict: `yield` returning false means the
-loop body has exited. An iterator that ignores it panics on the caller's
-`break` with `runtime error: range function continued iteration after
-function for loop body returned false` (Go 1.27.3).
+**What.** Spawn WaitGroup-tracked goroutines with `wg.Go(func() { ... })`
+instead of writing `wg.Add(1)` before `go func()` and `defer wg.Done()` inside
+it.
+
+**Why.** Manual `wg.Add(1)` / `defer wg.Done()` causes three classic bugs:
+calling `wg.Add(1)` *inside* the goroutine races with `wg.Wait()`, forgetting
+`defer wg.Done()` on an early return or panic deadlocks `wg.Wait()` forever,
+and mismatched counts panic with `negative WaitGroup counter`. `wg.Go`
+increments the counter synchronously before starting the goroutine and
+guarantees `Done()` runs when the closure returns — eliminating all three
+failure modes in less code.
 
 **How.**
 
 ```go
-type Set[V comparable] struct{ m map[V]struct{} }
-
-// All returns an iterator over the set's elements.
-func (s *Set[V]) All() iter.Seq[V] {
-    return func(yield func(V) bool) {
-        for v := range s.m {
-            if !yield(v) {
-                return // the caller broke out of its loop
-            }
-        }
-    }
+var wg sync.WaitGroup
+for _, task := range tasks {
+	wg.Go(func() {
+		process(ctx, task)
+	})
 }
-
-for v := range set.All() {
-    if v == target {
-        break // safe: All stops on the false yield
-    }
-}
-vals := slices.Collect(set.All())
+wg.Wait()
 ```
 
-**When NOT to apply.** Return a slice when the data is small, already in
-memory, and the caller always wants all of it. A pipeline that is
-concurrent by design (workers that fan out) still uses channels.
-Range-over-func needs `go 1.23` or later in `go.mod`; with `go 1.21` the
-build fails with "requires go1.23 or later". An iterator over a stream
-that cannot restart (a reader's lines) is single-use, and the `iter` docs
-say its doc comment "should document this fact".
+Note that Go 1.22+ gives each loop iteration its own `task` variable, so
+capturing `task` inside `wg.Go` is safe without `task := task`.
+
+**When NOT to apply.** When goroutines return errors that should cancel
+siblings, use `errgroup.WithContext` (GO-009) instead of a raw `WaitGroup`.
+When a goroutine panics inside `wg.Go`, the panic still crashes the process
+unless recovered inside the closure (GO-006). On Go < 1.25, keep `wg.Add(1)`
+immediately before `go func() { defer wg.Done(); ... }()`.
