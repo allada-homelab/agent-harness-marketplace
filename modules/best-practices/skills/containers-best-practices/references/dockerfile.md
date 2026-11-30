@@ -41,11 +41,11 @@
 - DOCKER-035 — Bind-mount build-only inputs with `RUN --mount=type=bind` instead of `COPY`
 - DOCKER-040 — Use `COPY --chown` and `COPY --chmod` instead of follow-up `RUN chown` / `RUN chmod`
 - DOCKER-041 — Use ephemeral tool mounts (`RUN --mount=from=<image>`) for build-only CLI tools
-- DOCKER-042 — Alpine `apk` cache hygiene: `--no-cache` without a mount, OR `/var/cache/apk` mount without `--no-cache`
+- DOCKER-042 — Alpine `apk` cache hygiene: `--no-cache` without a mount, OR `/etc/apk/cache` symlink + `/var/cache/apk` mount
 - DOCKER-043 — Structure independent build stages as a parallel BuildKit DAG with narrow subtree copies
 - DOCKER-044 — Keep compilers, `-dev` headers, and full official images strictly in `builder` stages; ship only runtime `.so` libs in `final`
 - DOCKER-045 — Build Dockerfiles to be read-only rootfs ready
-- DOCKER-046 — Set `STOPSIGNAL` explicitly when a service expects a non-SIGTERM shutdown signal
+- DOCKER-046 — Verify the base image's `STOPSIGNAL` and set it explicitly when installing a non-SIGTERM daemon yourself
 - DOCKER-047 — Pin base image OS codenames alongside multi-arch manifest-list digests
 - DOCKER-048 — Avoid production Dockerfile anti-patterns (`--squash`, debug tools in prod, `pip --upgrade`)
 - DOCKER-049 — Avoid `VOLUME` instructions in application Dockerfiles
@@ -1627,7 +1627,7 @@ The failure mode is usually a confusing parse error ("unknown flag:
 message. The fix is one line at the top of the file — there is no good
 reason to omit it.
 
-Cross-link [SEC-002](./security-build.md#sec-002--don-t-disable-buildkit-with-docker_buildkit0).
+Cross-link [SEC-002](./security-build.md#sec-002--dont-disable-buildkit-docker_buildkit0).
 SEC-002 guards against legacy `DOCKER_BUILDKIT=0` overrides; DOCKER-027 is the
 per-file declaration that the file targets a known frontend version.
 
@@ -2175,7 +2175,7 @@ RUN --mount=from=ghcr.io/astral-sh/uv:0.13.7@sha256:96f40d3904aad8d0bd010539001d
     --mount=type=cache,id=uv-${TARGETARCH:-amd64},target=/root/.cache/uv,sharing=locked \
     --mount=type=bind,source=uv.lock,target=uv.lock \
     --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
-    uv sync --locked --no-dev
+    uv sync --locked --no-install-project --no-dev
 ```
 
 **When NOT to apply.** Multi-stage builder stages that run the tool across many
@@ -2184,18 +2184,19 @@ RUN --mount=from=ghcr.io/astral-sh/uv:0.13.7@sha256:96f40d3904aad8d0bd010539001d
 
 ---
 
-## DOCKER-042 — Alpine `apk` cache hygiene: `--no-cache` without a mount, OR `/var/cache/apk` mount without `--no-cache`
+## DOCKER-042 — Alpine `apk` cache hygiene: `--no-cache` without a mount, OR `/etc/apk/cache` symlink + `/var/cache/apk` mount
 
 **What.** On Alpine images, pick one of two clean modes and never mix them:
 - **Without a BuildKit cache mount:** `RUN apk add --no-cache <pkgs>` (never bare `apk update && apk add` leaving `/var/cache/apk/*` baked into the layer).
-- **With a BuildKit cache mount:** `RUN --mount=type=cache,id=apk-${TARGETARCH:-amd64},target=/var/cache/apk,sharing=locked apk update && apk add <pkgs>` — **omit `--no-cache`** and do not `rm -rf /var/cache/apk/*`.
+- **With a BuildKit cache mount:** first enable Alpine's local package cache with `RUN ln -s /var/cache/apk /etc/apk/cache`, then mount `--mount=type=cache,id=apk-${TARGETARCH:-amd64},target=/var/cache/apk,sharing=locked` and run `apk update && apk add <pkgs>` — **omit `--no-cache`** and do not `rm -rf /var/cache/apk/*`.
 
-**Why.** Bare `apk update && apk add` commits the package index and downloaded
-`.apk` files permanently into the image layer. Conversely, passing `--no-cache`
-alongside `--mount=type=cache,target=/var/cache/apk` tells `apk` to bypass and
-discard the cache, silently defeating the BuildKit cache mount on every rebuild
-(mirroring the `apt` `docker-clean` footgun in DOCKER-018 and `PIP_NO_CACHE_DIR`
-in UV-015).
+**Why.** Bare `apk update && apk add` commits the package index into the image
+layer. On stock Alpine images (`alpine:3.23`, apk-tools 3.0.9), `/etc/apk/cache`
+does not exist by default: mounting `/var/cache/apk` without creating the
+symlink caches only `APKINDEX.*.tar.gz` and **zero `.apk` package files**!
+Likewise, passing `--no-cache` alongside a cache mount bypasses the cache
+entirely (mirroring `docker-clean` in DOCKER-018 and `PIP_NO_CACHE_DIR` in
+UV-015).
 
 **How.**
 
@@ -2203,8 +2204,9 @@ in UV-015).
 # Mode A — simple / ephemeral runner (no cache mount)
 RUN apk add --no-cache ca-certificates tzdata
 
-# Mode B — fast local / persistent builder (BuildKit cache mount; no --no-cache)
+# Mode B — fast local / persistent builder (symlink enables .apk caching; omit --no-cache)
 ARG TARGETARCH
+RUN ln -s /var/cache/apk /etc/apk/cache
 RUN --mount=type=cache,id=apk-${TARGETARCH:-amd64},target=/var/cache/apk,sharing=locked \
     apk update && apk add ca-certificates tzdata
 ```
@@ -2277,10 +2279,9 @@ FROM python:3.13-trixie@sha256:f25cbd3f7c73c28bdcab476c93c93a2ec90970a8f5b8a7810
 
 # Final: non-full slim image with ONLY runtime shared library (libpq5, no gcc/headers)
 FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS final
-RUN --mount=type=cache,id=apt-cache,target=/var/cache/apt,sharing=locked \
-    --mount=type=cache,id=apt-lib,target=/var/lib/apt,sharing=locked \
-    DEBIAN_FRONTEND=noninteractive apt-get update \
- && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libpq5 tini
+RUN DEBIAN_FRONTEND=noninteractive apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libpq5 tini \
+ && rm -rf /var/lib/apt/lists/*
 COPY --from=builder --link --chown=10001:10001 /app/.venv /app/.venv
 ```
 
@@ -2301,10 +2302,12 @@ directories under `/tmp` (e.g., Nginx `client_body_temp_path /tmp/client_temp`),
 and avoid runtime `mkdir`/`chown` or config-file rewrites against the rootfs.
 
 **Why.** Hardening a container with `read_only: true` at deploy time (SEC-031)
-fails immediately with `Read-only file system` if the image expects to write
-`.pyc` caches, PID files, or temp uploads into `/app` or `/var/cache/...`.
-Making the image read-only-ready at build time lets operators enable
-`read_only: true` with a single `tmpfs: [/tmp]` mount.
+fails immediately with `Read-only file system` if the daemon writes PID files,
+sockets, or temp uploads into `/app` or `/var/cache/...` (Python itself
+silently skips writing `.pyc` files on an unwritable rootfs, so pre-compiling
+bytecode avoids cold-start latency rather than a crash). Making the image
+read-only-ready at build time lets operators enable `read_only: true` with a
+single `tmpfs: [/tmp]` mount.
 
 **How.**
 
@@ -2324,28 +2327,36 @@ filesystem is intentionally mutated on startup.
 
 ---
 
-## DOCKER-046 — Set `STOPSIGNAL` explicitly when a service expects a non-SIGTERM shutdown signal
+## DOCKER-046 — Verify the base image's `STOPSIGNAL` and set it explicitly when installing a non-SIGTERM daemon yourself
 
-**What.** Declare `STOPSIGNAL` when the container's PID 1 requires a signal
-other than Docker's default `SIGTERM` for graceful shutdown — most notably
-`STOPSIGNAL SIGQUIT` for Nginx.
+**What.** Check the base image's configured stop signal
+(`docker image inspect --format '{{.Config.StopSignal}}' <image>`) before
+adding `STOPSIGNAL`. Official images like `nginxinc/nginx-unprivileged` already
+set `StopSignal: SIGQUIT`. Declare `STOPSIGNAL` explicitly when you install a
+non-`SIGTERM` daemon (such as Nginx on a plain Debian/Alpine base, or Apache
+`SIGWINCH`) or replace the base image's runtime with a process that expects a
+different graceful-shutdown signal.
 
-**Why.** `docker stop` and Kubernetes send `SIGTERM` by default. For Nginx,
-`SIGTERM` triggers a **fast shutdown** that drops active client connections
-immediately, whereas `SIGQUIT` tells Nginx workers to stop accepting new
-connections and finish serving in-flight requests cleanly before exiting.
+**Why.** `docker stop` and Kubernetes send `SIGTERM` by default. For Nginx
+installed on a plain OS base, `SIGTERM` triggers a **fast shutdown** that drops
+active client connections immediately, whereas `SIGQUIT` drains workers
+gracefully. Conversely, adding a blind `STOPSIGNAL` when the base already sets
+it is redundant — check first so audits don't produce false positives.
 
 **How.**
 
 ```dockerfile
-FROM nginxinc/nginx-unprivileged:1.29-alpine@sha256:0c79d56aee561a1d81c63f00eee5fb5fe29279560cdc55e91425133104c7fbe6
+# Plain Alpine/Debian base where you install nginx yourself — base StopSignal is SIGTERM
+FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
+RUN apk add --no-cache nginx
 STOPSIGNAL SIGQUIT
 ```
 
 Cite: [Dockerfile reference — STOPSIGNAL](https://docs.docker.com/reference/dockerfile/#stopsignal).
 
-**When NOT to apply.** Services that already handle `SIGTERM` gracefully (the
-default for Go, Node, Python/uvicorn, Rust, and `tini`).
+**When NOT to apply.** Services that already handle `SIGTERM` gracefully (Go,
+Node, Python/uvicorn, Rust, `tini`), or official daemon base images that
+already set the right `StopSignal` (verify with `docker image inspect`).
 
 ---
 
@@ -2406,16 +2417,21 @@ the container.
 declare persistent volumes at deploy time in `compose.yml` (COMPOSE-002) or
 Kubernetes manifests instead.
 
-**Why.** `VOLUME` inside a Dockerfile causes two surprising failure modes:
-1. **Silent build-time data loss.** Any subsequent `RUN` instruction (later in the same Dockerfile or in any derived child image) that modifies files under the declared `VOLUME` path is **silently discarded** by Docker/BuildKit.
-2. **Orphaned anonymous volumes.** Every `docker run` or CI test run that omits an explicit `-v` mount silently creates a persistent anonymous volume on the host disk that survives container exit unless `--rm` is passed.
+**Why.** Every `docker run` or CI test run against an image with a Dockerfile
+`VOLUME` that omits an explicit `-v` mount silently creates an **orphaned
+anonymous volume** on the host disk that persists after container exit unless
+`--rm` is passed. It also couples runtime storage policy to the image build and
+unexpectedly punches a writable hole through a `--read-only` root filesystem
+(SEC-031). *(Note: the older folklore that subsequent `RUN` writes under a
+`VOLUME` are discarded applies to the deprecated legacy builder; BuildKit
+preserves them.)*
 
 Cite: [Dockerfile reference — VOLUME](https://docs.docker.com/reference/dockerfile/#volume).
 
 **How.**
 
 ```dockerfile
-# bad — silently drops later writes and leaks anonymous volumes on every `docker run`
+# bad — leaks orphaned anonymous volumes on every `docker run` without `-v`
 VOLUME ["/app/data"]
 
 # good — create the directory with non-root ownership; mount volumes in compose.yml / Kubernetes
@@ -2427,3 +2443,7 @@ Redis) that intentionally mandate an anonymous volume fallback so users never
 accidentally write database files into the slow overlayfs writable layer.
 
 ---
+
+### Retired rule IDs
+
+- <a id="docker-010"></a>**`DOCKER-010`** — Retired; consolidated into [SEC-006](./security-build.md#sec-006--use-buildkit-secret-mounts-for-build-time-credentials). Number is intentionally left unused per `CONVENTIONS.md`.

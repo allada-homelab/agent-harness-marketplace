@@ -1201,9 +1201,8 @@ FROM golang:1.26-trixie AS builder
 WORKDIR /src
 
 # Pin known_hosts rather than running unverified `ssh-keyscan` (which is TOFU/MITM-prone; see DEVC-019).
-# Publish GitHub's documented host keys in a committed `known_hosts` file or verify fingerprints:
-COPY known_hosts /root/.ssh/known_hosts
-RUN chmod 0644 /root/.ssh/known_hosts
+# Publish GitHub's documented host keys in a committed `known_hosts` file and set mode during COPY (DOCKER-040):
+COPY --chmod=0644 known_hosts /root/.ssh/known_hosts
 
 RUN --mount=type=ssh \
     --mount=type=cache,target=/go/pkg/mod \
@@ -1688,3 +1687,8 @@ anything that self-updates at runtime. `tmpfs` contents are lost on
 restart; use a named volume for state that must survive.
 
 ---
+
+### Retired rule IDs
+
+- <a id="sec-005"></a>**`SEC-005`** — Retired; consolidated into [SEC-015](#sec-015--dockerignore-must-be-comprehensive-not-just-present). Number is intentionally left unused per `CONVENTIONS.md`.
+- <a id="sec-011"></a>**`SEC-011`** — Retired; platform-specific host build-dir exclusions folded into [SEC-015](#sec-015--dockerignore-must-be-comprehensive-not-just-present). Number is intentionally left unused per `CONVENTIONS.md`.

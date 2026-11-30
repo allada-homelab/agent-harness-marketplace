@@ -112,9 +112,10 @@ when `/app/target` is cache-mounted; the build will fail deterministically.
 `[profile.release]` (or run `strip` in the builder).
 
 **Why.** Without `--locked`, Cargo silently updates `Cargo.lock` inside the
-container build and ships unreviewed crate versions. Unstripped Rust release
-binaries include full symbol/debug tables and are typically 3–5× larger than
-stripped binaries.
+container build and ships unreviewed crate versions. Cargo 1.77+ strips
+debuginfo from release builds by default (when `debug = false`), and setting
+`strip = true` additionally strips ELF symbol tables for a further ~10–25%
+binary size reduction.
 
 **How.**
 
@@ -205,6 +206,8 @@ prior layers even if deleted in a later `RUN`.
 **How.**
 
 ```dockerfile
+# Pin SSH host keys when using --mount=type=ssh (SEC-020)
+COPY --chmod=0644 known_hosts /root/.ssh/known_hosts
 RUN --mount=type=cache,id=cargo-reg-${TARGETARCH:-amd64},target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=cargo-git-${TARGETARCH:-amd64},target=/usr/local/cargo/git,sharing=locked \
     --mount=type=secret,id=cargo_token,env=CARGO_REGISTRIES_PRIVATE_TOKEN,required=true \

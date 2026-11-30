@@ -45,7 +45,6 @@ COPY backend/internal/ ./internal/
 
 RUN --mount=type=cache,id=gomod,target=/go/pkg/mod,sharing=locked \
     --mount=type=cache,id=gobuild-${TARGETOS:-linux}-${TARGETARCH:-amd64},target=/root/.cache/go-build,sharing=locked \
-    --network=none \
     CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} \
     go build -trimpath -ldflags="-s -w" -o /out/app ./cmd/app
 

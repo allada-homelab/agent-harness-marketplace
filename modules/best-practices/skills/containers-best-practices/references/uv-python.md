@@ -883,7 +883,7 @@ universal hash-pinned `uv.lock`, native `--no-install-project` /
 that must stay on `pip`:
 1. Share a pinned `FROM python:3.13-slim-trixie@sha256:... AS base` stage.
 2. Create an isolated `venv` (`python -m venv /opt/venv`), prepend `ENV PATH="/opt/venv/bin:$PATH" PIP_DISABLE_PIP_VERSION_CHECK=1`, and never run `pip install --upgrade pip` on every build (DOCKER-048).
-3. Use a two-pass install: bind-mount `requirements.txt` with `--mount=type=cache,id=pip-${TARGETARCH:-amd64},target=/root/.cache/pip,sharing=locked` for `pip install --require-hashes -r requirements.txt`, then copy source and run `pip install --no-deps --no-build-isolation . && python -m compileall -q /opt/venv`.
+3. Use a two-pass install: bind-mount `requirements.txt` with `--mount=type=cache,id=pip-${TARGETARCH:-amd64},target=/root/.cache/pip,sharing=locked` for `pip install --require-hashes -r requirements.txt`, then copy source and run `pip install --no-deps . && python -m compileall -q /opt/venv` (omit `--no-build-isolation` unless build backends like `hatchling`/`setuptools` are already installed in `/opt/venv`).
 4. **Never** set `ENV PIP_NO_CACHE_DIR=1` (or `--no-cache-dir`) when using a `/root/.cache/pip` BuildKit cache mount — it silently disables the cache mount!
 5. Optionally uninstall `pip`/`setuptools`/`wheel` from `/opt/venv` at the end of `builder` before copying `/opt/venv` into `final`.
 

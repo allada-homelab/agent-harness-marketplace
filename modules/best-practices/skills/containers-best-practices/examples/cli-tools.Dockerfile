@@ -53,26 +53,30 @@ COPY --from=mikefarah/yq:4@sha256:7834187596ad56fd5a81436114e0b0b9dd54c91bb43946
 #    instead of unverified `curl ... | sh` (DOCKER-026, SEC-017):
 #    ADD --checksum=sha256:<exact-hex-digest> https://example.com/releases/tool-v1.2.3.tar.gz /tmp/tool.tar.gz
 
-# 3. Install Python CLI tools in isolated venvs onto global PATH via UV_TOOL_BIN_DIR (UV-009)
-ENV UV_LINK_MODE=copy \
-    UV_PYTHON_DOWNLOADS=0 \
-    UV_NO_MANAGED_PYTHON=1 \
-    UV_TOOL_BIN_DIR=/usr/local/bin \
-    UV_TOOL_DIR=/opt/uv-tools
-
-RUN --mount=type=cache,id=uv-${TARGETARCH:-amd64},target=/root/.cache/uv,sharing=locked \
-    uv tool install ruff==0.14.0 \
- && uv tool install mypy==1.18.2
-
 RUN DEBIAN_FRONTEND=noninteractive apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git tini \
  && rm -rf /var/lib/apt/lists/*
 
+# Create non-root user and own empty dirs BEFORE installing tools (avoids overlayfs chown -R copy-up — DOCKER-040)
 RUN groupadd --system --gid 10001 dev \
  && useradd --system --uid 10001 --gid 10001 --create-home --shell /bin/bash dev \
- && chown -R 10001:10001 /app /opt/uv-tools
+ && mkdir -p /opt/uv-tools/bin /app \
+ && chown 10001:10001 /opt/uv-tools /opt/uv-tools/bin /app
 
+# 3. Install Python CLI tools as the non-root user onto PATH via UV_TOOL_BIN_DIR + uid/gid cache mount (UV-009, DOCKER-009)
 USER 10001:10001
+ENV UV_LINK_MODE=copy \
+    UV_PYTHON_DOWNLOADS=0 \
+    UV_NO_MANAGED_PYTHON=1 \
+    UV_TOOL_BIN_DIR=/opt/uv-tools/bin \
+    UV_TOOL_DIR=/opt/uv-tools \
+    UV_CACHE_DIR=/tmp/uv-cache \
+    PATH="/opt/uv-tools/bin:$PATH"
+
+RUN --mount=type=cache,id=uv-dev-${TARGETARCH:-amd64},target=/tmp/uv-cache,uid=10001,gid=10001,sharing=locked \
+    uv tool install ruff==0.14.0 \
+ && uv tool install mypy==1.18.2
+
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["bash"]
 

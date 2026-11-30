@@ -28,8 +28,9 @@ RUN npm run build
 # ---- Final minimal runtime stage: unprivileged Nginx (UID 101:101, port 8080) ----
 FROM nginxinc/nginx-unprivileged:1.29-alpine@sha256:0c79d56aee561a1d81c63f00eee5fb5fe29279560cdc55e91425133104c7fbe6 AS final
 
-# Inline SPA + read-only-ready server config (DOCKER-014, DOCKER-045, COMPOSE-014, NODE-006)
-# At deploy time with `read_only: true`, mount tmpfs on /tmp, /var/cache/nginx, and /var/run.
+# Inline SPA server config (DOCKER-014, DOCKER-045, COMPOSE-014, NODE-006)
+# The base image's `/etc/nginx/nginx.conf` already places pid and temp paths under `/tmp`,
+# so `--read-only --tmpfs /tmp` works out of the box without duplicating temp directives here.
 COPY --chown=101:101 <<'EOF' /etc/nginx/conf.d/default.conf
 server {
     listen 8080;
@@ -37,13 +38,6 @@ server {
 
     root /usr/share/nginx/html;
     index index.html;
-
-    # Redirect temp paths to /tmp for --read-only rootfs compatibility (DOCKER-045, SEC-031)
-    client_body_temp_path /tmp/client_temp;
-    proxy_temp_path       /tmp/proxy_temp;
-    fastcgi_temp_path     /tmp/fastcgi_temp;
-    uwsgi_temp_path       /tmp/uwsgi_temp;
-    scgi_temp_path        /tmp/scgi_temp;
 
     # Local liveness endpoint — never proxies upstream (COMPOSE-014)
     location = /__healthz {
@@ -76,8 +70,7 @@ COPY --from=builder --link --chown=101:101 /app/dist /usr/share/nginx/html
 USER 101:101
 EXPOSE 8080
 
-# SIGQUIT drains active Nginx connections gracefully instead of dropping them on SIGTERM (DOCKER-046)
-STOPSIGNAL SIGQUIT
+# Base image already sets StopSignal=SIGQUIT for graceful worker drain (verify with `docker image inspect` — DOCKER-046)
 
 # BusyBox wget is already present in alpine; no curl install needed (DOCKER-007, COMPOSE-014)
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \

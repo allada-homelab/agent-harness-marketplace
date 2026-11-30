@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Go static binary service (multi-arch native cross-compile, zero QEMU)
 # Demonstrates: FROM --platform=$BUILDPLATFORM cross-compilation (GOC-001, BUILDX-006),
-# two-pass dual cache mounts + offline Pass 2 (GOC-002, DOCKER-033, DOCKER-035),
+# two-pass dual cache mounts (GOC-002, DOCKER-009, DOCKER-035),
 # stripped reproducible binary (GOC-003), distroless/static:nonroot runtime (GOC-004),
 # Go 1.25+ native container-aware GOMAXPROCS (GOC-005), and post-RUN OCI labels (DOCKER-023).
 
@@ -21,14 +21,15 @@ RUN --mount=type=cache,id=gomod,target=/go/pkg/mod,sharing=locked \
     --mount=type=bind,source=go.sum,target=go.sum \
     go mod download
 
-# Pass 2: compile static binary offline using arch-scoped build cache (GOC-001, GOC-002, GOC-003, DOCKER-033)
+# Pass 2: compile static binary using arch-scoped build cache (GOC-001, GOC-002, GOC-003).
+# Do NOT add `--network=none` here: if BuildKit prunes the gomod cache mount while Pass 1 stays
+# CACHED, go build must still be able to re-fetch modules (DOCKER-009; use `--network=none` only with `-mod=vendor`).
 COPY go.mod go.sum ./
 COPY cmd/ ./cmd/
 COPY internal/ ./internal/
 
 RUN --mount=type=cache,id=gomod,target=/go/pkg/mod,sharing=locked \
     --mount=type=cache,id=gobuild-${TARGETOS:-linux}-${TARGETARCH:-amd64},target=/root/.cache/go-build,sharing=locked \
-    --network=none \
     CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} \
     go build -trimpath -ldflags="-s -w" -o /out/app ./cmd/app
 

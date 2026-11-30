@@ -32,8 +32,8 @@
 **/.tox
 **/.nox
 **/dist
-**/build
 **/*.egg-info
+# Note: uncomment `**/build` or `**/bin` only if your repo has no source code in those directories.
 
 # Node.js / Bun / Frontend (SEC-015 — host node_modules has wrong native addons)
 **/node_modules
@@ -49,14 +49,14 @@
 
 # Go & Rust build outputs
 **/target
-**/bin
 **/coverage
 **/*.out
 **/*.test
 
-# Docker & container orchestration files
+# Docker & container orchestration files (globs are case-sensitive)
 Dockerfile*
 *.dockerfile
+*.Dockerfile
 .dockerignore
 compose*.yml
 compose*.yaml

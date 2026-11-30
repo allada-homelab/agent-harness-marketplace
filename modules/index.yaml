@@ -218,9 +218,8 @@ modules:
     - pi
     tags: []
     command: false
-    summary: Use when working with Dockerfiles, docker-compose/compose.yml, buildx, dev containers (devcontainer.json),
-      or .dockerignore — including Python (uv and legacy pip), Go, Node.js/TypeScript/Bun/React/Next.js,
-      Rust, and polyglot container builds.
+    summary: Use when working with Dockerfiles, compose.yml, buildx, devcontainer.json, or .dockerignore
+      — including Python (uv/pip), Go, Node/TS/Bun/React, Rust, and polyglot builds.
   - name: databases-best-practices
     path: modules/best-practices/skills/databases-best-practices/SKILL.md
     harness:

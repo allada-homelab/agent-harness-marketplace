@@ -13,10 +13,11 @@ WORKDIR /app
 
 # ---- Stage 1A: Compile TypeScript (runs in parallel with deps-prod — DOCKER-043) ----
 # Note: NODE_ENV is intentionally UNSET here so `npm ci` installs devDependencies (NODE-002).
+# Default `sharing=shared` (not `locked`) lets `build` and `deps-prod` share npm's cache concurrently.
 FROM base AS build
 ARG TARGETARCH
 
-RUN --mount=type=cache,id=npm-${TARGETARCH:-amd64},target=/root/.npm,sharing=locked \
+RUN --mount=type=cache,id=npm-${TARGETARCH:-amd64},target=/root/.npm \
     --mount=type=bind,source=package.json,target=package.json \
     --mount=type=bind,source=package-lock.json,target=package-lock.json \
     npm ci --no-audit --no-fund
@@ -29,7 +30,7 @@ RUN npm run build
 FROM base AS deps-prod
 ARG TARGETARCH
 
-RUN --mount=type=cache,id=npm-${TARGETARCH:-amd64},target=/root/.npm,sharing=locked \
+RUN --mount=type=cache,id=npm-${TARGETARCH:-amd64},target=/root/.npm \
     --mount=type=bind,source=package.json,target=package.json \
     --mount=type=bind,source=package-lock.json,target=package-lock.json \
     npm ci --omit=dev --no-audit --no-fund

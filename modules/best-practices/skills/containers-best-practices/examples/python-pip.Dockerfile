@@ -32,11 +32,12 @@ RUN --mount=type=cache,id=pip-${TARGETARCH:-amd64},target=/root/.cache/pip,shari
     --mount=type=bind,source=requirements.txt,target=requirements.txt \
     pip install --require-hashes -r requirements.txt
 
-# Pass 2: install local package non-editably, pre-compile bytecode, and strip installer CVEs
+# Pass 2: install local package non-editably, pre-compile bytecode, and strip installer CVEs.
+# Omit `--no-build-isolation` unless build backends (e.g., hatchling/setuptools) are pre-installed in /opt/venv.
 COPY pyproject.toml README.md ./
 COPY src/ ./src/
 RUN --mount=type=cache,id=pip-${TARGETARCH:-amd64},target=/root/.cache/pip,sharing=locked \
-    pip install --no-deps --no-build-isolation . \
+    pip install --no-deps . \
  && python -m compileall -q /opt/venv \
  && pip uninstall -y pip setuptools wheel
 

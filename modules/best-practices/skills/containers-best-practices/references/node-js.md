@@ -6,8 +6,8 @@
 - NODE-001 — Parallel multi-stage Node/TS builds with `npm ci --omit=dev` and `/root/.npm` cache mounts
 - NODE-002 — Set `ENV NODE_ENV=production` in the final runtime stage only
 - NODE-003 — Never run `npm`/`pnpm`/`yarn`/`bun run` as production PID 1; run the runtime directly behind `tini`
-- NODE-004 — `pnpm` in Docker: install pinned `pnpm` without relying on Corepack, match `PNPM_HOME`/store cache, and use `pnpm deploy`
-- NODE-005 — Bun in Docker: parallel `deps-prod`/`build` stages, `bun.lock` + cache mounts, and libc parity for `--compile`
+- NODE-004 — `pnpm` in Docker: install pinned `pnpm` without relying on Corepack, match store cache env vars, and use `pnpm deploy`
+- NODE-005 — Bun in Docker: bundle without dead `node_modules` (or `--packages=external` + `deps-prod`), `bun.lock` + cache mounts, and libc parity for `--compile`
 - NODE-006 — Serve React/Vite static SPAs from `nginxinc/nginx-unprivileged`, never a Node container
 - NODE-007 — Next.js SSR: use `output: "standalone"` with `HOSTNAME="0.0.0.0"` and copy static + public assets
 - NODE-008 — Match builder/runtime libc and OpenSSL for native addons and Prisma
@@ -32,7 +32,9 @@ Apply alongside the general Dockerfile rules (especially DOCKER-001, 002, 005,
 stages (DOCKER-043) feeding a clean `final` stage. Always use `npm ci` (never
 `npm install`), `--omit=dev` for production dependencies (not deprecated
 `--only=production`), bind-mounted manifests (DOCKER-035), and
-`--mount=type=cache,id=npm-${TARGETARCH:-amd64},target=/root/.npm,sharing=locked`.
+`--mount=type=cache,id=npm-${TARGETARCH:-amd64},target=/root/.npm` (using the
+default `sharing=shared` — npm's cache is concurrency-safe, whereas
+`sharing=locked` serializes the two sibling stages!).
 
 **Why.** `npm install` can silently mutate or ignore `package-lock.json`.
 Single-stage builds ship `typescript`, `@types/*`, test runners, and raw `.ts`
@@ -49,7 +51,7 @@ WORKDIR /app
 
 FROM base AS build
 ARG TARGETARCH
-RUN --mount=type=cache,id=npm-${TARGETARCH:-amd64},target=/root/.npm,sharing=locked \
+RUN --mount=type=cache,id=npm-${TARGETARCH:-amd64},target=/root/.npm \
     --mount=type=bind,source=package.json,target=package.json \
     --mount=type=bind,source=package-lock.json,target=package-lock.json \
     npm ci --no-audit --no-fund
@@ -59,7 +61,7 @@ RUN npm run build
 
 FROM base AS deps-prod
 ARG TARGETARCH
-RUN --mount=type=cache,id=npm-${TARGETARCH:-amd64},target=/root/.npm,sharing=locked \
+RUN --mount=type=cache,id=npm-${TARGETARCH:-amd64},target=/root/.npm \
     --mount=type=bind,source=package.json,target=package.json \
     --mount=type=bind,source=package-lock.json,target=package-lock.json \
     npm ci --omit=dev --no-audit --no-fund
@@ -137,21 +139,25 @@ runner (`npm run dev`, `tsx watch`) is intentionally used.
 
 ---
 
-## NODE-004 — `pnpm` in Docker: install pinned `pnpm` without relying on Corepack, match `PNPM_HOME`/store cache, and use `pnpm deploy`
+## NODE-004 — `pnpm` in Docker: install pinned `pnpm` without relying on Corepack, match store cache env vars, and use `pnpm deploy`
 
 **What.** Do not rely on `RUN corepack enable` (Node.js 25+ removed Corepack).
-In the `builder` stage only, set `ENV PNPM_HOME="/pnpm" PATH="/pnpm:$PATH" npm_config_store_dir="/pnpm/store"`,
-install a pinned `pnpm@<ver>` via `npm install -g`, mount
+In the `builder` stage only, set `ENV PNPM_HOME="/pnpm" PATH="/pnpm:$PATH"`,
+pin the store path with **both** `pnpm_config_store_dir="/pnpm/store"` (pnpm ≥11)
+and `npm_config_store_dir="/pnpm/store"` (pnpm ≤10), install a pinned
+`pnpm@<ver>` via `npm install -g`, mount
 `--mount=type=cache,id=pnpm-${TARGETARCH:-amd64},target=/pnpm/store,sharing=locked`,
 and run `pnpm install --frozen-lockfile`. For monorepos, extract a clean
-production tree with `pnpm deploy --filter=<app> --prod /prod/app` (and use
-`COPY --parents packages/*/package.json ./` per DOCKER-031). Never ship `pnpm`
-in the final stage.
+production tree with `pnpm deploy --filter=<app> --prod /prod/app` (starting in
+pnpm v10, either set `inject-workspace-packages=true` in `.npmrc` or pass
+`--legacy`) and use `COPY --parents packages/*/package.json ./` (DOCKER-031).
+Never ship `pnpm` in the final stage.
 
-**Why.** Three common failures:
+**Why.** Four common failures:
 1. `RUN corepack enable` fails outright on `node:25+`.
-2. Mounting `target=/pnpm/store` without setting `npm_config_store_dir=/pnpm/store` (or `pnpm config set store-dir /pnpm/store`) causes pnpm to write to `/root/.local/share/pnpm/store`, silently bypassing the cache mount!
-3. Copying a monorepo's root `node_modules` drags workspace symlinks and unrelated packages into production; `pnpm deploy --prod` produces a self-contained runtime directory.
+2. Mounting `target=/pnpm/store` without matching the store env var causes pnpm to write to `/root/.local/share/pnpm/store`, silently bypassing the cache mount — and pnpm 11+/12+ ignores `npm_config_store_dir`, requiring `pnpm_config_store_dir` instead!
+3. Starting in pnpm v10, `pnpm deploy` fails with `ERR_PNPM_DEPLOY_NONINJECTED_WORKSPACE` unless `inject-workspace-packages=true` is configured or `--legacy` is passed.
+4. Copying a monorepo's root `node_modules` drags workspace symlinks and unrelated packages into production; `pnpm deploy --prod` produces a self-contained runtime directory.
 
 **How.**
 
@@ -162,11 +168,13 @@ WORKDIR /app
 
 FROM base AS build
 ARG TARGETARCH
+# Set both pnpm_config_store_dir (pnpm >=11) and npm_config_store_dir (pnpm <=10)
 ENV PNPM_HOME="/pnpm" \
     PATH="/pnpm:$PATH" \
+    pnpm_config_store_dir="/pnpm/store" \
     npm_config_store_dir="/pnpm/store"
 
-RUN --mount=type=cache,id=npm-${TARGETARCH:-amd64},target=/root/.npm,sharing=locked \
+RUN --mount=type=cache,id=npm-${TARGETARCH:-amd64},target=/root/.npm \
     npm install -g pnpm@10.12.1
 
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
@@ -176,15 +184,22 @@ RUN --mount=type=cache,id=pnpm-${TARGETARCH:-amd64},target=/pnpm/store,sharing=l
 
 COPY packages/ ./packages/
 RUN pnpm --filter=@org/api build \
- && pnpm deploy --filter=@org/api --prod /prod/api
+ && pnpm deploy --filter=@org/api --prod --legacy /prod/api
 
 FROM base AS final
 ENV NODE_ENV=production
+RUN DEBIAN_FRONTEND=noninteractive apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tini \
+ && rm -rf /var/lib/apt/lists/*
+RUN groupadd --system --gid 10001 app \
+ && useradd --system --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin app
 COPY --from=build --link --chown=10001:10001 /prod/api /app
 USER 10001:10001
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["node", "dist/index.js"]
 ```
+
+*(If your workspace sets `inject-workspace-packages=true` in `.npmrc`, drop `--legacy` from `pnpm deploy`.)*
 
 When BuildKit cache mounts are unavailable (e.g., layer-cache-only CI), use
 `COPY pnpm-lock.yaml ./` → `RUN pnpm fetch --prod` → `COPY package.json ./` →
@@ -196,21 +211,27 @@ with `yarn install --immutable`.
 
 ---
 
-## NODE-005 — Bun in Docker: parallel `deps-prod`/`build` stages, `bun.lock` + cache mounts, and libc parity for `--compile`
+## NODE-005 — Bun in Docker: bundle without dead `node_modules` (or `--packages=external` + `deps-prod`), `bun.lock` + cache mounts, and libc parity for `--compile`
 
 **What.** Use pinned `oven/bun:<ver>-slim` (or `oven/bun:<ver>-distroless` for
 hardened runtimes), mount
-`--mount=type=cache,id=bun-${TARGETARCH:-amd64},target=/root/.bun/install/cache,sharing=locked`
-immediately after `RUN` (never after `cd ... &&`), pass `--frozen-lockfile`
-against Bun 1.2+'s text `bun.lock`, and run `bun dist/index.js` directly as
-non-root `USER 1000:1000` (`bun`). When using `bun build --compile`, pair
-Debian-compiled binaries with `gcr.io/distroless/base-debian13:nonroot` (glibc),
-never Alpine or `scratch` unless compiled with `--target=bun-linux-musl-*`.
+`--mount=type=cache,id=bun-${TARGETARCH:-amd64},target=/root/.bun/install/cache`
+immediately after `RUN` (never after `cd ... &&`; keep default `sharing=shared`
+when sibling stages share the cache), pass `--frozen-lockfile` against Bun
+1.2+'s text `bun.lock`, and run `bun dist/index.js` directly as non-root
+`USER 1000:1000` (`bun`). Because `bun build --target bun` inlines JS
+dependencies by default, do **not** also copy `node_modules` into `final`
+(unless you explicitly pass `--packages=external` for native addons, in which
+case pair it with a sibling `deps-prod` stage). When using `bun build --compile`,
+pair Debian-compiled binaries with `gcr.io/distroless/base-debian13:nonroot`
+(glibc), never Alpine or `scratch` unless compiled with
+`--target=bun-linux-x64-musl` or `--target=bun-linux-arm64-musl`.
 
-**Why.** Three frequent Bun Docker failures:
+**Why.** Four frequent Bun Docker failures:
 1. Placing `--mount=type=cache` after `cd /temp &&` is a Dockerfile syntax error — use `WORKDIR` instead of `cd` (DOCKER-012).
-2. `bun build --compile` on Debian dynamically links glibc; dropping that binary into `alpine` or `scratch` crashes immediately with `not found`.
-3. Mounting `/root/.bun/install/cache` after switching to `USER bun` (`1000:1000`) fails with `EACCES` unless `uid=1000,gid=1000` and `BUN_INSTALL_CACHE_DIR` match (DOCKER-009).
+2. `bun build` already bundles dependencies into `dist/index.js`, so shipping a separate `deps-prod` `node_modules` tree beside a default bundle wastes space and CVE surface; conversely, running `bun test` inside the Dockerfile fails with exit 1 when no test files are copied under `src/`.
+3. `bun build --compile` on Debian dynamically links glibc; dropping that binary into `alpine` or `scratch` crashes immediately with `not found`.
+4. Mounting `/root/.bun/install/cache` after switching to `USER bun` (`1000:1000`) fails with `EACCES` unless `uid=1000,gid=1000` and `BUN_INSTALL_CACHE_DIR` match (DOCKER-009).
 
 **How.**
 
@@ -219,26 +240,18 @@ never Alpine or `scratch` unless compiled with `--target=bun-linux-musl-*`.
 FROM oven/bun:1-slim@sha256:b780593f3e10918cbdaec3d5a08d52224b9198069a65eb47812085c2ec007643 AS base
 WORKDIR /app
 
-FROM base AS deps-prod
-ARG TARGETARCH
-RUN --mount=type=cache,id=bun-${TARGETARCH:-amd64},target=/root/.bun/install/cache,sharing=locked \
-    --mount=type=bind,source=package.json,target=package.json \
-    --mount=type=bind,source=bun.lock,target=bun.lock \
-    bun install --frozen-lockfile --production
-
 FROM base AS build
 ARG TARGETARCH
-RUN --mount=type=cache,id=bun-${TARGETARCH:-amd64},target=/root/.bun/install/cache,sharing=locked \
+RUN --mount=type=cache,id=bun-${TARGETARCH:-amd64},target=/root/.bun/install/cache \
     --mount=type=bind,source=package.json,target=package.json \
     --mount=type=bind,source=bun.lock,target=bun.lock \
     bun install --frozen-lockfile
 COPY package.json tsconfig.json ./
 COPY src/ ./src/
-RUN bun build ./src/index.ts --outdir ./dist --target bun
+RUN bun build ./src/index.ts --outdir ./dist --target bun --minify
 
 FROM base AS final
 ENV NODE_ENV=production
-COPY --from=deps-prod --link --chown=1000:1000 /app/node_modules ./node_modules
 COPY --from=build --link --chown=1000:1000 /app/dist ./dist
 COPY --link --chown=1000:1000 package.json ./
 USER 1000:1000
@@ -339,10 +352,12 @@ those via `nginxinc/nginx-unprivileged` (NODE-006) with no Node runtime at all.
 
 **What.** Keep `builder` and `final` stages on the same Node major and OS/libc
 family (e.g., `node:24-trixie` builder → `node:24-trixie-slim` runtime) when
-using native `.node` addons (`sharp`, `better-sqlite3`, `bcrypt`) or Prisma.
-For Prisma on Debian Bookworm/Trixie, declare
-`binaryTargets = ["native", "debian-openssl-3.0.x"]` in `schema.prisma` and
-ensure `openssl` is installed in the slim runtime stage.
+using native `.node` addons (`sharp`, `better-sqlite3`, `bcrypt`) or Prisma
+with its Rust query engine (Prisma ≤6). For Prisma ≤6 on Debian Bookworm/Trixie,
+declare `binaryTargets = ["native", "debian-openssl-3.0.x"]` in `schema.prisma`
+and ensure `openssl` is installed in the slim runtime stage. *(Prisma 7's
+default JS/WASM client removes the native query-engine binary, making
+`binaryTargets` unnecessary there.)*
 
 **Why.** Native addons compile against a specific Node ABI and C library
 (`glibc` vs `musl`), and Prisma query engines dynamically link the exact

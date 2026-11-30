@@ -58,7 +58,6 @@ COPY internal/ ./internal/
 
 RUN --mount=type=cache,id=gomod,target=/go/pkg/mod,sharing=locked \
     --mount=type=cache,id=gobuild-${TARGETOS:-linux}-${TARGETARCH:-amd64},target=/root/.cache/go-build,sharing=locked \
-    --network=none \
     CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} \
     go build -trimpath -ldflags="-s -w" -o /out/app ./cmd/app
 ```
@@ -76,7 +75,7 @@ and switch the runtime stage from `distroless/static` to `distroless/cc` or
 
 **What.** Split dependency fetching from compilation and mount both Go caches:
 1. **Pass 1:** Bind-mount `go.mod` and `go.sum` (DOCKER-035) and run `go mod download` with `--mount=type=cache,id=gomod,target=/go/pkg/mod,sharing=locked`.
-2. **Pass 2:** Copy source and run `go build` with both `/go/pkg/mod` (arch-independent) and `/root/.cache/go-build` scoped by `${TARGETOS}-${TARGETARCH}` (DOCKER-017), adding `--network=none` (DOCKER-033).
+2. **Pass 2:** Copy source and run `go build` with both `/go/pkg/mod` (arch-independent) and `/root/.cache/go-build` scoped by `${TARGETOS}-${TARGETARCH}` (DOCKER-017). Do **not** add `--network=none` to Pass 2 when modules live only in the cache mount: if BuildKit prunes the `gomod` cache mount while Pass 1 stays `CACHED`, Pass 2 must still be able to re-fetch modules (DOCKER-009). Use `--network=none` only with `-mod=vendor` or modules baked into a layer.
 
 Declare `ENV GOMODCACHE=/go/pkg/mod GOCACHE=/root/.cache/go-build` explicitly so
 the cache mount targets match even if `GOPATH` or `HOME` changes.
@@ -99,13 +98,12 @@ RUN --mount=type=cache,id=gomod,target=/go/pkg/mod,sharing=locked \
     --mount=type=bind,source=go.sum,target=go.sum \
     go mod download
 
-# Pass 2: compile offline using both caches
+# Pass 2: compile using both caches (no --network=none while modules live only in cache mount — DOCKER-009)
 COPY go.mod go.sum ./
 COPY cmd/ ./cmd/
 COPY internal/ ./internal/
 RUN --mount=type=cache,id=gomod,target=/go/pkg/mod,sharing=locked \
     --mount=type=cache,id=gobuild-${TARGETOS:-linux}-${TARGETARCH:-amd64},target=/root/.cache/go-build,sharing=locked \
-    --network=none \
     CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} \
     go build -trimpath -ldflags="-s -w" -o /out/app ./cmd/app
 ```
@@ -252,10 +250,11 @@ RUN --mount=type=cache,id=gomod,target=/go/pkg/mod,sharing=locked \
  && git config --global --unset-all url."https://x-access-token:${GH_TOKEN}@github.com/".insteadOf
 ```
 
-Or with SSH agent forwarding (`docker buildx build --ssh default .`):
+Or with SSH agent forwarding (`docker buildx build --ssh default .`, with pinned `known_hosts` per SEC-020):
 
 ```dockerfile
 ENV GOPRIVATE=github.com/myorg/*
+COPY --chmod=0644 known_hosts /root/.ssh/known_hosts
 RUN --mount=type=cache,id=gomod,target=/go/pkg/mod,sharing=locked \
     --mount=type=bind,source=go.mod,target=go.mod \
     --mount=type=bind,source=go.sum,target=go.sum \
