@@ -102,7 +102,7 @@ Use when working with gRPC — .proto files and Protobuf Editions / proto3 schem
 
 # meta-best-practices
 
-Use when adding, editing, or reviewing rules in the best-practices library — covers the one-file-per-rule OKF v0.3 layout (references/<topic>/<ID>--<slug>.md), rule-ID format (PREFIX-NNN), frontmatter keys (tags, x-bp-when applicability, x-bp-requires version floors), severity scale, four-part What/Why/How/When-NOT-to-apply bodies, SKILL.md shape, description-field rules, portable-skill lint rules, and the tools/rules.py authoring script. Activate on phrases like "best practices format", "add a rule", "rule format", "severity scale", "new domain skill", or when generating content for any *-best-practices skill.
+Use when adding, editing, or reviewing rules in the best-practices library — rule files (references/<topic>/<ID>--<slug>.md), PREFIX-NNN IDs, frontmatter (tags, x-bp-when, x-bp-requires), severity, What/Why/How/When-NOT-to-apply bodies, SKILL.md shape, description rules, and tools/rules.py. Activate on "add a rule", "rule format", "severity scale", "new domain skill", or when generating content for any *-best-practices skill.
 
 * [SKILL.md](skills/meta-best-practices/SKILL.md) - when to apply it and how to find rules
 
