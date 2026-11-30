@@ -186,7 +186,7 @@ uvicorn app.main:create_app --factory \
 ```
 
 ```python
-from fastapi import status
+from fastapi import HTTPException, status
 from fastapi.responses import JSONResponse
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -220,22 +220,16 @@ class MaxBodySizeMiddleware:
             if message["type"] == "http.request":
                 received += len(message.get("body", b""))
                 if received > self.max_bytes:
-                    raise _BodyTooLarge()
+                    # FastAPI turns any other exception raised while reading the body
+                    # into a 400; an HTTPException passes through to the app's
+                    # handler (FAPI-050) as a 413.
+                    raise HTTPException(
+                        status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                        detail="Request body exceeds limit.",
+                    )
             return message
 
-        try:
-            await self.app(scope, limited_receive, send)
-        except _BodyTooLarge:
-            resp = JSONResponse(
-                {"type": "about:blank", "title": "Content Too Large", "status": 413, "detail": "Request body exceeds limit."},
-                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-                media_type="application/problem+json",
-            )
-            await resp(scope, receive, send)
-
-
-class _BodyTooLarge(Exception):
-    pass
+        await self.app(scope, limited_receive, send)
 ```
 
 Also enforce matching body caps at the edge proxy (e.g. nginx

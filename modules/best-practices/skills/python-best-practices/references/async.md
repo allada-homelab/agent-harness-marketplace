@@ -681,7 +681,7 @@ def _done(task: asyncio.Task[object]) -> None:
     if not task.cancelled() and (exc := task.exception()) is not None:
         log.error("background task failed", exc_info=exc)
 
-def fire_and_forget[T](coro: Coroutine[object, object, T]) -> asyncio.Task[T]:
+def fire_and_forget(coro: Coroutine[object, object, object]) -> asyncio.Task[object]:
     task = asyncio.create_task(coro)
     background_tasks.add(task)
     task.add_done_callback(_done)
@@ -743,7 +743,7 @@ class Service:
         if not task.cancelled() and (exc := task.exception()) is not None:
             log.error("background task failed", exc_info=exc)
 
-    def spawn[T](self, coro: Coroutine[object, object, T]) -> asyncio.Task[T]:
+    def spawn(self, coro: Coroutine[object, object, object]) -> asyncio.Task[object]:
         task = asyncio.create_task(coro)
         self._background.add(task)
         task.add_done_callback(self._done)

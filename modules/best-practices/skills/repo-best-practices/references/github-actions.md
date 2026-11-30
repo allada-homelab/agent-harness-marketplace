@@ -438,7 +438,8 @@ workflows:
 2. If a privileged workflow (`workflow_run`) must post a PR comment or
    label, download only that data artifact, validate/parse it as inert data
    (never execute scripts from it, never check out the PR head), and keep
-   permissions minimal (`pull-requests: write` only):
+   permissions minimal (`actions: read` to download the other run's
+   artifact, `pull-requests: write` to comment):
 
 ```yaml
 on:
@@ -454,6 +455,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
+      actions: read
       pull-requests: write
     steps:
       - uses: actions/download-artifact@<40-char-sha>  # vX.Y.Z

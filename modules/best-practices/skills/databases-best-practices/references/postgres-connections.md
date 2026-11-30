@@ -185,7 +185,8 @@ async def transfer(
     # so callers can read `record.id` after the commit below.
     async with session.begin():
         # Every transfer locks in ascending id order, so A->B and B->A queue instead of deadlocking.
-        # key_share=False + read=False; pass key_share=True for FOR NO KEY UPDATE when PKs don't change.
+        # key_share=True emits FOR NO KEY UPDATE: enough here, since balances change but keys don't.
+        # Use plain .with_for_update() (FOR UPDATE) when you delete the row or change its key.
         locked = await session.scalars(
             select(Account)
             .where(Account.id.in_((source_id, target_id)))
@@ -383,11 +384,7 @@ def make_pgbouncer_psycopg_engine(url: str) -> AsyncEngine:
     return create_async_engine(
         url,  # postgresql+psycopg://...
         poolclass=NullPool,
-        connect_args={
-            "prepare_threshold": None,  # disable automatic prepared statements
-            "options": "-c statement_timeout=30s -c lock_timeout=5s"
-            " -c idle_in_transaction_session_timeout=60s",
-        },
+        connect_args={"prepare_threshold": None},  # disable automatic prepared statements
     )
 
 
@@ -396,15 +393,20 @@ def make_pgbouncer_asyncpg_engine(url: str) -> AsyncEngine:
     return create_async_engine(
         url,  # postgresql+asyncpg://...
         poolclass=NullPool,
-        connect_args={
-            "statement_cache_size": 0,  # disable asyncpg prepared-statement cache
-            "server_settings": {
-                "statement_timeout": "30s",
-                "lock_timeout": "5s",
-                "idle_in_transaction_session_timeout": "60s",
-            },
-        },
+        connect_args={"statement_cache_size": 0},  # disable asyncpg prepared-statement cache
     )
+```
+
+Don't send the PG-014 timeouts as startup parameters (`options` /
+`server_settings`) through PgBouncer: by default it rejects any startup
+parameter it doesn't track, and one listed in `ignore_startup_parameters` is
+silently dropped. Set them on the role instead, so every server connection
+starts with them:
+
+```sql
+ALTER ROLE app SET statement_timeout = '30s';
+ALTER ROLE app SET lock_timeout = '5s';
+ALTER ROLE app SET idle_in_transaction_session_timeout = '60s';
 ```
 
 For `psycopg` v3 in production, install `psycopg[binary]` (or `psycopg[c]`

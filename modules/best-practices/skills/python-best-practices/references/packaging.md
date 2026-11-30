@@ -427,7 +427,8 @@ Register both publishers at `https://pypi.org/manage/account/publishing/` and
 names. After publishing, verify the uploaded PEP 740 attestation:
 
 ```bash
-uvx --from 'pypi-attestations>=0.0.25' python -m pypi_attestations inspect my-package
+uvx pypi-attestations verify pypi --repository https://github.com/OWNER/REPO \
+  pypi:my_package-1.2.3-py3-none-any.whl
 # Or inspect the "Provenance" section on https://pypi.org/project/my-package/<version>/
 ```
 

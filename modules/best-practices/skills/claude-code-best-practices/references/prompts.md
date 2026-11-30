@@ -296,12 +296,14 @@ model it busts the prompt cache ([PROMPT-025](#prompt-025)).
 turns, and append a `system` entry when mid-session context changes:
 
 ```python
-# Append instead of mutating top-level system= or earlier turns
+# Append instead of mutating top-level system= or earlier turns.
+# A mid-conversation system message must follow a user turn and be last
+# (or be followed by an assistant turn), so it goes after the user message.
+messages.append({"role": "user", "content": next_user_message})
 messages.append({
     "role": "system",
     "content": "The user switched to branch release/2.4; target that branch from now on.",
 })
-messages.append({"role": "user", "content": next_user_message})
 ```
 
 **When NOT to apply.** Never mutate the prefix in an active multi-turn loop
@@ -710,8 +712,9 @@ tool input schemas already constrain the structured arguments.
 ## PROMPT-027 — Use `defer_loading: true` + `tool_search` for large tool catalogs
 
 **What.** When an API agent exposes dozens or hundreds of tools, mark
-non-core tools with `"defer_loading": true` and include the server-side
-`tool_search` tool so the model discovers and loads only the tool schemas
+non-core tools with `"defer_loading": true` and include a server-side
+tool search tool (`tool_search_tool_bm25` or `tool_search_tool_regex`;
+server tools take their fixed name) so the model discovers and loads only the tool schemas
 needed for the current task.
 
 **Why.** Sending 50+ full JSON tool schemas on every turn consumes tens of
@@ -724,7 +727,7 @@ append-only prefix ([PROMPT-010](#prompt-010), [PROMPT-025](#prompt-025)).
 
 ```python
 tools = [
-    {"type": "tool_search_tool_bm25_20251119", "name": "tool_search"},
+    {"type": "tool_search_tool_bm25_20251119", "name": "tool_search_tool_bm25"},
     # Always-loaded core tool
     {"name": "read_file", "description": "Read a workspace file.", "input_schema": read_schema},
     # Deferred specialized tool (loaded on demand when searched)

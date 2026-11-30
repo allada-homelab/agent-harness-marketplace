@@ -794,8 +794,8 @@ models = { workspace = true }
 **What.** When dependencies must be compiled from source distributions
 (sdists), pin or bound the build-backend packages (`setuptools`,
 `cython`, `wheel`, `hatchling`, `scikit-build-core`) using
-`[tool.uv] build-constraint-dependencies` (or `--build-constraints` /
-`UV_BUILD_CONSTRAINT`).
+`[tool.uv] build-constraint-dependencies` (in the `uv pip` interface:
+`--build-constraints` / `UV_BUILD_CONSTRAINT`; `uv sync` has no such flag).
 
 **Why.** `uv.lock` pins your project's runtime and dev dependencies,
 not the ephemeral isolated build environments uv creates when building
@@ -827,11 +827,15 @@ build-constraint-dependencies = [
 ```
 
 For stricter supply-chain verification (e.g. air-gapped or regulated
-builds that cannot forbid sdists via UVP-098), supply a hashed build
-constraints file and enforce hashes on build requirements:
+builds that cannot forbid sdists via UVP-098), install from an exported
+requirements file through the `uv pip` interface, which takes a hashed
+build constraints file and enforces hashes on build requirements
+(`--require-build-hashes` is experimental; uv 0.13.8 warns on it):
 
 ```bash
-uv sync --locked --build-constraints build-constraints.txt --require-build-hashes
+uv export --locked --no-emit-project -o requirements.txt
+uv pip sync --require-hashes --build-constraints build-constraints.txt \
+  --require-build-hashes requirements.txt
 ```
 
 **When NOT to apply.** Projects that install pre-built wheels only and

@@ -90,13 +90,24 @@ EOF
   echo "created: $REF_FILE"
 fi
 
-# Append the entry.
-{
-  echo
-  echo "$ENTRY"
-  echo
-  echo "---"
-} >> "$REF_FILE"
+# Append the entry, or insert it above a trailing "### Retired rule IDs"
+# section so the tombstones stay last (CONVENTIONS.md).
+if grep -q '^### Retired rule IDs' "$REF_FILE"; then
+  tmp="$(mktemp)"
+  trap 'rm -f "$tmp"' EXIT
+  ENTRY="$ENTRY" awk '
+    /^### Retired rule IDs/ && !done { print ENVIRON["ENTRY"]; print ""; print "---"; print ""; done = 1 }
+    { print }
+  ' "$REF_FILE" > "$tmp"
+  cat "$tmp" > "$REF_FILE"
+else
+  {
+    echo
+    echo "$ENTRY"
+    echo
+    echo "---"
+  } >> "$REF_FILE"
+fi
 
 # Add a one-liner to the SKILL.md rule index.
 # Look for a "## Rules — " section that references the topic file; if

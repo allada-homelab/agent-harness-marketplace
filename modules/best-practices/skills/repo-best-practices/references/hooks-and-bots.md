@@ -604,7 +604,7 @@ indent_size = 2
 [*.py]
 indent_size = 4
 
-[*.{go,Makefile}]
+[{*.go,Makefile}]
 indent_style = tab
 
 [justfile]

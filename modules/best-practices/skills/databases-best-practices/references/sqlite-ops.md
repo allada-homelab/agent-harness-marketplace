@@ -282,7 +282,13 @@ def backup_database(src_path: str | Path, dest_path: str | Path) -> None:
     tmp_p.unlink(missing_ok=True)
     try:
         with (
-            closing(sqlite3.connect(src_p, autocommit=True, timeout=5.0)) as src,
+            # mode=ro: a missing source raises instead of creating an empty DB that
+            # would pass the check below and replace the last good backup.
+            closing(
+                sqlite3.connect(
+                    src_p.resolve().as_uri() + "?mode=ro", uri=True, autocommit=True, timeout=5.0
+                )
+            ) as src,
             closing(sqlite3.connect(tmp_p, autocommit=True, timeout=5.0)) as dst,
         ):
             # Chunked copy so writers/checkpoints aren't starved on large DBs.

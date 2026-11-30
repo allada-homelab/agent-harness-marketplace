@@ -469,7 +469,8 @@ constraint names deliberately.
 **What.** When adding a `CHECK` or `FOREIGN KEY` constraint to a live,
 populated table, add it with `NOT VALID` first (after `SET LOCAL lock_timeout`,
 [PG-014](./postgres-connections.md#pg-014)), then run
-`ALTER TABLE … VALIDATE CONSTRAINT` in a separate statement or migration.
+`ALTER TABLE … VALIDATE CONSTRAINT` in a separate transaction — a separate
+migration, since Alembic runs each `upgrade()` in one transaction on Postgres.
 Never run a single-step `ALTER TABLE … ADD CONSTRAINT` on a busy table.
 
 **Why.** A plain `ADD CONSTRAINT` acquires an `ACCESS EXCLUSIVE` lock
@@ -488,25 +489,42 @@ Source: <https://www.postgresql.org/docs/18/sql-altertable.html>
 
 **How.**
 
+Two migrations, so the `ACCESS EXCLUSIVE` lock from step 1 is released at
+its commit before the step 2 scan starts. In one transaction it would be held
+through the scan:
+
 ```python
+# versions/0042_add_balance_check.py
 from alembic import op
 
 
 def upgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '3s'")
-    # Step 1: fast metadata-only lock; enforces all new/updated rows immediately.
+    # Fast metadata-only lock; enforces all new/updated rows immediately.
     op.execute(
         "ALTER TABLE account ADD CONSTRAINT ck_account_balance_non_negative "
         "CHECK (balance >= 0) NOT VALID"
     )
-    # Step 2: scans existing rows under SHARE UPDATE EXCLUSIVE (reads & writes continue).
+
+
+def downgrade() -> None:
+    op.drop_constraint(op.f("ck_account_balance_non_negative"), "account", type_="check")
+```
+
+```python
+# versions/0043_validate_balance_check.py (down_revision = "0042")
+from alembic import op
+
+
+def upgrade() -> None:
+    # Scans existing rows under SHARE UPDATE EXCLUSIVE (reads & writes continue).
     op.execute(
         "ALTER TABLE account VALIDATE CONSTRAINT ck_account_balance_non_negative"
     )
 
 
 def downgrade() -> None:
-    op.drop_constraint(op.f("ck_account_balance_non_negative"), "account", type_="check")
+    pass  # a validated constraint needs no undo; 0042's downgrade drops it
 ```
 
 To promote a column to `NOT NULL` online on PostgreSQL ≤17, add a

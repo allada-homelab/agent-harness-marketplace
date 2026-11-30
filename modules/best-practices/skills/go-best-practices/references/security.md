@@ -191,11 +191,13 @@ defer f.Close()
 Serving static files safely over HTTP:
 
 ```go
+// The handler reads through staticRoot on every request, so keep it open for
+// the server's lifetime: close it after Shutdown returns, not with a defer in
+// a route-setup function that returns before serving.
 staticRoot, err := os.OpenRoot(staticDir)
 if err != nil {
 	return err
 }
-defer staticRoot.Close()
 
 mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(staticRoot.FS())))
 ```
