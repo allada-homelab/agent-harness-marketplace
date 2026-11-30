@@ -23,16 +23,20 @@ command: `/best-practices:containers-audit` on Claude Code,
 | [`meta-best-practices`](skills/meta-best-practices/) | Format spec for the library — rule IDs, severity, entry structure, authoring tools |
 | [`containers-audit`](skills/containers-audit/) | Interactive scan of Dockerfile / compose / devcontainer files against the containers rules, with per-finding approval of every fix |
 
-[`INDEX.md`](INDEX.md) is the generated flat list of every rule in the
-library. Multiple skills can activate together — a Dockerfile for a uv-based
-Python project hits both containers and uv.
+Every rule is its own file, `skills/<skill>/references/<topic>/<ID>--<slug>.md`,
+in [OKF v0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md)
+format: YAML frontmatter (`title`, `description`, `tags`, `x-bp-when`,
+`x-bp-requires`) above the four-part body. Each topic's `index.md` lists its
+rules with their one-line summaries, and the generated [`index.md`](index.md)
+at this root lists every topic. Multiple skills can activate together — a
+Dockerfile for a uv-based Python project hits both containers and uv.
 
 What a `containers-audit` run does:
 
 1. finds every Dockerfile, compose file and `devcontainer.json` under the
    target path (the argument, else the current directory), plus the
    `.dockerignore`, `.gitignore` and `.env` files the security rules need;
-2. loads only the reference files relevant to what it found;
+2. loads only the rule topics relevant to what it found;
 3. records each violation with a severity (high / medium / low, or
    needs-judgment when the file alone cannot decide) and prints one report;
 4. walks the findings in severity order, asking before each fix. It never
@@ -51,20 +55,20 @@ What a `containers-audit` run does:
 The library is designed to grow one domain at a time. From this directory:
 
 ```bash
-tools/new-skill.sh <domain>                              # scaffolds skills/<domain>-best-practices/
-tools/new-rule.sh <domain> PREFIX-001 "Title" [topic]    # appends a four-part stub + index one-liner
-tools/render-index.sh                                    # regenerates INDEX.md and reference-file Contents
-tools/lint.sh                                            # rule-ID, four-part body, orphan, dead-link, Requires./when:, and frontmatter checks
+tools/new-skill.sh <domain>                                   # scaffolds skills/<domain>-best-practices/
+tools/rules.py new <skill> <topic> <PREFIX> <slug> "Title"    # writes the next rule file as a stub
+tools/rules.py render                                         # topic index.md files, root index.md, SKILL.md finding-rules blocks
+tools/rules.py lint                                           # filenames, IDs, frontmatter, tags, four-part body, dead links
 ```
 
 The format is [`CONVENTIONS.md`](CONVENTIONS.md), mirrored as the
 `meta-best-practices` skill so the agent follows the same conventions when it
 writes rules in-session. `tests/activation-examples.md` freezes which queries
 each skill should and should not activate on. The marketplace CI gate
-`bin/check.sh` runs both the `tools/render-index.sh` drift check and
-`tools/lint.sh`, alongside `bin/lint-skills.py` for the portable skill contract.
+`bin/check.sh` runs `tools/rules.py render --check` and `tools/rules.py lint`,
+alongside `bin/lint-skills.py` for the portable skill contract.
 
-Active rule prefixes are tracked in the generated [`INDEX.md`](INDEX.md); check
+Active rule prefixes are listed per topic in the generated [`index.md`](index.md); check
 it before picking a new one. `SKILL` is retired (published only in
 best-practices 0.5.0); do not reuse its numbers. `FE` is reserved for a future
 `frontend-best-practices`.

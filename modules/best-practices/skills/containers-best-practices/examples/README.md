@@ -18,20 +18,20 @@ smoke tests via [`../../../tools/verify-container-examples.sh`](../../../tools/v
 
 | File | Stack / Archetype | Key Patterns Demonstrated |
 |---|---|---|
-| [`.dockerignore`](./.dockerignore) | All projects (baseline) | Comprehensive denylist excluding `.git`, `.env*`, `.venv`, `node_modules`, `target`, build caches (SEC-001, SEC-013, SEC-015) |
-| [`python-uv.Dockerfile`](./python-uv.Dockerfile) | **Python + `uv`** *(recommended Python default)* | Shared `base` stage, distroless `uv` copy onto `/bin/`, two-pass bind-mount sync, `UV_*` env vars, `--no-editable` venv-only runtime, `COPY --link --chown`, `tini`, `USER 10001:10001`, `urllib` `HEALTHCHECK` |
-| [`python-uv-native.Dockerfile`](./python-uv-native.Dockerfile) | **Python + `uv` + native C deps** | Full official `python:3.13-trixie` strictly for `builder` (DOCKER-044), `apt` `docker-clean` removal + `Keep-Downloaded-Packages` + locked `apt` cache mounts (DOCKER-018), `-dev` headers in builder vs runtime `.so` (`libpq5`) in non-full `slim` `final` |
-| [`python-pip.Dockerfile`](./python-pip.Dockerfile) | **Legacy Python + `pip`** *(strongly prefer migrating to `uv`)* | Isolated `/opt/venv` on `PATH`, `PIP_DISABLE_PIP_VERSION_CHECK=1`, two-pass bind-mount `requirements.txt` (`--require-hashes`) + `/root/.cache/pip` mount (never `PIP_NO_CACHE_DIR=1`!), `compileall`, stripping `pip`/`setuptools`/`wheel` |
-| [`go.Dockerfile`](./go.Dockerfile) | **Go static service** | `FROM --platform=$BUILDPLATFORM` zero-QEMU cross-compile (`GOOS`/`GOARCH`), dual caches (`/go/pkg/mod` + `${TARGETOS}-${TARGETARCH}` `go-build`), `-trimpath -ldflags="-s -w"`, `distroless/static-debian13:nonroot` (+ `scratch` notes), binary `-healthcheck`, Go 1.25+ `GOMAXPROCS`/`GOMEMLIMIT` |
-| [`node-ts-npm.Dockerfile`](./node-ts-npm.Dockerfile) | **Node.js + TypeScript (`npm`)** | Parallel `build` + `deps-prod` stages (DOCKER-043, `sharing=shared`), `/root/.npm` cache mount, `npm ci --omit=dev`, `NODE_ENV=production` in `final` only, `tini` + direct `node dist/index.js` (never `npm start`), native `fetch()` `HEALTHCHECK` |
-| [`bun-ts.Dockerfile`](./bun-ts.Dockerfile) | **Bun + TypeScript** | Bundled `bun build --target bun --minify` (zero `node_modules` in final!), `/root/.bun/install/cache` mount, text `bun.lock` + `--frozen-lockfile`, `oven/bun:1-slim` (+ `-distroless`, `--packages=external`, and `bun build --compile` notes), `USER 1000:1000`, `bun -e "fetch(...)"` `HEALTHCHECK` |
-| [`react-spa-nginx.Dockerfile`](./react-spa-nginx.Dockerfile) | **React / Vite Static SPA** | Node builder (`ARG VITE_API_URL` after `npm ci`, non-secret warning) → `nginxinc/nginx-unprivileged:1.29-alpine` (UID 101, port 8080, inherits `SIGQUIT` & `/tmp` paths for `--read-only`), inline SPA `try_files`, `/assets/` `immutable` + `index.html` `no-cache`, local `/__healthz` |
-| [`rust.Dockerfile`](./rust.Dockerfile) | **Rust (`cargo-chef`)** | Pinned `lukemathwalker/cargo-chef`, `planner` → `builder` with cargo registry/git/`target` cache mounts + mandatory in-`RUN` binary copy-out (+ ephemeral GHA `type=gha` note), `--locked`, `distroless/cc-debian13:nonroot`, binary `--healthcheck` |
-| [`polyglot-python-react.Dockerfile`](./polyglot-python-react.Dockerfile) | **Polyglot: React/Vite + Python/`uv`** | Parallel BuildKit DAG with narrow `frontend/` and `backend/` copies so edits never cross-invalidate, zero Node/npm in final slim Python image |
-| [`polyglot-go-react.Dockerfile`](./polyglot-go-react.Dockerfile) | **Polyglot: React/Vite + Go** | Parallel BuildKit DAG with both frontend and Go compiling on `$BUILDPLATFORM` (zero QEMU!), assembled into ~15 MB `distroless/static-debian13:nonroot` |
-| [`cli-tools.Dockerfile`](./cli-tools.Dockerfile) | **Multi-target (`dev`/`prod`) & CLI tooling** | Shared pinned `base`, ephemeral `--mount=from=` for `uv` (DOCKER-041), `uv tool install` with `UV_TOOL_BIN_DIR=/opt/uv-bin` outside `UV_TOOL_DIR=/opt/uv-tools` (UV-009), `COPY --from` pinned CLI OCI image (`yq`), `ADD --checksum=sha256:...` pattern, clean `prod` target with zero dev tools |
+| [`.dockerignore`](.dockerignore) | All projects (baseline) | Comprehensive denylist excluding `.git`, `.env*`, `.venv`, `node_modules`, `target`, build caches (SEC-001, SEC-013, SEC-015) |
+| [`python-uv.Dockerfile`](python-uv.Dockerfile) | **Python + `uv`** *(recommended Python default)* | Shared `base` stage, distroless `uv` copy onto `/bin/`, two-pass bind-mount sync, `UV_*` env vars, `--no-editable` venv-only runtime, `COPY --link --chown`, `tini`, `USER 10001:10001`, `urllib` `HEALTHCHECK` |
+| [`python-uv-native.Dockerfile`](python-uv-native.Dockerfile) | **Python + `uv` + native C deps** | Full official `python:3.13-trixie` strictly for `builder` (DOCKER-044), `apt` `docker-clean` removal + `Keep-Downloaded-Packages` + locked `apt` cache mounts (DOCKER-018), `-dev` headers in builder vs runtime `.so` (`libpq5`) in non-full `slim` `final` |
+| [`python-pip.Dockerfile`](python-pip.Dockerfile) | **Legacy Python + `pip`** *(strongly prefer migrating to `uv`)* | Isolated `/opt/venv` on `PATH`, `PIP_DISABLE_PIP_VERSION_CHECK=1`, two-pass bind-mount `requirements.txt` (`--require-hashes`) + `/root/.cache/pip` mount (never `PIP_NO_CACHE_DIR=1`!), `compileall`, stripping `pip`/`setuptools`/`wheel` |
+| [`go.Dockerfile`](go.Dockerfile) | **Go static service** | `FROM --platform=$BUILDPLATFORM` zero-QEMU cross-compile (`GOOS`/`GOARCH`), dual caches (`/go/pkg/mod` + `${TARGETOS}-${TARGETARCH}` `go-build`), `-trimpath -ldflags="-s -w"`, `distroless/static-debian13:nonroot` (+ `scratch` notes), binary `-healthcheck`, Go 1.25+ `GOMAXPROCS`/`GOMEMLIMIT` |
+| [`node-ts-npm.Dockerfile`](node-ts-npm.Dockerfile) | **Node.js + TypeScript (`npm`)** | Parallel `build` + `deps-prod` stages (DOCKER-043, `sharing=shared`), `/root/.npm` cache mount, `npm ci --omit=dev`, `NODE_ENV=production` in `final` only, `tini` + direct `node dist/index.js` (never `npm start`), native `fetch()` `HEALTHCHECK` |
+| [`bun-ts.Dockerfile`](bun-ts.Dockerfile) | **Bun + TypeScript** | Bundled `bun build --target bun --minify` (zero `node_modules` in final!), `/root/.bun/install/cache` mount, text `bun.lock` + `--frozen-lockfile`, `oven/bun:1-slim` (+ `-distroless`, `--packages=external`, and `bun build --compile` notes), `USER 1000:1000`, `bun -e "fetch(...)"` `HEALTHCHECK` |
+| [`react-spa-nginx.Dockerfile`](react-spa-nginx.Dockerfile) | **React / Vite Static SPA** | Node builder (`ARG VITE_API_URL` after `npm ci`, non-secret warning) → `nginxinc/nginx-unprivileged:1.29-alpine` (UID 101, port 8080, inherits `SIGQUIT` & `/tmp` paths for `--read-only`), inline SPA `try_files`, `/assets/` `immutable` + `index.html` `no-cache`, local `/__healthz` |
+| [`rust.Dockerfile`](rust.Dockerfile) | **Rust (`cargo-chef`)** | Pinned `lukemathwalker/cargo-chef`, `planner` → `builder` with cargo registry/git/`target` cache mounts + mandatory in-`RUN` binary copy-out (+ ephemeral GHA `type=gha` note), `--locked`, `distroless/cc-debian13:nonroot`, binary `--healthcheck` |
+| [`polyglot-python-react.Dockerfile`](polyglot-python-react.Dockerfile) | **Polyglot: React/Vite + Python/`uv`** | Parallel BuildKit DAG with narrow `frontend/` and `backend/` copies so edits never cross-invalidate, zero Node/npm in final slim Python image |
+| [`polyglot-go-react.Dockerfile`](polyglot-go-react.Dockerfile) | **Polyglot: React/Vite + Go** | Parallel BuildKit DAG with both frontend and Go compiling on `$BUILDPLATFORM` (zero QEMU!), assembled into ~15 MB `distroless/static-debian13:nonroot` |
+| [`cli-tools.Dockerfile`](cli-tools.Dockerfile) | **Multi-target (`dev`/`prod`) & CLI tooling** | Shared pinned `base`, ephemeral `--mount=from=` for `uv` (DOCKER-041), `uv tool install` with `UV_TOOL_BIN_DIR=/opt/uv-bin` outside `UV_TOOL_DIR=/opt/uv-tools` (UV-009), `COPY --from` pinned CLI OCI image (`yq`), `ADD --checksum=sha256:...` pattern, clean `prod` target with zero dev tools |
 
-*(Complete recipes for **`pnpm` monorepos** — including Node 25+ without Corepack, `pnpm deploy --prod`, and `COPY --parents` — and **Next.js `output: "standalone"`** live in [`../references/node-js.md`](../references/node-js.md) under `NODE-004` and `NODE-007`.)*
+*(Complete recipes for **`pnpm` monorepos** — including Node 25+ without Corepack, `pnpm deploy --prod`, and `COPY --parents` — and **Next.js `output: "standalone"`** live in [`node-js/`](../references/node-js/index.md) under `NODE-004` and `NODE-007`.)*
 
 ---
 
@@ -55,7 +55,7 @@ Always redeclare `ARG TARGETARCH` (and `ARG TARGETOS` when cross-compiling) insi
 
 ## Strict Allowlist `.dockerignore` Alternative
 
-The baseline [`.dockerignore`](./.dockerignore) uses a comprehensive denylist.
+The baseline [`.dockerignore`](.dockerignore) uses a comprehensive denylist.
 For monorepos or security-sensitive services, an **allowlist** `.dockerignore`
 is even stronger — nothing enters the build context unless explicitly allowed
 (SEC-001, SEC-015):
@@ -81,7 +81,7 @@ is even stronger — nothing enters the build context unless explicitly allowed
 
 Full official images (`python:3.13-trixie`, `node:24-trixie`, `golang:1.26-trixie`)
 are **fine in `builder` stages** when you need `gcc`, `make`, `git`, or C
-headers (see [`python-uv-native.Dockerfile`](./python-uv-native.Dockerfile)),
+headers (see [`python-uv-native.Dockerfile`](python-uv-native.Dockerfile)),
 avoiding slow `apt-get install build-essential` layers. **Never use a full
 official image as your final runtime stage** — always copy the built artifact
 into a non-full minimal base (`*-slim-<codename>`, `gcr.io/distroless/*:nonroot`,

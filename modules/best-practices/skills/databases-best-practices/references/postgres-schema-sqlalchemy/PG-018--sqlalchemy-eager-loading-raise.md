@@ -1,0 +1,88 @@
+---
+type: Best-Practice Rule
+title: Configure `async_sessionmaker(expire_on_commit=False)` and explicit eager loading (`selectinload`/`joinedload` + `lazy="raise"`)
+description: Configure `async_sessionmaker(expire_on_commit=False)` and explicit eager loading (`selectinload`/`joinedload` + `lazy="raise"`) to eliminate async `MissingGreenlet` crashes and N+1 storms.
+tags: [asyncio, sql, performance]
+x-bp-when: sqlalchemy
+---
+
+**What.** Construct async sessions through one shared
+`async_sessionmaker(engine, expire_on_commit=False)` factory (never
+`AsyncSession(engine)` per request with default `expire_on_commit=True`).
+Mark ORM relationships `lazy="raise"` (or `lazy="raise_on_sql"`) by
+default, and load needed relationships explicitly per query with
+`selectinload()` (collections / 1-to-many) or `joinedload()` (scalar /
+many-to-1).
+
+**Why.** In SQLAlchemy's asyncio extension, implicit synchronous lazy I/O
+is forbidden. With default `expire_on_commit=True`, committing a session
+marks every ORM attribute expired; reading `order.id` afterwards (for
+instance, during Pydantic response serialization in FastAPI — see
+[FAPI-096](../../../fastapi-best-practices/references/async-db/FAPI-096--expire-on-commit-eager-loading.md))
+triggers an implicit refresh and crashes at runtime with
+`sqlalchemy.exc.MissingGreenlet: greenlet_spawn has not been called`.
+Likewise, accessing an unloaded relationship either crashes with
+`MissingGreenlet` (async) or fires a hidden N+1 query storm (sync).
+`lazy="raise"` turns accidental lazy loads into immediate, loud errors in
+tests so every query declares its exact loading strategy.
+
+Source: <https://docs.sqlalchemy.org/en/20/orm/extensions/asyncio.html#preventing-implicit-io-when-using-asyncsession>
+
+> By default, SQLAlchemy expires all attributes on an object when a transaction commits, and lazy-loads relationships on attribute access — both trigger implicit I/O that is disallowed in AsyncSession and raises MissingGreenlet.
+> — SQLAlchemy 2.0 docs (summary)
+
+**How.**
+
+```python
+from sqlalchemy import ForeignKey, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import Mapped, joinedload, mapped_column, relationship, selectinload
+
+from app.models import Base
+
+
+class Customer(Base):
+    __tablename__ = "customer"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    orders: Mapped[list["Order"]] = relationship(back_populates="customer", lazy="raise")
+
+
+class Order(Base):
+    __tablename__ = "order"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    customer_id: Mapped[int] = mapped_column(ForeignKey("customer.id"), index=True)
+    customer: Mapped[Customer] = relationship(back_populates="orders", lazy="raise")
+
+
+# Created once alongside the engine (PG-001 / FAPI-071):
+session_factory = async_sessionmaker(engine, expire_on_commit=False)
+
+
+async def get_customer_with_orders(session: AsyncSession, customer_id: int) -> Customer | None:
+    stmt = (
+        select(Customer)
+        .where(Customer.id == customer_id)
+        .options(selectinload(Customer.orders))  # 1-to-many: separate IN query, no row multiplication
+    )
+    return await session.scalar(stmt)
+
+
+async def get_order_with_customer(session: AsyncSession, order_id: int) -> Order | None:
+    stmt = (
+        select(Order)
+        .where(Order.id == order_id)
+        .options(joinedload(Order.customer))  # many-to-1: single LEFT OUTER JOIN
+    )
+    return await session.scalar(stmt)
+```
+
+Note that `joinedload()` on a 1-to-many collection duplicates parent rows
+and requires `.unique()` on the result — prefer `selectinload()` for
+collections and `joinedload()` for many-to-1 / 1-to-1 scalars.
+
+**When NOT to apply.** If another database trigger or concurrent writer
+modifies server-generated columns during `COMMIT` and you need fresh
+values, call `await session.refresh(obj, attribute_names=[...])` (or use
+`RETURNING`) explicitly instead of turning `expire_on_commit=True` back
+on. Never keep `expire_on_commit=True` on an async session whose objects
+are returned past `commit()`.

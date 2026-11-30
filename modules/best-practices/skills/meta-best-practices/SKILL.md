@@ -1,6 +1,6 @@
 ---
 name: meta-best-practices
-description: Use when adding, editing, or reviewing rules in the best-practices library — covers rule-ID format (PREFIX-NNN), severity scale, four-part What/Why/How/When-NOT-to-apply entries, Requires. version floors, ## Applicability tags, SKILL.md shape, description-field rules, portable-skill lint rules, and authoring scripts. Activate on phrases like "best practices format", "add a rule", "rule format", "severity scale", "new domain skill", or when generating content for any *-best-practices skill.
+description: Use when adding, editing, or reviewing rules in the best-practices library — covers the one-file-per-rule OKF v0.3 layout (references/<topic>/<ID>--<slug>.md), rule-ID format (PREFIX-NNN), frontmatter keys (tags, x-bp-when applicability, x-bp-requires version floors), severity scale, four-part What/Why/How/When-NOT-to-apply bodies, SKILL.md shape, description-field rules, portable-skill lint rules, and the tools/rules.py authoring script. Activate on phrases like "best practices format", "add a rule", "rule format", "severity scale", "new domain skill", or when generating content for any *-best-practices skill.
 user-invocable: false
 ---
 
@@ -25,67 +25,74 @@ Activate when any of these are true:
 - About to create a new domain skill in the library.
 - Editing a `SKILL.md` description field (most load-bearing thing).
 - Reviewing a PR that touches `modules/best-practices/`.
-- The user asks about rule format, severity scale, `Requires.`, `## Applicability`, or library conventions.
+- The user asks about rule format, severity scale, `x-bp-requires`, `x-bp-when`, `## Applicability`, or library conventions.
 
 ## Library shape
+
+The module root is an [OKF v0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md)
+bundle; every rule is one concept file.
 
 ```
 modules/best-practices/
 ├── CONVENTIONS.md                  # human spec (mirrors this skill)
-├── INDEX.md                        # generated cross-skill rule index
+├── index.md                        # OKF bundle root: okf_version, then a generated topic list
 ├── skills/<domain>-best-practices/
-│   ├── SKILL.md                    # entry point: description + Start here + Coverage + rule index
-│   ├── references/                 # detail, keyed by rule ID
-│   │   ├── <topic>.md
-│   │   └── ...
+│   ├── SKILL.md                    # entry point: description, Finding rules, Coverage, Applicability, Topics
+│   ├── references/
+│   │   └── <topic>/
+│   │       ├── index.md            # H1 + intro by hand; rule list generated below it
+│   │       └── <ID>--<slug>.md     # one rule
 │   └── examples/                   # optional: complete, verified standalone templates
-├── tools/                          # authoring scripts (see "Adding content")
+├── tools/rules.py                  # render, lint, new (see "Adding content")
 └── tests/activation-examples.md    # "this query should activate this skill"
 ```
 
-One skill per domain. One reference file per topic within a domain.
-Skills whose rules compose into full starter files (like
-`containers-best-practices`) may also ship verified templates in an
-`examples/` directory alongside `references/`.
+One skill per domain, one directory per topic, one file per rule. An
+agent reads `SKILL.md`, then a topic's `index.md` (every rule's one-line
+summary), then only the rule files that apply.
 
 ## Rule IDs
 
 Format: **`<PREFIX>-<NNN>`** where prefix is 2–7 uppercase letters and
 NNN is zero-padded to at least 3 digits.
 
-The prefixes in use are the ones in the generated `INDEX.md` at the
-module root; check it before picking a new one, since a hand-kept list
-here drifts. The module README records retired (`SKILL`) and reserved
-(`FE`) prefixes, which are never reused either.
+The prefixes in use are listed per topic in the generated `index.md` at
+the module root; check it before picking a new one. The module README
+records retired (`SKILL`) and reserved (`FE`) prefixes, which are never
+reused either.
 
 Rules:
 
-- **Single-prefix, multi-file topic layout is the standard.** Most
-  domain skills use one prefix spread across topic files (`PY-*` across
-  `project-layout.md`, `typing.md`, `linting.md`, ...; similarly
-  `UVP-*`, `GO-*`, `GRPC-*`, `QPKG-*`, `REPO-*`). Multi-prefix skills
+- **Single-prefix, multi-topic layout is the standard.** Most domain
+  skills use one prefix across topic directories (`PY-*` across
+  `project-layout/`, `typing/`, `linting/`, ...; similarly `UVP-*`,
+  `GO-*`, `GRPC-*`, `QPKG-*`, `REPO-*`). Multi-prefix skills
   (`containers-best-practices`, `fastapi-best-practices`,
   `databases-best-practices`, `claude-code-best-practices`) are fine
   when sub-domains are clearly distinct.
 - New skills introduce new prefixes. **Never re-use a prefix
-  that's already in another skill in the library** — `tools/lint.sh`
-  emits a cross-skill prefix collision warning.
-- Number assignment is first-come-first-served. Gaps are allowed
-  (for retired rules). **Never reuse a published number** with a
-  different rule, even after deletion.
-- When retiring or consolidating a rule, remove its `SKILL.md` bullet
-  and leave an HTML-anchored tombstone under `### Retired rule IDs` at
-  the bottom of its reference file:
+  that's already in another skill in the library** — `tools/rules.py
+  lint` warns on a cross-skill prefix collision.
+- `tools/rules.py new` assigns the next number. Gaps are allowed (for
+  retired rules). **Never reuse a published number**; lint fails on an
+  ID used by two files.
+- **Never delete a rule file.** Retire it in place: keep the filename,
+  replace the body, and mark it deprecated:
 
 ```markdown
 ---
+type: Best-Practice Rule
+title: PY-075 (retired)
+description: Retired; consolidated into PY-062.
+status: deprecated
+superseded_by: PY-062--<slug>.md
+---
 
-### Retired rule IDs
-
-- <a id="docker-010"></a>**`DOCKER-010`** — Retired; consolidated into [SEC-006](security-build.md#sec-006). Number is intentionally left unused per `CONVENTIONS.md`.
+Retired; consolidated into [PY-062](PY-062--<slug>.md). The ID is never reused.
 ```
 
-(In a real reference file, prefix same-directory links with `./`.)
+`superseded_by` is a path relative to the retired file (prefix
+`../<topic>/` for another topic); omit it when nothing replaces the rule.
 
 ## Severity (assigned by audits, not stored in the rule)
 
@@ -105,17 +112,27 @@ sits:
   context the file alone can't determine. Surface as a question,
   not a finding.
 
-**Severity is NOT in the rule body.** It's owned by the audit command
+**Severity is NOT in the rule.** It's owned by the audit command
 for the domain (e.g. the `containers-audit` skill decides severity for
 `DOCKER-*` rules). The same rule can be high-severity in production
 and low-severity in a throwaway dev container — context decides.
 
-## Reference-file rule entry shape
+## Rule file shape
 
-Every rule in `references/*.md` is exactly this four-part structure:
+Path: `references/<topic>/<ID>--<slug>.md`. The slug is 2–5 lowercase
+kebab-case words naming the subject (`PY-041--blocking-io-in-async.md`),
+chosen once and then frozen — the ID is the identity, so a retitled rule
+keeps its filename.
 
 ```markdown
-## RULE-NNN — One-line title
+---
+type: Best-Practice Rule
+title: One-line title
+description: The one-line summary an agent acts on from the topic index — name the flag, key or API and the verdict.
+tags: [asyncio, performance]
+x-bp-when: asyncio
+x-bp-requires: python>=3.11
+---
 
 **What.** Restate the rule precisely, in one paragraph at most.
 
@@ -134,36 +151,37 @@ this section. If a rule has no real exceptions, write "Never.
 
 Strict requirements:
 
-- **Heading is exactly `## RULE-NNN — title`** (two hashes, rule ID,
-  em dash, title). This is what `lint.sh` matches.
+- **`type`, `title`, `description` and 1–3 `tags` are required**;
+  `x-bp-when` and `x-bp-requires` only when they apply.
+- **Every key on one line** (`tags: [a, b]`, never a block list) so
+  `grep '^key: '` finds it; no key twice. Quote a value containing
+  `: ` or starting with a backtick.
+- **The title lives only in frontmatter.** The body starts at
+  `**What.**` — no `## ID — title` heading.
 - **What/Why/How/When NOT to apply are bold-prefixed paragraphs**,
-  not subheadings. `tools/lint.sh` fails if any of the four markers
-  is missing under a `## RULE-NNN` heading.
+  not subheadings. Lint fails if any of the four is missing.
 - **Don't omit "When NOT to apply".** Even "Never" rules state a
   concrete reason explicitly (not a bare `Never.`).
-- **No TODO/WIP markers in committed rules.** Stubs at the
-  whole-file level are fine while scaffolding a new skill; half-
-  written rule entries are not.
+- **No TODO/WIP markers in committed rules.** `tools/rules.py new`
+  writes `TODO` placeholders that lint rejects until they are filled.
 
-## Version floors (`Requires.`)
+## Tags
 
-A rule whose **How** only works from some version on carries one
-extra line, directly under the heading and before **What.**:
+`tags` link rules across skills (`asyncio` finds Python and FastAPI
+async rules together; `secrets` finds container, repo and Claude Code
+ones). Lowercase kebab-case, 1–3 per rule. Never the rule's own skill
+domain or topic — the path already says that. Reuse an existing tag
+(`grep -rhoE '^tags: .*' skills/*/references | sort | uniq -c`) before
+coining one; lint warns on a tag only one rule uses.
 
-```markdown
-## PY-081 — Use `TypedDict(closed=True)` for strict JSON shapes
+## Version floors (`x-bp-requires`)
 
-**Requires.** python>=3.15
+A rule whose **How** only works from some version on sets
+`x-bp-requires`; the topic index repeats it as `_(requires …)_` after
+the summary, so a reader sees the floor without opening the rule.
 
-**What.** ...
-```
-
-The same text is repeated at the end of the rule's `SKILL.md` index
-line, so a reader scanning the index sees the floor without opening
-the reference:
-
-```markdown
-- **PY-081** — Use `TypedDict(closed=True)` / `extra_items=` for strict JSON shapes. _(requires python>=3.15)_
+```yaml
+x-bp-requires: python>=3.15
 ```
 
 Syntax: one or more terms, each `<component>>=<version>`, optionally
@@ -198,7 +216,7 @@ pinned tool version). Below the floor, the rule does not apply; say
 so instead of applying it. Keep the version-specific caveats in
 **When NOT to apply**, too.
 
-## Applicability (`when:`)
+## Applicability (`x-bp-when`)
 
 A skill may define an **applicability vocabulary**: a closed set of
 tags, each saying which repositories a rule matters for and how to
@@ -215,22 +233,16 @@ Prefer `git grep` / `git ls-files` over raw `grep -r .` in `Detect`
 commands so untracked directories (`.venv/`, `node_modules/`,
 `target/`) are not scanned.
 
-A rule that matters only for some repositories ends its index line
-with `_(when: <tag>)_`, **before** any `_(requires …)_` suffix
-(`tools/lint.sh` enforces this ordering). A rule with no `when:`
-suffix applies to every project in the domain. The tag lives only on
-the index line, because filtering is what it is for: an audit runs
-the detect commands once, then reads only the rules whose tag
-matched, plus every untagged rule.
-
-```markdown
-- **UVP-007** — Workspace inter-member deps need both … _(when: workspace)_
-```
+A rule that matters only for some repositories sets `x-bp-when: <tag>`;
+a rule without it applies to every project in the domain. Each topic
+index groups rules under "Applies to every project" and one
+"When: `<tag>`" heading per tag, so an audit runs the detect commands
+once, then reads the first group plus the groups whose tag matched.
 
 Skills with separable repo shapes (`containers-best-practices`,
 `python-best-practices`, `uv-best-practices`, and others) define an
-`## Applicability` table. A skill without one has no tags, and
-`tools/lint.sh` rejects any `when:` suffix in it.
+`## Applicability` table. A skill without one has no tags, and lint
+rejects any `x-bp-when` in it.
 
 ## SKILL.md shape
 
@@ -247,16 +259,12 @@ A curated rule set for <one-sentence scope>. Each rule has a stable
 ID and a one-line summary. Full **What / Why / How / When-not-to-apply**
 entries live in `references/`.
 
-## Start here — read `references/`, not just the rule index
+## Finding rules
 
-The rule index below is a **map, not the full guidance** — one-line
-summaries omit critical flags, caveats, and exceptions.
+<!-- finding-rules: generated by tools/rules.py render -->
+<!-- /finding-rules -->
 
-1. Scan the relevant section(s) below for rule IDs that apply.
-2. For each rule, open the corresponding `references/` file and read
-   the full **What / Why / How / When NOT to apply** entry — never
-   guess flags or exceptions from the one-line summary alone.
-3. Cite the stable rule ID when explaining a change.
+<anything specific to this skill: examples to read first, adjacent skills>
 
 ## When to apply this skill
 
@@ -267,9 +275,9 @@ Activate when any of these are true:
 
 ## Coverage
 
-Topics the rule index covers, for matching against the task at hand:
+Topics this skill covers, for matching against the task at hand:
 
-- **<Topic 1>** — <key subtopics covered>
+- **<Topic 1>** (`<topic1>/`) — <key subtopics covered>
 
 ## Applicability
 
@@ -278,13 +286,11 @@ Topics the rule index covers, for matching against the task at hand:
 Rules were last checked on YYYY-MM-DD against <upstream versions> by
 the `rules-sweep` command in `best-practices-maintainer`.
 
-## Rules — <Topic 1>
+## Topics
 
-See [`references/<topic1>.md`](./<references-dir>/<topic1>.md).
-<!-- In a real skill, replace `<references-dir>` with `references` so the link carries a `./` prefix verified by bin/lint-skills.py. -->
+Each topic's `index.md` lists its rules with a one-line summary, grouped by applicability tag.
 
-- **PREFIX-001** — One-line summary.
-- **PREFIX-002** — One-line summary.
+- [<Topic 1>](references/<topic1>/index.md)
 ```
 
 Conventions for `SKILL.md`:
@@ -294,11 +300,14 @@ Conventions for `SKILL.md`:
   `user-invocable: true` + `argument-hint:` only for dual-mode
   interactive skills (like `qpkg-best-practices`) or dedicated
   `*-audit` skills (like `containers-audit`).
-- **Put `## Start here` in the top 50 lines**, right after the intro
-  paragraph (and mention `examples/` there too when the skill ships
-  standalone templates).
-- **Keep `SKILL.md` lean.** Detail lives in `references/`; the agent
-  loads `references/<topic>.md` on-demand when applying a rule.
+- **Put `## Finding rules` in the top 50 lines**, right after the intro
+  paragraph. `tools/rules.py render` fills the block between its markers
+  (layout, lookup and search commands with this skill's own example ID
+  and tags, the audit procedure); never edit inside it. Put
+  skill-specific guidance (examples to read first, adjacent skills)
+  after the block.
+- **Keep `SKILL.md` lean.** It never lists rules; `## Topics` links each
+  topic's `index.md` once (lint fails on an unlinked topic).
 - **Record a `Last checked` provenance line** (date + upstream
   versions/commits) when a skill is swept so future `rules-sweep`
   runs know where to start.
@@ -325,7 +334,8 @@ unrelated prompts.
 5. **No marketing language.** "comprehensive", "ultimate",
    "essential" are noise. Trigger keywords are signal.
 6. **Stay within length bounds.** `<= 1024` chars (`bin/lint-skills.py`
-   hard fail) and `>= 80` chars (`tools/lint.sh` warning).
+   hard fail) and `>= 80` chars (`tools/rules.py lint` warning).
+7. **Keep it valid YAML.** Quote the value or avoid `: ` in it.
 
 Good:
 
@@ -340,105 +350,88 @@ Bad:
 
 ## Adding content
 
-Always use the tools. They enforce the format mechanically.
+Always use the tools. They enforce the format mechanically. Run them
+from `modules/best-practices/`; `uv run --script` installs PyYAML on
+first use.
 
 ### New domain skill
 
 ```bash
-cd modules/best-practices
 tools/new-skill.sh python    # creates skills/python-best-practices/
 ```
 
-Then edit `skills/python-best-practices/SKILL.md`:
-
-- Replace `__FILL IN__` markers in the description and `## Coverage`.
-- Write the "When to apply" section (and optional `## Applicability`).
-- Add `## Rules — <Topic>` sections as you add rules.
+Then edit `skills/python-best-practices/SKILL.md`: replace the
+`__FILL IN__` markers in the description and `## Coverage`, write the
+"When to apply" section (and optional `## Applicability`), and list each
+topic under `## Topics` as you add it.
 
 ### New rule
 
 ```bash
-# default topic file = lowercased prefix (references/py.md)
-tools/new-rule.sh python PY-001 "src/ layout vs flat layout"
-
-# explicit topic file for multi-file single-prefix skills (with or without .md)
-tools/new-rule.sh repo REPO-019 "Pin GitHub Actions by commit SHA" github-actions
+tools/rules.py new <skill> <topic> <PREFIX> <slug> "title"
+tools/rules.py new repo-best-practices github-actions REPO pin-actions-by-sha "Pin GitHub Actions by commit SHA"
 ```
 
-This:
+This writes `references/<topic>/<PREFIX>-<next>--<slug>.md` with the
+frontmatter and four-part body as `TODO` placeholders (creating the
+topic directory if needed). Fill in `description`, `tags`, any
+`x-bp-when` / `x-bp-requires`, and the four sections. A new topic also
+needs its `# <Topic name>` line in `index.md` and a `## Topics` link.
 
-- Appends a four-part stub to `references/<topic>.md` (creating it if
-  needed), where `<topic>` is the optional 4th argument or the
-  lowercased prefix.
-- Adds a one-liner to `SKILL.md`: if a section referencing
-  `references/<topic>.md` already exists, appends the bullet to the
-  end of `SKILL.md` with a note to move it under the right `## Rules`
-  section; otherwise creates a new `## Rules` section at the bottom.
-
-Then edit the four sections (What / Why / How / When NOT to apply)
-following the structure above.
-
-### After adding rules
+### After adding or editing rules
 
 Always run:
 
 ```bash
-tools/render-index.sh   # regenerate INDEX.md and reference-file Contents
-tools/lint.sh           # verify library rules before committing
+tools/rules.py render   # topic index.md files, root index.md, SKILL.md finding-rules blocks
+tools/rules.py lint     # verify the library before committing
 ```
 
-`render-index.sh` also rewrites the generated `**Contents:**` list
-between `<!-- toc: generated by tools/render-index.sh -->` and
-`<!-- /toc -->` at the top of every reference file over 100 lines
-with more than one `## ` heading; never edit it by hand and never
-keep a separate manual `## Contents` section.
+`render` rewrites everything below the generated marker in each topic
+`index.md`; edit the H1 and intro above it by hand, never the list.
+`bin/check.sh` fails on a stale render.
 
 ## Cross-skill references
 
-Use plain relative markdown links. Depth depends on the source file:
+Link a rule by its file path (`<ID>--<slug>.md`), relative to the file
+the link is in:
 
-- **From `SKILL.md`** — one `../` hop up to `skills/`:
+- **From a rule file or topic index** — three parent hops up to
+  `skills/`, then `uv-best-practices/references/tools/UVP-040--tool-install-vs-groups.md`;
+  one hop then `<topic>/<ID>--<slug>.md` for another topic in the same
+  skill; the bare filename for the same topic.
+- **From `SKILL.md`** — one hop up to `skills/`:
 
 ```markdown
-See [`UV-007`](../containers-best-practices/references/uv-python.md#uv-007)
+See [`UV-007`](../containers-best-practices/references/uv-python/UV-007--uv-python-downloads.md)
 in `containers-best-practices` for the container-side equivalent.
 ```
 
-- **From `references/*.md`** — two `../` hops up to `skills/` (e.g.
-  reaching `uv-best-practices/references/tools.md#uvp-040` from
-  another skill's reference file).
-- **Same-skill assets from `SKILL.md`** — always prefix with `./` so
-  the marketplace's `bin/lint-skills.py` verifies them too.
+- **Same-skill topics from `SKILL.md`** — `references/<topic>/index.md`.
 
-`tools/lint.sh` checks that every linked path exists; it does **not**
-check that the fragment anchor resolves (anchors are case-folded and
-hyphen-normalized in GitHub-flavored markdown).
+`tools/rules.py lint` checks that every linked path exists.
 
 ## What lint enforces
 
-### Library lint (`tools/lint.sh`)
+### Library lint (`tools/rules.py lint`)
 
 Exits non-zero on:
 
-1. **Rule ID format** — anything not `^[A-Z]{2,7}-[0-9]{3,}$`.
-2. **Rule ID duplication within a skill** — two `## SAME-ID` headers.
-3. **Orphaned rule** — `## RULE-NNN` in references without a matching `- **RULE-NNN**` bullet in the `SKILL.md` index.
-4. **Missing rule** — entry in `SKILL.md` index without a `## RULE-NNN` header in `references/` (or missing `references/` directory).
-5. **Dead link** — local markdown link to a non-existent path.
-6. **Frontmatter format** — missing YAML frontmatter (`---`), `name:` not matching the directory name, or missing `description:` are hard failures. First/second-person `description:` (`I`, `You`, `This skill`, `This plugin`) and length `< 80` chars emit warnings (`warn`, exit 0).
-7. **`Requires.` syntax** — a `**Requires.**` line that doesn't match the grammar above, or one that isn't directly under its rule heading.
-8. **`Requires.` agreement** — a rule's index suffix `_(requires …)_` and its reference `**Requires.**` line differ, or only one of them exists.
-9. **Applicability tags & suffix order** — an index suffix `_(when: <tag>)_` whose tag is not a row of the skill's `## Applicability` table, or `_(requires …)_` placed before `_(when: …)_`.
-10. **Four-part rule body** — a `## RULE-NNN` heading in `references/*.md` missing any of `**What.**`, `**Why.**`, `**How.**`, or `**When NOT to apply.**`.
-
-Cross-skill rule-ID and prefix collisions emit warnings (not
-failures) — the same prefix in two skills is suspicious but allowed
-if intentional.
+1. **Rule filename** — a file in a topic directory, other than `index.md`, that is not `<ID>--<slug>.md`.
+2. **Rule ID collision** — one ID in two files anywhere in the library (a prefix shared by two skills is a warning).
+3. **Frontmatter** — invalid YAML, a duplicate key, a grepped key not on one line, an unknown `x-bp-` key, `type` other than `Best-Practice Rule`, a missing `title`/`description`, or a `TODO` placeholder.
+4. **Tags** — an active rule without 1–3 lowercase kebab-case tags (a tag only one rule uses is a warning).
+5. **`x-bp-requires` syntax** — a value that doesn't match the grammar above.
+6. **`x-bp-when`** — a tag that is not a row of the skill's `## Applicability` table.
+7. **Four-part body** — an active rule missing any of `**What.**`, `**Why.**`, `**How.**`, `**When NOT to apply.**`, or repeating a `## ID` heading.
+8. **Retired rules** — `status` other than `deprecated`, or a `superseded_by` that does not exist.
+9. **`SKILL.md`** — invalid frontmatter, `name:` not matching the directory, missing `description:`, a missing finding-rules block, or an unlinked topic (person and length of the description are warnings).
+10. **Dead link** — a relative link in the root `index.md`, a `SKILL.md`, a topic index or a rule file to a non-existent path.
 
 ### Marketplace portable-skill lint (`bin/lint-skills.py`)
 
-Run by `bin/check.sh` alongside the `render-index.sh` drift check and
-`tools/lint.sh`. Hard failures on every `SKILL.md`:
+Run by `bin/check.sh` alongside `tools/rules.py render --check` and
+`tools/rules.py lint`. Hard failures on every `SKILL.md`:
 
 - `name:` must be kebab-case and match the skill directory.
 - `description:` must be present and `<= 1024` chars.
@@ -460,6 +453,6 @@ The agent should follow this skill's structure exactly when:
 - Editing an existing rule entry.
 - Drafting a SKILL.md description.
 
-If unsure about scope (which prefix? which topic file?) ask the user
+If unsure about scope (which prefix? which topic?) ask the user
 before writing — the wrong prefix is harder to fix after the rule
 ships than asking up front.

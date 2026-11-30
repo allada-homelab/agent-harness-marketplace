@@ -1,0 +1,55 @@
+---
+type: Best-Practice Rule
+title: Sign images with keyless cosign and verify with an explicit identity
+description: Sign images with keyless cosign and verify with explicit `--certificate-identity` + `--certificate-oidc-issuer` (Docker Content Trust was removed in Engine 29; its Notary v1 service shuts down 2026-12-08); verify third-party bases against the publisher's identity before adopting a new digest pin.
+tags: [supply-chain, auth, publishing]
+x-bp-when: ci-build
+---
+
+**What.** Sign release images in CI with keyless cosign (a short-lived
+Fulcio certificate from your OIDC identity, recorded in the Rekor
+transparency log), and verify with the **required**
+`--certificate-identity` and `--certificate-oidc-issuer` flags. Cosign
+≥2.6.0 / ≥3.0.1 targets Rekor v2 (GA late 2025).
+
+**Why.** Docker Content Trust was removed from the Docker CLI in Engine
+29, so cosign/Notation are the supported image-signing path. Checked
+live on Engine 29.9.0: `docker trust inspect` fails with
+`docker: unknown command: docker trust`. The docs still describe DCT as
+"being retired", with the Notary v1 service at `notary.docker.io`
+shutting down on December 8, 2026
+([Content trust](https://docs.docker.com/engine/security/trust/)), so
+don't sign or verify with `DOCKER_CONTENT_TRUST` or `docker trust` on
+older engines either. The subtle
+footgun is verification: `cosign verify` *without* pinning the identity
+and issuer will accept *any* valid keyless signature — including an
+attacker's — so the signature proves "someone signed it," not "*we*
+signed it." The identity flags are what bind the signature to your CI's
+OIDC subject.
+
+**How.**
+
+```bash
+# sign in CI (OIDC identity, no long-lived key)
+cosign sign ghcr.io/org/app@sha256:...
+
+# verify — identity + issuer are REQUIRED, not optional
+cosign verify ghcr.io/org/app@sha256:... \
+  --certificate-identity-regexp 'https://github.com/org/.*' \
+  --certificate-oidc-issuer 'https://token.actions.githubusercontent.com'
+```
+
+Verify third-party bases the same way before adopting a new digest pin
+(SEC-010), against the *publisher's* identity. For images with GitHub
+artifact attestations, `--owner` is that binding. Checked live: the uv
+image verified with `--owner astral-sh` (rc=0) and failed with a wrong
+owner (rc=1, HTTP 404). UV-001 applies this to the uv image:
+
+```bash
+gh attestation verify --owner astral-sh oci://ghcr.io/astral-sh/uv:0.13.7
+```
+
+**When NOT to apply.** Projects with no supply-chain threat model, or
+fully air-gapped builds with no Fulcio/Rekor reachability — there, sign
+with a managed key out-of-band instead, but still verify with a pinned
+key. Never verify without pinning identity/key.
