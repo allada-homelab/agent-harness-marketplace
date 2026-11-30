@@ -7,10 +7,12 @@
 - FAPI-011 — Use separate input and output models so secrets never leak into responses
 - FAPI-012 — Prefer a return-type annotation over `response_model=` when the shapes match
 - FAPI-013 — Set `response_model_exclude_unset=True` for sparse/partial-record responses
-- FAPI-014 — Pair `response_class=` with `response_model=None` when returning a `Response` directly
+- FAPI-014 — Document media types with `response_class=` / `responses=` when returning a `Response` directly
+- FAPI-097 — Group query/header/cookie parameters into Pydantic models and bound collection `limit`
+- FAPI-102 — Use `model_dump(exclude_unset=True)` for `PATCH` updates and `extra="forbid"` on strict input schemas
 <!-- /toc -->
 
-Detailed entries for `FAPI-010..FAPI-014`. Each follows the four-part
+Detailed entries for `FAPI-010..FAPI-014`, `FAPI-097`, and `FAPI-102`. Each follows the four-part
 **What / Why / How / When NOT to apply** shape.
 
 Citations point at the
@@ -34,7 +36,8 @@ v2 model imports fine and does nothing ("'orm_mode' has been renamed to
 attributes aren't being read off your SQLAlchemy objects. The v2 spelling
 is `model_config = ConfigDict(from_attributes=True)`; without it,
 `Model.model_validate(orm_obj)` won't pull attributes. Run tests with
-warnings as errors (`filterwarnings = ["error"]`, PY-030) so both
+warnings as errors (`filterwarnings = ["error"]`,
+[PY-112](../../python-best-practices/references/testing.md#py-112)) so both
 warnings fail the suite instead of scrolling past.
 
 **How.**
@@ -76,6 +79,8 @@ the secret field is absent from the response.
 **How.**
 
 ```python
+from fastapi import status
+
 class BaseUser(BaseModel):
     username: str
     email: str
@@ -83,8 +88,12 @@ class BaseUser(BaseModel):
 class UserIn(BaseUser):
     password: str          # inbound only
 
-@router.post("/users/")
-async def create_user(user: UserIn) -> BaseUser:   # FastAPI filters password out
+class UserOut(BaseUser):
+    model_config = ConfigDict(from_attributes=True)
+    id: int                # server-assigned; never accepted on input
+
+@router.post("/users/", status_code=status.HTTP_201_CREATED)
+async def create_user(user: UserIn) -> UserOut:   # FastAPI filters to UserOut fields
     ...
 ```
 
@@ -136,9 +145,11 @@ actually set are serialized.
 
 **Why.** Without it, every optional field with a default (`None`, `""`,
 `[]`) appears in every response. That bloats payloads and erases the
-distinction between "the server set this to `None`" and "the server never
-populated it" — a distinction clients often need for `PATCH`-style
-merges.
+distinction between "the server explicitly set this to `None`" and "the
+server never populated this field" — useful for sparse projections and
+partial fieldsets. (For *inbound* `PATCH` request payloads, use
+`payload.model_dump(exclude_unset=True)` on the input model instead —
+see FAPI-102.)
 
 **How.**
 
@@ -158,29 +169,160 @@ without checking consumers.
 
 ---
 
-## FAPI-014 — Pair `response_class=` with `response_model=None` when returning a `Response` directly
+## FAPI-014 — Document media types with `response_class=` / `responses=` when returning a `Response` directly
 
-**What.** When a path operation returns a `Response` subclass
-(`StreamingResponse`, `FileResponse`, a custom response), declare
-`response_class=StreamingResponse` so OpenAPI documents the media type,
-and set `response_model=None` to suppress the default JSON schema.
+**What.** When a path operation returns a `Response` subclass directly
+(`StreamingResponse`, `FileResponse`, `PlainTextResponse`), declare
+`response_class=` (when the subclass fixes a `media_type`) or
+`responses={200: {"content": {"text/csv": {}}}}` (when `media_type` is
+passed per instance, as with `StreamingResponse`) so OpenAPI documents
+the actual media type. Only add `response_model=None` when the return
+annotation is a union (`Item | Response`) or non-`Response` type that
+would otherwise make FastAPI build a Pydantic response model.
 
-**Why.** Returning a `Response` without `response_class=` leaves the
-OpenAPI docs showing no/incorrect response body, so Swagger UI and
-generated clients don't know what to expect. And if the route is also
-typed to return something Pydantic-shaped, FastAPI will try to validate
-the raw `Response` against it — `response_model=None` turns that off.
+**Why.** FastAPI automatically skips Pydantic response-model generation
+when a route's return annotation is a `Response` subclass like
+`-> StreamingResponse` — `response_model=None` is redundant there and
+only required for mixed returns (`-> Item | Response`). Meanwhile,
+`StreamingResponse` has no fixed default `media_type`, so without
+`responses={200: {"content": {"text/csv": {}}}}`, OpenAPI advertises an
+empty or wrong media type to Swagger UI and generated clients.
 
 **How.**
 
 ```python
 from fastapi.responses import StreamingResponse
 
-@router.get("/export", response_class=StreamingResponse, response_model=None)
+@router.get(
+    "/export",
+    response_class=StreamingResponse,
+    responses={200: {"content": {"text/csv": {}}, "description": "CSV export"}},
+)
 async def export() -> StreamingResponse:
     return StreamingResponse(row_generator(), media_type="text/csv")
+
+
+# Mixed return type: response_model=None is required because FastAPI cannot
+# build a Pydantic response field for a union containing Response.
+@router.get("/items/{item_id}/download", response_model=None)
+async def get_or_redirect(item_id: int) -> ItemOut | RedirectResponse:
+    ...
 ```
 
 **When NOT to apply.** Ordinary JSON endpoints returning Pydantic models
 or dicts — let FastAPI's default `JSONResponse` and schema generation do
-their job; don't set `response_class` you don't need.
+their job; don't set `response_class` or `response_model=None` you don't
+need.
+
+---
+
+## FAPI-097 — Group query/header/cookie parameters into Pydantic models and bound collection `limit`
+
+**Requires.** fastapi>=0.115
+
+**What.** When an endpoint accepts 3+ query, header, or cookie
+parameters (pagination, filters, sorting), group them into a Pydantic
+`BaseModel` and inject it via `Annotated[Params, Query()]` (or
+`Header()` / `Cookie()`). Always put explicit bounds on pagination
+`limit` (`Field(default=50, ge=1, le=200)`).
+
+**Why.** Flat parameter lists repeat validation rules across every list
+endpoint, make cross-field validation (`start <= end`) awkward, and
+frequently leave `limit: int = 50` unbounded — letting a single
+`?limit=10000000` request exhaust DB and worker memory. FastAPI 0.115+
+natively expands Pydantic models inside `Query()`, `Header()`, and
+`Cookie()`, giving reusable schemas, cross-field `@model_validator`
+checks, `ConfigDict(extra="forbid")` to reject typo'd query params, and
+clean OpenAPI documentation.
+
+**How.**
+
+```python
+from datetime import datetime
+from typing import Annotated, Literal
+
+from fastapi import Query
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+class EventQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    limit: int = Field(default=50, ge=1, le=200)
+    cursor: str | None = None
+    order: Literal["asc", "desc"] = "desc"
+    since: datetime | None = None
+    until: datetime | None = None
+
+    @model_validator(mode="after")
+    def check_date_range(self) -> "EventQuery":
+        if self.since and self.until and self.since > self.until:
+            raise ValueError("'since' must be <= 'until'")
+        return self
+
+
+@router.get("/events")
+async def list_events(params: Annotated[EventQuery, Query()]) -> Page[Event]:
+    ...
+```
+
+**When NOT to apply.** Endpoints with 1–2 trivial parameters
+(`q: str | None = None`), or apps on FastAPI <0.115 (use a dependency
+class with `Depends()` instead — still enforce `ge=1, le=200` on
+`limit`).
+
+---
+
+## FAPI-102 — Use `model_dump(exclude_unset=True)` for `PATCH` updates and `extra="forbid"` on strict input schemas
+
+**What.** On `PATCH` routes, model optional update fields with default
+`None`, extract only the fields the client actually sent via
+`payload.model_dump(exclude_unset=True)`, and set
+`model_config = ConfigDict(extra="forbid")` on strict input schemas so
+unknown or misspelled keys fail with 422 instead of being silently
+dropped.
+
+**Why.** Two subtle bugs hit `PATCH` endpoints without this pattern:
+
+1. **`exclude_none=True` breaks clearing nullable columns.** If a client
+   sends `{"bio": null}` to clear their bio, `exclude_none=True` strips
+   `"bio"` along with omitted fields. Conversely, a plain `model_dump()`
+   overwrites omitted fields with `None`. `exclude_unset=True` preserves
+   explicit `null` values while omitting keys the client did not send.
+2. **Default `extra="ignore"` turns client typos into silent 200s.** A
+   client sending `{"dispaly_name": "Ada"}` gets a `200 OK` with zero
+   fields changed. `ConfigDict(extra="forbid")` surfaces the typo
+   immediately as a `422`.
+
+**How.**
+
+```python
+from pydantic import BaseModel, ConfigDict
+
+
+class UserPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    display_name: str | None = None
+    bio: str | None = None
+
+
+@router.patch("/users/{user_id}")
+async def update_user(user_id: int, payload: UserPatch, db: DbSession) -> UserOut:
+    user = await db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "User not found")
+    for field, value in payload.model_dump(exclude_unset=True).items():
+        setattr(user, field, value)  # explicit {"bio": null} clears bio; omitted keys untouched
+    await db.commit()
+    return UserOut.model_validate(user)
+```
+
+If a non-nullable column (`display_name`) is optional in `UserPatch`
+only because it may be omitted, guard against an explicit `null` with a
+validator or reject `None` when `"display_name" in updates`.
+
+**When NOT to apply.** Webhook receivers or forward-compatible event
+ingesters where upstream producers add fields freely (`extra="ignore"`
+is intentional there), or `PUT` full-replacement endpoints where all
+fields are required.

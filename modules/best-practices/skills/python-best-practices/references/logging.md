@@ -389,6 +389,11 @@ from myapp.app import main   # imports happen after config
 main()
 ```
 
+For apps that also use `structlog`, plug
+`structlog.stdlib.ProcessorFormatter` into the `formatters` block instead of
+`pythonjsonlogger` (see PY-056); either way, `dictConfig` with
+`disable_existing_loggers: False` stays the single root configuration.
+
 **When NOT to apply.** One-off scripts where `logging.basicConfig(level=logging.INFO)`
 is sufficient. The rule applies to applications with multiple
 modules and any operational complexity.
@@ -632,6 +637,12 @@ class RedactingFilter(logging.Filter):
         return True
 ```
 
+In FastAPI / Starlette services, set request-scoped `ContextVar`s in pure ASGI
+middleware rather than `BaseHTTPMiddleware` (which runs in a separate task and
+drops context mutations) and propagate `X-Request-ID` plus OTel trace IDs — see
+[OBS-004](../../fastapi-best-practices/references/observability.md#obs-004) and
+[OBS-006](../../fastapi-best-practices/references/observability.md#obs-006).
+
 **When NOT to apply.** Internal dev tools and one-off scripts may
 not need either pattern — the cost-benefit isn't there. The rule
 applies to production-bound services where audit trails and
@@ -705,8 +716,8 @@ structlog 26.1.0 emits no `DeprecationWarning` for it.
    apps.** stdlib is the universal interop layer — every library
    uses it, and an application's `dictConfig` can capture all of
    it. But for application code, structlog adds: structured kwargs
-   per call, easier context propagation (contextvars merge), a
-   and a composable processor pipeline (redaction, sampling,
+   per call, easier context propagation (contextvars merge), and
+   a composable processor pipeline (redaction, sampling,
    enrichment).
 
 The full picture: stdlib `logging` is the *transport*, structlog
@@ -720,7 +731,6 @@ your own code. JSON-render at the end.
 # src/myapp/logging_config.py
 import logging.config
 import structlog
-import sys
 
 def configure_logging(level: str = "INFO") -> None:
     # stdlib config — captures library output, routes to stdout as JSON
@@ -745,7 +755,7 @@ def configure_logging(level: str = "INFO") -> None:
         "handlers": {
             "stdout": {
                 "class": "logging.StreamHandler",
-                "stream": sys.stdout,
+                "stream": "ext://sys.stdout",
                 "formatter": "json",
             },
         },
@@ -766,6 +776,13 @@ def configure_logging(level: str = "INFO") -> None:
         cache_logger_on_first_use=True,
     )
 ```
+
+To combine this setup with off-thread I/O (PY-076), add a `QueueHandler`
+wrapping `"stdout"` and point `"root"` at `"queue"` instead of `"stdout"`:
+`structlog.contextvars.merge_contextvars` runs in the calling thread/task
+before `QueueHandler` enqueues the record, so request context is preserved
+across the thread hop (add `ContextFilter` from PY-055 on `"queue"` if foreign
+stdlib loggers also need contextvars).
 
 ```python
 # Application code uses structlog
@@ -886,13 +903,13 @@ it safe on the hot path.
 
 **How.**
 
-3.12+ — declarative `dictConfig` (handler resolution by name):
+3.12+ — declarative `dictConfig` (handler resolution by name; works identically
+when `"json"` uses `structlog.stdlib.ProcessorFormatter` from PY-056):
 
 ```python
 import atexit
 import logging
 import logging.config
-import sys
 
 logging.config.dictConfig({
     "version": 1,
@@ -903,7 +920,7 @@ logging.config.dictConfig({
     "handlers": {
         "stdout": {
             "class": "logging.StreamHandler",
-            "stream": sys.stdout,
+            "stream": "ext://sys.stdout",
             "formatter": "json",
         },
         "queue": {
@@ -924,12 +941,13 @@ atexit.register(listener.stop)
 Pre-3.12 — manual `QueueListener`:
 
 ```python
+import atexit
 import logging
 import logging.handlers
 import queue
 import sys
 
-log_queue: queue.Queue = queue.Queue(-1)         # unbounded; bound it if you prefer to drop
+log_queue: queue.Queue[logging.LogRecord] = queue.Queue(-1)   # unbounded; bound it if you prefer to drop
 stdout_handler = logging.StreamHandler(sys.stdout)
 stdout_handler.setFormatter(JsonFormatter())
 
@@ -939,15 +957,13 @@ listener = logging.handlers.QueueListener(
     respect_handler_level=True,
 )
 listener.start()
+atexit.register(listener.stop)   # drain the queue on process exit
 
 # Use a QueueHandler as the only handler on the root logger
 queue_handler = logging.handlers.QueueHandler(log_queue)
 root = logging.getLogger()
 root.addHandler(queue_handler)
 root.setLevel(logging.INFO)
-
-# At shutdown:
-listener.stop()
 ```
 
 If the queue is bounded (`queue.Queue(maxsize=N)`), the producer

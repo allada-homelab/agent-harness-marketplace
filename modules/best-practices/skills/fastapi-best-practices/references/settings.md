@@ -35,17 +35,20 @@ serves anything, turning a 3 a.m. incident into a failed deploy.
 **How.**
 
 ```python
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_prefix="APP_")
-    db_url: str
-    secret_key: str
+    db_url: SecretStr
+    secret_key: SecretStr
     debug: bool = False
 ```
 
 `pydantic-settings` is a separate package since Pydantic v2 — add it
 explicitly (`uv add pydantic-settings`); it is not in `pydantic` core.
+In tests, pass `_env_file=None` (`Settings(_env_file=None, ...)`) so a
+developer's local `.env` file cannot leak into test assertions.
 
 **When NOT to apply.** A one-off script reading a single env var doesn't
 need a settings class. The rule is for the application's configuration
@@ -69,29 +72,50 @@ tests via `app.dependency_overrides[get_settings]`.
 
 ```python
 from functools import lru_cache
+from typing import Annotated
+
+from fastapi import Depends
+from pydantic import SecretStr
+
 
 @lru_cache
-def get_settings() -> Settings:
+def load_settings() -> Settings:
     return Settings()
 
+
+# async def avoids AnyIO threadpool dispatch for a trivial cache hit (FAPI-098)
+async def get_settings() -> Settings:
+    return load_settings()
+
+
 @router.get("/info")
-async def info(settings: Annotated[Settings, Depends(get_settings)]):
+async def info(settings: Annotated[Settings, Depends(get_settings)]) -> dict[str, bool]:
     return {"debug": settings.debug}
 
-# in tests
-app.dependency_overrides[get_settings] = lambda: Settings(db_url="sqlite://", secret_key="x")
+
+# in tests — _env_file=None blocks local .env leakage
+async def override_settings() -> Settings:
+    return Settings(
+        _env_file=None,
+        db_url=SecretStr("postgresql+psycopg://test:test@localhost/test"),
+        secret_key=SecretStr("test-secret"),
+    )
+
+
+app.dependency_overrides[get_settings] = override_settings
 ```
 
 The override has two limits:
 
 - **It reaches only `Depends` consumers.** `lifespan` and any direct
-  `get_settings()` call still get the real settings, so the pool that
+  `load_settings()` call still get the real settings, so the pool that
   lifespan opens connects to the production `db_url` even while routes
   see the override. For code that runs at startup, build the app from a
-  factory, `create_app(settings)`, and pass test settings to the factory.
+  factory, `create_app(settings)` (FAPI-099), and pass test settings to
+  the factory.
 - **The cache freezes config at first call, just like a module-level
   instance.** A test that changes env vars with `monkeypatch.setenv`
-  must call `get_settings.cache_clear()` afterwards, or it keeps the old
+  must call `load_settings.cache_clear()` afterwards, or it keeps the old
   values.
 
 **When NOT to apply.** Config that must hot-reload at runtime (rare for a
@@ -185,6 +209,8 @@ class Settings(BaseSettings):
 ```
 
 **When NOT to apply.** Keep the default order on platforms that deliver
-secrets as environment variables and mount no files. Note that with
-files on top, a secret can't be rotated by setting an environment
-variable, only by replacing the file.
+secrets as environment variables and mount no files. For mounting those
+secret files safely in Docker Compose, see
+[SEC-009](../../containers-best-practices/references/security-build.md#sec-009).
+Note that with files on top, a secret can't be rotated by setting an
+environment variable, only by replacing the file.

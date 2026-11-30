@@ -8,45 +8,50 @@
 - UVP-032 — `uv sync --locked` in CI; bare `uv sync` silently re-resolves
 - UVP-033 — Set `UV_LINK_MODE=copy` for cross-filesystem caches
 - UVP-028 — Run `uv audit` in CI to scan the lockfile for known vulnerabilities
-- UVP-065 — Run `uv audit` with SARIF output and centralize ignores in `[tool.uv.audit]`
 - UVP-069 — Enumerate workspace members with `uv workspace list` in monorepo CI
 - UVP-080 — Pin the uv version CI installs; never install latest
 - UVP-081 — Authenticate private GitHub git dependencies in CI with a PAT secret and `gh auth setup-git`
+- UVP-095 — Enable `UV_MALWARE_CHECK=1` in CI to block known malicious packages before install
 <!-- /toc -->
 
-Detailed entries for `UVP-028`, `UVP-030..UVP-033`, `UVP-065`, `UVP-069`,
-`UVP-080` and `UVP-081`. Covers GitHub
-Actions integration, lockfile-driven vulnerability auditing,
-caching strategy, lockfile enforcement in CI, and cross-filesystem
-mount issues (GitLab, Docker).
+Detailed entries for `UVP-028`, `UVP-030..UVP-033`, `UVP-069`,
+`UVP-080`, `UVP-081`, and `UVP-095`. Covers GitHub
+Actions integration, lockfile-driven vulnerability auditing and malware
+checks, caching strategy, lockfile enforcement in CI, and
+cross-filesystem mount issues (GitLab, Docker).
 
 Citations point at the [uv GitHub Actions guide](https://docs.astral.sh/uv/guides/integration/github/),
 the [setup-uv action repo](https://github.com/astral-sh/setup-uv),
 and the [uv GitLab guide](https://docs.astral.sh/uv/guides/integration/gitlab/).
 
 For container builds specifically, also see
-`containers-best-practices/references/uv-python.md` (rules `UV-001..UV-008`).
+[`containers-best-practices/references/uv-python.md`](../../containers-best-practices/references/uv-python.md)
+(rules `UV-001..UV-014`).
 
 ---
 
 ## UVP-030 — Pin `astral-sh/setup-uv` to a commit SHA with the version tag in a comment
 
-**What.** When using GitHub Actions, pin the action to a commit hash,
-not a floating tag. Add a comment with the tag for human readability:
+**What.** When using GitHub Actions, pin `astral-sh/setup-uv` to a full
+40-character commit SHA with the version tag in a trailing comment, and
+pin `version:` explicitly (UVP-080). For the general GitHub Actions
+SHA-pinning rule across all third-party actions and reusable workflows,
+see [REPO-019](../../repo-best-practices/references/github-actions.md#repo-019).
 
 ```yaml
-- uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+- uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+  with:
+    version: "0.13.7"
 ```
 
-**Why.** This is a generic GitHub Actions supply-chain rule that
-applies to *all* third-party actions, including `setup-uv`:
+**Why.** This is the uv-specific application of
+[REPO-019](../../repo-best-practices/references/github-actions.md#repo-019):
 
-1. **Tag immutability isn't enforced.** A maintainer (or an attacker who compromises maintainer credentials) can move `v8.1.0` to a different commit. Your `@v8.1.0` pin re-resolves to the new commit on the next CI run. Several high-profile supply-chain attacks have used this vector (`tj-actions/changed-files` in 2025 is the canonical example).
-2. **`@main` / `@master` / `@v8` is even worse.** Those move on every push to those refs. A breaking change in upstream silently breaks your CI without any change on your side.
+1. **Tag immutability isn't enforced.** A maintainer (or an attacker who compromises maintainer credentials) can move a tag like `v9.0.0` to a different commit. Your `@v9.0.0` pin re-resolves to the new commit on the next CI run (`tj-actions/changed-files` in 2025 is the canonical example).
+2. **`@main` / `@master` / `@v9` is even worse.** Floating major tags silently pull breaking defaults (for example, `setup-uv` v9 changed `prune-cache` from `true` to `false`, UVP-031).
 
-Pinning to a commit SHA makes the action immutable. The tag comment
-keeps human reviewers oriented to "what version am I looking at."
-Dependabot / Renovate both understand this pattern and can update the
+Pinning to a commit SHA makes the action immutable; the tag comment
+keeps human reviewers oriented, and Dependabot / Renovate update the
 SHA + comment together.
 
 **How.**
@@ -55,11 +60,12 @@ SHA + comment together.
 # .github/workflows/test.yml
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # pinned runner image (REPO-016)
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v5.0.0
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
         with:
+          version: "0.13.7"
           enable-cache: true
           python-version: "3.12"
       - run: uv sync --locked --all-extras --dev
@@ -70,11 +76,14 @@ To get the SHA for a tag:
 
 ```bash
 # resolve the tag you are pinning (check the releases page for the latest)
-gh api repos/astral-sh/setup-uv/git/refs/tags/v8.1.0 \
+gh api repos/astral-sh/setup-uv/git/refs/tags/v9.0.0 \
   --jq '.object.sha'
 ```
 
-Or in the GitHub UI: click the tag, copy the commit hash.
+Or in the GitHub UI: click the tag, copy the commit hash. Pair with
+versioned runner images
+([REPO-016](../../repo-best-practices/references/github-actions.md#repo-016))
+and an explicit `version:` pin (UVP-080).
 
 **When NOT to apply.** Throwaway personal projects where supply-chain
 attack risk is low. Even there, the cost of a SHA pin is one line of
@@ -87,35 +96,39 @@ config; the cost of a compromised CI run can be high.
 **What.** Use the `setup-uv` action's built-in caching:
 
 ```yaml
-- uses: astral-sh/setup-uv@<sha> # v8.1.0
+- uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
   with:
+    version: "0.13.7"
     enable-cache: true                # default is "auto"; explicit is clearer
 ```
 
 The action caches `~/.cache/uv` (the wheel/source-dist cache), keyed
 on hashed `**/uv.lock`, `**/pyproject.toml`, and `**/requirements*.txt`
-contents. With `prune-cache: true` it runs `uv cache prune --ci`
-before saving to keep the cache lean (strips pre-built wheels that are
-cheap to re-download, keeps source-built wheels that are expensive).
-That input defaulted to `true` through v8.x and is `false` since
-v9.0.0, so set it explicitly if you want pruning.
+contents. Since `setup-uv` v9.0.0, `prune-cache` defaults to **`false`**
+(it was `true` through v8.x) because preserving pre-built wheels is
+usually faster on GitHub Actions than re-downloading them; turn
+`prune-cache: true` back on only when your repository hits GitHub
+Actions cache-size caps (10 GB) or when persisting manual/GitLab caches
+where `uv cache prune --ci` keeps cache bloat down.
 
 Do **not** add `actions/cache` on top of this for the uv directory —
 duplicated work. And **never** cache `.venv/` across runs.
 
 **Why.**
 
-1. **`.venv/` is architecture-specific.** A venv built on `ubuntu-latest` (Ubuntu 24.04 / glibc N) restored to a different runner image (or, worse, a self-hosted runner with a different libc) has compiled wheels that segfault or fail to import at runtime. The cache hit produces a "working" environment that crashes on use.
+1. **`.venv/` is architecture-specific.** A venv built on one runner image (e.g. `ubuntu-24.04` / glibc N) restored to a different runner image (or a self-hosted runner with a different libc) has compiled wheels that segfault or fail to import at runtime. The cache hit produces a "working" environment that crashes on use.
 2. **The lockfile drives reproducibility, not the venv.** If the cache is the uv wheel cache + the lockfile, then `uv sync --locked` recreates the venv deterministically. Caching the venv itself adds nothing the lockfile + cache don't already provide, and adds the segfault risk above.
 3. **`setup-uv` knows the right cache key.** Hand-rolled `actions/cache` setups commonly key on `pyproject.toml` (changes too rarely) or `requirements.txt` (which you shouldn't have — see UVP-014). The action keys on `uv.lock`, which is what actually drives resolution.
 
 **How.**
 
 ```yaml
-# minimal correct shape
-- uses: astral-sh/setup-uv@<sha> # v8.1.0
+# minimal correct shape (setup-uv v9 keeps prune-cache: false by default)
+- uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
   with:
+    version: "0.13.7"
     enable-cache: true
+    # prune-cache: true              # opt in only if hitting GitHub Actions cache-size caps
     python-version: "3.12"
 - run: uv sync --locked
 - run: uv run pytest
@@ -125,9 +138,10 @@ strategy:
   matrix:
     python-version: ["3.11", "3.12", "3.13"]
 steps:
-  - uses: actions/checkout@<sha>
-  - uses: astral-sh/setup-uv@<sha> # v8.1.0
+  - uses: actions/checkout@<40-char-commit-sha> # v5.0.0
+  - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
     with:
+      version: "0.13.7"
       python-version: ${{ matrix.python-version }}
       enable-cache: true
   - run: uv sync --locked
@@ -135,27 +149,27 @@ steps:
 ```
 
 If you must use `actions/cache` manually (non-GitHub CI, or for an
-expert reason), use this key shape:
+expert reason), use this key shape and prune if cache size matters:
 
 ```yaml
-- uses: actions/cache@<sha>
+- uses: actions/cache@<40-char-commit-sha> # v4.2.0
   with:
     path: /tmp/.uv-cache            # with UV_CACHE_DIR=/tmp/.uv-cache on the job
     key: uv-${{ runner.os }}-${{ matrix.python-version }}-${{ hashFiles('uv.lock') }}
     restore-keys: |
       uv-${{ runner.os }}-${{ matrix.python-version }}-
 # ... sync, run tests ...
-- run: uv cache prune --ci          # last step, before the cache is saved
+- run: uv cache prune --ci          # optional: keep only source-built wheels if cache size is tight
 ```
 
 `runner.os` matters because wheel ABIs differ by OS. `matrix.python-version`
 matters because Python ABI changes between minor versions.
 
-Whatever persists the cache — `setup-uv` with `prune-cache: true`, a
-manual `actions/cache`, or a GitLab `after_script` (UVP-033) — run
-`uv cache prune --ci` at the end of the job. It removes pre-built wheels
-and unzipped source distributions, which are often faster to re-download,
-and keeps the wheels built from source, which are expensive to rebuild
+When cache size is constrained (GitHub Actions 10 GB repo quota, GitLab
+shared runners in UVP-033, or manual caches), set `prune-cache: true`
+on `setup-uv` or run `uv cache prune --ci` at the end of the job. It
+removes pre-built wheels and unzipped source distributions while keeping
+source-built wheels that are expensive to rebuild
 ([uv cache docs](https://docs.astral.sh/uv/concepts/cache/#caching-in-continuous-integration)).
 
 **When NOT to apply.** Self-hosted runners with no network access —
@@ -264,7 +278,7 @@ variables:
   UV_CACHE_DIR: ".uv-cache"
 
 test:
-  image: ghcr.io/astral-sh/uv:0.11.16-python3.12-trixie-slim
+  image: ghcr.io/astral-sh/uv:0.13.7-python3.12-trixie-slim
   cache:
     key:
       files: [uv.lock]
@@ -275,17 +289,11 @@ test:
     - uv cache prune --ci
 ```
 
-```dockerfile
-# Dockerfile with BuildKit cache mount
-ENV UV_LINK_MODE=copy
-RUN --mount=type=cache,target=/root/.cache/uv \
-    --mount=type=bind,source=uv.lock,target=uv.lock \
-    --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
-    uv sync --locked --no-install-project --no-dev
-```
-
-(This Dockerfile pattern also appears in the container-side
-`UV-002` and `UV-003` rules.)
+For Dockerfile BuildKit cache mounts (`ENV UV_LINK_MODE=copy` paired
+with `--mount=type=cache` and two-pass sync), see
+[UV-003](../../containers-best-practices/references/uv-python.md#uv-003)
+and [UV-002](../../containers-best-practices/references/uv-python.md#uv-002)
+in `containers-best-practices`.
 
 **When NOT to apply.** Local development on a single filesystem (the
 common case for macOS / Linux dev machines). Don't set
@@ -323,6 +331,7 @@ uv audit --locked --preview-features audit-command                         # non
 uv audit --locked --preview-features audit-command --output-format json    # tooling / annotation
 uv audit --locked --preview-features audit-command --output-format sarif   # GitHub code scanning
 uv audit --locked --preview-features audit-command --no-dev                # skip the dev group
+uv audit --locked --preview-features audit-command --script analyze.py     # locked PEP 723 script (UVP-024)
 uv audit --locked --preview-features audit-command --ignore GHSA-xxxx-yyyy-zzzz  # accepted risk
 ```
 
@@ -338,11 +347,12 @@ lockfile shipping known vulnerabilities" a yes/no question with an
 exit code:
 
 1. **It runs against the lockfile, not the running environment.** Most pip-side scanners (`pip-audit`, `safety`) iterate the installed packages. `uv audit` reads `uv.lock` directly, so it works pre-install — fast, deterministic, and catches issues before you've spent the time syncing.
-2. **It's first-party.** Cross-tool format drift between `uv.lock` and `requirements.txt` (UVP-014) means a generic scanner against an exported `requirements.txt` can miss URL deps, workspace members, or markers that uv resolved correctly. Native uv tooling sees the full graph.
-3. **Source / format are configurable.** `--service-format osv` is the default; enterprises with private vulnerability feeds can point at their own service via `--service-url`. The `--ignore-until-fixed` flag accepts a CVE *only as long as no fix exists upstream* — once a patched version ships, the allowlist entry expires and the check fails again, forcing an upgrade.
+2. **It's first-party.** Cross-tool format drift between `uv.lock` and `requirements.txt` (UVP-014) means a generic scanner against an exported `requirements.txt` can miss URL deps, workspace members, or markers that uv resolved correctly. Native uv tooling sees the full graph, including locked PEP 723 scripts via `--script` (UVP-024).
+3. **Source / format are configurable.** `--service-format osv` is the default; enterprises with private vulnerability feeds can point at their own service via `--service-url`. Centralizing waivers in `[tool.uv.audit]` in `pyproject.toml` (rather than scattering inline `--ignore` flags across CI YAML) keeps accepted risks version-controlled and reviewable, and `ignore-until-fixed` expires automatically once a patched version ships.
 
 This rule is uv-side. For broader-spectrum scanning (including the
-running container, system packages, SBOM generation), see PY-077
+running container, system packages, SBOM generation), see
+[PY-077](../../python-best-practices/references/packaging.md#py-077)
 (`pip-audit`) in `python-best-practices` — they complement, not
 replace each other.
 
@@ -357,16 +367,26 @@ on:
   pull_request:
   schedule:
     - cron: "0 6 * * *"          # daily, surfaces newly-disclosed CVEs
+permissions:
+  contents: read
+  security-events: write         # needed only when uploading SARIF
 jobs:
   audit:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@<sha>
-      - uses: astral-sh/setup-uv@<sha> # v8.1.0
+      - uses: actions/checkout@<40-char-commit-sha> # v5.0.0
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
         with:
+          version: "0.13.7"
           enable-cache: true
-      # No sync needed — audit reads uv.lock directly
-      - run: uv audit --locked --preview-features audit-command --no-dev
+      # No sync needed — audit reads uv.lock directly.
+      # `uv audit` writes SARIF to stdout (no -o flag) and exits 1 on findings,
+      # so upload with always() or the report is lost exactly when it matters.
+      - run: uv audit --locked --preview-features audit-command --no-dev --output-format sarif > audit.sarif
+      - uses: github/codeql-action/upload-sarif@<40-char-commit-sha> # v3
+        if: always()
+        with:
+          sarif_file: audit.sarif
 ```
 
 For accepted-risk findings (e.g. a CVE that only affects a code path
@@ -379,59 +399,17 @@ ignore = [
   "GHSA-xxxx-yyyy-zzzz",   # only triggers in code path we don't use; reviewed YYYY-MM-DD
 ]
 ignore-until-fixed = [
-  "CVE-2025-12345",        # accepted only while no fix exists upstream
+  "CVE-2026-12345",        # accepted only while no fix exists upstream; expires when fixed
 ]
 ```
 
-For machine-consumable output, use `--output-format sarif` for GitHub
-code scanning (UVP-065) or `--output-format json` for custom dashboards.
+Use `--output-format json` for custom dashboards, and `--script <path>`
+to audit locked PEP 723 scripts (`uv lock --script` first, UVP-024).
 
 **When NOT to apply.** Two narrow cases:
 
 1. **Air-gapped CI with no OSV access.** Point `--service-url` at an internal mirror, or run the audit on a network-attached runner that publishes findings into your air-gapped pipeline. Don't silently skip it.
 2. **Repos consumed only as templates / scaffolding** that never ship deployable artifacts. The vulnerability set in a template repo's lockfile doesn't matter the same way; the audit cost is overhead.
-
----
-
-## UVP-065 — Run `uv audit` with SARIF output and centralize ignores in `[tool.uv.audit]`
-
-**Requires.** uv>=0.11.22 (preview: audit-command)
-
-**What.** `uv audit` (extends UVP-028) scans `uv.lock` against the OSV
-database without syncing the environment. As of uv 0.11.22 it can emit
-SARIF for GitHub code scanning. Put accepted-risk ignores in
-`[tool.uv.audit]` in `pyproject.toml` — not as inline `--ignore` flags in
-CI commands.
-
-**Why.** Scattering `--ignore GHSA-xxxx` across CI YAML hides the
-accepted-risk list: no one can see which advisories were waived, when, or
-by whom, and it can't be diffed in review. `pyproject.toml` centralizes
-the list where it's version-controlled and reviewable next to the project
-that accepts the risk. `ignore-until-fixed` is designed to expire once a
-patched version ships, so the gate re-fires automatically instead of
-silently masking a now-fixable CVE.
-
-**How.**
-
-```yaml
-# `uv audit` writes SARIF to stdout (it has no -o flag) and exits 1 on findings,
-# so upload with always() or the report is lost exactly when it matters.
-- run: uv audit --locked --preview-features audit-command --no-dev --output-format sarif > audit.sarif
-- uses: github/codeql-action/upload-sarif@<sha>
-  if: always()
-  with: { sarif_file: audit.sarif }
-```
-
-```toml
-[tool.uv.audit]
-ignore = ["GHSA-xxxx-yyyy-zzzz"]        # reviewed; only affects unused path
-ignore-until-fixed = ["CVE-2026-12345"] # no fix yet; expires when one ships
-```
-
-**When NOT to apply.** Air-gapped CI with no OSV access — point
-`--service-url` at an internal mirror, or accept that audit needs
-network. Template/scaffolding repos that are never deployed don't need a
-gate.
 
 ---
 
@@ -549,3 +527,54 @@ Private packages served from an index use index credentials instead
 (UVP-025).
 
 ---
+
+## UVP-095 — Enable `UV_MALWARE_CHECK=1` in CI to block known malicious packages before install
+
+**Requires.** uv>=0.11.16
+
+**What.** Set `UV_MALWARE_CHECK=1` in CI workflows (and developer
+environments) so uv checks packages against OSV malicious-package
+(`MAL-*`) advisories during `uv sync` and `uv add`, aborting before
+flagged distributions are installed into the environment.
+
+**Why.** `uv audit` (UVP-028) runs as a separate lockfile-scanning job,
+and release cooldowns (`exclude-newer`, UVP-075) only delay newly
+uploaded releases. `UV_MALWARE_CHECK=1` acts as an inline pre-install
+circuit breaker: if a package version is listed as known malware in the
+OpenSSF malicious-packages / OSV feed, uv fails the sync or add with a
+non-zero exit code *before* the package lands in `.venv` or runs any
+code.
+
+**How.**
+
+```yaml
+# .github/workflows/ci.yml
+env:
+  UV_MALWARE_CHECK: "1"
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@<40-char-commit-sha> # v5.0.0
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: "0.13.7"
+          enable-cache: true
+      - run: uv sync --locked --dev
+      - run: uv run pytest
+```
+
+Behind a corporate proxy or private mirror of the OSV API, point
+`UV_MALWARE_CHECK_URL` at your internal endpoint instead of disabling
+the check. Pass `UV_MALWARE_CHECK=0` only for explicit offline runs.
+
+**When NOT to apply.** Air-gapped CI runners that cannot reach
+`api.osv.dev` and have no internal `UV_MALWARE_CHECK_URL` mirror —
+perform the malware check when mirroring packages into the internal
+index rather than letting CI fail on network timeouts.
+
+---
+
+### Retired rule IDs
+
+- <a id="uvp-065"></a>**`UVP-065`** — Retired; SARIF upload and `[tool.uv.audit]` centralization folded into [UVP-028](#uvp-028--run-uv-audit-in-ci-to-scan-the-lockfile-for-known-vulnerabilities). Number is intentionally left unused per `CONVENTIONS.md`.

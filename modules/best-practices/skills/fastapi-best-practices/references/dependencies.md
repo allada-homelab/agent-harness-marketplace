@@ -7,9 +7,10 @@
 - FAPI-031 — Wrap `yield` dependencies in `try/finally` so cleanup runs on error
 - FAPI-032 — Use `Security(fn, scopes=[...])` (not `Depends`) for OAuth2 scope-bearing auth
 - FAPI-095 — Use `Depends(scope="function")` when a `yield` dependency must close before the response is sent
+- FAPI-098 — Keep trivial, in-memory dependencies `async def`, not `def`
 <!-- /toc -->
 
-Detailed entries for `FAPI-030..FAPI-032`. Each follows the four-part
+Detailed entries for `FAPI-030..FAPI-032`, `FAPI-095`, and `FAPI-098`. Each follows the four-part
 **What / Why / How / When NOT to apply** shape.
 
 Citations point at the
@@ -37,10 +38,13 @@ routes.
 **How.**
 
 ```python
-from typing import Annotated
+from typing import Annotated, TypeAlias
 from fastapi import Depends
 
-CurrentUser = Annotated[User, Depends(get_current_user)]
+# Use assignment or TypeAlias — avoid Python 3.12+ PEP 695 `type CurrentUser = ...`,
+# which creates a lazy TypeAliasType that older FastAPI/Pydantic builds may fail to
+# unwrap as a Depends() marker.
+CurrentUser: TypeAlias = Annotated[User, Depends(get_current_user)]
 
 @router.get("/me")
 async def me(user: CurrentUser) -> UserOut:
@@ -69,13 +73,31 @@ exhausts and the service wedges.
 **How.**
 
 ```python
-async def get_db() -> AsyncIterator[AsyncSession]:
-    session = AsyncSession(engine)
-    try:
-        yield session
-    finally:
-        await session.close()
+from collections.abc import AsyncIterator
+
+from fastapi import Request
+from sqlalchemy.ext.asyncio import AsyncSession
+
+
+async def get_db(request: Request) -> AsyncIterator[AsyncSession]:
+    async with request.app.state.session_factory() as session:
+        try:
+            yield session
+        except Exception:
+            await session.rollback()
+            raise
 ```
+
+Use `async with session_factory() as session:` (FAPI-071, FAPI-096) so
+the context manager guarantees `close()` even on `CancelledError`, and
+roll back explicitly on error when the handler didn't wrap writes in
+`async with session.begin():`.
+
+Caveat on raising `HTTPException` *after* `yield`: with the default
+`scope="request"`, post-yield teardown runs *after* response headers are
+already sent, so raising `HTTPException` there cannot turn a `200` into
+a `4xx`/`5xx`. Use `Depends(fn, scope="function")` (FAPI-095) when
+teardown must finish (or fail cleanly) before the response is sent.
 
 **When NOT to apply.** Dependencies that don't own a resource (a function
 returning a computed value with nothing to release) don't need
@@ -140,32 +162,39 @@ scope runs `open, stream, close`; `scope="function"` runs
 **How.**
 
 ```python
-import sqlite3
-from collections.abc import Iterator
+from collections.abc import AsyncIterator
 from typing import Annotated
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
 from fastapi.responses import StreamingResponse
-
-app = FastAPI()
-
-
-def get_db() -> Iterator[sqlite3.Connection]:
-    conn = sqlite3.connect("app.db")
-    try:
-        yield conn
-    finally:
-        conn.close()
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
-Db = Annotated[sqlite3.Connection, Depends(get_db, scope="function")]
+async def get_db(request: Request) -> AsyncIterator[AsyncSession]:
+    async with request.app.state.session_factory() as session:
+        try:
+            yield session
+        except Exception:
+            await session.rollback()
+            raise
+
+
+Db = Annotated[AsyncSession, Depends(get_db, scope="function")]
 
 
 @app.get("/report")
-def report(db: Db) -> StreamingResponse:
-    rows = db.execute("SELECT name FROM items").fetchall()  # read before the return
-    return StreamingResponse(f"{name}\n" for (name,) in rows)
+async def report(db: Db) -> StreamingResponse:
+    # Read before returning; scope="function" returns the connection to the pool
+    # before the client starts draining the stream.
+    names = list((await db.scalars(select(Item.name))).all())
+    return StreamingResponse(f"{name}\n" for name in names, media_type="text/plain")
 ```
+
+(If using SQLite instead of Postgres, never open a fresh
+`sqlite3.connect()` per request or block the event loop with sync
+`sqlite3` — see
+[SQLITE-022](../../databases-best-practices/references/sqlite-connections.md#sqlite-022).)
 
 **When NOT to apply.** Keep the default when the response itself reads
 from the resource (a stream that pulls rows from the session). That is
@@ -174,3 +203,46 @@ Sub-dependencies of a default-scoped dependency must also be
 request-scoped. A function-scoped dependency can depend on either.
 For top-level (parameterless) dependencies, use 0.121.1 or later: that
 release fixed `scope="function"` for them.
+
+---
+
+## FAPI-098 — Keep trivial, in-memory dependencies `async def`, not `def`
+
+**What.** Declare non-blocking dependencies — reading `request.state` or
+`app.state`, returning cached `Settings`, decoding a JWT, checking a
+shared bearer token with `hmac.compare_digest`, or assembling query
+context — as `async def`, not `def`.
+
+**Why.** FastAPI assumes any synchronous `def` dependency may block
+and dispatches it to AnyIO's threadpool (`anyio.to_thread.run_sync`,
+default 40 threads). Under concurrent load, even a 2-microsecond `def`
+dependency (`get_settings`, `get_http`, `get_claims`) contends for a
+worker thread and adds thread-scheduling latency to every request on an
+otherwise pure-async route.
+
+**How.**
+
+```python
+from fastapi import Request
+
+
+# Good: runs directly on the event loop, zero threadpool overhead
+async def get_settings(request: Request) -> Settings:
+    return request.app.state.settings
+
+
+async def get_current_claims(token: Annotated[str, Depends(oauth2_scheme)]) -> Claims:
+    return decode_jwt(token)  # fast in-memory signature verification
+
+
+# Bad: needlessly dispatches a trivial attribute read to AnyIO's threadpool
+def get_settings_slow(request: Request) -> Settings:
+    return request.app.state.settings
+```
+
+**When NOT to apply.** Dependencies that perform actual blocking I/O
+(sync SQLAlchemy sessions, blocking `requests` calls, disk reads) or
+expensive C-extension work that releases the GIL (Argon2 hashing,
+FAPI-060) — keep those `def` or wrap the blocking call in
+`run_in_threadpool` so they never stall the event loop (FAPI-040,
+[PY-041](../../python-best-practices/references/async.md#py-041)).

@@ -10,9 +10,10 @@
 - FAPI-005 — Share startup-created resources via `app.state`, not module-level globals
 - FAPI-006 — Version the API by URL path prefix (`/v1`), not by header
 - FAPI-094 — Type lifespan state: yield a `TypedDict`, read it through one typed dependency
+- FAPI-099 — Build the app in a `create_app(settings)` factory, not at module import time
 <!-- /toc -->
 
-Detailed entries for `FAPI-001..FAPI-006`. Each follows the four-part
+Detailed entries for `FAPI-001..FAPI-006`, `FAPI-094`, and `FAPI-099`. Each follows the four-part
 **What / Why / How / When NOT to apply** shape.
 
 Citations point at the
@@ -146,11 +147,12 @@ startup to shutdown.
 **How.**
 
 ```python
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     pool = await create_pool(settings.db_url)
     app.state.pool = pool
     try:
@@ -160,6 +162,11 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(lifespan=lifespan)
 ```
+
+Pair `lifespan` with an app factory (`FAPI-099`), typed lifespan state
+(`FAPI-094`), and an explicit graceful-shutdown timeout (`FAPI-100`,
+[DOCKER-006](../../containers-best-practices/references/dockerfile.md#docker-006))
+so `finally:` always completes before `SIGKILL`.
 
 **When NOT to apply.** Never for new code. Existing `@app.on_event`
 handlers are the one case where it's already wired — migrate them, and do
@@ -289,11 +296,11 @@ class AppState(TypedDict):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[AppState]:
-    async with httpx.AsyncClient() as http:
+    async with httpx.AsyncClient(timeout=10.0) as http:
         yield {"http": http}
 
 
-def get_http(request: Request) -> httpx.AsyncClient:
+async def get_http(request: Request) -> httpx.AsyncClient:  # async def avoids threadpool hop (FAPI-098)
     return cast("Request[AppState]", request).state["http"]
 
 
@@ -312,3 +319,76 @@ access; keep FAPI-005's `app.state`. The per-request copy is shallow, so
 it suits handles (pools, clients), not values a request reassigns, and
 FAPI-005's per-worker caveat applies unchanged. An app with one resource
 and no type checker gains little.
+
+---
+
+## FAPI-099 — Build the app in a `create_app(settings)` factory, not at module import time
+
+**What.** Construct and configure `FastAPI` inside a factory function
+`create_app(settings: Settings | None = None) -> FastAPI` that wires
+`lifespan`, middleware, exception handlers, and routers against the
+passed `settings` (falling back to `load_settings()` only when
+`settings is None`). Run Uvicorn with `--factory`
+(`uvicorn app.main:create_app --factory`), or expose a top-level
+`app = create_app()` only in a dedicated ASGI entrypoint module that
+tests do not import.
+
+**Why.** Module-level `app = FastAPI(lifespan=lifespan)` has two
+recurring failure modes:
+
+1. **`app.dependency_overrides` cannot reach `lifespan`.** Startup code
+   in `lifespan` reads settings before any route dependency runs
+   (FAPI-021), so tests against a module-level `app` either connect to
+   the real database or rely on fragile env-var mutation before import.
+2. **Cross-test state leakage.** Every test shares one `app.state` and
+   one `app.dependency_overrides` dict; forgetting to clear an override
+   or running tests under `pytest-xdist` causes order-dependent failures.
+
+An app factory gives each test fixture a fresh, isolated `FastAPI`
+instance configured with explicit `Settings(_env_file=None, ...)`
+values.
+
+**How.**
+
+```python
+# app/main.py
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+
+from app.routers import items
+from app.settings import Settings, load_settings
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    cfg = settings or load_settings()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        app.state.settings = cfg
+        # initialize DB engine, HTTP client, telemetry using cfg (FAPI-004, FAPI-071)
+        yield
+
+    app = FastAPI(title="My Service", lifespan=lifespan)
+    # Register exception handlers (FAPI-050..052, API-003), routers (FAPI-001),
+    # and middleware (outermost added last, OBS-004).
+    app.include_router(items.router, prefix="/v1")
+    return app
+```
+
+```bash
+# Production / local server
+uvicorn app.main:create_app --factory --host 0.0.0.0 --port 8000
+```
+
+```python
+# tests/conftest.py
+@pytest.fixture
+def app() -> FastAPI:
+    test_settings = Settings(_env_file=None, db_url="postgresql+psycopg://...", secret_key="test")
+    return create_app(test_settings)
+```
+
+**When NOT to apply.** Throwaway single-file prototypes or minimal
+examples under ~50 lines with no `lifespan` resources and no test suite.

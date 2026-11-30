@@ -9,12 +9,11 @@
 - UVP-053 — `uv version` manages the project version (uv 0.7+); use `uv self version` for the binary
 - UVP-054 — Resolution strategy for libraries: matrix-test `lowest-direct` and `highest`
 - UVP-067 — Keep managed interpreters patched with `uv python upgrade`
-- UVP-073 — uv's default managed Python is 3.15 since 0.13.0 — pin explicitly
 - UVP-093 — Make the interpreter source explicit with `python-preference` in CI and images
 - UVP-094 — Give a dependency group its own `requires-python` instead of raising the project floor
 <!-- /toc -->
 
-Detailed entries for `UVP-050..UVP-054`, `UVP-067`, `UVP-073`, `UVP-093`
+Detailed entries for `UVP-050..UVP-054`, `UVP-067`, `UVP-093`,
 and `UVP-094`. Covers the
 `.python-version` vs `requires-python` distinction, patch-vs-minor
 pinning, disabling Python downloads in network-restricted CI, the
@@ -25,8 +24,9 @@ Citations point at the
 [uv Python versions docs](https://docs.astral.sh/uv/concepts/python-versions/).
 
 For Dockerfile-side Python handling (system Python vs uv-managed,
-`UV_PROJECT_ENVIRONMENT=/usr/local`), see the container plugin's
-`UV-007` rule.
+`UV_PROJECT_ENVIRONMENT`), see
+[UV-007](../../containers-best-practices/references/uv-python.md#uv-007)
+in `containers-best-practices`.
 
 ---
 
@@ -46,7 +46,7 @@ They look similar; they aren't.
 
 **Why.** Conflating them causes loud and quiet failures:
 
-1. **Setting only `requires-python = ">=3.12"` doesn't pin a minor version.** uv never runs a 3.10 interpreter against that floor, but it does use "the first Python version that is compatible with the requirement ... unless a version is otherwise requested, e.g., via a `.python-version` file or the `--python` flag" ([docs](https://docs.astral.sh/uv/concepts/python-versions/#project-python-versions)). Two machines with no pin can pick different compatible minors, for example 3.12 already installed locally and a freshly downloaded 3.15 in CI. Result: "tests pass locally, fail in CI" because the minors differ even though both satisfy `requires-python`.
+1. **Setting only `requires-python = ">=3.12"` doesn't pin a minor version — and uv's default moves.** uv never runs a 3.10 interpreter against that floor, but it does use "the first Python version that is compatible with the requirement ... unless a version is otherwise requested, e.g., via a `.python-version` file or the `--python` flag" ([docs](https://docs.astral.sh/uv/concepts/python-versions/#project-python-versions)). When no compatible interpreter is installed locally, uv downloads its current default stable Python — **3.15** since uv 0.13.0 (3.14 from uv 0.9.0, 3.13 before that; free-threaded `3.14t`+ can also be selected without opt-in since uv 0.9.0). Two machines with no `.python-version` pin silently pick different minors (e.g. 3.12 locally vs freshly downloaded 3.15 in CI), causing "works locally, fails in CI" or surprise 3.15 deprecation/syntax breaks after a uv upgrade. Even projects that *want* 3.15 should pin it explicitly.
 2. **Setting only `.python-version = "3.12"` doesn't tell downstream consumers anything.** A library published to PyPI without `requires-python` is offered to users on every Python version. Users on 3.9 install it, hit syntax errors at import time, and file confusing bug reports.
 3. **The "pin everywhere" mental model is wrong.** Locking `requires-python` to a single version (`==3.12`) blocks consumers on newer Pythons (see UVP-003). The right shape is: floor in `requires-python`, exact pin in `.python-version`.
 
@@ -75,8 +75,9 @@ install` with no argument installs the pinned version), or you specify
 explicitly:
 
 ```yaml
-- uses: astral-sh/setup-uv@<sha> # v8.1.0
+- uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
   with:
+    version: "0.13.7"
     python-version: "3.12"        # overrides .python-version if needed
     enable-cache: true
 ```
@@ -89,7 +90,7 @@ input, or, without `setup-uv`, set `UV_PYTHON`
 ```yaml
 strategy:
   matrix:
-    python-version: ["3.11", "3.12", "3.13"]
+    python-version: ["3.12", "3.13", "3.14"]
 env:
   UV_PYTHON: ${{ matrix.python-version }}
 ```
@@ -224,23 +225,18 @@ jobs:
   test:
     runs-on: self-hosted-restricted
     steps:
-      - uses: astral-sh/setup-uv@<sha> # v8.1.0
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
         with:
+          version: "0.13.7"
           python-version: "3.12"        # setup-uv handles Python provisioning
       - run: uv sync --locked
       - run: uv run pytest
 ```
 
-```dockerfile
-# Dockerfile in air-gapped build environment
-FROM python:3.12-slim
-ENV UV_PYTHON_DOWNLOADS=never
-COPY --from=ghcr.io/astral-sh/uv:0.11.16 /uv /uvx /bin/
-WORKDIR /app
-COPY pyproject.toml uv.lock ./
-# uses the base image's Python; no download attempt
-RUN uv sync --frozen --no-dev
-```
+For disabling Python downloads inside Dockerfile builds that use the
+base image's system Python, see
+[UV-007](../../containers-best-practices/references/uv-python.md#uv-007)
+in `containers-best-practices`.
 
 Pair with `[[tool.uv.index]]` if your CI also can't reach PyPI:
 
@@ -315,20 +311,21 @@ The fix is two-fold:
 # release workflow — bump the project version, tag, build, publish
 uv version --bump minor          # writes new version to pyproject.toml
 new_version="$(uv version --short)"
-git add pyproject.toml
+git add pyproject.toml uv.lock
 git commit -m "Release v${new_version}"
 git tag "v${new_version}"
-uv build
+uv build --no-sources            # UVP-026
 uv publish
 
 # verify the uv binary is recent enough (CI guard)
-uv self version                  # e.g. "uv 0.7.19"
+uv self version                  # e.g. "uv 0.13.7"
 ```
 
-For projects on `[tool.uv] dynamic-version`, `uv version` reads from
-the dynamic source (e.g. setuptools-scm git tag) — setting via
-`uv version 1.0.0` errors with a clear "this project uses dynamic
-versioning" message.
+For projects using `[project] dynamic = ["version"]` (e.g.
+`setuptools-scm` or `hatch-vcs` reading git tags), `uv version` cannot
+rewrite a static field — setting via `uv version 1.0.0` errors with a
+message explaining that the project uses dynamic versioning; bump the
+underlying tag or dynamic source instead.
 
 **When NOT to apply.** Two cases:
 
@@ -375,18 +372,19 @@ ranges:
 
 ```yaml
 # .github/workflows/test.yml
-strategy:
-  fail-fast: false
-  matrix:
-    python-version: ["3.12", "3.13"]
-    resolution: ["highest", "lowest-direct"]
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13", "3.14"]
+        resolution: ["highest", "lowest-direct"]
     steps:
-      - uses: actions/checkout@<sha>
-      - uses: astral-sh/setup-uv@<sha> # v8.1.0
+      - uses: actions/checkout@<40-char-commit-sha> # v5.0.0
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
         with:
+          version: "0.13.7"
           python-version: ${{ matrix.python-version }}
           enable-cache: true
       - name: Resolve at ${{ matrix.resolution }}
@@ -460,38 +458,6 @@ exact installed patch should manage the installer separately and set
 
 ---
 
-## UVP-073 — uv's default managed Python is 3.15 since 0.13.0 — pin explicitly
-
-**What.** Since uv 0.13.0, uv's default stable Python is **3.15**
-(3.14 from uv 0.9.0, 3.13 before that). When no version is requested or
-pinned and no compatible interpreter is already installed, uv downloads
-3.15.
-Separately, since uv 0.9.0 free-threaded Python 3.14+ (`3.14t`) can be
-selected without an explicit opt-in.
-
-**Why.** This is a behavioral default change: a repo without
-`.python-version` that *implicitly* relied on 3.14 now silently gets 3.15
-on a fresh machine running uv ≥0.13. Libraries not yet tested against 3.15
-can surface new syntax warnings, deprecation behavior, or compatibility
-breaks — at `uv run` time, not when you
-chose to upgrade.
-
-**How.** Anchor the runtime explicitly rather than inheriting the moving
-default:
-
-```bash
-uv python pin 3.12        # immune to uv's default-version changes
-```
-
-Projects that *want* 3.15 should pin it too, so every contributor and CI
-agree on the minor.
-
-**When NOT to apply.** A project that deliberately tracks uv's latest
-stable default and accepts the churn — leave it unpinned, and document
-the choice in CONTRIBUTING so it's intentional, not accidental.
-
----
-
 ## UVP-093 — Make the interpreter source explicit with `python-preference` in CI and images
 
 **What.** In CI and container builds, set `python-preference`
@@ -522,12 +488,10 @@ env:
   UV_PYTHON_PREFERENCE: only-managed
 ```
 
-```dockerfile
-# Image that deliberately uses the base image's Python
-FROM python:3.12-slim
-ENV UV_PYTHON_PREFERENCE=only-system \
-    UV_PYTHON_DOWNLOADS=never
-```
+For container images that deliberately use the base image's system
+Python (`UV_PYTHON_PREFERENCE=only-system` / `UV_PYTHON_DOWNLOADS=never`),
+see [UV-007](../../containers-best-practices/references/uv-python.md#uv-007)
+in `containers-best-practices`.
 
 `--managed-python` and `--no-managed-python` are the per-command
 equivalents of `only-managed` and `only-system`.
@@ -597,3 +561,7 @@ newer Python (new syntax, a runtime dependency that dropped the old
 minor). Then raising the project floor is the honest change.
 
 ---
+
+### Retired rule IDs
+
+- <a id="uvp-073"></a>**`UVP-073`** — Retired; default-managed-Python-3.15 rationale folded into [UVP-050](#uvp-050--python-version-pins-the-runtime-requires-python-declares-the-compat-floor). Number is intentionally left unused per `CONVENTIONS.md`.

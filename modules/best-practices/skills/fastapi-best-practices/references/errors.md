@@ -4,14 +4,13 @@
 **Contents:**
 
 - FAPI-050 — Register handlers against `StarletteHTTPException` to also catch routing 404/405
-- FAPI-051 — Override `RequestValidationError` to stabilize the 422 response shape
+- FAPI-051 — Override `RequestValidationError` to stabilize the 422 response shape and redact `"input"`
 - FAPI-052 — Register a catch-all `Exception` handler for a uniform `500` body; don't log in it
-- FAPI-053 — Use a structured `detail` (dict with a code) for machine-readable errors
-- API-003 — Return RFC 9457 `application/problem+json` bodies for public HTTP API errors
+- API-003 — Return RFC 9457 `application/problem+json` bodies for HTTP API errors
 - API-005 — Declare error responses in `responses=` so OpenAPI shows the problem+json shape
 <!-- /toc -->
 
-Detailed entries for `FAPI-050..FAPI-053`, `API-003` and `API-005`. Each follows the four-part
+Detailed entries for `FAPI-050..FAPI-052`, `API-003`, and `API-005`. Each follows the four-part
 **What / Why / How / When NOT to apply** shape.
 
 Citations point at the
@@ -37,13 +36,30 @@ routing-level — and clients can't rely on a consistent shape.
 **How.**
 
 ```python
+from http import HTTPStatus
+
+from fastapi import Request
+from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
-from fastapi.exception_handlers import http_exception_handler
+
+PROBLEM_MEDIA_TYPE = "application/problem+json"
+
 
 @app.exception_handler(StarletteHTTPException)
-async def on_http_exception(request, exc):
-    # reuse FastAPI's default formatting, or build your own envelope
-    return await http_exception_handler(request, exc)
+async def on_http_exception(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+    # Unified RFC 9457 problem+json shape (API-003), preserving headers like WWW-Authenticate
+    body = {
+        "type": "about:blank",
+        "title": HTTPStatus(exc.status_code).phrase,
+        "status": exc.status_code,
+        "detail": str(exc.detail),
+    }
+    return JSONResponse(
+        body,
+        status_code=exc.status_code,
+        headers=exc.headers,
+        media_type=PROBLEM_MEDIA_TYPE,
+    )
 ```
 
 **When NOT to apply.** If you're satisfied with FastAPI's default error
@@ -52,42 +68,78 @@ once you standardize on a custom envelope and need it applied uniformly.
 
 ---
 
-## FAPI-051 — Override `RequestValidationError` to stabilize the 422 response shape
+## FAPI-051 — Override `RequestValidationError` to stabilize the 422 response shape and redact `"input"`
 
-**What.** Install `@app.exception_handler(RequestValidationError)` when
-consumers depend on a stable error envelope. FastAPI's default 422 body
-(`{"detail": [...pydantic error objects...]}`) exposes Pydantic's internal
-error structure.
+**What.** Install `@app.exception_handler(RequestValidationError)` to
+return the same RFC 9457 `application/problem+json` envelope (API-003)
+with `status.HTTP_422_UNPROCESSABLE_CONTENT`, projecting only safe
+fields (`field`, `message`, `type`) from `exc.errors()` and **never**
+echoing Pydantic v2's `"input"` key.
 
-**Why.** Pydantic's error format is an implementation detail that changed
-between v1 and v2. A client that parsed the default 422 will break on a
-Pydantic upgrade unless you own and stabilize the shape yourself. A custom
-handler decouples your public error contract from your Pydantic version.
+**Why.** Two failure modes in FastAPI's default 422 response:
+
+1. **Client coupling to Pydantic internals.** Pydantic's error shape
+   changed between v1 and v2; owning a stable `problem+json` response
+   with an `errors` extension member decouples clients from Pydantic
+   upgrades.
+2. **Secret and PII reflection via `"input"`.** Pydantic v2 includes
+   `"input"` in every error dict by default. If a login or signup
+   payload fails validation, echoing `exc.errors()` verbatim reflects
+   submitted passwords, tokens, or PII back into responses and HTTP
+   logs.
 
 **How.**
 
 ```python
+from fastapi import Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+PROBLEM_MEDIA_TYPE = "application/problem+json"
+
+
 @app.exception_handler(RequestValidationError)
-async def on_validation_error(request, exc: RequestValidationError):
-    errors = [{"field": ".".join(map(str, e["loc"])), "message": e["msg"]}
-              for e in exc.errors()]
-    return JSONResponse(status_code=422, content={"errors": errors})
+async def on_validation_error(
+    request: Request, exc: RequestValidationError
+) -> JSONResponse:
+    # Omit e["input"] so rejected passwords/tokens/PII are never reflected.
+    errors = [
+        {
+            "field": ".".join(map(str, e["loc"])),
+            "message": e["msg"],
+            "type": e["type"],
+        }
+        for e in exc.errors()
+    ]
+    return JSONResponse(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        content={
+            "type": "https://api.example.com/problems/validation-error",
+            "title": "Validation Error",
+            "status": status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "detail": "Request validation failed.",
+            "errors": errors,
+        },
+        media_type=PROBLEM_MEDIA_TYPE,
+    )
 ```
 
-**When NOT to apply.** Internal APIs where you control both ends and pin
-Pydantic — the default 422 is informative and not worth replacing.
+(Starlette/FastAPI renamed `HTTP_422_UNPROCESSABLE_ENTITY` to
+`HTTP_422_UNPROCESSABLE_CONTENT` per RFC 9110.)
+
+**When NOT to apply.** Internal-only APIs where you control both ends
+and pin Pydantic — even there, ensure sensitive endpoints never log raw
+`exc.errors()` with `"input"` intact.
 
 ---
 
 ## FAPI-052 — Register a catch-all `Exception` handler for a uniform `500` body; don't log in it
 
 **What.** Install `@app.exception_handler(Exception)` that returns a
-`500` in the same body shape as your other error handlers (FAPI-050,
-FAPI-051, FAPI-053). Don't log the exception in it, and read the request
-correlation ID from `request.state`, not from a ContextVar.
+`500` in the same RFC 9457 `application/problem+json` shape as your
+other error handlers (FAPI-050, FAPI-051, API-003). Don't log the
+exception in it, and read the request correlation ID from
+`request.state`, not from a ContextVar.
 
 **Why.** Starlette routes this handler to its outermost
 `ServerErrorMiddleware`, which shapes what the handler can and can't do
@@ -107,33 +159,45 @@ correlation ID from `request.state`, not from a ContextVar.
   does not protect against a debug flag that ships to production. Keep
   `debug` off in production config.
 - **It runs outside all user middleware.** By the time it runs, a
-  request-ID middleware has already reset its ContextVar, and the
-  handler's response goes straight to the server, bypassing that
+  request-ID middleware (OBS-004) has already reset its ContextVar, and
+  the handler's response goes straight to the server, bypassing that
   middleware's `send` wrapper (so no `X-Request-ID` header either). Have
-  the middleware also store the ID on `scope["state"]`; the handler reads
-  it back as `request.state.request_id`.
+  `RequestIdMiddleware` also store the ID on `scope["state"]` (OBS-004);
+  the handler reads it back as `request.state.request_id`.
 
 **How.**
 
 ```python
-from fastapi import Request
+from fastapi import Request, status
 from fastapi.responses import JSONResponse
+
+PROBLEM_MEDIA_TYPE = "application/problem+json"
+
 
 @app.exception_handler(Exception)
 async def on_unhandled(request: Request, exc: Exception) -> JSONResponse:
     # No logging here: ServerErrorMiddleware re-raises and the server logs it.
     request_id = getattr(request.state, "request_id", None)
+    body: dict[str, object] = {
+        "type": "about:blank",
+        "title": "Internal Server Error",
+        "status": status.HTTP_500_INTERNAL_SERVER_ERROR,
+        "detail": "An unexpected error occurred.",
+    }
+    if request_id:
+        body["request_id"] = request_id
     return JSONResponse(
-        status_code=500,
-        content={"detail": "Internal server error", "request_id": request_id},
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        content=body,
         headers={"X-Request-ID": request_id} if request_id else None,
+        media_type=PROBLEM_MEDIA_TYPE,
     )
 ```
 
-In the request-ID middleware, next to setting the ContextVar:
+In `RequestIdMiddleware` (OBS-004), next to setting the ContextVar:
 
 ```python
-scope.setdefault("state", {})["request_id"] = request_id
+scope.setdefault("state", {})["request_id"] = rid
 ```
 
 Register it alongside the `StarletteHTTPException` and
@@ -147,58 +211,29 @@ should keep their intended status codes, not collapse to 500.
 
 ---
 
-## FAPI-053 — Use a structured `detail` (dict with a code) for machine-readable errors
-
-**What.** `HTTPException(detail=...)` accepts any JSON-serializable value.
-For APIs consumed by code (not just humans), prefer
-`detail={"code": "ITEM_NOT_FOUND", "item_id": item_id}` over a bare
-string.
-
-**Why.** A string detail forces clients to pattern-match natural-language
-messages to identify an error type — brittle, and it breaks the moment
-you reword the message or localize it. A stable `code` lets clients branch
-deterministically and lets you change human-facing text freely.
-
-**How.**
-
-```python
-raise HTTPException(
-    status_code=404,
-    detail={"code": "ITEM_NOT_FOUND", "item_id": item_id},
-)
-```
-
-Define an error-code enum once if the API has many error types, so codes
-stay consistent.
-
-**When NOT to apply.** Small internal or human-facing endpoints where no
-programmatic client branches on error type — a clear string is simpler
-and fine. For a public HTTP API, prefer the standard problem details
-shape (API-003), which carries the code in `type`.
-
----
-
-## API-003 — Return RFC 9457 `application/problem+json` bodies for public HTTP API errors
+## API-003 — Return RFC 9457 `application/problem+json` bodies for HTTP API errors
 
 **What.** Send every error as an RFC 9457 problem details object with
 media type `application/problem+json`. It has `type` (a URI that
-identifies the problem type), `title` (a short summary, fixed per type),
-`status` (the HTTP status code), `detail` (a human-readable *string* about
-this occurrence), an optional `instance`, and extension members for
-machine-readable data. Produce it from the exception handlers (FAPI-050,
-FAPI-051, FAPI-052), so routing 404/405 and validation errors get the
-same shape as your own errors.
+identifies the problem type — the machine-readable error code), `title`
+(a short summary, fixed per type), `status` (the HTTP status code),
+`detail` (a human-readable *string* about this occurrence), an optional
+`instance`, and structured extension members (`item_id`, `errors`,
+`request_id`) for machine-readable data. Produce it across all exception
+handlers (FAPI-050, FAPI-051, FAPI-052) so routing 404/405, validation
+422, unhandled 500, and domain errors share one uniform contract.
 
-**Why.** A private envelope (FAPI-053's `{"detail": {"code": ...}}`) makes
-every client and gateway learn this API's own error format. RFC 9457
-(which obsoletes RFC 7807) is the standard format, and it says where each
-part goes: "Consumers MUST use the "type" URI ... as the problem type's
-primary identifier", and "Consumers SHOULD NOT parse the "detail" member
-for information; extensions are more suitable". So the stable code goes
-in `type` or an extension member. A dict in `detail` breaks the format:
-"If a member's value type does not match the specified type, the member
-MUST be ignored". OBS-001's readiness 503 already uses this media type,
-so one format then covers the whole API.
+**Why.** A string `detail` forces clients to pattern-match English prose
+(brittle and breaks on wording changes), while a bespoke `{"detail":
+{"code": ...}}` envelope forces every client and gateway to learn a
+one-off schema. RFC 9457 (which obsoletes RFC 7807) is the standard
+format, and it specifies where each part goes: "Consumers MUST use the
+"type" URI ... as the problem type's primary identifier", and "Consumers
+SHOULD NOT parse the "detail" member for information; extensions are
+more suitable". A dict in `detail` breaks the format: "If a member's
+value type does not match the specified type, the member MUST be
+ignored". OBS-001's readiness 503 already uses `application/problem+json`,
+so one format covers the entire API.
 
 **How.**
 
@@ -209,7 +244,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-PROBLEM = "application/problem+json"
+PROBLEM_MEDIA_TYPE = "application/problem+json"
 app = FastAPI()
 
 
@@ -221,31 +256,44 @@ class Problem(Exception):
 
 @app.exception_handler(Problem)
 async def on_problem(request: Request, exc: Problem) -> JSONResponse:
-    return JSONResponse(exc.body, status_code=exc.status, media_type=PROBLEM)
+    return JSONResponse(exc.body, status_code=exc.status, media_type=PROBLEM_MEDIA_TYPE)
 
 
 @app.exception_handler(StarletteHTTPException)  # also routing 404/405 (FAPI-050)
 async def on_http(request: Request, exc: StarletteHTTPException) -> JSONResponse:
-    body = {"type": "about:blank", "title": HTTPStatus(exc.status_code).phrase,
-            "status": exc.status_code, "detail": str(exc.detail)}
-    return JSONResponse(body, status_code=exc.status_code, headers=exc.headers, media_type=PROBLEM)
+    body = {
+        "type": "about:blank",
+        "title": HTTPStatus(exc.status_code).phrase,
+        "status": exc.status_code,
+        "detail": str(exc.detail),
+    }
+    return JSONResponse(
+        body, status_code=exc.status_code, headers=exc.headers, media_type=PROBLEM_MEDIA_TYPE
+    )
 
 
 @app.get("/items/{item_id}")
 async def get_item(item_id: int) -> dict[str, int]:
-    raise Problem(404, "https://api.example.com/problems/item-not-found",
-                  "Item not found", f"No item with id {item_id}.", item_id=item_id)
+    raise Problem(
+        404,
+        "https://api.example.com/problems/item-not-found",
+        "Item not found",
+        f"No item with id {item_id}.",
+        item_id=item_id,
+    )
 ```
 
 `about:blank` is the RFC's type for "nothing beyond the status code"; its
 `title` should be the status phrase. For your own types, use absolute
 URIs (the RFC recommends them), ideally ones that resolve to
-documentation.
+documentation, or define a small enum/catalog of problem types so codes
+stay consistent.
 
-**When NOT to apply.** Internal endpoints with one client you control,
-where FAPI-053's structured `detail` is enough. Don't change the error
-shape of an API that is already published without a new version
-(FAPI-006): clients that parse `{"detail": ...}` break.
+**When NOT to apply.** Don't change the error shape of an API that is
+already published without a new major version (FAPI-006): clients that
+parse `{"detail": ...}` break. For tiny single-consumer internal tools
+where no client branches on error types, FastAPI's default `HTTPException`
+is simpler.
 
 ---
 
@@ -292,3 +340,9 @@ With this, `app.openapi()` lists `application/problem+json` (and
 whose errors stay as FastAPI's default `{"detail": ...}`. Declaring only
 the codes a route returns: a 404 on a route that cannot 404 is a false
 contract.
+
+---
+
+### Retired rule IDs
+
+- <a id="fapi-053"></a>**`FAPI-053`** — Retired; consolidated into [API-003](#api-003--return-rfc-9457-applicationproblemjson-bodies-for-http-api-errors) so all handlers share one RFC 9457 `problem+json` error envelope. Number is intentionally left unused per `CONVENTIONS.md`.

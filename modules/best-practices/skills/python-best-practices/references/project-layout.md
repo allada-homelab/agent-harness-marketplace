@@ -45,7 +45,7 @@ carries no metadata.
 ```toml
 # pyproject.toml — complete shape for a published package
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
@@ -55,6 +55,7 @@ description = "Brief one-line summary"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"                       # PEP 639 SPDX string (PY-060)
+license-files = ["LICENSE"]
 authors = [{name = "Alice", email = "alice@example.com"}]
 classifiers = [
   "Programming Language :: Python :: 3",
@@ -62,8 +63,8 @@ classifiers = [
 ]
 dependencies = ["httpx>=0.27"]
 
-[project.optional-dependencies]
-dev = ["pytest", "mypy", "ruff"]
+[dependency-groups]                   # PEP 735 dev tools (PY-065)
+dev = ["pytest", "basedpyright", "ruff"]
 
 [project.urls]
 Repository = "https://github.com/alice/my-package"
@@ -73,12 +74,12 @@ Repository = "https://github.com/alice/my-package"
 line-length = 88
 target-version = "py311"
 
-[tool.mypy]
-strict = true
+[tool.basedpyright]
+typeCheckingMode = "recommended"
 
-[tool.pytest.ini_options]
+[tool.pytest]
 testpaths = ["tests"]
-addopts = "--strict-markers"
+strict_markers = true
 ```
 
 Delete `setup.py` and `setup.cfg` unless they carry programmatic build
@@ -99,7 +100,7 @@ parallel sources for new features.
 **What.** Beyond the mandatory `name` and `version`, every package
 published to PyPI should declare:
 
-- `description` — one-line summary (shows in `pip search`, on PyPI landing page)
+- `description` — one-line summary (shows in PyPI search results and on the PyPI landing page)
 - `readme` — pointer to `README.md` with content-type
 - `requires-python` — a floor like `">=3.11"` (PY-003 cross-references UVP-003)
 - `license` — SPDX string per PEP 639 (PY-060)
@@ -124,6 +125,7 @@ description = "One-line summary, ~80 chars, used as PyPI headline."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
+license-files = ["LICENSE"]
 authors = [
   {name = "Alice Smith", email = "alice@example.com"},
 ]
@@ -137,6 +139,8 @@ classifiers = [
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
   "Topic :: Software Development :: Libraries :: Python Modules",
   "Operating System :: OS Independent",
 ]
@@ -167,12 +171,12 @@ based on what your package contains, and take the exact `requires` /
 
 | Scenario | Backend | Build-system declaration |
 |---|---|---|
-| Pure Python, new project | `hatchling` (one reasonable choice) | `requires = ["hatchling>=1.26"]`, `build-backend = "hatchling.build"` |
-| uv-managed, minimal | `uv_build` (Astral's backend, zero-config) | `requires = ["uv_build"]`, `build-backend = "uv_build"` |
+| Pure Python, new project | `hatchling` (one reasonable choice) | `requires = ["hatchling>=1.27"]`, `build-backend = "hatchling.build"` |
+| uv-managed, pure Python | `uv_build` (Astral's backend, zero-config; see [UVP-029](../../uv-best-practices/references/packaging.md#uvp-029)) | `requires = ["uv_build>=0.13.8,<0.14.0"]`, `build-backend = "uv_build"` |
 | Needs C/C++ extensions | `scikit-build-core` | `requires = ["scikit-build-core"]`, `build-backend = "scikit_build_core.build"` |
 | Needs Rust extensions | `maturin` | `requires = ["maturin>=1.7,<2.0"]`, `build-backend = "maturin"` |
-| Team standardized on Poetry | `poetry-core` | `requires = ["poetry-core>=2.0"]`, `build-backend = "poetry.core.masonry.api"` |
-| Legacy migration | `setuptools` | `requires = ["setuptools>=68"]`, `build-backend = "setuptools.build_meta"` |
+| Team standardized on Poetry | `poetry-core` | `requires = ["poetry-core>=2.2"]`, `build-backend = "poetry.core.masonry.api"` |
+| Legacy migration | `setuptools` | `requires = ["setuptools>=77.0.3"]`, `build-backend = "setuptools.build_meta"` |
 
 **Why.** Three failure modes from getting this wrong:
 
@@ -190,12 +194,12 @@ configuration burden.
 ```toml
 # Pure Python with hatchling
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 # With VCS-derived version (PY-061)
 [build-system]
-requires = ["hatchling", "hatch-vcs"]
+requires = ["hatchling>=1.27", "hatch-vcs"]
 build-backend = "hatchling.build"
 
 [project]

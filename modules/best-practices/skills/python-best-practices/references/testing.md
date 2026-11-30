@@ -18,10 +18,11 @@
 - PY-074 — Add `pytest-randomly` to detect order-dependent tests
 - PY-086 — Enable ruff's `PT` family to enforce pytest style mechanically
 - PY-087 — Add `pytest-xdist` for parallel runs once the suite is order-independent
+- PY-130 — Use `hypothesis` property-based tests for parsers, serializers, and invariants
 <!-- /toc -->
 
-Detailed entries for `PY-030..PY-035`, `PY-074`, `PY-086`, `PY-087`
-and `PY-111..PY-116`. Each follows the four-part **What / Why /
+Detailed entries for `PY-030..PY-035`, `PY-074`, `PY-086`, `PY-087`,
+`PY-111..PY-116`, and `PY-130`. Each follows the four-part **What / Why /
 How / When NOT to apply** shape.
 
 Citations point at the [pytest docs](https://docs.pytest.org/en/stable/),
@@ -96,22 +97,28 @@ markers = [
 ]
 filterwarnings = [
   "error",
-  "ignore::pytest.PytestUnraisableExceptionWarning",
   "ignore::DeprecationWarning:botocore.*",
 ]
 ```
 
 ```toml
-# pytest 9.0+ — native TOML types, pytest not locked
+# pytest 9.0+ — native TOML types (typed lists for addopts/markers/filterwarnings), pytest not locked
 [tool.pytest]
 minversion = "9.0"
 testpaths = ["tests"]
+addopts = ["-q", "--tb=short"]
 strict_markers = true
 strict_config = true
 strict_parametrization_ids = true
 strict_xfail = true
 # with pytest locked in uv.lock, `strict = true` replaces the four lines above
 ```
+
+In `[tool.pytest]` (pytest 9+), `addopts` takes a native TOML list of strings
+(not a single shell-split string), and `filterwarnings` keeps `"error"` first
+with only narrow, targeted third-party ignores (PY-112) — never globally ignore
+`PytestUnraisableExceptionWarning`, which catches leaked resources and errors
+inside `__del__`/finalizers.
 
 **When NOT to apply.** Legacy repos still on `pytest.ini` or
 `setup.cfg` — migration is straightforward; do it when you have any
@@ -630,21 +637,17 @@ an async fixture and the test it feeds run in the same task, so a
 **How.** Pure asyncio path:
 
 ```toml
-[tool.pytest.ini_options]
+[tool.pytest]
 asyncio_mode = "auto"           # all async test fns auto-marked
 
-[project.optional-dependencies]
-dev = [..., "pytest-asyncio>=0.26"]
+[dependency-groups]             # PEP 735 (PY-065)
+dev = ["pytest>=9.0", "pytest-asyncio>=1.0"]
 ```
 
-(Older pytest-asyncio releases configured the loop policy via the
-now-deprecated `asyncio_mode` *ini key spelling*; current docs use
-the same key but the plugin emits a `DeprecationWarning` if you pin
-a pre-0.23 version that still recognized alternate spellings. On
-0.26+, the example above is the supported form. If you upgrade
-across the boundary, re-read the plugin's CHANGELOG for any
-fixture-scope semantics changes — pytest-asyncio has shifted those
-several times.)
+On `pytest-asyncio>=1.0`, the legacy `event_loop` fixture is removed and
+loop scoping is configured via `asyncio_default_fixture_loop_scope` /
+`asyncio_default_test_loop_scope`. If migrating from 0.2x, read the
+plugin's CHANGELOG for fixture-scope changes.
 
 ```python
 # async tests just work
@@ -658,8 +661,8 @@ anyio path (library code that must also run on Trio):
 ```toml
 # remove asyncio_mode from pytest config
 
-[project.optional-dependencies]
-dev = [..., "anyio>=4.0", "pytest>=8.0"]
+[dependency-groups]
+dev = ["anyio>=4.0", "pytest>=9.0"]
 ```
 
 ```python
@@ -766,8 +769,8 @@ to dev dependencies. It shuffles test order each run, prints the
 seed it used, and lets you reproduce any failure with that seed.
 
 ```toml
-[project.optional-dependencies]
-dev = [..., "pytest-randomly"]
+[dependency-groups]
+dev = ["pytest>=9", "pytest-randomly"]
 ```
 
 ```
@@ -798,11 +801,12 @@ themselves."
 **How.**
 
 ```toml
-[project.optional-dependencies]
-dev = ["pytest>=8", "pytest-randomly"]
+[dependency-groups]
+dev = ["pytest>=9", "pytest-randomly"]
 
-[tool.pytest.ini_options]
-addopts = ["--strict-markers", "--strict-config"]
+[tool.pytest]
+strict_markers = true
+strict_config = true
 # pytest-randomly auto-activates; no extra config needed
 ```
 
@@ -891,5 +895,62 @@ parallel = true                # required when measuring coverage under xdist
 saving. And don't reach for xdist to paper over flakiness — if tests fail
 under random order (PY-074), fix the isolation first; parallelism only
 makes hidden coupling fail more confusingly.
+
+---
+
+## PY-130 — Use `hypothesis` property-based tests for parsers, serializers, and invariants
+
+**What.** Complement example-based `@pytest.mark.parametrize` tests (PY-031)
+with [`hypothesis`](https://hypothesis.readthedocs.io/) property-based tests
+whenever code has algebraic or structural invariants — round-trip
+parsers/serializers, normalization, state machines, boundary arithmetic, or
+custom codecs — and register an explicit `ci` profile with `derandomize=True`
+(or print/save seeds) so CI runs are reproducible and bounded in time.
+
+**Why.** Hand-picked examples test only the edge cases the author thought of.
+Parsers, encoders, date/money math, and filters routinely break on empty
+strings, lone surrogates, NUL bytes, extreme floats (`NaN`/`inf`), duplicate
+keys, or ordering edge cases. Hypothesis generates hundreds of inputs across
+those spaces and **shrinks** any failure to the minimal counterexample (e.g.,
+`""` or `"\x00"`), which you can then pin permanently with `@example(...)`.
+Without a dedicated CI profile, default settings can cause flaky deadline
+failures on slow runners or non-reproducible random seeds.
+
+**How.**
+
+```python
+# tests/conftest.py — configure deterministic CI profile
+import os
+from hypothesis import settings
+
+settings.register_profile(
+    "ci",
+    max_examples=200,
+    derandomize=True,          # deterministic input sequence per CI run
+    deadline=None,             # avoid runner-jitter deadline flakes
+    print_blob=True,           # prints `@reproduce_failure` snippet on failure
+)
+settings.register_profile("dev", max_examples=50)
+settings.load_profile(os.getenv("HYPOTHESIS_PROFILE", "ci" if os.getenv("CI") else "dev"))
+```
+
+```python
+# tests/test_codec.py — round-trip invariant + pinned regression example
+from hypothesis import example, given, strategies as st
+from mypkg.codec import decode, encode
+
+@given(st.dictionaries(st.text(), st.one_of(st.integers(), st.text(), st.none())))
+@example({})                   # pin known edge cases alongside generated inputs
+def test_encode_decode_roundtrip(payload: dict[str, int | str | None]) -> None:
+    assert decode(encode(payload)) == payload
+```
+
+Do not commit `.hypothesis/` (add it to `.gitignore`); pin every discovered
+regression explicitly with `@example(...)` so it stays covered permanently.
+
+**When NOT to apply.** Thin CRUD glue, pure UI/routing wiring, or tests whose
+only behavior is hitting an external API/database where generating hundreds of
+inputs is slow and tests no invariant. Keep those as fast example-based unit
+or integration tests.
 
 ---

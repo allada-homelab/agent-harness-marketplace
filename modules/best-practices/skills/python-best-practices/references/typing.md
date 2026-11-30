@@ -25,17 +25,20 @@
 - PY-122 — Type your own SQL and shell sinks as `LiteralString`
 - PY-098 — Use `sentinel("NAME")` (PEP 661) instead of `_MISSING = object()`
 - PY-124 — Use `enum.StrEnum`, not `class C(str, Enum)`
+- PY-125 — Default dataclasses to `@dataclass(slots=True, kw_only=True)`
+- PY-126 — Use builtin `frozendict` (PEP 814) for immutable, hashable mappings
+- PY-127 — Use PEP 750 template strings (`t"..."`) for safe SQL/HTML/shell interpolation
 <!-- /toc -->
 
-Detailed entries for `PY-010..PY-019` plus selected newer rules
-(`PY-069`, `PY-071`). Each follows the four-part
-**What / Why / How / When NOT to apply** shape.
+Detailed entries for `PY-010..PY-016`, `PY-069`, `PY-071`, `PY-080..PY-082`,
+`PY-092..PY-093`, `PY-098`, `PY-117..PY-122`, `PY-124..PY-127`. Each follows
+the four-part **What / Why / How / When NOT to apply** shape.
 
 Citations point at the
 [Python typing docs](https://docs.python.org/3/library/typing.html),
 [mypy docs](https://mypy.readthedocs.io/),
 [pyright docs](https://microsoft.github.io/pyright/),
-and the relevant PEPs (485, 526, 585, 604, 612, 673, 695, 696, 742).
+and the relevant PEPs (485, 526, 585, 604, 612, 673, 695, 696, 742, 750, 814).
 
 ---
 
@@ -55,9 +58,9 @@ and the relevant PEPs (485, 526, 585, 604, 612, 673, 695, 696, 742).
 | `typing.Text` | `str` | 3.0 |
 | `typing.ByteString` | `collections.abc.Buffer`, or a union such as `bytes \| bytearray \| memoryview` | 3.12 for `Buffer` (`typing_extensions` earlier) |
 
-For projects on 3.9 that need the union syntax: `from __future__
-import annotations` at the top of the file enables it without
-runtime cost.
+All of these are built in on every supported Python (3.11+). Legacy
+codebases still stuck on EOL 3.9/3.10 need `from __future__ import
+annotations` for `X | Y` and `from typing_extensions import Self`.
 
 Most of the old forms fail silently. The [`typing`
 docs](https://docs.python.org/3/library/typing.html#deprecated-aliases)
@@ -78,7 +81,9 @@ Python 3.17`.
 **How.**
 
 ```python
-# 3.10+ — direct syntax
+# 3.11+ — direct syntax
+from typing import Self
+
 def fetch(url: str, headers: dict[str, str] | None = None) -> list[Item]:
     ...
 
@@ -86,19 +91,11 @@ class Builder:
     def with_name(self, name: str) -> Self:
         self._name = name
         return self
-
-# 3.9 — needs the future import
-from __future__ import annotations
-
-def fetch(url: str, headers: dict[str, str] | None = None) -> list[Item]:
-    ...
 ```
-
-For `Self` on 3.9/3.10: `from typing_extensions import Self`.
 
 **When NOT to apply.** Two narrow cases:
 
-1. **Libraries supporting Python < 3.9.** Both Optional and `typing.List` are required. You're stuck on the old syntax.
+1. **Legacy codebases forced onto EOL Python < 3.10.** `Optional` and `Union` are still required unless `from __future__ import annotations` is active.
 2. **Code that uses annotations at runtime via `typing.get_type_hints()`** (FastAPI, Pydantic) — the new syntax mostly works, but a few edge cases (string-quoted union literals as type aliases) can break introspection. Test before bulk-migrating.
 
 For everything else, modern syntax. Set `target-version = "py311"`
@@ -132,7 +129,7 @@ holds — pyright/basedpyright by default, mypy for plugin-dependent stacks
 **Why.** Two factors:
 
 1. **Typing-spec conformance.** Pyright passes 97.8% of the typing-spec conformance suite; mypy 58.3%. Concretely: recent additions like `TypeVar` defaults (PEP 696), `ParamSpec` (PEP 612), variadic generics (PEP 646) work in pyright before mypy.
-2. **Speed.** Pyright is written in TypeScript and runs incrementally; it's notably faster than mypy on large codebases. (`mypyc`-compiled mypy 1.x has closed some of this gap, but pyright still leads on cold runs.)
+2. **Speed.** Pyright is written in TypeScript and runs incrementally; it's notably faster than mypy on large codebases. (`mypyc`-compiled mypy 2.4 has closed some of this gap, but pyright still leads on cold runs.)
 
 Why not just always pyright? Two real constraints:
 
@@ -142,9 +139,9 @@ Why not just always pyright? Two real constraints:
 **How.**
 
 ```toml
-# pyproject.toml — basedpyright (it also reads [tool.pyright])
+# pyproject.toml — basedpyright (recommended preset per PY-092; plain pyright uses [tool.pyright] + "strict")
 [tool.basedpyright]
-typeCheckingMode = "strict"
+typeCheckingMode = "recommended"
 pythonVersion = "3.11"
 include = ["src", "tests"]
 exclude = ["**/node_modules", "**/__pycache__"]
@@ -164,11 +161,11 @@ module = ["legacy_module.*"]
 ignore_errors = true
 ```
 
-In CI:
+In CI (always run the checker inside the project's synced environment so it sees installed dependencies and stubs — not `uvx`):
 
 ```yaml
-# pyright
-- run: uvx basedpyright src/
+# basedpyright (installed in [dependency-groups] dev)
+- run: uv run basedpyright src/
 
 # or mypy
 - run: uv run mypy src/
@@ -249,7 +246,7 @@ disallow_untyped_calls = false
 check_untyped_defs = false
 
 [[tool.mypy.overrides]]
-module = ["mypackage.thirdparty_no_stubs.*"]
+module = ["untyped_lib.*"]
 ignore_missing_imports = true
 ```
 
@@ -500,13 +497,9 @@ modules that aren't imported at runtime — pyright and mypy still see
 the types, but Python itself never evaluates them.
 
 On **Python 3.14+**, deferred annotation evaluation (PEP 649/749) is the
-default, so the future import is no longer needed for forward references
-or for the `TYPE_CHECKING` pattern — it is deprecated as of 3.14 but still
-works unchanged (see PY-080). The `if TYPE_CHECKING:` block itself stays
-necessary regardless of version: deferred evaluation fixes *forward
-references*, but the import cycle is still real at runtime if the import
-isn't guarded. Libraries that introspect annotations at runtime (Pydantic,
-FastAPI) still need the guarded imports resolvable.
+default, so `from __future__ import annotations` can be dropped (see PY-080),
+while the `if TYPE_CHECKING:` guard remains necessary to break runtime import
+cycles.
 
 **How.**
 
@@ -574,26 +567,29 @@ class UserDict(TypedDict):
     name: str
     email: str
 
-def parse_user(raw: dict) -> UserDict:
-    return raw   # type narrowing only; assumes raw was validated upstream
+def format_user(user: UserDict) -> str:
+    return f"{user['name']} <{user['email']}>"
 
-# Dataclass — internal record, mutable
+def build_user_payload(user_id: int, name: str, email: str) -> UserDict:
+    return {"id": user_id, "name": name, "email": email}
+
+# Dataclass — internal record, mutable (prefer slots=True, kw_only=True — PY-125)
 from dataclasses import dataclass
 
-@dataclass
+@dataclass(slots=True, kw_only=True)
 class Connection:
     host: str
     port: int
     retries: int = 3
 
-# Frozen dataclass — immutable, hashable
-@dataclass(frozen=True)
+# Frozen dataclass — immutable, hashable value object
+@dataclass(frozen=True, slots=True, kw_only=True)
 class Coordinate:
     x: float
     y: float
 
-# Pydantic — validating input at a boundary
-from pydantic import BaseModel, EmailStr
+# Pydantic — validating untrusted input at a boundary
+from pydantic import BaseModel, EmailStr, Field
 
 class CreateUserRequest(BaseModel):
     name: str
@@ -720,14 +716,17 @@ def is_cat(a: Animal) -> TypeGuard[Cat]:
 def describe(a: Animal) -> str:
     if is_cat(a):
         return f"cat {a}"           # narrowed to Cat — OK
+    elif isinstance(a, Dog):
+        return f"dog {a}"           # narrowed to Dog — OK
     else:
-        assert_never(a)             # ERROR — a is still Animal here
+        assert_never(a)             # ERROR — TypeGuard didn't subtract Cat, so a is Cat, not Never
 ```
 
-In the `else` branch, `TypeGuard` does *not* subtract the narrowed
-type from the original. That breaks `assert_never`-style
-exhaustiveness checks on union types — the most common reason to
-write a narrowing predicate in the first place.
+In the `else` branch, `TypeGuard` does *not* subtract `Cat` from `Animal`
+(`Cat | Dog`), so after eliminating `Dog` the type checker still thinks `a`
+can be `Cat` and rejects `assert_never(a)`. That breaks exhaustiveness checks
+on union types — the most common reason to write a narrowing predicate in the
+first place.
 
 `TypeIs[T]` does the right thing in both branches: positive branch
 narrows to `T`, negative branch narrows to `Original - T`. This is
@@ -1052,11 +1051,10 @@ def process(x: BigClass) -> None: ...
 The `UP` ruff family does not (yet) remove the future import for you —
 do it by hand when you raise `requires-python` to `>=3.14`.
 
-**When NOT to apply.** Any project still supporting Python 3.9–3.13 —
-there the import is still load-bearing for forward refs and the
-`TYPE_CHECKING` pattern (PY-014). And keep the `if TYPE_CHECKING:` guard
-itself regardless of version: deferred evaluation fixes forward
-references, not the runtime import cycle.
+**When NOT to apply.** Any project still supporting Python < 3.14 —
+there `from __future__ import annotations` is still load-bearing for
+forward refs and `if TYPE_CHECKING:` (PY-014). Keep `if TYPE_CHECKING:`
+itself on all versions to prevent runtime import cycles (PY-014).
 
 ---
 
@@ -1064,9 +1062,9 @@ references, not the runtime import cycle.
 
 **Requires.** python>=3.15 or typing-extensions>=4.13
 
-**What.** PEP 728 (finalized, targeting Python 3.15; available earlier
-via `typing_extensions`) adds `closed=True` to a `TypedDict` to reject
-untyped extra keys, and `extra_items=SomeType` to type additional keys.
+**What.** PEP 728 (Python 3.15+; available earlier via `typing_extensions`)
+adds `closed=True` to a `TypedDict` to reject untyped extra keys, and
+`extra_items=SomeType` to type additional keys.
 
 **Why.** A plain `TypedDict` silently *accepts* extra keys not in its
 definition, so a TypedDict meant to model a fixed API contract says
@@ -1098,10 +1096,10 @@ class argument), the syntax isn't available.
 
 **Requires.** python>=3.15 or typing-extensions>=4.13
 
-**What.** PEP 747 (finalized, targeting Python 3.15; `typing_extensions`
-earlier) introduces `TypeForm[T]` — the correct annotation for a
-parameter that receives a *type expression* such as `int | None`,
-`list[str]`, or `Annotated[X, ...]` at runtime.
+**What.** PEP 747 (Python 3.15+; `typing_extensions` earlier) introduces
+`TypeForm[T]` — the correct annotation for a parameter that receives a
+*type expression* such as `int | None`, `list[str]`, or `Annotated[X, ...]`
+at runtime.
 
 **Why.** Before `TypeForm`, such parameters had to be typed `type[T]`
 (wrong — `type[T]` rejects unions and special forms) or `Any` (unsound,
@@ -1349,5 +1347,158 @@ When migrating, grep for code that relied on the `'Color.RED'` text
 `StrEnum`; use `StrEnum` from `strenum` or keep the mixin and define
 `__str__ = str.__str__`). An enum that deliberately shows its name in
 `str()`, in which case keep `(str, Enum)` and add a comment saying so.
+
+---
+
+## PY-125 — Default dataclasses to `@dataclass(slots=True, kw_only=True)`
+
+**What.** Annotate internal record dataclasses with `@dataclass(slots=True,
+kw_only=True)`, and add `frozen=True` for value objects and config structs
+that should be immutable and hashable (pairs with PY-015).
+
+**Why.** Plain `@dataclass` creates an instance `__dict__` per object, allows
+silently adding mistyped attributes (`obj.tiemout = 5`), and accepts positional
+arguments that break callers whenever fields are reordered or a subclass adds
+required fields after a parent's defaulted field:
+
+1. **`slots=True`** eliminates per-instance `__dict__` overhead (smaller memory
+   footprint, faster attribute lookup) and turns typo'd attribute assignments
+   into an immediate `AttributeError`.
+2. **`kw_only=True`** makes call sites self-documenting, prevents swapped
+   same-type arguments (`Point(y, x)` vs `Point(x=..., y=...)`), and lets
+   subclasses add required fields even when a base dataclass has defaults.
+3. **`frozen=True`** turns value objects into hashable, safe-to-share keys
+   (sets, dict keys, `functools.lru_cache`) and prevents accidental mutation
+   across call boundaries.
+
+**How.**
+
+```python
+from dataclasses import dataclass, field
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RetryPolicy:
+    max_attempts: int = 3
+    base_delay_s: float = 0.25
+
+
+@dataclass(slots=True, kw_only=True)
+class JobState:
+    job_id: str
+    attempts: int = 0
+    errors: list[str] = field(default_factory=list)
+```
+
+For `frozen=True` updates, return a new instance via `dataclasses.replace(policy, max_attempts=5)`.
+
+**When NOT to apply.** Small, inherently positional 2- or 3-field tuples
+(`Point(x, y)`, `Range(start, end)`) where positional construction is the
+idiom — keep `slots=True` and drop `kw_only=True`. Drop `slots=True` only
+when a framework or mixin requires `__dict__` (e.g. dynamic attribute
+attachment, `cached_property` without an explicit `__dict__` slot, or
+multiple inheritance of two slotted classes with non-empty slots).
+
+---
+
+## PY-126 — Use builtin `frozendict` (PEP 814) for immutable, hashable mappings
+
+**Requires.** python>=3.15
+
+**What.** On Python 3.15+, use the builtin `frozendict`
+([PEP 814](https://peps.python.org/pep-0814/)) for constant lookup tables,
+default mapping arguments, hashable cache keys, and immutable config dicts
+instead of `dict` or `types.MappingProxyType`.
+
+**Why.** Plain `dict` is mutable and unhashable: exposing a module-level
+`DEFAULT_HEADERS: dict[str, str]` lets any caller mutate shared state, passing
+a `dict` into a `@dataclass(frozen=True)` leaves the object unhashable, and
+`MappingProxyType` is still only a read-only view over a mutable backing dict
+(not hashable and not safely copy-free if anyone keeps a reference to the
+underlying dict). `frozendict` is genuinely immutable, hashable when its
+values are hashable, and O(1) to copy.
+
+**How.**
+
+```python
+from dataclasses import dataclass
+
+DEFAULT_HEADERS: frozendict[str, str] = frozendict({
+    "accept": "application/json",
+    "user-agent": "my-client/1.0",
+})
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RequestSpec:
+    url: str
+    headers: frozendict[str, str] = DEFAULT_HEADERS
+
+
+def fetch(url: str, headers: frozendict[str, str] = DEFAULT_HEADERS) -> None:
+    merged = headers | {"x-request-id": "abc"}   # returns a new frozendict
+    ...
+```
+
+**When NOT to apply.** Projects supporting Python < 3.15 (use
+`collections.abc.Mapping` in signatures and `types.MappingProxyType` for
+read-only module constants, or `tuple[tuple[K, V], ...]` when hashability is
+required). Also avoid when values themselves are mutable containers (e.g.,
+`list`), since `frozendict` only freezes the top-level mapping and will not be
+hashable if a value is unhashable.
+
+---
+
+## PY-127 — Use PEP 750 template strings (`t"..."`) for safe SQL/HTML/shell interpolation
+
+**Requires.** python>=3.14
+
+**What.** On Python 3.14+, use template strings (`t"..."`,
+[PEP 750](https://peps.python.org/pep-0750/), `string.templatelib.Template`)
+when writing or calling DSL sinks — SQL builders, HTML renderers, shell
+wrappers, structured loggers — that must distinguish static template text from
+interpolated runtime values. Never build SQL, HTML, or shell strings with
+f-strings (`f"..."`).
+
+**Why.** An f-string evaluates eagerly to a plain `str`, erasing the boundary
+between trusted literal syntax and untrusted data — the root cause of SQL
+injection, XSS, and shell injection. A `t"..."` literal evaluates to a
+`Template` object preserving separate `.strings` and `.interpolations`
+(each with `.value`, `.expression`, `.conversion`, `.format_spec`), so the
+receiving sink can parameterize SQL placeholders, escape HTML entities, or
+`shlex.quote` arguments structurally without trusting every caller to remember
+escaping. Pairs with PY-122 (`LiteralString`) when no inline interpolation is
+needed.
+
+**How.**
+
+```python
+import html
+from string.templatelib import Interpolation, Template
+
+
+def render_html(template: Template) -> str:
+    parts: list[str] = []
+    for item in template:
+        if isinstance(item, Interpolation):
+            parts.append(html.escape(str(item.value), quote=True))
+        else:
+            parts.append(item)
+    return "".join(parts)
+
+
+user_name = '<script>alert(1)</script>'
+safe = render_html(t"<p>Hello, {user_name}!</p>")
+# '<p>Hello, &lt;script&gt;alert(1)&lt;/script&gt;!</p>'
+```
+
+For SQL drivers that accept `Template` (or a thin wrapper converting each
+`Interpolation` to `?`/`%s` plus a params tuple), pass `t"SELECT * FROM users WHERE id = {user_id}"` directly to the sink rather than formatting a `str`.
+
+**When NOT to apply.** Codebases supporting Python < 3.14 (`t"..."` is a
+syntax error before 3.14; use explicit parameterized queries + `LiteralString`
+per PY-122, `markupsafe` / Jinja autoescaping for HTML, and argv lists for
+`subprocess` per PY-131). Plain user-facing display strings with no injection
+boundary still belong in ordinary f-strings.
 
 ---
