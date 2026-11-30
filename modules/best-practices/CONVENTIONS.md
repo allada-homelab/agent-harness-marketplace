@@ -198,9 +198,47 @@ Notes:
 - **No "TODO" or "WIP" markers in published rules.** `tools/rules.py
   new` writes a stub whose `TODO` placeholders lint rejects, so a
   half-written rule cannot land.
-- **OKF provenance keys** (`sources`, `generated`, `verified`,
-  `stale_after`) are allowed and pass lint; the `rules-sweep` command
-  in `best-practices-maintainer` is where they will be written.
+- **Provenance keys are written by `tools/rules.py stamp`**, never by
+  hand. See "Provenance".
+
+## Provenance (`generated`, `verified`, `sources`)
+
+A rule may carry the OKF v0.3 provenance keys. They say what it was
+checked against and whether that check still covers its current text:
+
+```yaml
+generated: {by: "process:rules-sweep", at: "2026-12-02T10:14:03.512094Z"}
+verified:
+  - {by: "process:rules-sweep", at: "2026-12-02T10:14:03.512094Z", x-bp-against: "uv 0.13.7 (1a2b3c4d5e6f)"}
+sources:
+  - {id: "uv-sync", resource: "https://github.com/astral-sh/uv/blob/1a2b3c4d5e6f/docs/concepts/projects/sync.md"}
+```
+
+- `generated` is the last meaningful change to the rule's content.
+- `verified` is a history of checks; a check counts only while its `at`
+  is at or after `generated.at` (OKF §5.3). A `human:` actor makes the
+  rule human-reviewed; any other actor, machine-confirmed. `x-bp-against`
+  names the upstream versions the check read.
+- `sources` lists the upstream pages the rule rests on, pinned to the
+  commit that was read; cite one in the body with a `[^id]` footnote
+  when a claim needs it.
+
+Write them only with `tools/rules.py stamp`, which uses the real time
+and keeps earlier checks:
+
+```bash
+# the apply step of a rules-sweep, for each rule it wrote or confirmed
+tools/rules.py stamp <rule-file>... --by process:rules-sweep [--changed] \
+  --verified-against "uv 0.13.7 (1a2b3c4d5e6f)" --source uv-sync=<pinned URL>
+
+# after you change a stamped rule's content by hand
+tools/rules.py stamp <rule-file> --by human:<you> --changed
+```
+
+`--changed` moves `generated`, so every earlier check stops counting
+until the rule is verified again. Skip it only for an edit that changes
+no meaning (formatting, a link fix). Rules without provenance are valid
+and simply unverified.
 
 ## Tags
 

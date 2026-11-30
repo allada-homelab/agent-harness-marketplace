@@ -15,6 +15,8 @@ profile; this script is the only thing that writes the generated parts.
   rules.py lint               check the profile; exit 1 on any error
   rules.py new <skill> <topic> <PREFIX> <slug> "<title>"
                               create the next rule in <PREFIX> as a stub
+  rules.py stamp <file>... --by <actor> [--changed] [--verified-against VERSIONS] [--source ID=URL]...
+                              record OKF provenance (generated / verified / sources) with the real time
 """
 
 from __future__ import annotations
@@ -501,7 +503,85 @@ def cmd_new(skill: str, topic: str, prefix: str, slug: str, title: str) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- stamp
+
+STAMP_KEYS = ("generated", "verified", "sources")
+
+
+def flow(d: dict) -> str:
+    """One YAML flow mapping, every value quoted, so `by: process:x` and timestamps parse as strings."""
+    return "{" + ", ".join(f"{k}: {json.dumps(v if isinstance(v, str) else str(v), ensure_ascii=False)}"
+                           for k, v in d.items()) + "}"
+
+
+def as_list(value) -> list:
+    # OKF v0.3 §11.2: a single mapping is a list of one.
+    return [] if value is None else value if isinstance(value, list) else [value]
+
+
+def cmd_stamp(argv: list[str]) -> int:
+    import argparse
+    from datetime import datetime, timezone
+
+    ap = argparse.ArgumentParser(prog="rules.py stamp", description=(
+        "Record OKF provenance on rule files: --changed sets `generated` (the content changed; any earlier "
+        "verification stops counting), --verified-against appends a `verified` event, --source adds or "
+        "replaces a `sources` entry by id."))
+    ap.add_argument("files", nargs="+", type=Path)
+    ap.add_argument("--by", required=True, help="actor: process:rules-sweep, human:<id>, or <tool>/<version>")
+    ap.add_argument("--changed", action="store_true")
+    ap.add_argument("--verified-against", metavar="VERSIONS",
+                    help='the upstream versions checked, e.g. "uv 0.13.7 (1a2b3c4d5e6f)"')
+    ap.add_argument("--source", action="append", default=[], metavar="ID=URL")
+    a = ap.parse_args(argv)
+    if not (a.changed or a.verified_against or a.source):
+        ap.error("nothing to stamp: give --changed, --verified-against or --source")
+    sources = {}
+    for s in a.source:
+        sid, sep, url = s.partition("=")
+        if not sep or not TAG_RE.match(sid) or not url:
+            ap.error(f"--source must be <kebab-id>=<url>: {s!r}")
+        sources[sid] = url
+    # Both stamps share one instant so a verification written with --changed is current (§5.3: at >= generated.at).
+    # Microseconds, so a --changed right after a verification still sorts after it.
+    now = datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+    for path in a.files:
+        r = load_rule(path)
+        if isinstance(r, str):
+            sys.exit(f"{path}: {r}")
+        fm = r.fm
+        if a.changed:
+            fm["generated"] = {"by": a.by, "at": now}
+        if a.verified_against:
+            fm["verified"] = as_list(fm.get("verified")) + [{"by": a.by, "at": now, "x-bp-against": a.verified_against}]
+        if sources:
+            kept = [s for s in as_list(fm.get("sources")) if s.get("id") not in sources]
+            fm["sources"] = kept + [{"id": k, "resource": v} for k, v in sources.items()]
+        # Rewrite only the stamped keys; every other line stays byte-for-byte (OKF v0.3 §4).
+        out, skipping = [], False
+        for ln in r.raw_fm.split("\n"):
+            key = re.match(r"^([^\s#:-][^:]*):", ln)
+            if key:
+                skipping = key.group(1) in STAMP_KEYS
+            elif not (skipping and (ln.startswith((" ", "\t", "-")) or not ln.strip())):
+                skipping = False
+            if not skipping:
+                out.append(ln)
+        while out and not out[-1].strip():
+            out.pop()
+        if "generated" in fm:
+            out.append(f"generated: {flow(fm['generated'])}")
+        for key in ("verified", "sources"):
+            if fm.get(key):
+                out += [f"{key}:"] + [f"  - {flow(item)}" for item in as_list(fm[key])]
+        path.write_text("---\n" + "\n".join(out) + "\n---\n" + r.body)
+        print(f"stamped: {path}")
+    return 0
+
+
 def main(argv: list[str]) -> int:
+    if argv[:1] == ["stamp"]:
+        return cmd_stamp(argv[1:])
     if argv[:1] == ["render"] and argv[1:] in ([], ["--check"]):
         return cmd_render(check=argv[1:] == ["--check"])
     if argv == ["lint"]:
