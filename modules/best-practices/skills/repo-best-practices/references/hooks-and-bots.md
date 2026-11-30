@@ -4,49 +4,55 @@
 **Contents:**
 
 - REPO-001 — pre-commit as a first-class, incident-commented config artifact
-- REPO-002 — One dependency bot (Dependabot) maintains every pin, with a cooldown and no auto-merge
+- REPO-002 — One dependency bot (Dependabot or Renovate) maintains every pin, with a cooldown and no auto-merge
 - REPO-004 — Secret-scan the repo itself (detect-secrets with a baseline, gitleaks, or trufflehog)
 - REPO-007 — justfile/task-runner recipes track CI 1:1, each with generated `--list` help text enforced by a test
 - REPO-008 — A `CODEOWNERS` file for review routing
 - REPO-012 — Turn on GitHub secret scanning push protection
 - REPO-015 — Check the hook config itself with pre-commit's `meta` hooks
+- REPO-024 — Keep `.env*` and local secret files in `.gitignore` while committing `!.env.example`
+- REPO-025 — Commit `.gitattributes` and `.editorconfig` for line endings and generated-file diffs
 <!-- /toc -->
 
 Detailed entries for `REPO-001`, `REPO-002`, `REPO-004`, `REPO-007`,
-`REPO-008`, `REPO-012` and `REPO-015`. Each follows the four-part
-**What / Why / How / When NOT to apply** shape. (`REPO-003`, `REPO-005` and `REPO-006` are reserved.)
+`REPO-008`, `REPO-012`, `REPO-015`, `REPO-024`, and `REPO-025`. Each follows
+the four-part **What / Why / How / When NOT to apply** shape. (`REPO-003`,
+`REPO-005`, `REPO-006`, and `REPO-014` are reserved.)
 
-Citations point at the [Ruff integrations docs](https://github.com/astral-sh/ruff/blob/0.16.8/docs/integrations.md),
+Citations point at the [Ruff integrations docs](https://github.com/astral-sh/ruff/blob/0.17.3/docs/integrations.md),
 the [Dependabot options reference](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference.md),
 the [gitleaks README](https://github.com/gitleaks/gitleaks/blob/v8.30.1/README.md),
-the [just manual](https://github.com/casey/just/blob/1.58.0/README.md) and
+the [just manual](https://github.com/casey/just/blob/1.58.0/README.md), and
 [About code owners](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners.md).
 
 ---
 
 ## REPO-001 — pre-commit as a first-class, incident-commented config artifact
 
-**What.** `.pre-commit-config.yaml` is its own maintained artifact —
-remote hooks pinned to full commit SHAs, local hooks that run the
-project's own tools, and a comment on every hook explaining why it's
-there — not a one-off snippet buried inside another rule's example.
+**What.** Maintain `.pre-commit-config.yaml` as a first-class repository
+artifact: pin every remote hook repository to a full 40-char commit SHA,
+run language linters/formatters as `repo: local` hooks backed by the
+project's own lockfile-pinned toolchain (`uv`, `pnpm`, `go tool`, `cargo`),
+and comment every hook with the failure mode it prevents.
 
-**Why.** A hook config that's only ever shown as an inline example inside
-some other rule's docs drifts silently: nobody owns it, so a hook can go
-stale, lose its pin, or stop matching what CI actually runs. Treating it
-as a first-class file with its own incident comments (why gitleaks, why
-zizmor, why this hook order) means the reasoning survives the person who
-wrote it.
-Source: https://github.com/astral-sh/ruff/blob/0.16.8/docs/integrations.md
+**Why.** A hook config copied piecemeal from docs drifts silently: tags get
+moved upstream, hook versions diverge from what CI and editors run, and
+nobody knows why an exclude or hook order exists. Running project-owned
+tools via `repo: local` guarantees commit hooks, local dev, and CI execute
+the exact same tool version and config; commenting each hook keeps the
+reasoning intact after the original author moves on.
+Source: https://github.com/astral-sh/ruff/blob/0.17.3/docs/integrations.md
 
 > Ruff can be used as a [pre-commit](https://pre-commit.com) hook via [`ruff-pre-commit`](https://github.com/astral-sh/ruff-pre-commit):
 
-**How.**
+**How.** Illustrative config (using Python/`uv` + `ruff` as the local
+toolchain example; substitute `go tool`, `pnpm exec`, or `cargo` in other
+ecosystems):
 
 ```yaml
-# One hook config runs everywhere: on commit (after `uv run pre-commit install`), in `just hooks`, and in CI.
-# Remote hooks are pinned to full commit SHAs (`pre-commit autoupdate --freeze` writes this form; the
-# `# frozen:` comment is the tag). A tag can be moved to different code; a SHA can't.
+# One hook config runs everywhere: on commit (`pre-commit install`), locally, and in CI.
+# Remote hooks are pinned to full commit SHAs (`pre-commit autoupdate --freeze` writes this form;
+# the `# frozen:` comment records the tag). Tags can be moved; SHAs cannot.
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c  # frozen: v6.0.0
@@ -55,17 +61,17 @@ repos:
       - id: end-of-file-fixer
       - id: trailing-whitespace
 
-  # Secret scanning (REPO-004): a leaked token is caught before it reaches a commit.
+  # Secret scanning (REPO-004): catch a leaked token before it enters a commit.
   - repo: https://github.com/gitleaks/gitleaks
     rev: 83d9cd684c87d95d656c1458ef04895a7f1cbd8e  # frozen: v8.30.1
     hooks:
       - id: gitleaks
 
-  # Local hooks run the project's own tools at the versions in uv.lock, so hook, CI and editor agree.
-  # --frozen: a hook must never re-resolve and rewrite uv.lock.
+  # Local hooks run the project's own lockfile-pinned tools so hooks, CI, and editors agree.
+  # Example for a Python/uv repo (--frozen forbids mutating uv.lock during a hook):
   - repo: local
     hooks:
-      # Lint (with fixes) before format: a lint fix can leave code the formatter then rewrites.
+      # Lint (with fixes) before format: a lint fix can emit code the formatter must rewrite.
       - id: ruff-check
         name: ruff check
         entry: uv run --frozen ruff check --force-exclude --fix --exit-non-zero-on-fix
@@ -80,135 +86,137 @@ repos:
         require_serial: true
 ```
 
-The ruff hook order is its own rule: see PY-024 in
-[`python-best-practices`](../../python-best-practices/references/linting.md).
+For Python-specific ruff hook ordering and `--force-exclude` details, see
+[PY-024](../../python-best-practices/references/linting.md#py-024) in
+`python-best-practices`.
 
-**When NOT to apply.** A single-purpose script or a project with no CI to
-mirror doesn't need the full `repos:`/local-hooks split; a couple of
-ungrouped, uncommented hooks are fine until the config grows enough that
-"why is this here" stops being obvious from the hook id alone.
+**When NOT to apply.** A single-purpose throwaway script or a repository
+with no CI to mirror doesn't need the full remote/local split; a couple of
+basic hooks are enough until the config grows past what is self-evident
+from hook IDs alone.
 
 ---
 
-## REPO-002 — One dependency bot (Dependabot) maintains every pin, with a cooldown and no auto-merge
+## REPO-002 — One dependency bot (Dependabot or Renovate) maintains every pin, with a cooldown and no auto-merge
 
-**What.** A single `dependabot.yml` with one `updates` entry per
-ecosystem (`uv`, `github-actions`, `pre-commit`, `devcontainers`) covers
-every pin in the repo — `uv.lock`, SHA-pinned actions and pre-commit
-revs, dev container Features — each with a cooldown and no auto-merge.
+**What.** Configure **one** dependency-update bot — either Dependabot
+(`.github/dependabot.yml`) or Renovate (`renovate.json`) — to maintain every
+ecosystem pin in the repository (application lockfiles, `github-actions`,
+`pre-commit`, `docker`, `devcontainers`, `gomod`, `cargo`, `npm`, `uv`),
+with a release cooldown on version bumps and no blind auto-merge.
 
-**Why.** One bot means no overlap to manage between two tools proposing
-the same bump. The cooldown lets a bad release get yanked or flagged
-before a version-update PR proposes it; security updates ignore the
-cooldown by design so a vulnerable pin isn't left waiting.
+**Why.** Running two bots against the same repo creates duplicate PRs,
+conflicting lockfile rebases, and split policies. A cooldown (e.g. 7 days)
+gives upstream registries time to yank or flag compromised releases before
+a routine version-bump PR proposes them; security updates bypass the
+cooldown by design so CVE fixes are not delayed.
 Source: https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference.md
 
 > Defines a **cooldown period** for dependency updates, allowing updates to be delayed for a configurable number of days. The `cooldown` option is only available for *version* updates, not *security* updates.
 
-**How.**
+**How.** Example `.github/dependabot.yml` covering multiple ecosystems
+(keep only the entries the repository actually uses):
 
 ```yaml
-# Dependabot alone keeps every pin current: uv.lock, SHA-pinned actions (it rewrites the SHA and the
-# same-line `# vX.Y.Z` comment), SHA-pinned pre-commit revs, and dev container Features.
-# No auto-merge: every update is reviewed.
+# One bot maintains every pin; no auto-merge so every bump is reviewed.
 version: 2
 updates:
-  - package-ecosystem: "uv"
-    directory: "/"
-    schedule:
-      interval: "weekly"
-    cooldown:
-      default-days: 7
-    groups:
-      python-minor-and-patch:
-        update-types: ["minor", "patch"]
-
   - package-ecosystem: "github-actions"
     directory: "/"
-    schedule:
-      interval: "weekly"
-    cooldown:
-      default-days: 7
+    schedule: { interval: "weekly" }
+    cooldown: { default-days: 7 }
     groups:
-      actions:
-        patterns: ["*"]
+      actions: { patterns: ["*"] }
 
   - package-ecosystem: "pre-commit"
     directory: "/"
-    schedule:
-      interval: "weekly"
-    cooldown:
-      default-days: 7
+    schedule: { interval: "weekly" }
+    cooldown: { default-days: 7 }
     groups:
-      pre-commit-hooks:
-        patterns: ["*"]
+      pre-commit-hooks: { patterns: ["*"] }
+
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule: { interval: "weekly" }
+    cooldown: { default-days: 7 }
 
   - package-ecosystem: "devcontainers"
     directory: "/"
-    schedule:
-      interval: "monthly"
-    cooldown:
-      default-days: 7
+    schedule: { interval: "monthly" }
+    cooldown: { default-days: 7 }
+
+  # Include the language ecosystem(s) present in the repo: uv, gomod, cargo, npm, etc.
+  - package-ecosystem: "uv"
+    directory: "/"
+    schedule: { interval: "weekly" }
+    cooldown: { default-days: 7 }
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]
 ```
 
-For the `uv` ecosystem to cover the repo's tooling, the tools themselves
-are dev dependencies pinned in `uv.lock`, not global installs:
+When a repository relies heavily on container image digest updates
+([DOCKER-002](../../containers-best-practices/references/dockerfile.md#docker-002)),
+`devcontainer-lock.json`
+([DEVC-021](../../containers-best-practices/references/devcontainer.md#devc-021)),
+PEP 723 inline script dependencies, or custom regex managers that Dependabot
+does not update, standardize on **Renovate** alone (`minimumReleaseAge: "7 days"`,
+`automerge: false`) instead of running both bots:
+
+```json
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:best-practices"],
+  "minimumReleaseAge": "7 days",
+  "automerge": false
+}
+```
+
+For Python projects using `uv`, pinning repo CLIs in `[dependency-groups]`
+lets the bot update them alongside app dependencies (see
+[UVP-040](../../uv-best-practices/references/tools.md#uvp-040)):
 
 ```toml
 [dependency-groups]
-dev = ["pre-commit>=4.6.2", "rust-just>=1.58.0", "ruff>=0.16.8"]
+dev = ["pre-commit>=4.6.2", "rust-just>=1.58.0", "ruff>=0.17.3"]
 ```
 
-**When NOT to apply.** A common alternative splits the work: Dependabot
-for actions and pre-commit, Renovate for everything else. That split
-earns its second tool when a repo needs Renovate-only features (custom
-regex managers, grouped PRs across ecosystems Dependabot doesn't cover
-well); a small repo where Dependabot's four ecosystems already cover
-every pin doesn't need the second bot.
-
-Workflow CLIs such as `pre-commit` go in `[dependency-groups]` too, as
-UVP-040 in
-[`uv-best-practices`](../../uv-best-practices/references/tools.md) says.
-Pinning them in `uv.lock` means Dependabot bumps them with
-everything else and hooks, CI and the dev container all run one version;
-the cost is that they join the project's dependency resolution, so
-their own dependencies must be compatible with the project's. A tool
-that conflicts has to be pinned some other way (a pinned `uvx`
-invocation), and nothing Dependabot reads records that version.
+**When NOT to apply.** An air-gapped repository or an internal mirror with
+no outbound bot access cannot run hosted Dependabot/Renovate; run scheduled
+internal update jobs with an equivalent cooldown policy instead.
 
 ---
 
 ## REPO-004 — Secret-scan the repo itself (detect-secrets with a baseline, gitleaks, or trufflehog)
 
-**What.** Scan twice. A secret-scanning pre-commit hook (for example
-gitleaks) checks staged changes at commit time, so a token never reaches a
-commit in the first place. CI scans every commit in the history, to catch
-anything committed with the hook skipped or not installed.
+**What.** Scan in two places: a local pre-commit hook checks staged diffs
+before a secret ever enters a commit, and CI scans PR commit ranges on
+every pull request plus the full git history on a schedule (or on pushes to
+`main`), with deliberate false positives recorded in `.gitleaksignore` or
+`.gitleaks.toml`.
 
-**Why.** ruff's S-rule family and SAST tools catch code-level issues but
-don't scan for literal credential strings; a leaked key in a commit is a
-real-world incident, and catching it pre-commit is far cheaper than
-rotating a credential after it's already in git history (and possibly
-mirrored). The stock gitleaks hook alone is no CI gate: its entry is
-`gitleaks git --pre-commit --redact --staged --verbose`, and on a clean CI
-checkout nothing is staged. With a fake token committed via `--no-verify`, `pre-commit run
---all-files` passes and reports "0 commits scanned".
+**Why.** Code linters and SAST tools catch code patterns, not literal API
+keys or private keys; rotating a leaked credential after it hits a remote
+(and gets mirrored) is far costlier than blocking it pre-commit. The stock
+`gitleaks` pre-commit hook only inspects `--staged` changes, so running
+`pre-commit run --all-files` on a clean CI checkout scans zero commits and
+silently passes even when a secret was committed with `--no-verify`. Pair
+this client/CI check with server-side GitHub push protection
+([REPO-012](#repo-012)).
 Source: https://github.com/gitleaks/gitleaks/blob/v8.30.1/README.md
 
 > Gitleaks is a tool for **detecting** secrets like passwords, API keys, and tokens in git repos, files, and whatever else you wanna throw at it via `stdin`.
 
 > The `git` command lets you scan local git repos. Under the hood, gitleaks uses the `git log -p` command to scan patches.
 
-**How.**
+**How.** In `.pre-commit-config.yaml` (REPO-001):
 
 ```yaml
-  # Secret scanning of the repo itself: a leaked token is caught before it reaches a commit.
+  # Secret scanning (REPO-004): staged changes on commit + full history in manual/CI stage.
   - repo: https://github.com/gitleaks/gitleaks
     rev: 83d9cd684c87d95d656c1458ef04895a7f1cbd8e  # frozen: v8.30.1
     hooks:
       - id: gitleaks
-      # The hook above scans only staged changes. This manual-stage copy
-      # scans every commit; CI runs it.
       - id: gitleaks
         alias: gitleaks-history
         name: Detect hardcoded secrets (git history)
@@ -216,42 +224,62 @@ Source: https://github.com/gitleaks/gitleaks/blob/v8.30.1/README.md
         stages: [manual]
 ```
 
+In CI, scan the PR commit range on pull requests (fast on large repos) and
+the full history on `schedule:` / pushes to `main`:
+
 ```yaml
-# CI job: full history, then the history scan (a `just secrets` recipe, REPO-007)
-- uses: actions/checkout@<sha>  # vX.Y.Z
-  with:
-    persist-credentials: false
-    fetch-depth: 0
-- run: uv run --frozen pre-commit run gitleaks-history --hook-stage manual --all-files
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # On PRs, scan only commits introduced by the PR; on push/schedule, scan full history.
+      - name: Scan commits for secrets
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            gitleaks git --redact --verbose --log-opts="${BASE_SHA}..${HEAD_SHA}"
+          else
+            gitleaks git --redact --verbose
+          fi
 ```
 
-Install the commit-time hook locally with `uv run pre-commit install`.
+Record reviewed false positives (e.g., synthetic test fixtures) by
+fingerprint in `.gitleaksignore` or scoped path allowlists in
+`.gitleaks.toml` — never by disabling the hook globally. Install the local
+hook with `pre-commit install`.
 
-**When NOT to apply.** A repo with no secrets ever handled locally (e.g.
-all credentials injected only at deploy time, never touching a
-developer's working tree) gets less value, though the hook is cheap
-enough that skipping it is rarely worth the risk.
+**When NOT to apply.** Never skip secret scanning entirely; even repos
+whose production credentials are injected only at deploy time routinely
+receive accidental developer tokens, SSH keys, or `.env` dumps. On huge
+monorepos where full-history scans time out, limit PR scans to the PR
+commit range and run full-history scans on a nightly schedule.
 
 ---
 
 ## REPO-007 — justfile/task-runner recipes track CI 1:1, each with generated `--list` help text enforced by a test
 
-**What.** Every CI step is a `just` recipe (`uv run --frozen just
-<recipe>`), and `just check` runs every recipe CI runs, so
-a green local `just check` means a green CI job.
+**What.** Route every CI verification step through a `just` recipe (e.g.
+`just test`, `just lint`), group all local-capable CI recipes under
+`just check`, and enforce with a test that every CI `just <recipe>` exists,
+belongs to `just check`, and has a `just --list` doc comment.
 
-**Why.** When CI has its own inline commands, the local loop and CI drift
-apart, and people find out in CI. A test fails if a CI step names a
-recipe that doesn't exist, if CI runs a recipe that `check` doesn't, or
-if a recipe has no doc comment for `just --list`. It checks membership, not order.
+**Why.** Inline commands duplicated in `.github/workflows/*.yml` inevitably
+drift from what developers run locally, turning CI into a slow discovery
+loop. Parsing recipes with `just --dump --dump-format=json` (rather than
+ad-hoc regexes over the `justfile`) handles attributes (`[private]`,
+`[group(...)]`, `[doc(...)]`), parameters, and multiline dependencies
+accurately.
 Source: https://github.com/casey/just/blob/1.58.0/README.md
 
 > Comments immediately preceding a recipe will appear in `just --list`:
 
-**How.** The `justfile`:
+**How.** Example `justfile` (adapt the commands to your language toolchain):
 
 ```just
-# Fail if uv.lock is out of date with pyproject.toml
+# Fail if lockfile is out of date with manifests
 lock-check:
     uv lock --check
 
@@ -259,11 +287,11 @@ lock-check:
 hooks:
     uv run --frozen pre-commit run --all-files --show-diff-on-failure
 
-# Strict type check
+# Run static type checking
 typecheck:
     uv run --frozen basedpyright
 
-# Tests under coverage, with the fail_under gate
+# Run test suite with coverage gate
 test:
     uv run --frozen coverage run -m pytest
     uv run --frozen coverage report
@@ -272,84 +300,119 @@ test:
 check: lock-check hooks typecheck test
 ```
 
-The workflow calls only recipes:
+The workflow invokes the recipes (named or multi-line steps are both fine):
 
 ```yaml
-      - run: uv sync --locked
-      - run: uv run --frozen just lock-check
-      - run: uv run --frozen just hooks
-      - run: uv run --frozen just typecheck
-      - run: uv run --frozen just test
+      - name: Check lockfile
+        run: just lock-check
+      - name: Run pre-commit hooks
+        run: just hooks
+      - name: Typecheck
+        run: just typecheck
+      - name: Test
+        run: just test
 ```
 
-And a test keeps them honest:
+A parity test discovers the repo root dynamically, parses the workflow YAML
+with PyYAML (handling named and multi-line `run:` blocks), and queries
+`just --dump --dump-format=json`:
 
 ```python
+import json
 import re
+import subprocess
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-RECIPE = re.compile(r"^(?P<name>[a-z][a-z0-9-]*)(?:\s[^:]*)?:(?!=)")
-CI_STEP = re.compile(r"^\s*- run: uv run --frozen just (?P<name>[a-z][a-z0-9-]*)(?:\s.*)?$")
+import yaml
+
+JUST_INVOCATION = re.compile(r"(?:^|[;&|]\s*|(?:uv\s+run\s+(?:--\S+\s+)*))just\s+([a-z][a-z0-9-]*)\b")
 
 
-def recipes(justfile: str) -> dict[str, str | None]:
-    """Recipe name -> the comment line right above it (what `just --list` shows), or None."""
-    found: dict[str, str | None] = {}
-    previous = ""
-    for line in justfile.splitlines():
-        if m := RECIPE.match(line):
-            found[m["name"]] = previous[1:].strip() if previous.startswith("#") else None
-        previous = line
+def repo_root() -> Path:
+    for parent in Path(__file__).resolve().parents:
+        if (parent / "justfile").is_file() and (parent / ".git").exists():
+            return parent
+    raise FileNotFoundError("Could not locate repository root containing justfile and .git")
+
+
+def just_dump(root: Path) -> dict:
+    proc = subprocess.run(
+        ["just", "--justfile", str(root / "justfile"), "--dump", "--dump-format=json"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return json.loads(proc.stdout)
+
+
+def ci_recipes(workflow_path: Path) -> list[str]:
+    workflow = yaml.safe_load(workflow_path.read_text())
+    found: list[str] = []
+    for job in (workflow.get("jobs") or {}).values():
+        for step in job.get("steps") or []:
+            run_cmd = step.get("run")
+            if not isinstance(run_cmd, str):
+                continue
+            for line in run_cmd.splitlines():
+                if m := JUST_INVOCATION.search(line.strip()):
+                    found.append(m.group(1))
     return found
 
 
-def ci_recipes(workflow: str) -> list[str]:
-    return [m["name"] for line in workflow.splitlines() if (m := CI_STEP.match(line))]
+def check_runs(dump: dict) -> set[str]:
+    check = dump["recipes"]["check"]
+    deps = {d["recipe"] for d in check.get("dependencies", [])}
+    body_text = "\n".join(
+        "".join(part if isinstance(part, str) else "" for part in line)
+        for line in check.get("body", [])
+    )
+    return deps | set(re.findall(r"\bjust\s+([a-z][a-z0-9-]*)", body_text))
 
 
-def check_runs(justfile: str) -> set[str]:
-    """Recipes `just check` runs: its dependencies plus any `just <recipe>` in its body."""
-    block = re.search(r"^check:(?P<deps>.*)\n(?P<body>(?:[ \t]+.*\n?)*)", justfile, re.MULTILINE)
-    assert block is not None
-    return set(block["deps"].split()) | set(re.findall(r"\bjust ([a-z][a-z0-9-]*)", block["body"]))
-
-
-def test_every_recipe_has_list_help() -> None:
-    assert [n for n, doc in recipes((ROOT / "justfile").read_text()).items() if not doc] == []
+def test_every_public_recipe_has_list_help() -> None:
+    dump = just_dump(repo_root())
+    undocumented = [
+        name
+        for name, recipe in dump["recipes"].items()
+        if not recipe.get("private") and not recipe.get("doc")
+    ]
+    assert undocumented == []
 
 
 def test_ci_steps_are_existing_recipes() -> None:
-    defined = recipes((ROOT / "justfile").read_text())
-    used = ci_recipes((ROOT / ".github/workflows/ci.yml").read_text())
+    root = repo_root()
+    defined = set(just_dump(root)["recipes"])
+    used = ci_recipes(root / ".github/workflows/ci.yml")
     assert used, "ci.yml should run its checks through just recipes"
     assert [name for name in used if name not in defined] == []
 
 
 def test_check_recipe_runs_everything_ci_runs() -> None:
-    ci = set(ci_recipes((ROOT / ".github/workflows/ci.yml").read_text()))
-    assert ci <= check_runs((ROOT / "justfile").read_text())
+    root = repo_root()
+    ci = set(ci_recipes(root / ".github/workflows/ci.yml"))
+    assert ci <= check_runs(just_dump(root))
 ```
 
-Pin the runner itself in `uv.lock` (the `rust-just` package) so CI and
-the dev loop run the same `just` (REPO-002).
+Pin `just` consistently across developer environments and CI (e.g.
+`rust-just` in dev dependencies, `mise.toml`, or a pinned release binary).
 
-**When NOT to apply.** When a CI step genuinely can't run locally
-(publishing, deploy credentials). Keep those out of `check` and say so in
-the recipe's comment.
+**When NOT to apply.** CI steps that genuinely cannot run locally
+(artifact publishing, OIDC deploy credentials, multi-OS matrix packaging)
+stay outside `just check` — document why in the recipe comment or keep them
+in a separate release workflow.
 
 ---
 
 ## REPO-008 — A `CODEOWNERS` file for review routing
 
-**What.** A `CODEOWNERS` file (for example `.github/CODEOWNERS`) names
-who is requested for review when a pull request touches a given path,
-and gives `.github/`, the CODEOWNERS file included, an explicit owner.
+**What.** Keep a `CODEOWNERS` file (for example `.github/CODEOWNERS`)
+naming who is requested for review when a pull request touches a path, and
+give `.github/` — including `CODEOWNERS` itself — an explicit owner.
 
-**Why.** Without it, review routing depends on someone remembering to
-add a reviewer by hand, so reviews either go to whoever happens to be
-watching or don't happen at all. It also enables requiring code-owner
-approval once branch protection is turned on.
+**Why.** Without it, review routing relies on manual reviewer assignment,
+and sensitive workflow or policy files can be modified without security or
+release-owner sign-off. It also enables requiring code-owner approval in
+Repository Rulesets ([REPO-023](./github-actions.md#repo-023)).
 Source: https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners.md
 
 > Code owners are automatically requested for review when someone opens a pull request that modifies code that they own.
@@ -357,17 +420,16 @@ Source: https://docs.github.com/en/repositories/managing-your-repositorys-settin
 **How.**
 
 ```text
-# Review routing: every path needs an owner's review once branch protection requires code-owner review.
+# Review routing: every path needs an owner's review once branch rulesets require code-owner review.
 * @myorg/maintainers
 # The last matching pattern wins, so this line comes after `*`: workflows, Dependabot config,
-# actions.lock (REPO-011) and this file itself need the release owners' review.
+# actions.lock (REPO-011), and this file itself require release-owner review.
 /.github/ @myorg/release-owners
 ```
 
-Give `.github/` (or at least `/.github/CODEOWNERS`) an explicit owner.
-A workflow change runs with the repository's token and secrets, and a
-CODEOWNERS change rewrites who reviews everything else; with only a `*`
-line, both are routed like any other file.
+Give `.github/` (or at least `/.github/CODEOWNERS` and `/.github/workflows/`)
+an explicit owner. A workflow edit executes with the repository's token and
+secrets, and a `CODEOWNERS` edit rewrites who approves everything else.
 Sources: https://docs.github.com/en/actions/reference/security/secure-use.md
 and https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners.md
 
@@ -375,27 +437,27 @@ and https://docs.github.com/en/repositories/managing-your-repositorys-settings-a
 
 > To protect a repository fully against unauthorized changes, you also need to define an owner for the CODEOWNERS file itself. The most secure method is to define a CODEOWNERS file in the `.github` directory of the repository and define the repository owner as the owner of either the CODEOWNERS file (`/.github/CODEOWNERS @owner_username`) or the whole directory (`/.github/ @owner_username`).
 
-**When NOT to apply.** A solo repo with no other reviewers, or one where
-every path already has the same single owner by convention, gets little
-from a file that would just say `* @same-person` — though such a file is
-a cheap placeholder for when a second owner joins.
+**When NOT to apply.** A solo repository with no second reviewer gets
+little enforcement from `* @same-person`, though keeping a placeholder file
+makes onboarding a second maintainer frictionless.
 
 ---
 
 ## REPO-012 — Turn on GitHub secret scanning push protection
 
 **What.** On a GitHub-hosted repository, enable secret scanning and
-**push protection** for the repository. GitHub then rejects a push,
-web-UI commit, file upload or REST API write that contains a detected
+**push protection** for the repository. GitHub then rejects any push,
+web-UI commit, file upload, or REST API write that contains a detected
 secret, and records an alert whenever a contributor bypasses the block.
 
-**Why.** REPO-004's commit-time hook runs only where someone installed
-it, and `git commit --no-verify` skips it; the CI history scan finds the
-secret after it is already on the server. Push protection is the
+**Why.** [REPO-004](#repo-004)'s commit-time hook runs only where someone
+installed it, and `git commit --no-verify` skips it; a CI scan finds the
+secret only after it already landed on the server. Push protection is the
 server-side gate between those two: nothing on a developer's machine can
-skip it, and a bypass needs a stated reason and leaves an alert.
-Repository push protection is off by default. It is free for public
-repositories; private and internal ones need GitHub Secret Protection.
+silently bypass it, and any override requires a stated reason and emits an
+audit alert. Repository push protection is off by default; it is free for
+public repositories, while private and internal repos need GitHub Secret
+Protection.
 Source: https://docs.github.com/en/code-security/concepts/secret-security/push-protection.md
 
 > Rather than alerting you to credential leaks after the fact, push protection blocks pushes that contain secrets *before* they reach your repository.
@@ -410,10 +472,10 @@ gh api -X PATCH repos/OWNER/REPO \
   -f 'security_and_analysis[secret_scanning_push_protection][status]=enabled'
 ```
 
-**When NOT to apply.** Repositories not hosted on GitHub. It adds to
-REPO-004 and does not replace it: push protection matches only the
-secret types GitHub detects, and the commit-time hook still catches a
-secret before it enters local history.
+**When NOT to apply.** Repositories not hosted on GitHub. It complements
+[REPO-004](#repo-004) and does not replace it: push protection only matches
+GitHub's supported secret patterns, whereas local hooks stop custom
+credentials before they enter local history.
 
 ---
 
@@ -423,14 +485,13 @@ secret before it enters local history.
 `.pre-commit-config.yaml`. `check-hooks-apply` fails when a configured
 hook matches no file in the repository; `check-useless-excludes` fails
 when an `exclude` pattern matches no file. They ship with pre-commit
-itself (`repo: meta`, no `rev:`), not with the `pre-commit-hooks`
-repository.
+itself (`repo: meta`, no `rev:`), not with `pre-commit-hooks`.
 
 **Why.** A hook whose `files`/`types` filter matches nothing reports
-"(no files to check) Skipped" on every run, which reads like a pass. A
-renamed directory or a dropped language leaves such a hook in place, and
-the check it was added for (REPO-001) silently stops running. A dead
-`exclude` is the same drift in the other direction.
+`(no files to check) Skipped` on every run, which looks green. After a
+directory rename or dropped language, a check added under
+[REPO-001](#repo-001) silently stops running. A stale `exclude` is the same
+silent drift in reverse.
 Source: https://pre-commit.com/#meta-hooks
 
 > pre-commit provides several hooks which are useful for checking the pre-commit configuration itself. These can be enabled using `repo: meta`.
@@ -445,11 +506,112 @@ Source: https://pre-commit.com/#meta-hooks
       - id: check-useless-excludes
 ```
 
-With a hook limited to `types: [rust]` in a Python-only repository,
+With a hook scoped to `types: [rust]` in a Python-only repo,
 `pre-commit run --all-files` exits 1 with
 `rust-only does not apply to this repository`.
 
-**When NOT to apply.** A config whose hooks are meant to wait for files
-that don't exist yet; there `check-hooks-apply` fails until they do.
-Hooks with `always_run: true` are exempt, but `stages: [manual]` hooks
-are checked like any other.
+**When NOT to apply.** A template repository whose hooks intentionally wait
+for files that downstream repos will add later; there `check-hooks-apply`
+fails until those files exist. Hooks with `always_run: true` are exempt,
+while `stages: [manual]` hooks are checked like any other.
+
+---
+
+## REPO-024 — Keep `.env*` and local secret files in `.gitignore` while committing `!.env.example`
+
+**What.** Ignore `.env`, `.env.*`, and local secret/key files in
+`.gitignore`, explicitly re-include `!.env.example` (containing safe
+placeholder values only), and verify with `git ls-files` that no real `.env`
+file is already tracked in Git.
+
+**Why.** Adding `.env` to `.gitignore` does **not** untrack a file that
+was already committed, and ignoring `.env` only in `.dockerignore` still
+exposes secrets to `git add .` and remote pushes. Committing `.env.example`
+documents required environment variables for teammates and CI without
+risking real credentials. For container builds, pair this with
+[SEC-019](../../containers-best-practices/references/security-build.md#sec-019)
+in `containers-best-practices`.
+
+**How.** In `.gitignore`:
+
+```gitignore
+# Local environment files and private keys — never commit real credentials.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+```
+
+Verify nothing sensitive is already tracked in the index:
+
+```bash
+git ls-files '.env*' '*.pem' '*.key'
+# Expected output: only `.env.example` (if present).
+# If a real .env is tracked, untrack it AND rotate every credential inside it:
+git rm --cached .env
+```
+
+**When NOT to apply.** Never commit real `.env` files containing live
+secrets; if a repository stores encrypted secrets (e.g. SOPS/age), use an
+explicit suffix like `.env.enc` or `secrets.sops.yaml` rather than
+un-ignoring `.env`.
+
+---
+
+## REPO-025 — Commit `.gitattributes` and `.editorconfig` for line endings and generated-file diffs
+
+**What.** Commit a `.gitattributes` file that normalizes text files to LF
+(`* text=auto eol=lf`), marks lockfiles and generated assets with
+`linguist-generated=true`, and pair it with a `.editorconfig` defining
+charset, indent style/size, end-of-line, and trailing-whitespace defaults.
+
+**Why.** Without `.gitattributes`, Windows contributors with default
+`core.autocrlf=true` commit CRLF into shell scripts, Dockerfiles, and
+configs — breaking `#!/usr/bin/env bash` with `bad interpreter: /bin/bash^M`
+and producing noisy whole-file diffs. Marking lockfiles
+`linguist-generated=true` collapses thousand-line dependency diffs in GitHub
+PR reviews and keeps language stats accurate.
+
+**How.** `.gitattributes`:
+
+```gitattributes
+* text=auto eol=lf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+
+# Collapse lockfile and generated diffs in PRs
+uv.lock linguist-generated=true
+package-lock.json linguist-generated=true
+pnpm-lock.yaml linguist-generated=true
+Cargo.lock linguist-generated=true
+go.sum linguist-generated=true
+```
+
+`.editorconfig`:
+
+```ini
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 2
+
+[*.py]
+indent_size = 4
+
+[*.{go,Makefile}]
+indent_style = tab
+
+[justfile]
+indent_size = 4
+```
+
+**When NOT to apply.** Never omit `.gitattributes` on any repository with
+shell scripts, container builds, or cross-OS contributors; only omit
+lockfile entries that don't exist in your repo or keep a minimal set so the
+file stays readable.

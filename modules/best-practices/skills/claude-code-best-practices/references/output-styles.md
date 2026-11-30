@@ -49,4 +49,4 @@ claude -p "…" --append-system-prompt "Reply in JSON matching schema.json."
 ```
 
 **When NOT to apply.** Durable session-wide format belongs in an output
-style (CC-018).
+style ([CC-018](./mechanism.md#cc-018)).

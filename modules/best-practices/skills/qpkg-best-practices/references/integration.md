@@ -75,16 +75,21 @@ check at `start` that the port is free, and make it configurable.
 **Why.** Many upstream defaults collide on a NAS: 8080 is the NAS web UI,
 8081 the Web Server, 9000 is Twonkymedia, and 8010 is QuObjects. A collision
 fails at `start` with an address-in-use error, or the package answers on
-the wrong service, and the user sees only a failed start (QPKG-016).
+the wrong service, and the user sees only a failed start (QPKG-016). Note
+also that `grep -q ":$PORT "` can miss tab-separated output or match
+unexpectedly; use `[[:space:]]` and `return 1` inside helpers
+([QPKG-017](./service.md#qpkg-017)).
 
 **How.**
 
 ```sh
-PORT=$(/sbin/getcfg "$QPKG_NAME" Port -d 9100 -f "$QPKG_ROOT/etc/myapp.conf")
-if netstat -ltn 2>/dev/null | grep -q ":$PORT "; then
-    /sbin/log_tool -t2 -uSystem -p127.0.0.1 -mlocalhost -a "[$QPKG_NAME] port $PORT is in use"
-    exit 1
-fi
+check_port() {
+    PORT=$(/sbin/getcfg "$QPKG_NAME" Port -d 9100 -f "$QPKG_ROOT/etc/myapp.conf")
+    if netstat -ltn 2>/dev/null | grep -qE ":${PORT}[[:space:]]"; then
+        /sbin/log_tool -t2 -uSystem -p127.0.0.1 -mlocalhost -a "[$QPKG_NAME] port $PORT is in use"
+        return 1
+    fi
+}
 ```
 
 **When NOT to apply.** A package that replaces a QTS service on purpose and
@@ -120,7 +125,7 @@ log (QPKG-020), not the event log.
 **What.** A package that schedules jobs appends them to
 `/etc/config/crontab`, then runs
 `crontab /etc/config/crontab && /etc/init.d/crond.sh restart`. It removes its
-lines on uninstall (QPKG-026).
+lines and reloads `crond` on uninstall ([QPKG-026](./lifecycle.md#qpkg-026)).
 
 **Why.** Entries added with `crontab -e` are overwritten at the next reboot
 ([QNAP FAQ, How to add jobs to crontab](https://www.qnap.com/en/how-to/faq/article/how-to-add-jobs-to-crontab-to-schedule-a-job),

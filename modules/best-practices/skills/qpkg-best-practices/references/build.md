@@ -16,12 +16,13 @@
 - QPKG-043 — Keep the release `qbuild` options in the repository
 - QPKG-044 — Name icons `<QPKG_NAME>.gif`, `_80.gif` and `_gray.gif`
 - QPKG-045 — Iterate on `package_routines` by rerunning `qinstall.sh` on a test NAS
+- QPKG-053 — Run reproducible Linux CI builds with a pinned `qnap-dev/QDK`
 <!-- /toc -->
 
-Detailed entries for `QPKG-001..QPKG-007` and `QPKG-040..QPKG-045`. Each follows the four-part
-**What / Why / How / When NOT to apply** shape. "QDK guide" means
-`docs/QDK-Developer-Guide.md` in [qnap-dev/QDK](https://github.com/qnap-dev/QDK)
-(QDK 2.5.3, 2026-09).
+Detailed entries for `QPKG-001..QPKG-007`, `QPKG-040..QPKG-045`, and
+`QPKG-053`. Each follows the four-part **What / Why / How / When NOT to apply**
+shape. "QDK guide" means `docs/QDK-Developer-Guide.md` in
+[qnap-dev/QDK](https://github.com/qnap-dev/QDK) (QDK 2.5.3, 2026-09).
 
 ---
 
@@ -72,8 +73,8 @@ silently cut at the first space with only a warning (QDK guide §5). The
 package's 100-byte binary tail stores the version in a 10-character field:
 QDK 2.5.1 truncated longer versions, which made App Center report updates
 such as `0.1.1.2101 -> 0.1.1`, and 2.5.2 reverted that. The QDK helpers
-`is_less` / `is_greater` compare dotted numeric segments, so a version such as
-`1.4.2-beta` sorts unpredictably.
+`is_less` / `is_greater` ([QPKG-048](./lifecycle.md#qpkg-048)) compare dotted
+numeric segments, so a version such as `1.4.2-beta` sorts unpredictably.
 
 **How.**
 
@@ -92,9 +93,10 @@ QPKG_DISPLAY_NAME="My App"   # free text for the UI belongs here, not in QPKG_NA
 
 ## QPKG-003 — Build with `qbuild --strict`
 
-**What.** Release and CI builds run `qbuild --strict` (or set
-`QDK_STRICT=TRUE` in `qdk.conf` or the environment), so every `qbuild`
-warning fails the build.
+**What.** Release and CI builds enforce strict mode — either by setting
+`QDK_STRICT="TRUE"` in `qpkg.cfg` (recommended, per [QPKG-043](#qpkg-043))
+or by passing `qbuild --strict` in the checked-in build script — so every
+`qbuild` warning fails the build.
 
 **Why.** Without strict mode, real defects are warnings that scroll past: a
 missing `QPKG_SERVICE_PROGRAM`, a truncated name or version (QPKG-002), or a
@@ -104,6 +106,12 @@ later on a NAS (QDK guide §5, §9).
 **How.**
 
 ```sh
+# Preferred: checked into qpkg.cfg so every invocation inherits it (QPKG-043)
+QDK_STRICT="TRUE"
+```
+
+```sh
+# Or explicitly on the command line in CI:
 qbuild --strict --build-dir build
 ```
 
@@ -157,6 +165,7 @@ with a notification telling the user to upgrade or downgrade. Without a
 minimum, the package installs on firmware where it then fails at runtime. A
 speculative maximum blocks every user on the next firmware the day it ships,
 even when nothing broke. QDK 2.5.1 fixed the comparison to work per segment.
+On QuTS hero, note the `h5.x` version nuance in [QPKG-052](./lifecycle.md#qpkg-052).
 
 **How.**
 
@@ -165,8 +174,8 @@ QTS_MINI_VERSION="5.0.0"
 # QTS_MAX_VERSION="7.0.0"   # only after confirming a break on 7.0
 ```
 
-**When NOT to apply.** Never omit the minimum. The maximum is the exception
-this rule describes.
+**When NOT to apply.** Never omit the minimum; setting the maximum is the
+exception this rule describes.
 
 ---
 
@@ -303,7 +312,9 @@ for them.
 2.5.3); the 2011 Cookbook recipe "Source code repository meta files are
 included in package" was written for Subversion. A `.git` directory inside
 the tree ships to every NAS with its full history, which can include removed
-secrets; the same leak in images is SEC-013 in `containers-best-practices`.
+secrets; the same leak in images is
+[SEC-013](../../containers-best-practices/references/security-build.md#sec-013)
+in `containers-best-practices`.
 
 **How.**
 
@@ -324,16 +335,16 @@ by CI from build outputs only, has nothing to exclude.
 
 ## QPKG-043 — Keep the release `qbuild` options in the repository
 
-**What.** The options a release build needs (`--strict`, excludes, build
-scripts, build dir) live in the repository: as `QDK_*` variables in
+**What.** The options a release build needs (`QDK_STRICT="TRUE"`, excludes,
+build scripts, build dir) live in the repository: as `QDK_*` variables in
 `qpkg.cfg`, or in one checked-in build script CI runs. A `~/.qdkrc` section
 (`qbuild -s <section>`) is for options specific to one machine.
 
 **Why.** Options typed by hand on every build get forgotten, and the package
-built without `--strict` or the excludes still installs (QPKG-003,
-QPKG-042). The Cookbook recipe "Same options have to be repeated at every
-build" moves them to a `~/.qdkrc` section, but that file is per user and
-absent in CI, so two builders of the same commit get different packages.
+built without `--strict` or the excludes still installs ([QPKG-003](#qpkg-003),
+[QPKG-042](#qpkg-042)). The Cookbook recipe "Same options have to be repeated
+at every build" moves them to a `~/.qdkrc` section, but that file is per user
+and absent in CI, so two builders of the same commit get different packages.
 `qbuild` sources `qpkg.cfg` after it parses its options (`bin/qbuild`), so
 `QDK_*` values set there apply to every build and override both `~/.qdkrc`
 and the command line (QDK 2.0 manual, "QDK Variables"). Put only values no
@@ -355,7 +366,7 @@ QDK_ROOT_DIR=/share/dev/myapp
 ```
 
 **When NOT to apply.** One-off experimental builds can pass options on the
-command line.
+command line (if not overridden by `qpkg.cfg`).
 
 ---
 
@@ -411,3 +422,44 @@ sh qinstall.sh
 **When NOT to apply.** Never on a NAS with data you care about: this is a
 real install or upgrade, run as root. Never on a package you did not build
 (QPKG-036).
+
+---
+
+## QPKG-053 — Run reproducible Linux CI builds with a pinned `qnap-dev/QDK`
+
+**What.** Build release `.qpkg` files in Linux CI against a pinned
+`qnap-dev/QDK` commit SHA (not `master`/floating tags, and not only manually
+on a NAS), and keep NAS-only commands (`/sbin/getcfg`, `/sbin/log_tool`) out
+of `qbuild` build-time hooks.
+
+**Why.** Building by hand on a developer's NAS couples releases to mutable
+NAS state, local `~/.qdkrc` tweaks ([QPKG-043](#qpkg-043)), and whatever QDK
+version happens to be installed there. `qbuild` runs cleanly on standard
+Linux (Ubuntu/Debian with `rsync`, `tar`, `gzip`, `python3`) when `QDK_PATH`
+points to a checked-out `qnap-dev/QDK` tree, so CI can build, lint with
+`shellcheck` ([QPKG-049](./service.md#qpkg-049)), verify ELF alignment
+([QPKG-010](./binaries.md#qpkg-010)), and run `qbuild --query`
+([QPKG-006](#qpkg-006)) automatically on every commit.
+
+**How.**
+
+```sh
+# CI build script (runs on standard Linux, e.g. ubuntu-24.04)
+set -eu
+QDK_REF="0123456789abcdef0123456789abcdef01234567"   # pinned qnap-dev/QDK commit
+git clone --depth 1 https://github.com/qnap-dev/QDK.git /tmp/qdk
+git -C /tmp/qdk fetch --depth 1 origin "$QDK_REF"
+git -C /tmp/qdk checkout --detach "$QDK_REF"
+
+export PATH="/tmp/qdk/shared/bin:$PATH"
+export QDK_PATH="/tmp/qdk/shared"
+qbuild --strict --root ./qpkg --build-dir ./build
+```
+
+Keep `qbuild` hooks (`QDK_SETUP`, `QDK_PRE_BUILD`, `QDK_POST_BUILD`,
+`QDK_TEARDOWN`) strictly portable to standard Linux tools; NAS-only commands
+belong only inside runtime scripts (`shared/*.sh`, `package_routines`).
+
+**When NOT to apply.** Packages that must be built inside QNAP's internal
+signing environment still benefit from pinning QDK and keeping build hooks
+NAS-independent for pre-submission CI verification.

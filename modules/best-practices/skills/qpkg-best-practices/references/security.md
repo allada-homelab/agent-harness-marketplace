@@ -10,10 +10,11 @@
 - QPKG-037 — Never ship default credentials
 - QPKG-038 — Give package dirs least-privilege modes
 - QPKG-039 — Do not redistribute modified QNAP packages or decompiled code
+- QPKG-051 — Minimize root exposure for network daemons
 <!-- /toc -->
 
-Detailed entries for `QPKG-033..QPKG-039`. Each follows the four-part
-**What / Why / How / When NOT to apply** shape. "QDK guide" means
+Detailed entries for `QPKG-033..QPKG-039` and `QPKG-051`. Each follows the
+four-part **What / Why / How / When NOT to apply** shape. "QDK guide" means
 `docs/QDK-Developer-Guide.md` in [qnap-dev/QDK](https://github.com/qnap-dev/QDK).
 
 ---
@@ -77,29 +78,57 @@ are signed by QNAP during publication.
 
 ## QPKG-035 — Never repack a vendor-signed QPKG; patch at runtime instead
 
-**What.** To change a QNAP-signed package such as QuObjects, do not unpack,
-edit and rebuild it. Install it unmodified, and apply the change from a
-separate package (or script) at each `start`: back up the original file once,
-patch it, verify the patch landed, log when it did not, and restore the
-original on `stop`. Gate the patch on the vendor package's version.
+**What.** To change a QNAP-signed package (such as QuObjects), do not unpack,
+edit, and rebuild it. Install it unmodified, and apply the change from a
+separate package (or script) at each `start`: gate on the vendor package's
+version, key the `.orig` backup by version so upgrades never restore stale
+bytes, write atomically via a temp file + `mv`, verify the patch landed, and
+restore the original on `stop`.
 
 **Why.** Rebuilding invalidates QNAP's signature, and App Center refuses a
 tampered signature even when unsigned apps are allowed (QPKG-034). Vendor
 packages also update automatically ("Install all required updates
-automatically"), which overwrites any patch, so a one-time edit silently
-reverts. OneCD's
+automatically"), overwriting runtime edits — and if `.orig` is not keyed by
+version, an upgrade followed by `stop` or re-patch silently overwrites the
+new vendor file with the old version's backup. OneCD's
 [HideThatBanner](https://github.com/OneCDOnly/HideThatBanner) is a working
 example of the runtime pattern.
 
 **How.**
 
 ```sh
-target=$(/sbin/getcfg OSS Install_Path -f /etc/config/qpkg.conf)/oss/conf/example.conf
-ver=$(/sbin/getcfg OSS Version -f /etc/config/qpkg.conf)
-case "$ver" in 2.5.1289) ;; *) /sbin/log_tool -t1 -uSystem -p127.0.0.1 -mlocalhost -a "patch: untested OSS $ver, skipped"; exit 0 ;; esac
-[ -f "$target.orig" ] || cp -p "$target" "$target.orig"
-sed 's/^old_value$/new_value/' "$target.orig" > "$target"
-cmp -s "$target" "$target.orig" && /sbin/log_tool -t2 -uSystem -p127.0.0.1 -mlocalhost -a "patch: did not apply"
+apply_patch() {
+    root=$(/sbin/getcfg vendorapp Install_Path -d "" -f /etc/config/qpkg.conf)
+    ver=$(/sbin/getcfg vendorapp Version -d "" -f /etc/config/qpkg.conf)
+    target="$root/conf/example.conf"
+    backup="$target.orig.$ver"
+
+    case "$ver" in
+        1.2.3) ;;
+        *) /sbin/log_tool -t1 -uSystem -p127.0.0.1 -mlocalhost \
+               -a "[$QPKG_NAME] untested vendorapp $ver, skipping patch"
+           return 0 ;;
+    esac
+
+    [ -f "$backup" ] || cp -p "$target" "$backup"
+    tmp="$target.tmp.$$"
+    sed 's/^old_value$/new_value/' "$backup" > "$tmp" || { rm -f "$tmp"; return 1; }
+    if cmp -s "$tmp" "$backup"; then
+        rm -f "$tmp"
+        /sbin/log_tool -t2 -uSystem -p127.0.0.1 -mlocalhost \
+            -a "[$QPKG_NAME] patch did not apply to vendorapp $ver"
+        return 1
+    fi
+    mv -f "$tmp" "$target"
+}
+
+restore_patch() {
+    root=$(/sbin/getcfg vendorapp Install_Path -d "" -f /etc/config/qpkg.conf)
+    ver=$(/sbin/getcfg vendorapp Version -d "" -f /etc/config/qpkg.conf)
+    target="$root/conf/example.conf"
+    backup="$target.orig.$ver"
+    [ -f "$backup" ] && mv -f "$backup" "$target"
+}
 ```
 
 **When NOT to apply.** When the change is large, replacing the vendor app with
@@ -111,30 +140,52 @@ an open-source one you package yourself is simpler and avoids QPKG-039.
 
 **What.** To inspect a `.qpkg` you did not build, read the offsets from its
 header (`script_len`, the `expr $script_len + N` line, the `f.seek(N)` data
-length), cut the sections out with `head -c` / `tail -c`, and list each
-tarball before extracting it, as an unprivileged user in an empty directory.
-Never run the file, and never use `qbuild --extract` on it.
+length), cut the sections out with `head -c` / `tail -c`, validate archive
+member paths **and** symlink targets before extraction — aborting with
+`exit 1` on any unsafe entry — and extract as an unprivileged user into an
+empty directory. Never run the file, and never use `qbuild --extract` on it.
 
 **Why.** A `.qpkg` is a shell script followed by its payloads, so running it
 runs the vendor's installer. `qbuild --extract` is not safe either: its
 `extract_qpkg` pulls shell lines out of the package header with `sed` and
-`eval`s them, which runs code from the package.
+`eval`s them, which runs arbitrary code from the package. Logging a warning
+on `..` or absolute paths without aborting (or failing to inspect symlinks
+that point outside the target directory) still lets a malicious tarball write
+outside `data/`.
 
 **How.**
 
 ```sh
+set -eu
 q=app.qpkg
 S=$(grep -a -m1 -oE '^script_len=[0-9]+' "$q" | cut -d= -f2)
 C=$(grep -a -m1 -oE 'expr \$script_len \+ [0-9]+' "$q" | grep -oE '[0-9]+$')
 N=$(grep -a -m1 -oE 'f\.seek\([0-9]+\)' "$q" | grep -oE '[0-9]+')
+
+# Control payload is a single-member outer tar wrapping control.tar.gz.
 tail -c +$((S + 1)) "$q" | head -c "$C" | tar -xO > control.tar.gz
+
+# Data payload is usually gzip (.tar.gz), but some QPKGs use .7z or .tar.xz;
+# inspect with `file data.payload` before picking tar/7z flags.
 tail -c +$((S + C + 1)) "$q" | head -c "$N" > data.tar.gz
-tar -tzf data.tar.gz | grep -E '^/|(^|/)\.\.(/|$)' && echo "unsafe paths"
-mkdir data && tar -xzf data.tar.gz -C data --no-same-owner
+
+# Abort on absolute paths, parent traversal, or symlinks pointing to / or ..
+if tar -tzf data.tar.gz | grep -qE '^/|(^|/)\.\.(/|$)'; then
+    echo "unsafe member path in data.tar.gz" >&2
+    exit 1
+fi
+if tar -tvzf data.tar.gz | awk '$1 ~ /^l/ { print $NF }' | grep -qE '^/|(^|/)\.\.(/|$)'; then
+    echo "unsafe symlink target in data.tar.gz" >&2
+    exit 1
+fi
+
+mkdir -p data
+tar -xzf data.tar.gz -C data --no-same-owner --no-same-permissions
 ```
 
 The remaining bytes after the data archive are the signature area and the
-QDK tail.
+QDK tail. Run the same path and symlink checks on `control.tar.gz` before
+extracting it.
 
 **When NOT to apply.** Packages you built yourself in CI can use
 `qbuild --query` and `--extract` (QPKG-006).
@@ -166,7 +217,8 @@ pkg_install() {
 export APP_SECRET_KEY_FILE="$QPKG_ROOT/etc/secret_key"
 ```
 
-**When NOT to apply.** Never for a network service.
+**When NOT to apply.** Never for a network service; even LAN-only daemons
+are frequently exposed via port forwarding or myQNAPcloud.
 
 ---
 
@@ -183,15 +235,16 @@ local user or compromised process replace a config or script the root
 service then loads. QNAP's own QuObjects runs `chmod 777` on its Swift config
 directory so the web-server user can write one file.
 
-**How.** Grant only the file that needs it:
+**How.** Grant ownership only on the single file the web server must update:
 
 ```sh
-touch "$SYS_QPKG_DIR/swift/etc/swift/cors.json"
-chown httpdusr "$SYS_QPKG_DIR/swift/etc/swift/cors.json"
-chmod 0644 "$SYS_QPKG_DIR/swift/etc/swift/cors.json"
+touch "$SYS_QPKG_DIR/etc/web-editable.json"
+chown httpdusr "$SYS_QPKG_DIR/etc/web-editable.json"
+chmod 0644 "$SYS_QPKG_DIR/etc/web-editable.json"
 ```
 
-**When NOT to apply.** Never.
+**When NOT to apply.** Never; world-writable package directories are always
+a local privilege-escalation vector because QPKG services run as root.
 
 ---
 
@@ -214,3 +267,46 @@ open-source one.
 **When NOT to apply.** Open-source components inside the package (for
 example OpenStack Swift in QuObjects) can be used under their own licenses,
 taken from their upstream source rather than from the QNAP package.
+
+---
+
+## QPKG-051 — Minimize root exposure for network daemons
+
+**What.** Do not expose an unauthenticated or root-privileged daemon on
+`0.0.0.0` when it can bind `127.0.0.1` behind QTS's reverse proxy
+(`QPKG_USE_PROXY="1"`, [QPKG-028](./integration.md#qpkg-028)), and drop
+privileges to a non-root user (or dedicated UID) whenever NAS share ACLs
+permit it.
+
+**Why.** QTS launches every QPKG service script as `root` (QPKG-012). Any
+remote code execution or path-traversal bug in a network daemon listening
+directly on the LAN as `root` yields immediate full NAS compromise, including
+every encrypted share and QTS credential. Binding `127.0.0.1` behind QTS's
+TLS-terminated proxy shrinks the attack surface, and dropping privileges
+after privileged setup limits blast radius if the daemon is exploited.
+
+**How.**
+
+```sh
+# qpkg.cfg: expose web UI through QTS reverse proxy instead of raw LAN port
+QPKG_USE_PROXY="1"
+QPKG_PROXY_PATH="/myapp"
+QPKG_WEB_PORT="9101"
+```
+
+```sh
+# service script: bind loopback and drop privileges when share ACLs allow
+# (use su/chroot/setpriv if available, or your daemon's own --user flag)
+"$QPKG_ROOT/bin/myapp" \
+    --listen 127.0.0.1:9101 \
+    --config "$QPKG_ROOT/etc/myapp.conf" >>"$LOG" 2>&1 &
+```
+
+If the daemon needs direct LAN access (e.g., an S3 or media server), require
+generated credentials ([QPKG-037](#qpkg-037)), enable TLS where supported,
+and drop root privileges after binding or reading `0600` secrets.
+
+**When NOT to apply.** Services that must bind privileged ports (<1024)
+without reverse-proxy support or must read arbitrary user-owned shares across
+QTS ACLs may need root (or `CAP_NET_BIND_SERVICE`); still bind the narrowest
+interface possible and enforce strong authentication.

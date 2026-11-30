@@ -13,13 +13,14 @@
 - QPKG-046 — Put each install step in the hook that runs at the right moment
 - QPKG-047 — Migrate a changed shipped config in `pkg_init` with `set_qpkg_config`
 - QPKG-048 — Use the installer's share variables and version helpers
+- QPKG-052 — Account for QuTS hero (ZFS) differences
 <!-- /toc -->
 
-Detailed entries for `QPKG-021..QPKG-027` and `QPKG-046..QPKG-048`. Each follows the four-part
-**What / Why / How / When NOT to apply** shape. Hooks live in
-`package_routines`; the installer is `shared/scripts/qinstall.sh` in
-[qnap-dev/QDK](https://github.com/qnap-dev/QDK). "QDK guide" means its
-`docs/QDK-Developer-Guide.md`.
+Detailed entries for `QPKG-021..QPKG-027`, `QPKG-046..QPKG-048`, and
+`QPKG-052`. Each follows the four-part **What / Why / How / When NOT to apply**
+shape. Hooks live in `package_routines`; the installer is
+`shared/scripts/qinstall.sh` in [qnap-dev/QDK](https://github.com/qnap-dev/QDK).
+"QDK guide" means its `docs/QDK-Developer-Guide.md`.
 
 ---
 
@@ -28,14 +29,18 @@ Detailed entries for `QPKG-021..QPKG-027` and `QPKG-046..QPKG-048`. Each follows
 **What.** Runtime data (databases, caches, user uploads) lives in
 directories created by a hook (`pkg_install` or `start`), never in files or
 directories shipped in the package. Data that must survive an uninstall
-lives outside `.qpkg/<name>`, normally on a share the user chooses.
+lives outside `.qpkg/<name>`, normally on a share the user chooses — and
+always verify that `getcfg` returned a non-empty, mounted path before using
+it.
 
 **Why.** An upgrade installs over the old version and removes shipped files
 that are now obsolete; directories created by hooks are not tracked, so
 upgrades leave them alone (QDK guide Cookbook, "Include a directory for
 run-time data"). Uninstall deletes the whole package directory with
 `rsync --delete` (QPKG-026), so data kept there is lost when the user
-uninstalls, even to reinstall.
+uninstalls, even to reinstall. If `defVolMP` is empty (e.g., volume not yet
+mounted at early boot), `"$VOL/AppData/$QPKG_NAME"` silently expands to
+`"/AppData/$QPKG_NAME"` on the RAM disk rootfs.
 
 **How.**
 
@@ -43,8 +48,13 @@ uninstalls, even to reinstall.
 pkg_install() {
     mkdir -p "$SYS_QPKG_DIR/data"
 }
-# service script: data the user owns goes on a share
-DATA=$(/sbin/getcfg SHARE_DEF defVolMP -f /etc/config/def_share.info)/AppData/$QPKG_NAME
+# service script: guard empty getcfg before building a share path
+VOL=$(/sbin/getcfg SHARE_DEF defVolMP -d "" -f /etc/config/def_share.info)
+if [ -z "$VOL" ] || [ ! -d "$VOL" ]; then
+    /sbin/log_tool -t2 -uSystem -p127.0.0.1 -mlocalhost -a "[$QPKG_NAME] default volume not mounted"
+    return 1
+fi
+DATA="$VOL/AppData/$QPKG_NAME"
 ```
 
 **When NOT to apply.** Caches that are cheap to rebuild can live inside the
@@ -55,10 +65,12 @@ package directory.
 ## QPKG-022 — List every shipped config file in `QPKG_CONFIG`
 
 **What.** Each config file the package ships and the user may edit is listed
-in `qpkg.cfg` as `QPKG_CONFIG` (repeatable). A config generated at install
-time is listed too, and the package is built with `--force-config`. When you
-add `QPKG_CONFIG` to a package that already has users, adopt their existing
-file in `pkg_init` with `add_qpkg_config FILE <original-md5>`.
+in `qpkg.cfg` as `QPKG_CONFIG` (repeatable, one entry per line). A config
+generated at install time is listed too, and the package is built with
+`--force-config`. When you add `QPKG_CONFIG` to a package that already has
+users, adopt their existing file in `pkg_init` with
+`add_qpkg_config FILE <original-md5>`. When upgrading a config format whose
+shipped default changed, migrate it in `pkg_init` per [QPKG-047](#qpkg-047).
 
 **Why.** Without it, an upgrade overwrites the user's edits with the
 shipped default. With it, QDK keeps an edited file and saves the new default
@@ -70,12 +82,13 @@ a comment admits that an upgrade still overwrites its `proxy-server.conf`.
 **How.**
 
 ```sh
-# qpkg.cfg
+# qpkg.cfg — repeat QPKG_CONFIG for each editable config file
 QPKG_CONFIG="etc/myapp.conf"
+QPKG_CONFIG="etc/logging.ini"
 ```
 
 ```sh
-qbuild --strict --force-config   # when etc/myapp.conf is created at install time
+qbuild --strict --force-config   # when a listed config is created at install time
 ```
 
 **When NOT to apply.** Files the user never edits (shipped defaults the app
@@ -163,23 +176,24 @@ package name) may stay unescaped.
 ## QPKG-026 — Uninstall removes exactly what the package added
 
 **What.** The `remove` branch (QPKG-013) and `PKG_*_REMOVE` blocks undo every
-change the package made outside its directory: cron lines (QPKG-032),
-`/etc/config` entries, web-server includes, symlinks. They leave user data
-on shares alone, and the package documents whether data survives an
-uninstall.
+change the package made outside its directory: cron lines (reloading `crond`
+per [QPKG-032](./integration.md#qpkg-032)), `/etc/config` entries, web-server
+includes, symlinks. They leave user data on shares alone, and the package
+documents whether data survives an uninstall.
 
 **Why.** `.uninstall.sh` itself removes only the package directory, its
 `/etc/init.d` link, the `QS*`/`QK*` rc links and its icons (`qinstall.sh`).
 Anything else stays on the NAS and can break the next install or another
-package. QuObjects appends an `Include` to the system Apache config and has
-to strip it again on remove. Deleting a share the user put data on is
-unrecoverable.
+package. Editing `/etc/config/crontab` without restarting `crond.sh` leaves
+the deleted job scheduled in memory until the next reboot. QuObjects appends
+an `Include` to the system Apache config and has to strip it again on remove.
+Deleting a share the user put data on is unrecoverable.
 
 **How.**
 
 ```sh
 PKG_POST_REMOVE="{
-    sed -i '/myapp-job/d' /etc/config/crontab && crontab /etc/config/crontab
+    sed -i '/myapp-job/d' /etc/config/crontab && crontab /etc/config/crontab && /etc/init.d/crond.sh restart
     rm -f /etc/config/myapp.conf   # shipped from the build tree's config/ dir
 }"
 ```
@@ -264,9 +278,9 @@ left undefined.
 ## QPKG-047 — Migrate a changed shipped config in `pkg_init` with `set_qpkg_config`
 
 **What.** When a new version changes a config file listed in `QPKG_CONFIG`
-and the user may have edited the old one, `pkg_init` applies the needed
-change to the installed file (idempotently) and records the new shipped
-file's MD5 with `set_qpkg_config FILE MD5`.
+([QPKG-022](#qpkg-022)) and the user may have edited the old one, `pkg_init`
+applies the needed change to the installed file (idempotently) and records
+the new shipped file's MD5 with `set_qpkg_config FILE MD5`.
 
 **Why.** At upgrade, QDK keeps an installed config only when the user never
 edited it, or when the old and new shipped files are identical. Otherwise it
@@ -302,8 +316,9 @@ let QDK do it and tell users in the release notes to compare with
 `SYS_*_PATH` variables (`SYS_PUBLIC_PATH`, `SYS_DOWNLOAD_PATH`,
 `SYS_MULTIMEDIA_PATH`, `SYS_WEB_PATH`, …) or `get_share_path SHARE VAR`,
 and compare versions with `is_less`, `is_greater`, `is_equal` and the other
-QDK helpers. Never hard-code `/share/Public` or a volume path, and never
-compare versions as strings.
+QDK helpers (relying on dotted numeric `QPKG_VER` per
+[QPKG-002](./build.md#qpkg-002)). Never hard-code `/share/Public` or a volume
+path, and never compare versions as strings.
 
 **Why.** Share names and locations differ between NAS models, volumes and
 firmware: `init_share_settings` reads the names from
@@ -325,3 +340,43 @@ pkg_pre_install() {
 
 **When NOT to apply.** The service script runs outside the installer, where
 these helpers do not exist; there use `getcfg` directly (QPKG-014).
+
+---
+
+## QPKG-052 — Account for QuTS hero (ZFS) differences
+
+**What.** Do not assume ext4/LVM volume names (`/share/CACHEDEV*_DATA`),
+single-filesystem `mv` between shares, or plain numeric `uLinux.conf`
+firmware strings on QuTS hero. Resolve paths through `getcfg` / `smb.conf`,
+keep atomic temp files in the destination directory, and verify
+`QTS_MINI_VERSION` behavior against QuTS hero (`h5.x` / `h6.x`) firmware.
+
+**Why.** QuTS hero mounts every shared folder as its own ZFS dataset under
+`/share/ZFS<id>_DATA/<ShareName>` rather than sharing one `/share/CACHEDEV1_DATA`
+filesystem. Hard-coding `CACHEDEV1_DATA` fails outright; `mv` from
+`$QPKG_ROOT/tmp` into a share crosses ZFS dataset boundaries, turning an
+atomic rename into a non-atomic copy-and-delete (and breaking hard links).
+Additionally, QuTS hero reports firmware versions prefixed with `h` (e.g.,
+`h5.2.0`) in `/etc/default_config/uLinux.conf`; QDK strips leading letters
+when comparing `QTS_MINI_VERSION`, but custom version checks in
+`package_routines` or service scripts break if they assume a bare digit.
+
+**How.**
+
+```sh
+# Detect QuTS hero vs QTS when behavior must branch
+FW_VER=$(/sbin/getcfg System Version -d "" -f /etc/default_config/uLinux.conf)
+IS_HERO=$(/sbin/getcfg System "QTS_Hero" -d "FALSE" -f /etc/default_config/uLinux.conf)
+
+# Resolve share paths dynamically — works on both /share/CACHEDEV*_DATA and /share/ZFS*_DATA
+SHARE_PATH=$(/sbin/getcfg AppData path -d "" -f /etc/config/smb.conf)
+[ -n "$SHARE_PATH" ] && [ -d "$SHARE_PATH" ] || return 1
+
+# Keep atomic rename temp files in the SAME dataset/directory as the target
+tmp="$SHARE_PATH/.state.tmp.$$"
+write_state > "$tmp" && mv -f "$tmp" "$SHARE_PATH/state.json"
+```
+
+**When NOT to apply.** Packages explicitly restricted to QTS-only models and
+never installed on QuTS hero; even then, resolving paths via `getcfg` and
+keeping temp files beside their targets is already cleaner on QTS.
