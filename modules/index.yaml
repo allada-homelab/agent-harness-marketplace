@@ -732,7 +732,7 @@ modules:
     summary: Write prose about 80% of the way to ASD-STE100 (Simplified Technical English), the controlled
       language from aerospace maintenance documentation.
 - name: switchboard
-  version: 0.7.2
+  version: 0.7.3
   kinds:
   - skills
   - dsh-plugin
