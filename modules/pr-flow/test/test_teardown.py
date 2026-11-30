@@ -542,3 +542,42 @@ def test_merge_if_only_handles_non_ascii_filenames(repo):
             replay={"pr_view": [pr(checks=[check("SUCCESS")], head=head)]})
     assert r.returncode == 0, r.stderr
     assert last(r).startswith("pr-flow: watch merged")
+
+
+def squash_merged_after_github_moved_the_head(repo, name):
+    """A worktree whose PR GitHub advanced by one commit (Update branch) and then squash-merged:
+    the merged head is a descendant of the local tip and nothing is an ancestor of origin/main."""
+    root, _ = repo
+    assert run("start", name, cwd=root).returncode == 0
+    wt = root / ".claude" / "worktrees" / f"feat-{name}"
+    (wt / "a.txt").write_text("a\n")
+    git("add", "a.txt", cwd=wt)
+    git("commit", "-q", "-m", "a", cwd=wt)
+    git("commit", "-q", "--allow-empty", "-m", "Update branch", cwd=wt)
+    pr_head = git("rev-parse", "HEAD", cwd=wt)
+    git("reset", "-q", "--hard", "HEAD~1", cwd=wt)
+    return root, wt, {"prs_by_head": {f"feat/{name}": [{"state": "MERGED", "headRefOid": pr_head, "number": 7}]}}
+
+
+def test_teardown_accepts_a_merged_pr_whose_head_moved_past_the_local_tip(repo):
+    root, wt, replay = squash_merged_after_github_moved_the_head(repo, "upd")
+    r = run("teardown", "feat/upd", cwd=root, replay=replay)
+    assert r.returncode == 0, r.stderr
+    assert not wt.exists()
+
+
+def test_gc_sweeps_a_merged_pr_whose_head_moved_past_the_local_tip(repo):
+    root, wt, replay = squash_merged_after_github_moved_the_head(repo, "upd")
+    r = run("gc", cwd=root, replay=replay)
+    assert r.returncode == 0, r.stderr
+    assert not wt.exists()
+
+
+def test_teardown_refuses_local_commits_the_merged_pr_head_lacks(repo):
+    root, wt, replay = squash_merged_after_github_moved_the_head(repo, "extra")
+    (wt / "b.txt").write_text("b\n")
+    git("add", "b.txt", cwd=wt)
+    git("commit", "-q", "-m", "local only", cwd=wt)
+    r = run("teardown", "feat/extra", cwd=root, replay=replay)
+    assert r.returncode == 2
+    assert "not merged" in r.stderr and wt.exists()

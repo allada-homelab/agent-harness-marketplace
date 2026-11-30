@@ -260,6 +260,40 @@ def test_guard_and_push_hint_ignore_heredocs_and_multiline_strings(repo):
     assert after_bash(root, multiline_str) is None
 
 
+@pytest.mark.parametrize("command", [
+    "bash <<'EOF'\ngit commit -m x\nEOF",
+    "sh -s <<EOF\ngit reset --hard HEAD~1\nEOF",
+    "cat <<EOF | bash\ngit commit -m x\nEOF",
+    'bash -c "git fetch && git commit -m x"',
+    "/bin/sh -ec 'git reset --hard'",
+])
+def test_guard_sees_git_run_through_a_nested_shell(repo, command):
+    root, _ = repo
+    assert guard(root, command)[0] == 2
+
+
+def test_guard_keeps_a_heredoc_written_to_a_script_file_ignored(repo, tmp_path):
+    root, _ = repo
+    assert guard(root, f"cat > {tmp_path}/x.sh <<'EOF'\ngit commit -m x\nEOF")[0] == 0
+
+
+@pytest.mark.parametrize("command", [
+    "x=$((1<<4))\ngit commit -m x",
+    "(( y = 1 << 2 ))\ngit commit -m x",
+    'echo "a\nb << c"\ngit commit -m x',
+    "cat <<NEVER_CLOSED\ngit commit -m x",
+])
+def test_guard_reads_on_after_a_shift_or_an_unterminated_heredoc(repo, command):
+    root, _ = repo
+    assert guard(root, command)[0] == 2
+
+
+def test_guard_resolves_an_absolute_cd_after_an_unresolvable_one(repo, tmp_path):
+    root, _ = repo
+    assert guard(tmp_path, f'cd "$SCRATCH" && ls; cd {root} && git commit -m x')[0] == 2
+    assert guard(tmp_path, f"cd not-there-yet; git -C {root} commit -m x")[0] == 2
+
+
 def test_hint_handles_session_id_with_slashes(repo, tmp_path):
     root, _ = repo
     hint = fire(tmp_path, root / "README.md", session="org/user/session-1")

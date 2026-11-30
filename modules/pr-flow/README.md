@@ -75,7 +75,8 @@ it owner-qualifies `--head`.
 
 `teardown` and `gc` remove the worktree and delete the branch locally **and on origin**, only
 after verifying it is merged — either an ancestor of `origin/<base>` or a `MERGED` PR on
-GitHub whose `headRefOid` matches the local branch tip (with no `OPEN` PR for that branch).
+GitHub whose head holds the local branch tip: `headRefOid` is the tip or a descendant of it,
+as after GitHub's Update branch (with no `OPEN` PR for that branch).
 
 - `gc --dry-run` reports which worktrees would be swept without removing anything or invoking
   `devc`.

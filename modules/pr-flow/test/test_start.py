@@ -368,3 +368,48 @@ def test_start_carry_rolls_back_stash_when_failure_happens_after_stashing(repo, 
     assert git("stash", "list", cwd=root) == ""
     assert not (root / ".claude" / "worktrees" / "feat-rollback").exists()
     assert "feat/rollback" not in git("branch", "--list", cwd=root)
+
+
+@pytest.mark.parametrize("pattern", [".claude", ".claude/", ".claude/**"])
+def test_start_worktreeinclude_naming_dot_claude_never_copies_worktrees(repo, pattern):
+    root, _ = repo
+    assert run("start", "first", cwd=root).returncode == 0  # an existing worktree, with its own venv
+    venv = root / ".claude" / "worktrees" / "feat-first" / ".venv"
+    venv.mkdir()
+    (venv / "pyvenv.cfg").write_text("home = /usr\n")
+    (root / ".claude" / "settings.local.json").write_text("{}\n")
+    (root / ".worktreeinclude").write_text(pattern + "\n")
+    git("add", ".worktreeinclude", cwd=root)
+    git("commit", "-q", "-m", "inc", cwd=root)
+    git("push", "-q", "origin", "main", cwd=root)
+    r = run("start", "second", cwd=root)
+    assert r.returncode == 0, r.stderr
+    wt = root / ".claude" / "worktrees" / "feat-second"
+    assert (wt / ".claude" / "settings.local.json").read_text() == "{}\n"
+    assert not (wt / ".claude" / "worktrees").exists()
+
+
+def test_start_carry_takes_a_deleted_root_relative_path_from_a_subdir(repo):
+    root, _ = repo
+    (root / "docs").mkdir()
+    (root / "docs" / "old.md").write_text("old\n")
+    (root / "pkg").mkdir()
+    (root / "pkg" / "keep.py").write_text("x = 1\n")
+    git("add", "docs", "pkg", cwd=root)
+    git("commit", "-q", "-m", "files", cwd=root)
+    git("push", "-q", "origin", "main", cwd=root)
+    (root / "docs" / "old.md").unlink()
+    r = run("start", "del", "--carry", "docs/old.md", cwd=root / "pkg")
+    assert r.returncode == 0, r.stderr
+    wt = root / ".claude" / "worktrees" / "feat-del"
+    assert not (wt / "docs" / "old.md").exists()
+    assert not git("status", "--porcelain", cwd=root)
+
+
+def test_start_carry_moves_a_symlink_not_its_target(repo):
+    root, _ = repo
+    (root / "link").symlink_to("README.md")
+    r = run("start", "ln", "--carry", "link", cwd=root)
+    assert r.returncode == 0, r.stderr
+    wt = root / ".claude" / "worktrees" / "feat-ln"
+    assert (wt / "link").is_symlink() and not (root / "link").exists()

@@ -29,6 +29,8 @@ MUTATING = {"commit", "checkout", "switch", "reset", "clean", "rebase", "merge",
             "restore", "am", "pull", "stash"}
 GIT_VAL_FLAGS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"}
 ENV_ASSIGN = re.compile(r"^[A-Za-z_]\w*=")
+SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
+WORD_SPLIT = re.compile(r"[\s;&|()]+")
 HEREDOC_DELIM = re.compile(r"""^\s*(?:'([^']+)'|"([^"]+)"|\\(\S+)|([^\s;&|<>()'"`]+))""")
 
 
@@ -57,25 +59,44 @@ def protected_main(d):
 
 def resolve(base, path):
     """`path` taken from `base`, or None when the shell would have to expand it."""
-    if base is None or "$" in path or "`" in path:
+    if "$" in path or "`" in path:
         return None
-    p = os.path.join(base, os.path.expanduser(path))
-    return os.path.realpath(p) if os.path.isdir(p) else None
+    path = os.path.expanduser(path)
+    if not os.path.isabs(path):
+        if base is None:
+            return None  # an absolute path needs no base, so one unresolved `cd` does not blind the rest
+        path = os.path.join(base, path)
+    return os.path.realpath(path) if os.path.isdir(path) else None
+
+
+def _names_shell(line):
+    return any(os.path.basename(w) in SHELLS for w in WORD_SPLIT.split(line))
 
 
 def _strip_heredocs(cmd):
-    """Drop heredoc bodies so literal text inside `<<EOF ... EOF` is never parsed as commands."""
+    """Drop heredoc bodies so literal text inside `<<EOF ... EOF` is never parsed as commands.
+
+    A body stays when its opening line names a shell (the body is that shell's script) and
+    when its delimiter never comes (it was no heredoc, and dropping the lines would hide them)."""
     out = []
-    pending = []
+    pending = []  # (strip_tabs, delim, keep) per heredoc still open
+    body = []
+    in_s = in_d = False  # carried across lines: a quoted string may span them
+    arith = 0  # paren depth inside `((...))`, where `<<` is a shift
     for line in cmd.splitlines():
         if pending:
-            strip_tabs, delim = pending[0]
+            strip_tabs, delim, keep = pending[0]
             cand = line.lstrip("\t") if strip_tabs else line
             if cand == delim:
                 pending.pop(0)
+                if keep:
+                    out.extend(body)
+                body = []
+            else:
+                body.append(line)
             continue
         out.append(line)
-        in_s = in_d = False
+        keep = None
         i = 0
         while i < len(line):
             ch = line[i]
@@ -98,7 +119,16 @@ def _strip_heredocs(cmd):
                     in_d = True
                 elif ch == "#" and (i == 0 or line[i - 1] in (" ", "\t")):
                     break
-                elif ch == "<" and i + 1 < len(line) and line[i + 1] == "<":
+                elif ch == "(":
+                    if arith:
+                        arith += 1
+                    elif line[i + 1:i + 2] == "(":
+                        arith = 2
+                        i += 2
+                        continue
+                elif ch == ")" and arith:
+                    arith -= 1
+                elif ch == "<" and not arith and i + 1 < len(line) and line[i + 1] == "<":
                     if i + 2 < len(line) and line[i + 2] == "<":
                         i += 3  # here-string <<<, not a heredoc
                         continue
@@ -110,10 +140,13 @@ def _strip_heredocs(cmd):
                     m = HEREDOC_DELIM.match(line[j:])
                     if m:
                         delim = next(g for g in m.groups() if g is not None)
-                        pending.append((strip_tabs, delim))
+                        if keep is None:
+                            keep = _names_shell(line)
+                        pending.append((strip_tabs, delim, keep))
                         i = j + m.end()
                         continue
             i += 1
+    out.extend(body)
     return "\n".join(out)
 
 
@@ -240,6 +273,16 @@ def _iter_git_commands(cmd, initial_cwd):
                 args = args[1:]
             if args:
                 current_cwd = resolve(current_cwd, args[0])
+            continue
+        if os.path.basename(tokens[0]) in SHELLS:
+            # `bash -c "<script>"`: the script is one token here, so read it as commands too
+            j = 1
+            has_c = False
+            while j < len(tokens) and tokens[j].startswith("-"):
+                has_c = has_c or (not tokens[j].startswith("--") and "c" in tokens[j])
+                j += 1
+            if has_c and j < len(tokens):
+                yield from _iter_git_commands(tokens[j], current_cwd)
             continue
         if tokens[0] != "git":
             continue

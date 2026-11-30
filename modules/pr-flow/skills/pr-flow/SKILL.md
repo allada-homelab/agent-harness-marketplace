@@ -68,7 +68,9 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
    - `attempts-exhausted` (15): five fix rounds used and the next verdict is
      still fix-class. Stop and report what is still red — the user decides.
    `--merge` binds to the exact green commit (`--match-head-commit`) and refuses
-   (exit 2) if the head moved or checks were unverified (grace timeout).
+   (exit 2) if the head moved. A `green` reached only because a wait timed out
+   (no check ever reported) still exits 0 with `watch green`, but `--merge` does
+   not merge it and says so: merge by hand once there is evidence CI ran.
 6. **Merge only when told.** Use `pr-flow watch --merge` only when the user
    explicitly authorized merging this task ahead of time; silence means no. For
    a standing approval on specific paths (e.g. wiki-only PRs), use repeatable

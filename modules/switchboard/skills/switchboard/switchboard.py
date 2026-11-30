@@ -347,13 +347,32 @@ def default_resource() -> str:
 # ---------------------------------------------------------------- identity
 
 
+def _proc_env(pid: int, var: str) -> str | None:
+    """`var` in the environment process `pid` was started with; None when unset or unreadable
+    (no /proc off Linux)."""
+    try:
+        data = Path(f"/proc/{pid}/environ").read_bytes()
+    except OSError:
+        return None
+    for item in data.split(b"\0"):
+        key, _, value = item.partition(b"=")
+        if key == var.encode():
+            return value.decode(errors="replace")
+    return None
+
+
 def my_session_id() -> str:
-    # Each harness exports its session id to the agent's shell commands under its own name.
-    # Check pi and dsh before Claude so a nested pi/dsh session uses its own id, not the outer Claude's.
-    for var in ("PI_SESSION_ID", "DSH_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "SWITCHBOARD_SESSION_ID"):
-        if os.environ.get(var):
-            return os.environ[var]
-    return f"human:{os.environ.get('USER', 'user')}"
+    # Each harness exports its session id to the agent's shell commands under its own name, and
+    # a nested harness inherits the outer one's too. A pi or dsh id wins over a Claude id (pi or
+    # dsh launched from Claude) unless the Claude process itself was started with that same pi
+    # or dsh id: then Claude is the inner session and the pi/dsh id is the inherited one.
+    claude = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    for var in ("PI_SESSION_ID", "DSH_SESSION_ID"):
+        sid = os.environ.get(var)
+        if sid:
+            pid = claude_pid() if claude else None
+            return claude if pid and _proc_env(pid, var) == sid else sid
+    return claude or os.environ.get("SWITCHBOARD_SESSION_ID") or f"human:{os.environ.get('USER', 'user')}"
 
 
 def harness_of(sid: str) -> str:
@@ -880,7 +899,7 @@ def deliver(db, row: sqlite3.Row) -> str:
                     "UPDATE leases SET warned_at = ? WHERE resource = ? AND holder = ? AND since = ?",
                     (t, lease["resource"], lease["holder"], lease["since"]),
                 )
-                lines.append(f"switchboard: your {lease['resource']} lease expired at {hhmm(lease['expires'])}; renew or release it.")
+                lines.append(f"switchboard: your {lease['resource']} lease expired at {hhmm(lease['expires'])}; acquire it again or release it.")
     return "\n".join(lines)
 
 

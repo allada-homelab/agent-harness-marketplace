@@ -163,6 +163,9 @@ def ensure_worktree_dirs(root):
     return real
 
 
+WORKTREES_REL = Path(".claude") / "worktrees"
+
+
 def worktreeinclude_matches(root):
     """Resolve .worktreeinclude patterns to repo-relative paths.
 
@@ -195,12 +198,13 @@ def worktreeinclude_matches(root):
                 rel = Path(os.path.normpath(src)).relative_to(root_r)
             except ValueError:
                 raise Fail(f".worktreeinclude: {pattern!r} resolves outside the repo ({src_path})")
-            if rel.parts and (rel.parts[0] == ".git" or rel.parts[:2] == (".claude", "worktrees")):
+            if rel.parts and (rel.parts[0] == ".git" or rel.is_relative_to(WORKTREES_REL)):
                 continue
             ancestors = ([root_r / Path(*rel.parts[:i]) for i in range(1, len(rel.parts) + 1)]
                          + [root_r / Path(*resolved_rel.parts[:i]) for i in range(1, len(resolved_rel.parts) + 1)])
-            if any((a / "pyvenv.cfg").is_file() for a in ancestors) or (
-                    resolved.is_dir() and next(resolved.rglob("pyvenv.cfg"), None)):
+            # A worktree's own virtualenv is not copied (copy_worktreeinclude skips that tree).
+            if any((a / "pyvenv.cfg").is_file() for a in ancestors) or (resolved.is_dir() and any(
+                    not v.is_relative_to(root_r / WORKTREES_REL) for v in resolved.rglob("pyvenv.cfg"))):
                 raise Fail(f".worktreeinclude: {pattern!r} copies a virtualenv ({rel}); its absolute paths "
                            "point into the main checkout. Drop it and let the worktree build its own "
                            "(uv builds one on first `uv run`).")
@@ -210,11 +214,18 @@ def worktreeinclude_matches(root):
 
 
 def copy_worktreeinclude(root, wt, rel_paths):
+    # A match that holds .claude/worktrees (`.claude`, `.claude/**`) would copy every worktree,
+    # the new one included, into the new one.
+    skip = root / WORKTREES_REL
+
+    def ignore(d, names):
+        return [n for n in names if Path(d) / n == skip]
+
     for rel in rel_paths:
         src, dst = root / rel, wt / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         if src.is_dir():
-            shutil.copytree(src, dst, dirs_exist_ok=True, symlinks=True)
+            shutil.copytree(src, dst, dirs_exist_ok=True, symlinks=True, ignore=ignore)
         else:
             shutil.copy2(src, dst)
 
@@ -236,23 +247,23 @@ def drop_stash(root, tag):
 
 
 def _resolve_carry_path(p, cwd, root_r):
-    cand = Path(p)
-    if cand.is_absolute():
+    """`p` as a repo-relative path, read from the current directory or, failing that, the repo root."""
+    def rel_from(base):
+        full = Path(os.path.normpath(base / p))
+        # Resolve the directory only: a carried symlink is the link, not its target.
         try:
-            return cand.resolve().relative_to(root_r)
+            return (full.parent.resolve() / full.name).relative_to(root_r)
         except ValueError:
-            raise Fail(f"--carry {p}: path is outside the repo")
-    from_cwd = (cwd / cand).resolve()
-    try:
-        rel = from_cwd.relative_to(root_r)
-    except ValueError:
-        rel = None
-    if rel is None or (not (root_r / rel).exists() and (root_r / cand).exists()):
-        try:
-            rel = (root_r / cand).resolve().relative_to(root_r)
-        except ValueError:
-            raise Fail(f"--carry {p}: path is outside the repo")
-    return rel
+            return None
+
+    cands = [r for r in dict.fromkeys((rel_from(cwd), rel_from(root_r))) if r is not None]
+    if not cands:
+        raise Fail(f"--carry {p}: path is outside the repo")
+    # git decides, not the disk: a deleted file has changes to carry and no path to stat.
+    for rel in cands:
+        if git("status", "--porcelain", "--", rel.as_posix(), cwd=root_r):
+            return rel
+    return cands[0]
 
 
 def _in_worktreeinclude(rel, include):
@@ -375,18 +386,44 @@ def cmd_start(a):
         return done("start", "ok", wt)
 
 
-def pr_url(cwd, branch=None):
-    """Look up the current branch's PR.
-
-    Returns (url, state) — state is one of gh's PR states ("OPEN", "CLOSED", "MERGED").
-    Returns (None, None) if gh fails (no PR exists for this branch, not pushed, etc).
-    """
+def pr_for_head(cwd, head):
+    """The newest PR whose head is `head` (`branch`, or `owner:branch` from a fork), as gh's
+    dict of url, state ("OPEN", "CLOSED", "MERGED"), headRefOid and number; {} when gh finds none."""
     try:
-        args = ["pr", "view", *([branch] if branch else []), "--json", "url,state"]
-        data = json.loads(gh(*args, cwd=cwd))
-        return data.get("url"), data.get("state")
+        return json.loads(gh("pr", "view", head, "--json", "url,state,headRefOid,number", cwd=cwd))
     except (Fail, ValueError):
-        return None, None
+        return {}
+
+
+def tip_in_pr_head(root, branch, pr):
+    """True when local `branch` is the PR's head commit or an ancestor of it, so the PR holds
+    every local commit. GitHub can move a PR head past the local tip before a merge (Update
+    branch, an applied suggestion, a bot commit); a tip with commits the head lacks is other work."""
+    head = pr.get("headRefOid")
+    try:
+        tip = git("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", cwd=root)
+    except Fail:
+        return False
+    if not head or not tip:
+        return False
+    if tip == head:
+        return True
+
+    def is_ancestor():
+        return subprocess.run([GIT, "merge-base", "--is-ancestor", tip, head], cwd=root,
+                              capture_output=True, timeout=60).returncode
+
+    try:
+        rc = is_ancestor()
+        if rc not in (0, 1) and pr.get("number"):
+            # The head commit is not local yet. A fork clone's origin has no pull refs, so this
+            # stays False there until a fetch brings the head in.
+            subprocess.run([GIT, "fetch", "-q", "origin", f"refs/pull/{pr['number']}/head"], cwd=root,
+                           capture_output=True, timeout=120)
+            rc = is_ancestor()
+    except subprocess.TimeoutExpired:
+        return False
+    return rc == 0
 
 
 FIELDS = "state,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup,url,headRefOid,number,isDraft"
@@ -865,17 +902,13 @@ def paths_outside(ctx, cwd, head, prefixes):
 def pr_merged_on_github(root, branch):
     """True/False from `gh pr list --state all`, None when gh cannot answer.
 
-    Matches the merged PR's headRefOid against the local branch tip and refuses when an
-    OPEN PR exists for the same branch name, so reusing a previously merged branch name
-    never looks merged.
+    Counts a merged PR only when its head holds the local branch tip (tip_in_pr_head) and
+    refuses when an OPEN PR exists for the same branch name, so reusing a previously merged
+    branch name never looks merged.
     """
     try:
-        branch_sha = git("rev-parse", f"refs/heads/{branch}", cwd=root)
-    except (Fail, subprocess.TimeoutExpired):
-        return False
-    try:
         p = subprocess.run(
-            [GH, "pr", "list", "--head", branch, "--state", "all", "--json", "state,headRefOid"],
+            [GH, "pr", "list", "--head", branch, "--state", "all", "--json", "state,headRefOid,number"],
             cwd=root, text=True, capture_output=True, timeout=60,
         )
     except subprocess.TimeoutExpired as e:
@@ -891,7 +924,7 @@ def pr_merged_on_github(root, branch):
         return None
     if any(pr.get("state") == "OPEN" for pr in prs):
         return False
-    return any(pr.get("state") == "MERGED" and pr.get("headRefOid") == branch_sha for pr in prs)
+    return any(pr.get("state") == "MERGED" and tip_in_pr_head(root, branch, pr) for pr in prs)
 
 
 def host_path(wt, root):
@@ -1154,10 +1187,14 @@ def cmd_watch(a):
         # Ruling 1: a PR merged by someone else may not yet be an ancestor of the base in
         # this worktree — teardown failing here must never turn a merged verdict into exit 2.
         os.chdir(ctx.main_root)  # never end as a process whose cwd was just removed
-        try:
-            teardown(ctx, ctx.branch, already_merged=True)
-        except Fail as e:
-            warn(f"teardown after merge failed: {e}")
+        if not tip_in_pr_head(ctx.main_root, ctx.branch, pr):
+            warn(f"{ctx.branch} has local commits the merged PR does not hold; keeping the worktree — "
+                 "move them to a new branch with `pr-flow start`, then `pr-flow teardown`")
+        else:
+            try:
+                teardown(ctx, ctx.branch, already_merged=True)
+            except Fail as e:
+                warn(f"teardown after merge failed: {e}")
     return done("watch", verdict, pr.get("url", ""))
 
 
@@ -1172,17 +1209,21 @@ def cmd_open(a):
     if git("rev-list", "--count", f"origin/{base}..HEAD", cwd=cwd) == "0":
         raise Fail(f"{ctx.branch} has no commits ahead of origin/{base}; did the commit fail "
                    "(e.g. a pre-commit hook)? Commit, then open again")
-    url, state = pr_url(cwd, ctx.branch)
-    if state == "MERGED":
-        raise Fail(f"PR for {ctx.branch} is already merged; run `pr-flow start` for new work")
+    try:
+        fork_owner = gh("repo", "view", "--json", "isFork,owner", "--jq", 'if .isFork then .owner.login else "" end', cwd=cwd)
+    except Fail as e:
+        warn(f"could not tell whether origin is a fork ({e}); assuming not")
+        fork_owner = ""
+    # gh matches a branch selector against the PR head label, which a fork's PR spells owner:branch.
+    head = f"{fork_owner}:{ctx.branch}" if fork_owner else ctx.branch
+    pr = pr_for_head(cwd, head)
+    if pr.get("state") == "MERGED":
+        if tip_in_pr_head(ctx.main_root, ctx.branch, pr):
+            raise Fail(f"PR for {ctx.branch} is already merged; run `pr-flow start` for new work")
+        pr = {}  # an earlier PR that used this branch name; this work gets its own
+    url = pr.get("url")
     git("push", "-q", "-u", "origin", ctx.branch, cwd=cwd)
-    if not url or state == "CLOSED":
-        try:
-            fork_owner = gh("repo", "view", "--json", "isFork,owner", "--jq", 'if .isFork then .owner.login else "" end', cwd=cwd)
-        except Fail as e:
-            warn(f"could not tell whether origin is a fork ({e}); assuming not")
-            fork_owner = ""
-        head = f"{fork_owner}:{ctx.branch}" if fork_owner else ctx.branch
+    if not url or pr.get("state") == "CLOSED":
         args = ["pr", "create", "--head", head, "--base", base]
         if a.title:
             args += ["--title", a.title]

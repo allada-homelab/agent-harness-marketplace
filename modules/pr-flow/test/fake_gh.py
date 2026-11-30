@@ -21,11 +21,15 @@ def save():
 
 if argv[:2] == ["pr", "view"]:
     views = replay.get("pr_view") or []
-    if "--json" in argv and "url,state" in argv:
+    if "--json" in argv and "url,state,headRefOid,number" in argv:
         url = replay.get("pr_url") or ""
-        if not url:
+        # pr_head_label: the head label the PR answers to (owner:branch for a fork's PR).
+        if not url or replay.get("pr_head_label", argv[2]) != argv[2]:
             sys.exit(1)
-        print(json.dumps({"url": url, "state": replay.get("pr_state", "OPEN")}))
+        # pr_head: the PR's head commit; by default the commit checked out here.
+        head = replay.get("pr_head") or subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True,
+                                                       text=True).stdout.strip()
+        print(json.dumps({"url": url, "state": replay.get("pr_state", "OPEN"), "headRefOid": head, "number": 7}))
         sys.exit(0)
     if not views:
         sys.exit(1)
@@ -103,7 +107,7 @@ elif argv[:2] == ["pr", "list"]:
     elif head in replay.get("merged_branches", []):
         p = subprocess.run(["git", "rev-parse", f"refs/heads/{head}"], capture_output=True, text=True)
         sha = p.stdout.strip() if p.returncode == 0 else ""
-        print(json.dumps([{"state": "MERGED", "headRefOid": sha}]))
+        print(json.dumps([{"state": "MERGED", "headRefOid": sha, "number": 7}]))
     else:
         print("[]")
 else:

@@ -238,3 +238,41 @@ def test_hook_stop_skips_index_rebuild_on_clean_turn(repo):
     r = hook(repo, "hook-stop", {"session_id": "s1", "cwd": str(repo)})
     assert r.returncode == 0 and r.stdout == ""
     assert idx.stat().st_mtime_ns == before_mtime
+
+
+@pytest.mark.parametrize("body", [
+    "\n# <fill: short title>\n\n## Symptom\n\nDone.\n\n## Verify\n\n- `src/app.py` :: `resolve_peers`\n",
+    "\n# Title\n\n## Symptom\n\nDone.\n\n## Verify\n\n- `src/app.py` :: `<fill: symbol or literal text>`\n",
+])
+def test_validate_and_stamp_refuse_a_template_slot_in_a_heading_or_anchor(repo, body):
+    concept(repo, "half-filled", body=body)
+    r = run(repo, "validate", "half-filled")
+    assert r.returncode == 1 and "unfilled" in r.stdout
+    assert run(repo, "stamp", "half-filled", "--by", "okf-wiki/haiku", "--generated").returncode == 2
+
+
+def test_mv_relinks_after_a_line_that_starts_with_a_triple_backtick_span(repo):
+    concept(repo, "target")
+    body = ("\n# Linker\n\n## Symptom\n\n```inline triple``` opens this line. "
+            "Real link: [target](./target.md).\n\n## Verify\n\n- `src/app.py` :: `resolve_peers`\n")
+    concept(repo, "linker", body=body)
+    r = run(repo, "mv", "target", "moved-target")
+    assert r.returncode == 0, r.stdout
+    assert "[target](./moved-target.md)" in (repo / ".wiki/linker.md").read_text()
+
+
+def test_index_keeps_a_subdir_index_while_its_only_concept_does_not_parse(repo):
+    concept(repo, "sub/only")
+    run(repo, "index")
+    (repo / ".wiki/sub/only.md").write_text("---\ntype: [unclosed\n---\n\n# Half-edited\n")
+    run(repo, "index")
+    assert (repo / ".wiki/sub/index.md").exists()
+
+
+def test_index_keeps_a_hand_written_index_in_a_dir_without_concepts(repo):
+    concept(repo, "top")
+    notes = repo / ".wiki/notes/index.md"
+    notes.parent.mkdir()
+    notes.write_text("# Notes\n\nFree-form notes kept beside the wiki.\n")
+    run(repo, "index")
+    assert notes.read_text() == "# Notes\n\nFree-form notes kept beside the wiki.\n"

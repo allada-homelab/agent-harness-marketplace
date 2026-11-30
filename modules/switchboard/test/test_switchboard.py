@@ -450,6 +450,29 @@ class Switchboard(unittest.TestCase):
         self.assertIn("session=sid-B", self.cli("B", "whoami", harness="pi", inside="A").stdout)
         self.assertIn("session=sid-C", self.cli("C", "whoami", harness="dsh", inside="A").stdout)
 
+    @unittest.skipUnless(os.path.isdir("/proc/self"), "reads /proc/<pid>/environ")
+    def test_claude_launched_from_dsh_or_pi_uses_its_own_session_id(self):
+        for harness, var in (("dsh", "DSH_SESSION_ID"), ("pi", "PI_SESSION_ID")):
+            with self.subTest(harness=harness):
+                # The Claude process was itself started inside the outer session, so it has that id.
+                claude = subprocess.Popen(["sleep", "600"], env={**os.environ, var: "sid-outer"})
+                self.addCleanup(claude.wait)
+                self.addCleanup(claude.kill)
+                env = {**self.env("A"), "CLAUDE_PID": str(claude.pid), var: "sid-outer"}
+                out = subprocess.run([sys.executable, str(BIN), "whoami"], capture_output=True, text=True,
+                                     env=env, cwd=self.cwd)
+                self.assertIn("session=sid-A", out.stdout, out.stderr)
+
+    def test_expired_lease_reminder_names_commands_that_still_work(self):
+        self.hook("A", "session-start")
+        self.cli("A", "lease", "box", "acquire", "--purpose", "t")
+        with self.db() as db:
+            db.execute("UPDATE leases SET expires = 1")
+        reminder = self.hook("A", "prompt", prompt="hi")
+        self.assertIn("acquire it again or release it", reminder)
+        self.cli("A", "lease", "box", "renew", ok=False)
+        self.cli("A", "lease", "box", "acquire", "--purpose", "t")
+
     def test_claude_subagent_post_tool_does_not_steal_parent_posts(self):
         self.hook("A", "session-start")
         self.hook("B", "session-start")

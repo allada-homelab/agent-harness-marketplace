@@ -42,8 +42,11 @@ session's next prompt or tool call (or its Stop hook).
 ## Design notes
 
 - **Identity.** Each session is keyed by the id its harness exports to shell commands:
-  `PI_SESSION_ID`, `DSH_SESSION_ID` or `CLAUDE_CODE_SESSION_ID`, in that order (so a nested
-  pi or dsh session uses its own id rather than an outer Claude's). Hooks read
+  `PI_SESSION_ID`, `DSH_SESSION_ID` or `CLAUDE_CODE_SESSION_ID`. When a nested session
+  inherits the outer one's variable, the inner harness wins: a pi or dsh session launched from
+  Claude uses its own id, and so does a Claude session launched from pi or dsh (told apart by
+  the Claude process having been started with that pi or dsh id; Linux only, elsewhere the
+  pi or dsh id wins). Hooks read
   `session_id` from their stdin, which is the same id; the pi and dsh hook runners also export
   their variable to handlers, which is how a hook tells which harness it serves. On Claude the
   SessionStart hook also exports `SWITCHBOARD_SESSION_ID` through `CLAUDE_ENV_FILE` as a fallback.

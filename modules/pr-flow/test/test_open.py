@@ -149,3 +149,30 @@ def test_open_refuses_detached_head(repo):
     r = run("open", cwd=wt, replay={})
     assert r.returncode == 2
     assert "detached" in r.stderr
+
+
+def committed_worktree(repo, slug):
+    root, _ = repo
+    assert run("start", slug, cwd=root).returncode == 0
+    wt = root / ".claude" / "worktrees" / f"feat-{slug}"
+    (wt / "a.txt").write_text("a\n")
+    git("add", "a.txt", cwd=wt)
+    git("commit", "-q", "-m", "a", cwd=wt)
+    return wt
+
+
+def test_open_from_a_fork_finds_its_open_pr_by_owner_qualified_head(repo):
+    wt = committed_worktree(repo, "fk2")
+    r = run("open", cwd=wt, replay={"pr_url": "https://github.com/up/r/pull/9", "fork_owner": "me",
+                                    "pr_head_label": "me:feat/fk2"})
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip().splitlines()[-1] == "pr-flow: open ok https://github.com/up/r/pull/9"
+    assert not any(c[:2] == ["pr", "create"] for c in gh_calls(wt))
+
+
+def test_open_creates_a_pr_when_the_branch_name_was_merged_before(repo):
+    wt = committed_worktree(repo, "again")
+    r = run("open", cwd=wt, replay={"pr_url": "https://github.com/o/r/pull/3", "pr_state": "MERGED",
+                                    "pr_head": "0" * 40})
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip().splitlines()[-1] == "pr-flow: open ok https://github.com/o/r/pull/7"

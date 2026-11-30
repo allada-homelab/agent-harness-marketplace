@@ -610,9 +610,10 @@ LINK_RE = re.compile(r"(\[[^\]]*\])\(([^)\s]+)\)")
 URL_RE = re.compile(r"^[a-z][a-z0-9+.-]*:")
 _FENCE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
 INLINE_CODE_RE = re.compile(r"(`+).+?\1")
-# An unfilled template slot: `<fill:` opening a body line (after a list marker or backtick, as
-# in the Verify slot), not a finished concept quoting the syntax mid-sentence or in code.
-FILL_SLOT_RE = re.compile(r"^[ \t]*(?:[-*][ \t]+)?`?<fill:", re.M)
+# An unfilled template slot, where the templates put one: opening a body line (after a heading
+# or list marker, or a backtick as in the Verify slot) or as the second half of a Verify
+# anchor. Not a finished concept quoting the syntax mid-sentence or in code.
+FILL_SLOT_RE = re.compile(r"(?:^[ \t]*(?:(?:[-*]|#+)[ \t]+)?`?|`[ \t]+::[ \t]+`)<fill:", re.M)
 
 
 def _split_fences(body: str) -> list[tuple[bool, str]]:
@@ -623,7 +624,9 @@ def _split_fences(body: str) -> list[tuple[bool, str]]:
     for line in body.splitlines(keepends=True):
         m = _FENCE_RE.match(line)
         if fence is None:
-            if m:
+            # CommonMark: a backtick fence's opening line holds no further backtick, so a prose
+            # line that starts with a ```-quoted inline span opens nothing.
+            if m and not (m.group(1)[0] == "`" and "`" in line[m.end():]):
                 if buf:
                     chunks.append((False, "".join(buf)))
                     buf = []
@@ -917,6 +920,17 @@ def build_indexes(bundle: Path, concepts: list[Concept]) -> dict[Path, str]:
     return out
 
 
+def _orphaned_index(path: Path) -> bool:
+    """A sub-directory index build_indexes wrote whose concepts are all gone (moved or removed).
+
+    Not one beside any other .md: a concept that does not parse or is still unfilled is out of
+    the index for now, not gone. Not a hand-written one: it holds more than index entries."""
+    if any(p.name != "index.md" and not p.name.startswith(".") for p in path.parent.rglob("*.md")):
+        return False
+    lines = [ln for ln in read_text(path).splitlines() if ln]
+    return any(ln.startswith("* [") for ln in lines) and all(ln.startswith(("# ", "* [")) for ln in lines)
+
+
 def _write_indexes(bundle: Path) -> tuple[list[Path], list[Concept]]:
     """Rebuild every index.md from the bundle as it is now. Writers (parallel scribes, hooks)
     take turns on a lock and reload inside it, so the last one renders every concept; each
@@ -950,7 +964,7 @@ def _write_indexes(bundle: Path) -> tuple[list[Path], list[Concept]]:
             rel = stale.relative_to(bundle)
             if stale == bundle / "index.md" or any(part.startswith(".") for part in rel.parts):
                 continue
-            if stale not in expected and stale.is_file():
+            if stale not in expected and stale.is_file() and _orphaned_index(stale):
                 stale.unlink()
                 changed.append(stale)
                 parent = stale.parent

@@ -414,7 +414,7 @@ def test_no_workflow_runs_and_clean_is_verified_green_and_merges(repo):
     # grace-window guess, so --merge must proceed.
     _, wt = opened(repo)
     r = run("watch", "--merge", "--no-runs-confirm", "0", cwd=wt,
-            replay={"pr_view": [pr(checks=[])], "workflow_runs": 0})
+            replay={"pr_view": [pr(checks=[], head=git("rev-parse", "HEAD", cwd=wt))], "workflow_runs": 0})
     assert r.returncode == 0, r.stderr
     assert "no CI applies" in r.stdout
     assert "refusing --merge" not in r.stdout
@@ -627,3 +627,15 @@ def test_attempts_exhausted_uses_dynamic_round_count_past_six(repo):
     r = run("watch", cwd=wt, replay={"pr_view": [pr(checks=[check("FAILURE")])]})
     assert r.returncode == 15
     assert "6 fix rounds" in r.stdout and "seventh" in r.stdout
+
+
+def test_merged_verdict_keeps_a_worktree_with_commits_the_pr_lacks(repo):
+    _, wt = opened(repo)
+    merged_head = git("rev-parse", "HEAD", cwd=wt)
+    (wt / "followup.txt").write_text("not pushed\n")
+    git("add", "followup.txt", cwd=wt)
+    git("commit", "-q", "-m", "follow-up", cwd=wt)
+    r = run("watch", cwd=wt, replay={"pr_view": [pr(state="MERGED", head=merged_head)]})
+    assert r.returncode == 0 and last(r).startswith("pr-flow: watch merged")
+    assert "local commits the merged PR does not hold" in r.stderr
+    assert (wt / "followup.txt").exists()
