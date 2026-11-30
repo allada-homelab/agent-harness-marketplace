@@ -177,7 +177,8 @@ needs two companions:
   updates digests and keeps the tag in the `FROM` line for readability.
   With [Dependabot](https://docs.github.com/en/code-security/dependabot)
   (`package-ecosystem: "docker"`), confirm it opens digest PRs for your
-  files.
+  files (see [REPO-002](../../repo-best-practices/references/hooks-and-bots.md#repo-002)
+  for repo-wide bot and cooldown policy).
 - **Scheduled rebuilds.** "Building an image is taking a snapshot of that
   image at that moment"
   ([Rebuild your images often](https://docs.docker.com/build/building/best-practices/#rebuild-your-images-often)),

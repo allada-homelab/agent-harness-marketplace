@@ -78,7 +78,9 @@ and switch the runtime stage from `distroless/static` to `distroless/cc` or
 2. **Pass 2:** Copy source and run `go build` with both `/go/pkg/mod` (arch-independent) and `/root/.cache/go-build` scoped by `${TARGETOS}-${TARGETARCH}` (DOCKER-017). Do **not** add `--network=none` to Pass 2 when modules live only in the cache mount: if BuildKit prunes the `gomod` cache mount while Pass 1 stays `CACHED`, Pass 2 must still be able to re-fetch modules (DOCKER-009). Use `--network=none` only with `-mod=vendor` or modules baked into a layer.
 
 Declare `ENV GOMODCACHE=/go/pkg/mod GOCACHE=/root/.cache/go-build` explicitly so
-the cache mount targets match even if `GOPATH` or `HOME` changes.
+the cache mount targets match even if `GOPATH` or `HOME` changes. See
+[GO-015](../../go-best-practices/references/tooling.md#go-015) for `go.mod` /
+`go.sum` pin hygiene.
 
 **Why.** Without the two-pass split, every source edit re-fetches modules.
 Without the `/root/.cache/go-build` cache mount, every source edit recompiles
@@ -150,7 +152,8 @@ timezone data, and non-root UID/GID `65532:65532` in ~2 MB). If you choose
 `scratch`, explicitly copy `/etc/ssl/certs/ca-certificates.crt`, timezone data
 (or `import _ "time/tzdata"`), and `/etc/passwd` + numeric `USER 65532:65532`.
 Use a built-in binary flag (e.g., `-healthcheck`) for `HEALTHCHECK` instead of
-`curl`/`wget`.
+`curl`/`wget` (for gRPC services on Kubernetes, prefer native gRPC health probes
+per [GRPC-015](../../grpc-best-practices/references/tooling.md#grpc-015)).
 
 **Why.** Naive `FROM scratch` images fail in production in three classic ways:
 1. Every outbound HTTPS request fails with `x509: certificate signed by unknown authority` (no CA bundle).
