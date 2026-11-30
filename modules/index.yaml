@@ -172,7 +172,7 @@ modules:
       tool — as one self-contained file the user opens locally; design, dataviz and diagramming guidance
       plus a check-and-deliver flow.
 - name: best-practices
-  version: 0.14.0
+  version: 0.15.0
   kinds:
   - skills
   - dsh-plugin
@@ -219,7 +219,8 @@ modules:
     tags: []
     command: false
     summary: Use when working with Dockerfiles, docker-compose/compose.yml, buildx, dev containers (devcontainer.json),
-      or .dockerignore — including Python container builds with uv.
+      or .dockerignore — including Python (uv and legacy pip), Go, Node.js/TypeScript/Bun/React/Next.js,
+      Rust, and polyglot container builds.
   - name: databases-best-practices
     path: modules/best-practices/skills/databases-best-practices/SKILL.md
     harness:

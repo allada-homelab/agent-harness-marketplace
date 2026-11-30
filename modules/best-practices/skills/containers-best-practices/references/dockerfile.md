@@ -40,6 +40,15 @@
 - DOCKER-032 — Cap heavy `RUN` steps with build-time resource limits
 - DOCKER-033 — Pin `RUN --network=none` on steps that must not touch the network
 - DOCKER-035 — Bind-mount build-only inputs with `RUN --mount=type=bind` instead of `COPY`
+- DOCKER-040 — Use `COPY --chown=<uid>:<gid>` instead of a follow-up `RUN chown -R`
+- DOCKER-041 — Use ephemeral tool mounts (`RUN --mount=from=<image>`) for build-only CLI tools
+- DOCKER-042 — Alpine `apk` cache hygiene: `--no-cache` without a mount, OR `/var/cache/apk` mount without `--no-cache`
+- DOCKER-043 — Structure independent build stages as a parallel BuildKit DAG with narrow subtree copies
+- DOCKER-044 — Keep compilers, `-dev` headers, and full official images strictly in `builder` stages; ship only runtime `.so` libs in `final`
+- DOCKER-045 — Build Dockerfiles to be read-only rootfs ready
+- DOCKER-046 — Set `STOPSIGNAL` explicitly when a service expects a non-SIGTERM shutdown signal
+- DOCKER-047 — Pin base image OS codenames alongside multi-arch manifest-list digests
+- DOCKER-048 — Avoid production Dockerfile anti-patterns (`--squash`, debug tools in prod, `pip --upgrade`, PM-as-PID-1)
 <!-- /toc -->
 
 Detailed explanation for each `DOCKER-NNN` rule. Each entry follows the same
@@ -2114,5 +2123,284 @@ static assets, an interpreted app's source) — `COPY` them. Build tools that
 insist on writing next to their inputs (in-tree `target/`, `node_modules`)
 need `rw` plus an explicit copy-out, or a plain `COPY`; the rule only pays
 off when the input is large and the output is small.
+
+---
+
+## DOCKER-040 — Use `COPY --chown=<uid>:<gid>` instead of a follow-up `RUN chown -R`
+
+**What.** Set non-root file ownership during `COPY` with
+`COPY --chown=10001:10001` (using numeric IDs whenever `--link` is also passed,
+DOCKER-016) instead of `COPY` followed by `RUN chown -R app:app /app`.
+
+**Why.** On overlayfs, every `RUN` creates a new layer, and changing ownership
+or permissions on files from an earlier layer triggers a **copy-up** of every
+touched file into the new layer. Running `RUN chown -R` on a 200 MB
+`/app/.venv` or `/app/node_modules` silently duplicates the entire directory —
+doubling image size for zero functional gain.
+
+**How.**
+
+```dockerfile
+# bad — duplicates every file in /app/.venv into a second layer
+COPY --from=builder /app/.venv /app/.venv
+RUN chown -R 10001:10001 /app/.venv
+
+# good — sets ownership at copy time, zero duplication
+COPY --from=builder --link --chown=10001:10001 /app/.venv /app/.venv
+```
+
+**When NOT to apply.** Directories created inside the same `RUN` that sets
+their ownership (`RUN mkdir -p /var/lib/app && chown 10001:10001 /var/lib/app`
+does not copy up anything from a prior layer), or files generated dynamically
+inside a single `RUN` step.
+
+---
+
+## DOCKER-041 — Use ephemeral tool mounts (`RUN --mount=from=<image>`) for build-only CLI tools
+
+**What.** When a stage needs a standalone build-only binary (`uv`, `buf`,
+`protoc`, `tailwindcss`, `yq`) for one or two `RUN` steps and does not need it
+at runtime, mount it ephemerally with
+`RUN --mount=from=<image@sha256:...>,source=...,target=...` instead of
+`COPY`ing or installing it into a layer.
+
+**Why.** `COPY --from` commits the tool binary into a layer (which ships in
+single-stage images and bloats builder layer exports in multi-stage CI caches).
+An ephemeral `--mount=from=` injects the binary read-only for that single `RUN`
+and leaves zero bytes in the image or exported layer cache. Renovate's
+Dockerfile manager tracks and updates digest-pinned `RUN --mount=from=`
+references alongside `FROM` and `COPY --from` (UV-001, SEC-010).
+
+**How.**
+
+```dockerfile
+# syntax=docker/dockerfile:1
+# uv is mounted only for this RUN — never enters any layer
+RUN --mount=from=ghcr.io/astral-sh/uv:0.13.7@sha256:96f40d3904aad8d0bd010539001d36c8e2188b981e1334471a90c4a1d93bb490,source=/uv,target=/bin/uv \
+    --mount=type=cache,id=uv-${TARGETARCH:-amd64},target=/root/.cache/uv,sharing=locked \
+    --mount=type=bind,source=uv.lock,target=uv.lock \
+    --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
+    uv sync --locked --no-dev
+```
+
+**When NOT to apply.** Multi-stage builder stages that run the tool across many
+`RUN` instructions and discard the entire builder stage anyway — a single
+`COPY --from=<image> /tool /usr/local/bin/` is cleaner to read there.
+
+---
+
+## DOCKER-042 — Alpine `apk` cache hygiene: `--no-cache` without a mount, OR `/var/cache/apk` mount without `--no-cache`
+
+**What.** On Alpine images, pick one of two clean modes and never mix them:
+- **Without a BuildKit cache mount:** `RUN apk add --no-cache <pkgs>` (never bare `apk update && apk add` leaving `/var/cache/apk/*` baked into the layer).
+- **With a BuildKit cache mount:** `RUN --mount=type=cache,id=apk-${TARGETARCH:-amd64},target=/var/cache/apk,sharing=locked apk update && apk add <pkgs>` — **omit `--no-cache`** and do not `rm -rf /var/cache/apk/*`.
+
+**Why.** Bare `apk update && apk add` commits the package index and downloaded
+`.apk` files permanently into the image layer. Conversely, passing `--no-cache`
+alongside `--mount=type=cache,target=/var/cache/apk` tells `apk` to bypass and
+discard the cache, silently defeating the BuildKit cache mount on every rebuild
+(mirroring the `apt` `docker-clean` footgun in DOCKER-018 and `PIP_NO_CACHE_DIR`
+in UV-015).
+
+**How.**
+
+```dockerfile
+# Mode A — simple / ephemeral runner (no cache mount)
+RUN apk add --no-cache ca-certificates tzdata
+
+# Mode B — fast local / persistent builder (BuildKit cache mount; no --no-cache)
+ARG TARGETARCH
+RUN --mount=type=cache,id=apk-${TARGETARCH:-amd64},target=/var/cache/apk,sharing=locked \
+    apk update && apk add ca-certificates tzdata
+```
+
+**When NOT to apply.** Non-Alpine bases (Debian/Ubuntu use DOCKER-018/019/020;
+RHEL/UBI uses `dnf install --setopt=install_weak_deps=False ... && dnf clean all`
+or `--mount=type=cache,target=/var/cache/dnf,sharing=locked`).
+
+---
+
+## DOCKER-043 — Structure independent build stages as a parallel BuildKit DAG with narrow subtree copies
+
+**What.** In multi-stage builds with independent workstreams (e.g., frontend +
+backend in a polyglot repo, or `build` + `deps-prod` in Node/Bun), declare them
+as sibling `FROM` stages with no dependency edge between them and copy only
+each stage's own subtree (`COPY frontend/ ./`, `COPY backend/ ./`).
+
+**Why.** BuildKit builds independent stages **concurrently** and skips any
+stage unreachable from the target. Linearizing frontend and backend into one
+stage (or running broad `COPY . .` in both stages) serializes the build and
+causes backend edits to invalidate the frontend build cache (and vice versa).
+
+**How.**
+
+```dockerfile
+# syntax=docker/dockerfile:1
+# Runs concurrently with backend-builder; only frontend/ edits invalidate it
+FROM node:24-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4 AS frontend-builder
+WORKDIR /web
+COPY frontend/package.json frontend/package-lock.json ./
+RUN --mount=type=cache,id=npm,target=/root/.npm,sharing=locked npm ci --no-audit --no-fund
+COPY frontend/ ./
+RUN npm run build
+
+# Runs concurrently with frontend-builder; only backend/ edits invalidate it
+FROM --platform=$BUILDPLATFORM golang:1.26-trixie@sha256:f9e99477a80ccd7adfb69780510b22c7249ce9169885f18aa762cd886e75e018 AS backend-builder
+WORKDIR /src
+COPY backend/ ./
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/app ./cmd/app
+
+# Final stage assembles both outputs
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5 AS final
+COPY --from=backend-builder --link --chown=65532:65532 /out/app /usr/local/bin/app
+COPY --from=frontend-builder --link --chown=65532:65532 /web/dist /app/static
+```
+
+**When NOT to apply.** Single-component builds with one linear dependency chain.
+
+---
+
+## DOCKER-044 — Keep compilers, `-dev` headers, and full official images strictly in `builder` stages; ship only runtime `.so` libs in `final`
+
+**What.** It is completely fine — and often faster — to use a full official
+image (`python:3.13-trixie`, `node:24-trixie`, `golang:1.26-trixie`) or install
+`build-essential` and `*-dev` header packages in a **builder stage**, as long
+as the **final stage** starts from a non-full minimal base (`*-slim`,
+distroless, or `scratch`) and installs only the runtime shared libraries
+(e.g., `libpq5`, `libjpeg62-turbo`) needed to execute the compiled artifacts.
+
+**Why.** Two opposite mistakes both hurt teams:
+1. Installing `build-essential` and `libpq-dev` in the final stage bloats a 120 MB runtime image to 500–700 MB and leaves `gcc`/`make` for attackers.
+2. Fighting a bare `*-slim` image in the builder stage by manually `apt-get install`ing git, compilers, and headers on every cold build when a full official image already provides them — then forgetting to switch back to `*-slim` for the final stage.
+
+**How.**
+
+```dockerfile
+# Builder: full image or slim + -dev headers (discarded after build)
+FROM python:3.13-trixie@sha256:f25cbd3f7c73c28bdcab476c93c93a2ec90970a8f5b8a7810533654207822390 AS builder
+# ... install libpq-dev if needed, compile wheels / uv sync --no-editable ...
+
+# Final: non-full slim image with ONLY runtime shared library (libpq5, no gcc/headers)
+FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS final
+RUN --mount=type=cache,id=apt-cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,id=apt-lib,target=/var/lib/apt,sharing=locked \
+    DEBIAN_FRONTEND=noninteractive apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libpq5 tini
+COPY --from=builder --link --chown=10001:10001 /app/.venv /app/.venv
+```
+
+*(When building a Python venv across `python:3.13-trixie` → `python:3.13-slim-trixie`, verify both stages share the exact same Python minor and `/usr/local/bin/python3` path — prefer sharing `python:3.13-slim-trixie AS base` unless many build tools are needed.)*
+
+**When NOT to apply.** Pure interpreted apps with zero native extensions that
+need no compilers even in the builder stage.
+
+---
+
+## DOCKER-045 — Build Dockerfiles to be read-only rootfs ready
+
+**What.** Design the image so the container runs cleanly with
+`read_only: true` / `docker run --read-only` (SEC-031): pre-compile bytecode
+and static assets at build time (`UV_COMPILE_BYTECODE=1` + runtime
+`PYTHONDONTWRITEBYTECODE=1`, `python -m compileall`), configure temp/PID/cache
+directories under `/tmp` (e.g., Nginx `client_body_temp_path /tmp/client_temp`),
+and avoid runtime `mkdir`/`chown` or config-file rewrites against the rootfs.
+
+**Why.** Hardening a container with `read_only: true` at deploy time (SEC-031)
+fails immediately with `Read-only file system` if the image expects to write
+`.pyc` caches, PID files, or temp uploads into `/app` or `/var/cache/...`.
+Making the image read-only-ready at build time lets operators enable
+`read_only: true` with a single `tmpfs: [/tmp]` mount.
+
+**How.**
+
+```dockerfile
+# Python runtime: bytecode already compiled at build time; never write .pyc at runtime
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1
+```
+
+For Nginx (`nginxinc/nginx-unprivileged`), redirect `client_body_temp_path`,
+`proxy_temp_path`, `fastcgi_temp_path`, `uwsgi_temp_path`, `scgi_temp_path`,
+and `pid` under `/tmp` and document the required `tmpfs` mounts (`/tmp`,
+`/var/cache/nginx`, `/var/run`).
+
+**When NOT to apply.** Stateful database images or dev containers where the
+filesystem is intentionally mutated on startup.
+
+---
+
+## DOCKER-046 — Set `STOPSIGNAL` explicitly when a service expects a non-SIGTERM shutdown signal
+
+**What.** Declare `STOPSIGNAL` when the container's PID 1 requires a signal
+other than Docker's default `SIGTERM` for graceful shutdown — most notably
+`STOPSIGNAL SIGQUIT` for Nginx.
+
+**Why.** `docker stop` and Kubernetes send `SIGTERM` by default. For Nginx,
+`SIGTERM` triggers a **fast shutdown** that drops active client connections
+immediately, whereas `SIGQUIT` tells Nginx workers to stop accepting new
+connections and finish serving in-flight requests cleanly before exiting.
+
+**How.**
+
+```dockerfile
+FROM nginxinc/nginx-unprivileged:1.29-alpine@sha256:0c79d56aee561a1d81c63f00eee5fb5fe29279560cdc55e91425133104c7fbe6
+STOPSIGNAL SIGQUIT
+```
+
+Cite: [Dockerfile reference — STOPSIGNAL](https://docs.docker.com/reference/dockerfile/#stopsignal).
+
+**When NOT to apply.** Services that already handle `SIGTERM` gracefully (the
+default for Go, Node, Python/uvicorn, Rust, and `tini`).
+
+---
+
+## DOCKER-047 — Pin base image OS codenames alongside multi-arch manifest-list digests
+
+**What.** Include the OS codename or distro minor in every base image tag
+(`python:3.13-slim-trixie`, `node:24-trixie-slim`, `golang:1.26-trixie`,
+`alpine:3.23`), paired with the top-level **multi-arch OCI manifest-list
+digest** (`@sha256:...`), not a single-architecture manifest digest.
+
+**Why.** Two distinct breakages:
+1. A codename-less tag like `python:3.13-slim` or `node:22-slim` silently jumps Debian major releases (e.g., Bookworm → Trixie) on upstream release day, swapping `glibc` and `OpenSSL` versions and breaking native extensions or `apt-get` package names.
+2. Pinning a per-architecture digest (e.g., `amd64`'s manifest digest instead of the index digest) breaks multi-platform `buildx` builds (`--platform linux/amd64,linux/arm64`) with a platform-mismatch error or pulls the wrong arch (generalizing UV-001's multi-arch caveat to every `FROM`).
+
+**How.** Resolve the top-level manifest-list digest with:
+
+```bash
+docker buildx imagetools inspect python:3.13-slim-trixie --format '{{.Manifest.Digest}}'
+```
+
+Then pin both the OS-codename tag and index digest literally (SEC-010):
+
+```dockerfile
+FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS base
+```
+
+**When NOT to apply.** Single-architecture images targeting a registry that
+only stores single-arch manifests, or images whose tag scheme has no OS
+codename (`scratch`, `ghcr.io/astral-sh/uv:0.13.7` distroless).
+
+---
+
+## DOCKER-048 — Avoid production Dockerfile anti-patterns (`--squash`, debug tools in prod, `pip --upgrade`, PM-as-PID-1)
+
+**What.** Reject four recurring Dockerfile anti-patterns in production images:
+1. **`docker build --squash`** — legacy/deprecated experimental flag; use multi-stage builds (DOCKER-001).
+2. **Installing debug/network utilities (`curl`, `wget`, `vim`, `procps`, `net-tools`) in final runtime stages** — use language-native `HEALTHCHECK`s (DOCKER-007) and `docker debug` / ephemeral debug containers instead.
+3. **`RUN pip install --upgrade pip` on every build** — pointless network churn, layer bloat, and non-reproducibility.
+4. **Running package managers (`npm start`, `pnpm start`, `yarn start`, `uv run`) as production PID 1** — swallows signals, adds memory overhead, and forces shipping build/package tooling into runtime (NODE-003, UV-013).
+
+**Why.** Each anti-pattern either inflates CVE count and image size, breaks
+layer caching and reproducibility, or disrupts graceful `SIGTERM` shutdown in
+production.
+
+**How.** Flag all four during code review and `containers-audit`, and replace
+them with multi-stage builds, direct runtime entrypoints behind `tini`, and
+language-native healthchecks.
+
+**When NOT to apply.** Dedicated interactive `dev` targets (`--target dev`) or
+CLI toolbox images where utilities like `curl`/`jq` are the explicit purpose of
+the container.
 
 ---

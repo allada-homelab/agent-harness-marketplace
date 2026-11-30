@@ -1,0 +1,74 @@
+# Annotated baseline .dockerignore (SEC-001, SEC-011, SEC-013, SEC-015)
+# Patterns match from the build context root; prefix nested patterns with `**/`.
+# For maximum isolation (especially in monorepos), consider an allowlist instead
+# (`*` followed by explicit `!src/`, `!pyproject.toml`, etc.) — see examples/README.md.
+
+# VCS & CI metadata (SEC-013 — never leak .git history or rotated secrets)
+.git
+.gitignore
+.gitattributes
+.github
+.gitlab-ci.yml
+
+# Secrets & local env files (SEC-012, SEC-019 — exclude .env* but keep templates)
+.env
+.env.*
+!.env.example
+!.env.template
+**/*.pem
+**/*.key
+**/*.p12
+**/secrets/
+
+# Python (SEC-011 — host .venv has wrong OS/arch binaries)
+**/.venv
+**/venv
+**/__pycache__
+**/*.py[cod]
+**/*$py.class
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/.tox
+**/.nox
+**/dist
+**/build
+**/*.egg-info
+
+# Node.js / Bun / Frontend (SEC-011 — host node_modules has wrong native addons)
+**/node_modules
+**/npm-debug.log*
+**/yarn-error.log*
+**/pnpm-debug.log*
+**/.next
+**/.nuxt
+**/.svelte-kit
+**/.turbo
+**/.parcel-cache
+**/out
+
+# Go & Rust build outputs
+**/target
+**/bin
+**/coverage
+**/*.out
+**/*.test
+
+# Docker & container orchestration files
+Dockerfile*
+*.dockerfile
+.dockerignore
+compose*.yml
+compose*.yaml
+docker-compose*.yml
+docker-compose*.yaml
+.devcontainer
+
+# Editors, OS clutter & logs
+.vscode
+.idea
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+**/*.log

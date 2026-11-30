@@ -15,6 +15,9 @@
 - UV-010 — Use `ENV UV_NO_DEV=1` and `UV_NO_INSTALL_*` instead of repeating flags
 - UV-011 — Migrate off the removed `bookworm` uv base tags to `trixie`
 - UV-012 — Shield the image's `.venv` with an anonymous volume when bind-mounting a uv project
+- UV-013 — Never run `uv run` as production PID 1; put `.venv/bin` on `PATH` and set runtime Python env vars
+- UV-014 — Standardize builder `UV_*` env vars and share a single pinned `FROM ... AS base` stage
+- UV-015 — Legacy plain `pip` builds (strongly prefer migrating to `uv`): isolated `/opt/venv`, two-pass install, and never combine `PIP_NO_CACHE_DIR=1` with a cache mount
 <!-- /toc -->
 
 Detailed explanation for each `UV-NNN` rule. These are Python-and-uv-specific
@@ -781,5 +784,113 @@ Cite: [uv Docker guide — developing in a container](https://docs.astral.sh/uv/
 directory (`UV_PROJECT_ENVIRONMENT=/usr/local` or another path, UV-007),
 or no bind mount at all (production images, compose `develop.watch`
 with `.venv/` ignored).
+
+---
+
+## UV-013 — Never run `uv run` as production PID 1; put `.venv/bin` on `PATH` and set runtime Python env vars
+
+**What.** In the final production stage, put `/app/.venv/bin` on `PATH`, set
+`ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1`, and invoke the Python
+process or installed console script directly behind `tini`
+(`ENTRYPOINT ["/usr/bin/tini", "--"]`, `CMD ["python", "-m", "myapp"]`). Never
+use `CMD ["uv", "run", ...]` as the production container entrypoint.
+
+**Why.** Using `uv run` in production forces you to ship `uv` in the final
+image, adds a wrapper process between PID 1 and your app, and risks `uv`
+attempting to check or re-sync the environment on startup unless `--no-sync` is
+passed. Meanwhile, omitting `PYTHONUNBUFFERED=1` buffers stdout/stderr so crash
+tracebacks vanish on `OOMKill`/`SIGKILL`, and setting `PYTHONDONTWRITEBYTECODE=1`
+at runtime (after pre-compiling `.pyc` via `UV_COMPILE_BYTECODE=1` in the
+builder) keeps the container compatible with `--read-only` rootfs (DOCKER-045).
+
+**How.**
+
+```dockerfile
+FROM base AS final
+COPY --from=builder --link --chown=10001:10001 /app/.venv /app/.venv
+ENV PATH="/app/.venv/bin:$PATH" \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1
+USER 10001:10001
+ENTRYPOINT ["/usr/bin/tini", "--"]
+CMD ["python", "-m", "myapp"]
+```
+
+**When NOT to apply.** Local development targets (`--target dev`) or ad-hoc
+`docker compose run` developer scripts where `uv run` convenience outweighs
+runtime minimalism.
+
+---
+
+## UV-014 — Standardize builder `UV_*` env vars and share a single pinned `FROM ... AS base` stage
+
+**What.** In multi-stage production builds, declare one shared pinned base
+stage (`FROM python:3.13-slim-trixie@sha256:... AS base`) used by both
+`builder` and `final`, and set the production `uv` behavior once in `builder`
+via environment variables: `UV_LINK_MODE=copy`, `UV_COMPILE_BYTECODE=1`,
+`UV_PYTHON_DOWNLOADS=0`, `UV_NO_MANAGED_PYTHON=1`, `UV_LOCKED=1`,
+`UV_NO_DEV=1`, `UV_NO_EDITABLE=1`.
+
+**Why.** A Python `.venv` symlinks `/app/.venv/bin/python` to the builder's
+interpreter path (`/usr/local/bin/python3`). If `builder` and `final` have
+separate `FROM python:...` lines, a version bump on one silently breaks the
+venv in the other. Setting `UV_NO_MANAGED_PYTHON=1` alongside
+`UV_PYTHON_DOWNLOADS=0` guarantees `uv` never switches to a managed interpreter
+absent from `final`, while `UV_LOCKED=1` + `UV_NO_EDITABLE=1` prevent drift
+across the two-pass sync without repeating flags (extending UV-006, UV-007,
+UV-010).
+
+**How.**
+
+```dockerfile
+# syntax=docker/dockerfile:1
+FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS base
+WORKDIR /app
+
+FROM base AS builder
+COPY --from=ghcr.io/astral-sh/uv:0.13.7@sha256:96f40d3904aad8d0bd010539001d36c8e2188b981e1334471a90c4a1d93bb490 /uv /uvx /bin/
+ENV UV_LINK_MODE=copy \
+    UV_COMPILE_BYTECODE=1 \
+    UV_PYTHON_DOWNLOADS=0 \
+    UV_NO_MANAGED_PYTHON=1 \
+    UV_LOCKED=1 \
+    UV_NO_DEV=1 \
+    UV_NO_EDITABLE=1
+```
+
+*(For workspaces, omit `UV_LOCKED=1` globally and pass `--frozen --no-install-workspace` on pass 1 and `--locked` on pass 2 per UV-008.)*
+
+**When NOT to apply.** Multi-target Dockerfiles where a `dev` stage inherits
+from `builder` and needs dev dependencies or editable installs — set
+`UV_NO_DEV` / `UV_NO_EDITABLE` on the `prod-builder` stage instead.
+
+---
+
+## UV-015 — Legacy plain `pip` builds (strongly prefer migrating to `uv`): isolated `/opt/venv`, two-pass install, and never combine `PIP_NO_CACHE_DIR=1` with a cache mount
+
+**What.** **Strongly prefer migrating to `uv`** (10–100× faster installs,
+universal hash-pinned `uv.lock`, native `--no-install-project` /
+`--no-editable` / `--compile-bytecode`, distroless single-binary copy, zero
+`pip`/`setuptools` CVE surface in production). When maintaining a legacy repo
+that must stay on `pip`:
+1. Share a pinned `FROM python:3.13-slim-trixie@sha256:... AS base` stage.
+2. Create an isolated `venv` (`python -m venv /opt/venv`), prepend `ENV PATH="/opt/venv/bin:$PATH" PIP_DISABLE_PIP_VERSION_CHECK=1`, and never run `pip install --upgrade pip` on every build (DOCKER-048).
+3. Use a two-pass install: bind-mount `requirements.txt` with `--mount=type=cache,id=pip-${TARGETARCH:-amd64},target=/root/.cache/pip,sharing=locked` for `pip install --require-hashes -r requirements.txt`, then copy source and run `pip install --no-deps --no-build-isolation . && python -m compileall -q /opt/venv`.
+4. **Never** set `ENV PIP_NO_CACHE_DIR=1` (or `--no-cache-dir`) when using a `/root/.cache/pip` BuildKit cache mount — it silently disables the cache mount!
+5. Optionally uninstall `pip`/`setuptools`/`wheel` from `/opt/venv` at the end of `builder` before copying `/opt/venv` into `final`.
+
+**Why.** Installing globally into `/usr/local` makes clean multi-stage copies
+fragile. Setting `PIP_NO_CACHE_DIR=1` alongside `--mount=type=cache,target=/root/.cache/pip`
+is one of the most common silent performance bugs in Python Dockerfiles: pip
+ignores the mount and re-downloads every wheel on every rebuild. Unpinned
+`requirements.txt` without `--require-hashes` allows transitive updates to
+silently break builds.
+
+**How.** See [`examples/python-pip.Dockerfile`](../examples/python-pip.Dockerfile)
+for the complete legacy `pip` template, or migrate to
+[`examples/python-uv.Dockerfile`](../examples/python-uv.Dockerfile) (recommended).
+
+**When NOT to apply.** Any new Python project or repo able to adopt `uv` — use
+UV-001 through UV-014 instead.
 
 ---

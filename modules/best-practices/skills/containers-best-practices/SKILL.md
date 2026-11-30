@@ -1,6 +1,6 @@
 ---
 name: containers-best-practices
-description: Use when working with Dockerfiles, docker-compose/compose.yml, buildx, dev containers (devcontainer.json), or .dockerignore — including Python container builds with uv. Covers image hardening, multi-stage builds, layer/cache ordering, BuildKit cache + secret mounts, compose services, GPU + Docker Model Runner, dev-container lifecycle and volume state, and container security footguns. For Python packaging outside containers use python-best-practices or uv-best-practices.
+description: Use when working with Dockerfiles, docker-compose/compose.yml, buildx, dev containers (devcontainer.json), or .dockerignore — including Python (uv and legacy pip), Go, Node.js/TypeScript/Bun/React/Next.js, Rust, and polyglot container builds. Covers image hardening, multi-stage builds, layer/cache ordering, BuildKit cache + secret mounts, standalone reference Dockerfile examples, compose services, GPU + Docker Model Runner, dev-container lifecycle, and container security footguns. For non-container packaging use python-best-practices, uv-best-practices, or go-best-practices.
 user-invocable: false
 ---
 
@@ -25,12 +25,16 @@ Activate when any of these are true:
 
 Topics the rule index below covers, for matching against the task at hand:
 
-- **Dockerfile authoring** — multi-stage builds, layer ordering, non-root users, signal handling / PID 1, healthchecks, `# syntax=docker/dockerfile:1` pin, HereDoc + `pipefail`, `COPY --exclude` / `--parents` / `--link`, `WORKDIR`, exec-form `ENTRYPOINT`/`CMD`.
+- **Dockerfile authoring** — multi-stage builds, parallel BuildKit DAGs, builder `-dev`/full-image vs minimal runtime splits, layer ordering, non-root users, `COPY --chown`, signal handling / PID 1 / `STOPSIGNAL`, read-only rootfs readiness, healthchecks, `# syntax=docker/dockerfile:1` pin, HereDoc + `pipefail`, `COPY --exclude` / `--parents` / `--link`, ephemeral `--mount=from=`, `WORKDIR`, exec-form `ENTRYPOINT`/`CMD`, OS-codename + multi-arch digest pins, and production anti-patterns.
 - **BuildKit & buildx** — `RUN --mount=type=cache|secret|ssh`, cache backends (gha / registry / inline / local), `--load` vs `--push`, `docker buildx bake`, builder drivers, `docker buildx debug build`, `docker buildx build --check` lint, reproducible builds (`SOURCE_DATE_EPOCH` + `rewrite-timestamp`), SBOM + provenance attestations and their registry-compatibility caveats.
 - **Compose** — service dependencies, `secrets:`, `develop.watch`, `configs:`, `include:`, `gpus:`, `models:` (Docker Model Runner).
 - **Dev containers** — lifecycle hook choice, named-volume strategy, package-manager caches shared host-wide (uv, Go, npm, bun, pre-commit) and what not to share (managed Python, Playwright, VS Code extensions, Claude Code installs, Terraform plugins), agentic CLI tool state (Claude / Codex / `gh`) in per-worktree volumes rather than host bind mounts, `runArgs` / capabilities / `init`, declarative `secrets` property, `devcontainer-lock.json`, `hostRequirements.gpu`, SSH agent + known_hosts + git credentials, `containerEnv` vs `remoteEnv`, editor-vs-CLI parity, Docker socket risk, base-image tag pinning.
-- **Python in containers (uv)** — two-pass sync, `--locked` vs `--frozen`, `UV_COMPILE_BYTECODE`, `UV_TOOL_BIN_DIR` for tool installs.
-- **Package managers** — `apt-get update`+`install` pairing, `--no-install-recommends`, `pip --no-cache-dir`, APT cache mount caveats.
+- **Python in containers (uv & legacy pip)** — two-pass sync, `--locked` vs `--frozen`, `UV_COMPILE_BYTECODE`, `UV_TOOL_BIN_DIR`, no `uv run` as prod PID 1, shared `base` stage, and legacy `pip` fallback (strongly recommending `uv`).
+- **Go in containers (`GOC-`)** — zero-QEMU `BUILDPLATFORM` cross-compilation, dual cache mounts + offline build, binary stripping, `distroless/static:nonroot` vs `scratch`, Go 1.25+ `GOMAXPROCS`/`GOMEMLIMIT`, private modules.
+- **Node.js, TypeScript, Bun & React (`NODE-`)** — parallel `build` + `deps-prod`, `NODE_ENV=production` timing, direct `node`/`bun` behind `tini`, `pnpm` without Corepack (Node 25+) + `pnpm deploy`, Bun cache mounts + `--compile` libc parity, React/Vite → `nginxinc/nginx-unprivileged`, Next.js `standalone`, Prisma/native addon ABI parity, private registry secret mounts.
+- **Rust in containers (`RUST-`)** — `cargo-chef` caching, `/app/target` cache-mount copy-out vs ephemeral CI trade-offs, `--locked` + stripping, `distroless/cc:nonroot` vs musl allocator, self-healthcheck, private Cargo auth.
+- **Reference Dockerfile examples** — 11 complete, rule-annotated, `buildx --check`-verified standalone examples under `./examples/` plus annotated `.dockerignore`.
+- **Package managers** — `apt-get update`+`install` pairing, `--no-install-recommends`, `apk --no-cache` vs `/var/cache/apk` mount, `pip --no-cache-dir` vs cache mount, APT cache mount caveats.
 - **Security & hygiene** — secret-shaped `ARG`/`ENV` detection, rootless / userns-remap daemons, `COPY .env` / `COPY .git` bans, `ADD <url>` checksum requirement, `curl | sh` checksum verification, `chmod 777` detection, `no-new-privileges`, image pinning by digest, `.dockerignore` existence *and* coverage, `.gitignore` checks for `.env`, OCI image labels, `MAINTAINER` deprecation, `EXPOSE`/`CMD` port agreement, json-file log rotation.
 
 ## How to use the rule index
@@ -54,6 +58,10 @@ rules whose tag matched.
 | `compose` | The repo has a Compose file | `git ls-files \| grep -iE '(^\|/)(docker-)?compose[^/]*\.ya?ml$'` |
 | `devcontainer` | The repo has a dev container | `git ls-files \| grep -E '(^\|/)\.devcontainer(/[^/]+)*/devcontainer\.json$\|(^\|/)\.devcontainer\.json$'` |
 | `uv` | An image or Compose service uses uv | `git grep -lE 'astral-sh/uv\|uv (sync\|pip\|tool)' -- '*Dockerfile*' '*.dockerfile' '*compose*.y*ml'` |
+| `python-pip` | A Dockerfile installs Python packages with pip | `git grep -lE 'pip3? install' -- '*Dockerfile*' '*.dockerfile' '*Containerfile*'` |
+| `go` | A Dockerfile builds a Go binary | `git grep -lE 'FROM.*golang\|go (mod\|build)' -- '*Dockerfile*' '*.dockerfile' '*Containerfile*'` |
+| `node-js` | A Dockerfile builds a Node.js, TypeScript, Bun, React, or Next.js app | `git grep -lE 'FROM.*(node\|oven/bun)\|npm ci\|pnpm \|bun (install\|build\|run)' -- '*Dockerfile*' '*.dockerfile' '*Containerfile*'` |
+| `rust` | A Dockerfile builds a Rust crate | `git grep -lE 'FROM.*(rust\|cargo-chef)\|cargo (build\|chef)' -- '*Dockerfile*' '*.dockerfile' '*Containerfile*'` |
 | `ci-build` | CI or scripts build or push images | `git grep -lE 'docker/(build-push\|setup-buildx\|bake\|login\|metadata)-action\|docker (buildx )?(build\|bake\|push)' -- .github/workflows .gitlab-ci.yml scripts Makefile justfile` |
 | `cache-export` | A build exports its cache | `git grep -lE -- '--cache-to\|cache-to:\|cache_to:' -- .github .gitlab-ci.yml '*bake*' '*compose*.y*ml' scripts Makefile justfile` |
 | `multi-platform` | Images are built for more than one platform | `git grep -lE -- '(--platform[ =]\|platforms:).*(linux/[a-z0-9/]+,\|\[.*,)' -- .github .gitlab-ci.yml '*bake*' '*compose*.y*ml' scripts Makefile justfile` |
@@ -107,6 +115,15 @@ See [`references/dockerfile.md`](./references/dockerfile.md).
 - **DOCKER-032** — Cap heavy `RUN` steps with build-time resource limits (`--resource memory=` / `cpu-quota=`, one key per flag; there is no `cpu` key) on shared builders. _(when: dockerfile)_ _(requires buildx>=0.35, buildkit>=0.31, dockerfile>=1.25)_
 - **DOCKER-033** — Pin `RUN --network=none` on steps that must not touch the network, to enforce reproducibility. _(when: dockerfile)_
 - **DOCKER-035** — Bind-mount build-only inputs (`RUN --mount=type=bind`, output written outside the read-only mount) instead of `COPY`ing them into a layer and the build cache. _(when: dockerfile)_
+- **DOCKER-040** — Use `COPY --chown=<uid>:<gid>` (numeric IDs with `--link`) instead of a follow-up `RUN chown -R`, which duplicates copied files on overlayfs. _(when: dockerfile)_
+- **DOCKER-041** — Use ephemeral tool mounts (`RUN --mount=from=<image@sha256:...>,source=...,target=...`) for build-only CLI tools so they never enter any image layer. _(when: dockerfile)_
+- **DOCKER-042** — Alpine `apk` cache hygiene: use `apk add --no-cache` without a mount, OR `--mount=type=cache,id=apk-${TARGETARCH:-amd64},target=/var/cache/apk,sharing=locked` without `--no-cache` or `rm -rf`. _(when: dockerfile)_
+- **DOCKER-043** — Structure independent build stages (frontend, backend, prod-deps) as a parallel BuildKit DAG with narrow subtree copies so stages run concurrently without cross-invalidating caches. _(when: dockerfile)_
+- **DOCKER-044** — Keep compilers, `-dev` headers, and full official images strictly in `builder` stages; copy built artifacts into a non-full minimal `final` stage with only runtime `.so` libraries. _(when: dockerfile)_
+- **DOCKER-045** — Make Dockerfiles read-only rootfs ready (paired with SEC-031): pre-compile bytecode/assets at build time, redirect temp/pid/cache paths to `/tmp`, and avoid runtime rootfs writes. _(when: dockerfile)_
+- **DOCKER-046** — Set `STOPSIGNAL` explicitly when a service expects a non-SIGTERM graceful shutdown signal (e.g., `STOPSIGNAL SIGQUIT` for Nginx). _(when: dockerfile)_
+- **DOCKER-047** — Pin base image OS codenames (`-trixie`, `-bookworm`, `alpine:3.23`) alongside multi-arch manifest-list digests so OS major bumps never silently swap libc/OpenSSL ABI. _(when: dockerfile)_
+- **DOCKER-048** — Avoid production Dockerfile anti-patterns: legacy `--squash`, debug/network utilities (`curl`, `wget`, `vim`, `procps`) in prod stages, `pip install --upgrade pip`, and running package managers (`npm start`, `pnpm start`, `uv run`) as production PID 1. _(when: dockerfile)_
 
 ## Rules — Dev containers
 
@@ -260,6 +277,67 @@ and SEC-010, SEC-011).
 - **UV-010** — Use `ENV UV_NO_DEV=1` and the `UV_NO_INSTALL_*` env vars instead of repeating flags across the two-pass sync. _(when: uv)_ _(requires uv>=0.11.20)_
 - **UV-011** — Migrate off the removed `bookworm` uv base tags to `trixie` (uv 0.10.0 dropped `bookworm`/`bookworm-slim`). _(when: uv)_
 - **UV-012** — When bind-mounting a uv project for development (`-v .:/app`, compose `- .:/app`), add an anonymous volume `/app/.venv` after it so the image-built venv isn't hidden by the host's; after a rebuild run `docker compose up -V`. Prefer `develop.watch` with `ignore: .venv/` (COMPOSE-015); dev containers use DEVC-014. _(when: uv)_
+- **UV-013** — Never run `uv run` as production PID 1; put `/app/.venv/bin` on `PATH`, set `PYTHONUNBUFFERED=1` and `PYTHONDONTWRITEBYTECODE=1` at runtime (after build-time `UV_COMPILE_BYTECODE=1`), and invoke the app directly behind `tini`. _(when: uv)_
+- **UV-014** — Standardize production builder env vars (`UV_LINK_MODE=copy`, `UV_COMPILE_BYTECODE=1`, `UV_PYTHON_DOWNLOADS=0`, `UV_NO_MANAGED_PYTHON=1`, `UV_LOCKED=1`, `UV_NO_DEV=1`, `UV_NO_EDITABLE=1`) and share one pinned `FROM ... AS base` stage so builder and runtime venv interpreter paths cannot drift. _(when: uv)_
+- **UV-015** — Legacy plain `pip` builds (strongly prefer migrating to `uv`): use an isolated venv on `PATH`, `PIP_DISABLE_PIP_VERSION_CHECK=1`, two-pass bind-mounted `requirements.txt` (`--require-hashes`) → `pip install --no-deps --no-build-isolation .` + `compileall`, and never set `PIP_NO_CACHE_DIR=1` alongside a pip BuildKit cache mount. _(when: python-pip)_
+
+## Rules — Go in containers
+
+See [`references/go.md`](./references/go.md). Apply alongside the general
+Dockerfile rules (DOCKER-001, 002, 005, 009, 016, 017, 035, 040, BUILDX-006).
+
+- **GOC-001** — Cross-compile Go natively via `FROM --platform=$BUILDPLATFORM golang:...` + `ARG TARGETOS TARGETARCH` + `CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH` (never QEMU emulation). _(when: go)_
+- **GOC-002** — Two-pass Go build with dual BuildKit cache mounts: bind-mount `go.mod`/`go.sum` for `go mod download` (`/go/pkg/mod`, arch-independent), then compile with `/root/.cache/go-build` scoped by `${TARGETOS}-${TARGETARCH}` and `--network=none`. _(when: go)_
+- **GOC-003** — Strip static Go binaries with `-trimpath -ldflags="-s -w"` for smaller, reproducible images. _(when: go)_
+- **GOC-004** — Ship static Go binaries on `gcr.io/distroless/static-debian13:nonroot` by default (or `scratch` with CA certs, tzdata, and numeric `USER 65532:65532`) and use a self-contained `-healthcheck` binary flag. _(when: go)_
+- **GOC-005** — On Go ≥ 1.25, rely on native container-aware `GOMAXPROCS` (do not hardcode `ENV GOMAXPROCS`; drop `automaxprocs`) and set `GOMEMLIMIT` at deploy time (~70–80% of container memory limit). _(when: go)_ _(requires go>=1.25)_
+- **GOC-006** — Fetch private Go modules via `GOPRIVATE` + BuildKit secret or `--mount=type=ssh`, never `ARG` tokens or copied `.netrc`. _(when: go)_
+
+## Rules — Node.js, TypeScript, Bun & React
+
+See [`references/node-js.md`](./references/node-js.md). Apply alongside the
+general Dockerfile rules (DOCKER-001, 002, 005, 006, 009, 016, 017, 040, 043,
+045, 046).
+
+- **NODE-001** — Use parallel multi-stage builds for Node/TS (`build` + `deps-prod` → `final`) with `npm ci --omit=dev` (never `npm install` or deprecated `--only=production`), bind-mounted manifests, and `/root/.npm` cache mount. _(when: node-js)_
+- **NODE-002** — Set `ENV NODE_ENV=production` in the final runtime stage only; setting it in `base` or `builder` silently skips `devDependencies` during install. _(when: node-js)_
+- **NODE-003** — Never run `npm`/`pnpm`/`yarn`/`bun run` as production PID 1; run `node dist/index.js` directly behind `tini` (or `bun dist/index.js`) with a zero-dependency `fetch()` `HEALTHCHECK`. _(when: node-js)_
+- **NODE-004** — `pnpm` in Docker: Node.js 25+ removed Corepack — install a pinned `pnpm` in `builder` only with `PNPM_HOME="/pnpm"` on `PATH` and `npm_config_store_dir="/pnpm/store"` matching the `/pnpm/store` cache mount; use `pnpm deploy --prod` for monorepos or `pnpm fetch` + `--offline` without cache mounts. _(when: node-js)_
+- **NODE-005** — Bun in Docker: use `oven/bun:<ver>-slim` (or `-distroless`), `--mount=type=cache,target=/root/.bun/install/cache` (`--frozen-lockfile`, text `bun.lock`), parallel `deps-prod`/`build` stages, and glibc-matching `distroless/base-debian13:nonroot` for Debian-compiled `bun build --compile` binaries. _(when: node-js)_
+- **NODE-006** — Serve React/Vite static SPAs from `nginxinc/nginx-unprivileged` (UID 101, port 8080, `STOPSIGNAL SIGQUIT`, SPA `try_files`, `/assets/` `immutable` + `index.html` `no-cache`, `/__healthz`, `/tmp` paths for `--read-only`), never a Node runtime; never put secrets in `VITE_*`/`NEXT_PUBLIC_*` build `ARG`s. _(when: node-js)_
+- **NODE-007** — Next.js SSR: enable `output: "standalone"`, copy only `public/`, `.next/standalone`, and `.next/static` with `--chown` into a non-root `runner`, set `HOSTNAME="0.0.0.0"` + `NEXT_TELEMETRY_DISABLED=1`, and run `node server.js`. _(when: node-js)_
+- **NODE-008** — Match builder and runtime OS/libc/OpenSSL major (`-trixie-slim` ↔ `-trixie-slim`) for native Node addons (`sharp`, `better-sqlite3`) and Prisma (`binaryTargets = ["native", "debian-openssl-3.0.x"]` + runtime `openssl`). _(when: node-js)_
+- **NODE-009** — Authenticate private npm/pnpm/Bun registries via `--mount=type=secret,id=npmrc,target=/root/.npmrc,required=true` (or `env=NPM_TOKEN`), never `COPY .npmrc` or `ARG NPM_TOKEN`. _(when: node-js)_
+
+## Rules — Rust in containers
+
+See [`references/rust.md`](./references/rust.md). Apply alongside the general
+Dockerfile rules (DOCKER-001, 002, 005, 009, 016, 017, 040).
+
+- **RUST-001** — Use `cargo-chef` (pinned `lukemathwalker/cargo-chef` base) to cache Rust dependencies (`prepare` → `cook`) separately from source edits. _(when: rust)_
+- **RUST-002** — Cache-mount Cargo's registry and git directories (`$CARGO_HOME/registry` and `$CARGO_HOME/git`); when also mounting `/app/target` (persistent builders), share the identical mount across `cook` and `build` and copy the binary out inside the same `RUN`; on ephemeral CI with `type=gha,mode=max`, omit the `/app/target` cache mount so `cargo chef cook` persists as a Docker layer. _(when: rust)_
+- **RUST-003** — Always pass `--locked` to `cargo build --release --locked` and strip release binaries (`strip = true` in `[profile.release]`). _(when: rust)_
+- **RUST-004** — Run default glibc Rust binaries on `gcr.io/distroless/cc-debian13:nonroot` (never `distroless/static`/`scratch`); pair static `musl` builds with `mimalloc` or `tikv-jemallocator`. _(when: rust)_
+- **RUST-005** — Use a self-contained `--healthcheck` binary flag on distroless/scratch Rust services instead of installing `curl` or a shell. _(when: rust)_
+- **RUST-006** — Authenticate private Cargo registries and git crates via `--mount=type=secret` or `--mount=type=ssh`, never `ARG` or copied `.cargo/credentials.toml`. _(when: rust)_
+
+## Reference Dockerfile examples
+
+Complete, rule-annotated, `docker buildx build --check`-verified standalone
+templates live in [`examples/README.md`](./examples/README.md):
+
+- [`.dockerignore`](./examples/.dockerignore) — annotated denylist baseline (allowlist pattern in `examples/README.md`).
+- [`python-uv.Dockerfile`](./examples/python-uv.Dockerfile) — Python + `uv` (recommended Python default).
+- [`python-uv-native.Dockerfile`](./examples/python-uv-native.Dockerfile) — Python + `uv` with full-image builder, `apt` `docker-clean` + locked cache mounts, and `-dev` vs runtime `.so` split.
+- [`python-pip.Dockerfile`](./examples/python-pip.Dockerfile) — legacy plain Python + `pip` fallback (strongly recommends migrating to `uv`).
+- [`go.Dockerfile`](./examples/go.Dockerfile) — Go zero-QEMU `BUILDPLATFORM` cross-compile → `distroless/static-debian13:nonroot`.
+- [`node-ts-npm.Dockerfile`](./examples/node-ts-npm.Dockerfile) — Node.js + TypeScript (`npm`) parallel `build` + `deps-prod` → `node:24-trixie-slim`.
+- [`bun-ts.Dockerfile`](./examples/bun-ts.Dockerfile) — Bun + TypeScript parallel stages → `oven/bun:1-slim`.
+- [`react-spa-nginx.Dockerfile`](./examples/react-spa-nginx.Dockerfile) — React/Vite SPA → `nginxinc/nginx-unprivileged:1.29-alpine` (`STOPSIGNAL SIGQUIT`, `--read-only` ready).
+- [`rust.Dockerfile`](./examples/rust.Dockerfile) — Rust `cargo-chef` + cache mounts → `gcr.io/distroless/cc-debian13:nonroot`.
+- [`polyglot-python-react.Dockerfile`](./examples/polyglot-python-react.Dockerfile) — parallel BuildKit DAG: React/Vite + Python/`uv`.
+- [`polyglot-go-react.Dockerfile`](./examples/polyglot-go-react.Dockerfile) — parallel BuildKit DAG: React/Vite + Go → `distroless/static-debian13:nonroot`.
+- [`cli-tools.Dockerfile`](./examples/cli-tools.Dockerfile) — multi-target `dev`/`prod` + `uv tool install`, pinned OCI CLI copy, and ephemeral `--mount=from=`.
 
 ## Reference file structure
 
