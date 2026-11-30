@@ -17,7 +17,7 @@ multi-arch OCI manifest-list digests (DOCKER-047, SEC-010) and passes
 
 | File | Stack / Archetype | Key Patterns Demonstrated |
 |---|---|---|
-| [`.dockerignore`](./.dockerignore) | All projects (baseline) | Comprehensive denylist excluding `.git`, `.env*`, `.venv`, `node_modules`, `target`, build caches (SEC-001, SEC-011, SEC-013, SEC-015) |
+| [`.dockerignore`](./.dockerignore) | All projects (baseline) | Comprehensive denylist excluding `.git`, `.env*`, `.venv`, `node_modules`, `target`, build caches (SEC-001, SEC-013, SEC-015) |
 | [`python-uv.Dockerfile`](./python-uv.Dockerfile) | **Python + `uv`** *(recommended Python default)* | Shared `base` stage, distroless `uv` copy onto `/bin/`, two-pass bind-mount sync, `UV_*` env vars, `--no-editable` venv-only runtime, `COPY --link --chown`, `tini`, `USER 10001:10001`, `urllib` `HEALTHCHECK` |
 | [`python-uv-native.Dockerfile`](./python-uv-native.Dockerfile) | **Python + `uv` + native C deps** | Full official `python:3.13-trixie` strictly for `builder` (DOCKER-044), `apt` `docker-clean` removal + `Keep-Downloaded-Packages` + locked `apt` cache mounts (DOCKER-018), `-dev` headers in builder vs runtime `.so` (`libpq5`) in non-full `slim` `final` |
 | [`python-pip.Dockerfile`](./python-pip.Dockerfile) | **Legacy Python + `pip`** *(strongly prefer migrating to `uv`)* | Isolated `/opt/venv` on `PATH`, `PIP_DISABLE_PIP_VERSION_CHECK=1`, two-pass bind-mount `requirements.txt` (`--require-hashes`) + `/root/.cache/pip` mount (never `PIP_NO_CACHE_DIR=1`!), `compileall`, stripping `pip`/`setuptools`/`wheel` |

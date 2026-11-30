@@ -20,7 +20,7 @@ COPY public/ ./public/
 COPY src/ ./src/
 
 # Declare public build-time config AFTER `npm ci` so changing it never busts dependencies.
-# WARNING (NODE-006, DOCKER-010): NEVER pass secrets in VITE_* — they ship in browser JS & provenance!
+# WARNING (NODE-006, SEC-006): NEVER pass secrets in VITE_* — they ship in browser JS & provenance!
 ARG VITE_API_URL=""
 ENV VITE_API_URL="${VITE_API_URL}"
 RUN npm run build

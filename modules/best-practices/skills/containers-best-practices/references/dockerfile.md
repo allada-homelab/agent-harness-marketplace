@@ -13,7 +13,6 @@
 - DOCKER-006 — Use `tini`/`dumb-init` (or `--init`) for proper PID 1 / signal handling
 - DOCKER-007 — Add `HEALTHCHECK` for long-lived services
 - DOCKER-009 — Use `RUN --mount=type=cache` for package managers (BuildKit)
-- DOCKER-010 — Don't bake secrets into layers; use `RUN --mount=type=secret`
 - DOCKER-011 — Minimize the final image: distroless / alpine / slim
 - DOCKER-012 — Set an absolute `WORKDIR` explicitly
 - DOCKER-013 — Prefer `ENTRYPOINT` (exec form) + `CMD` over shell-form commands
@@ -40,7 +39,7 @@
 - DOCKER-032 — Cap heavy `RUN` steps with build-time resource limits
 - DOCKER-033 — Pin `RUN --network=none` on steps that must not touch the network
 - DOCKER-035 — Bind-mount build-only inputs with `RUN --mount=type=bind` instead of `COPY`
-- DOCKER-040 — Use `COPY --chown=<uid>:<gid>` instead of a follow-up `RUN chown -R`
+- DOCKER-040 — Use `COPY --chown` and `COPY --chmod` instead of follow-up `RUN chown` / `RUN chmod`
 - DOCKER-041 — Use ephemeral tool mounts (`RUN --mount=from=<image>`) for build-only CLI tools
 - DOCKER-042 — Alpine `apk` cache hygiene: `--no-cache` without a mount, OR `/var/cache/apk` mount without `--no-cache`
 - DOCKER-043 — Structure independent build stages as a parallel BuildKit DAG with narrow subtree copies
@@ -48,7 +47,8 @@
 - DOCKER-045 — Build Dockerfiles to be read-only rootfs ready
 - DOCKER-046 — Set `STOPSIGNAL` explicitly when a service expects a non-SIGTERM shutdown signal
 - DOCKER-047 — Pin base image OS codenames alongside multi-arch manifest-list digests
-- DOCKER-048 — Avoid production Dockerfile anti-patterns (`--squash`, debug tools in prod, `pip --upgrade`, PM-as-PID-1)
+- DOCKER-048 — Avoid production Dockerfile anti-patterns (`--squash`, debug tools in prod, `pip --upgrade`)
+- DOCKER-049 — Avoid `VOLUME` instructions in application Dockerfiles
 <!-- /toc -->
 
 Detailed explanation for each `DOCKER-NNN` rule. Each entry follows the same
@@ -77,21 +77,28 @@ essentials and shrinks attack surface.
 
 ```dockerfile
 # syntax=docker/dockerfile:1
-FROM python:3.12-slim AS builder
-COPY --from=ghcr.io/astral-sh/uv:0.11.16@sha256:... /uv /uvx /bin/
+FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS base
 WORKDIR /app
-COPY pyproject.toml uv.lock ./
-# Deps only: installing the project itself needs its source (UV-002)
-RUN uv sync --locked --no-install-project --no-dev
-COPY . .
-RUN uv sync --locked --no-dev
 
-FROM python:3.12-slim AS final
-WORKDIR /app
-COPY --from=builder /app/.venv /app/.venv
-COPY --from=builder /app/src /app/src
+FROM base AS builder
+COPY --from=ghcr.io/astral-sh/uv:0.13.7@sha256:96f40d3904aad8d0bd010539001d36c8e2188b981e1334471a90c4a1d93bb490 /uv /uvx /bin/
+ENV UV_LINK_MODE=copy UV_NO_DEV=1 UV_NO_EDITABLE=1 UV_LOCKED=1
+# Deps only: installing the project itself needs its source (UV-002)
+RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
+    --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
+    --mount=type=bind,source=uv.lock,target=uv.lock \
+    uv sync --no-install-project
+COPY pyproject.toml uv.lock README.md ./
+COPY src/ ./src/
+RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
+    uv sync
+
+FROM base AS final
+RUN groupadd --system --gid 10001 app \
+ && useradd --system --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin app
+COPY --from=builder --link --chown=10001:10001 /app/.venv /app/.venv
 ENV PATH="/app/.venv/bin:$PATH"
-USER 10001
+USER 10001:10001
 ENTRYPOINT ["python", "-m", "src.main"]
 ```
 
@@ -157,7 +164,7 @@ reproducibility see DOCKER-030.
 **How.**
 
 ```dockerfile
-FROM python:3.12-slim@sha256:740d94a19218c8dd584b92f804b1158f85b0d241e5215ea26ed2dcade2b9d138 AS builder
+FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS builder
 ```
 
 A digest pin is not set-and-forget. The best-practices guide warns that
@@ -478,10 +485,13 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 RUN --mount=type=cache,target=/root/.npm \
     npm ci --prefer-offline --no-audit
 
-# apt (use sharing=locked to avoid race; clean lists outside the mount)
+# apt (remove docker-clean first per DOCKER-018; use sharing=locked; omit `rm -rf /var/lib/apt/lists/*`)
+RUN rm -f /etc/apt/apt.conf.d/docker-clean \
+ && echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
-    apt-get update && apt-get install -y --no-install-recommends curl
+    DEBIAN_FRONTEND=noninteractive apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends curl
 ```
 
 Requires BuildKit (SEC-002) and the `# syntax=` directive at the top of the file.
@@ -515,44 +525,6 @@ and still saw an empty mount. On GitHub Actions, persist them with
 `actions/cache` plus `reproducible-containers/buildkit-cache-dance`
 (pinned by SHA) ([Cache mounts](https://docs.docker.com/build/ci/github-actions/cache/#cache-mounts)),
 or use a persistent builder.
-
----
-
-## DOCKER-010 — Don't bake secrets into layers; use `RUN --mount=type=secret`
-
-**What.** Never `ARG` or `ENV` a secret. Use BuildKit's secret mount to
-inject credentials at build time without persisting them in any layer.
-
-**Why.** `ARG` and `ENV` values are visible in `docker history`, in image
-layer metadata, and to anyone with pull access to the registry. Build
-arguments also land in the build's provenance attestation (`mode=max`
-records their values — BUILDX-008), so even an `ARG` that never reaches
-a layer leaks through the attestation. Real failure mode: NPM tokens, AWS
-keys, and private package registry creds showing up in public registries.
-
-**How.** Expose the secret as an environment variable for one `RUN` only
-(`env=` needs Dockerfile syntax ≥1.10):
-
-```dockerfile
-# syntax=docker/dockerfile:1
-RUN --mount=type=secret,id=npm_token,env=NPM_TOKEN \
-    npm ci
-```
-
-```bash
-docker buildx build \
-  --secret id=npm_token,src=$HOME/.npmrc-token \
-  -t myimage .
-```
-
-Cite: [Dockerfile reference — RUN --mount=type=secret](https://docs.docker.com/reference/dockerfile/#run---mounttypesecret),
-[build secrets](https://docs.docker.com/build/building/secrets/).
-
-For runtime secrets, use orchestrator-native mechanisms (Kubernetes Secrets,
-Docker secrets, Vault sidecar) — not env vars baked into the image.
-
-**When NOT to apply.** Genuinely public values (e.g. a public API base URL).
-Default to "this is a secret" unless you're sure it isn't.
 
 ---
 
@@ -828,7 +800,7 @@ describes `--link` as per-instruction.
 
 ```dockerfile
 # good — all the COPYs are independent of any prior RUN mutation, so all use --link
-FROM python:3.12-slim AS app
+FROM python:3.13-slim-trixie AS app
 WORKDIR /app
 COPY --link pyproject.toml uv.lock ./
 COPY --link src/ ./src/
@@ -837,9 +809,10 @@ COPY --link scripts/ ./scripts/
 
 ```dockerfile
 # also fine — with --link, --chown must be numeric
-FROM python:3.12-slim AS app
+FROM python:3.13-slim-trixie AS app
 WORKDIR /app
-RUN useradd --system --uid 10001 app
+RUN groupadd --system --gid 10001 app \
+ && useradd --system --uid 10001 --gid 10001 --no-create-home app
 COPY --link pyproject.toml uv.lock ./
 COPY --link --chown=10001:10001 src/ ./src/
 ```
@@ -894,7 +867,7 @@ amd64 cache and segfault at install time on the next amd64 build.
 
 ```dockerfile
 # syntax=docker/dockerfile:1
-FROM python:3.12-slim AS build
+FROM python:3.13-slim-trixie AS build
 # declare inside the stage — predefined platform ARGs are not inherited from the global scope
 ARG TARGETARCH
 
@@ -904,9 +877,13 @@ RUN --mount=type=cache,id=uv-${TARGETARCH},target=/root/.cache/uv,sharing=locked
     --mount=type=bind,source=uv.lock,target=uv.lock \
     uv sync --locked --no-install-project
 
-RUN --mount=type=cache,id=apt-${TARGETARCH},target=/var/cache/apt,sharing=locked \
-    --mount=type=cache,id=apt-lists-${TARGETARCH},target=/var/lib/apt/lists,sharing=locked \
-    apt-get update && apt-get install -y --no-install-recommends curl
+# remove docker-clean first per DOCKER-018
+RUN rm -f /etc/apt/apt.conf.d/docker-clean \
+ && echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache
+RUN --mount=type=cache,id=apt-cache-${TARGETARCH},target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,id=apt-lib-${TARGETARCH},target=/var/lib/apt,sharing=locked \
+    DEBIAN_FRONTEND=noninteractive apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends curl
 ```
 
 `sharing=locked` (vs the default `sharing=shared`) ensures only one builder
@@ -1009,7 +986,7 @@ the `ARG`.
 
 **When NOT to apply.** Values the running container needs (`PATH`,
 `PYTHONUNBUFFERED`, a runtime `NODE_ENV`) belong in `ENV`. Secrets belong
-in neither (DOCKER-010).
+in neither (SEC-006, SEC-014).
 
 ---
 
@@ -1040,10 +1017,10 @@ RUN rm -f /etc/apt/apt.conf.d/docker-clean \
 
 # Now the cache mount actually persists .deb files across builds
 ARG TARGETARCH
-RUN --mount=type=cache,id=apt-${TARGETARCH},target=/var/cache/apt,sharing=locked \
-    --mount=type=cache,id=apt-lists-${TARGETARCH},target=/var/lib/apt/lists,sharing=locked \
-    apt-get update \
- && apt-get install -y --no-install-recommends build-essential libpq-dev
+RUN --mount=type=cache,id=apt-cache-${TARGETARCH:-amd64},target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,id=apt-lib-${TARGETARCH:-amd64},target=/var/lib/apt,sharing=locked \
+    DEBIAN_FRONTEND=noninteractive apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends build-essential libpq-dev
 ```
 
 Note: with this pattern, *omit* the usual `rm -rf /var/lib/apt/lists/*`
@@ -1231,11 +1208,12 @@ Same pattern applies to other Python tools:
 - `poetry install` — set `POETRY_CACHE_DIR=/tmp/poetry-cache` + clean, or cache-mount it
 - `uv` — wrap in `--mount=type=cache,target=/root/.cache/uv` (UV-002/UV-003), or pass `--no-cache` / set `ENV UV_NO_CACHE=1` when there is no cache mount ([uv in Docker](https://docs.astral.sh/uv/guides/integration/docker/#caching)). Without either, the cache stays in the layer: `uv pip install --system six` left 140K in `/root/.cache/uv`; with `UV_NO_CACHE=1` the directory was absent.
 
-**When NOT to apply.** `pip install` inside a *builder* stage in a
-multi-stage build where the final stage uses `COPY --from=builder
-/app/.venv`. The builder-stage cache doesn't ship — the final image is
-clean either way. Even then, `--no-cache-dir` is harmless and worth
-keeping for habit.
+**When NOT to apply.** **Never** pass `--no-cache-dir` or set
+`ENV PIP_NO_CACHE_DIR=1` alongside a `--mount=type=cache,target=/root/.cache/pip`
+BuildKit cache mount — it silently disables the cache and leaves the mount
+empty on every rebuild (UV-015). Inside a multi-stage builder stage that does
+not use a cache mount, keeping `--no-cache-dir` is still worthwhile so exported
+builder layers (`--cache-to mode=max`) stay small.
 
 ---
 
@@ -1319,7 +1297,7 @@ With `ARG GIT_SHA` above a `RUN`, a new SHA re-ran that `RUN`. With the
 `ARG` below it, the `RUN` stayed `CACHED`.
 
 ```dockerfile
-FROM python:3.12-slim AS final
+FROM python:3.13-slim-trixie AS final
 # ... COPY and RUN steps ...
 
 # per-build values last, so a new commit doesn't bust the RUN cache above
@@ -1411,15 +1389,16 @@ RUN chmod 0777 /run/myapp
 What to do instead — match the user that will run the app:
 
 ```dockerfile
-# Create the app user and use --chown on COPY
-RUN useradd --system --uid 10001 --gid 10001 --home-dir /app --shell /sbin/nologin app
-COPY --chown=app:app src/ /app/src/
+# Create the app group and user, and use numeric --chown on COPY (DOCKER-005, DOCKER-040)
+RUN groupadd --system --gid 10001 app \
+ && useradd --system --uid 10001 --gid 10001 --home-dir /app --shell /usr/sbin/nologin app
+COPY --link --chown=10001:10001 src/ /app/src/
 
-# Or chown after creation
+# Or chown directories created inside the same RUN
 RUN mkdir -p /var/lib/myapp \
- && chown -R app:app /var/lib/myapp
+ && chown 10001:10001 /var/lib/myapp
 
-USER app
+USER 10001:10001
 ```
 
 For genuinely shared mutable state between users (rare in
@@ -1483,16 +1462,25 @@ EXPOSE 3000
 CMD ["uvicorn", "app:api", "--host", "0.0.0.0", "--port", "3000"]
 ```
 
-If the port is configurable, parameterize:
+If the port is configurable, parameterize — and always use `exec` when a shell
+wrapper is unavoidable (DOCKER-013):
 
 ```dockerfile
 ENV PORT=3000
 EXPOSE 3000
-CMD ["sh", "-c", "uvicorn app:api --host 0.0.0.0 --port ${PORT}"]
+CMD ["sh", "-c", "exec uvicorn app:api --host 0.0.0.0 --port \"${PORT}\""]
 ```
 
-(Tradeoff: shell-form `CMD` defeats DOCKER-013. The cleaner alternative
-is to bake `PORT` into the entrypoint script rather than into `CMD`.)
+(Even better: read `PORT` inside the application or an entrypoint script that
+ends with `exec "$@"`, so `CMD` stays direct exec form.)
+
+**Bind `0.0.0.0`, never `127.0.0.1`.** Frameworks that default to loopback
+(`flask run`, `uvicorn`, `vite`, Next.js standalone without `HOSTNAME="0.0.0.0"`,
+or Go/Rust servers binding `127.0.0.1:8080`) are unreachable from published
+host ports (`-p 8080:8080`) and sibling containers — connections reset even
+when `EXPOSE` matches (also DEVC-016, NODE-007). Always bind `0.0.0.0` inside
+the container and restrict exposure on the host side via Compose
+(`127.0.0.1:8080:8080`, COMPOSE-041).
 
 For images that serve multiple ports (an HTTP API + a metrics
 endpoint), `EXPOSE` both, and verify each appears in the actual
@@ -1590,12 +1578,12 @@ For tools published as OCI images, the cleanest pattern is
 `COPY --from=`:
 
 ```dockerfile
-COPY --from=ghcr.io/astral-sh/uv:0.12.17@sha256:10787c682e4184e4f290de1171fd4703dc63de99221f10fe1c99002ce7fa9acc /uv /usr/local/bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.13.7@sha256:96f40d3904aad8d0bd010539001d36c8e2188b981e1334471a90c4a1d93bb490 /uv /usr/local/bin/uv
 ```
 
 That's auditable, pinned, and bypasses the install-script question
 entirely. Where the publisher attests its images, verify the pin once
-(`gh attestation verify --owner astral-sh oci://ghcr.io/astral-sh/uv:0.12.17`).
+(`gh attestation verify --owner astral-sh oci://ghcr.io/astral-sh/uv:0.13.7`).
 UV-001 shows the pattern in detail.
 
 Cite: [Dockerfile reference — ADD --checksum](https://docs.docker.com/reference/dockerfile/#add---checksum).
@@ -1626,12 +1614,12 @@ Dockerfile frontend ≥1.8, which `:1` already tracks.
 the engine ships with — which on older hosts is years behind. The
 features that *silently* degrade or stop working:
 
-- `RUN --mount=type=cache` / `--mount=type=secret` / `--mount=type=ssh` (DOCKER-009, DOCKER-010, SEC-006, SEC-020).
+- `RUN --mount=type=cache` / `--mount=type=secret` / `--mount=type=ssh` (DOCKER-009, SEC-006, SEC-020).
 - `RUN <<EOF` heredoc syntax (DOCKER-014).
 - `COPY --link` / `ADD --link` (DOCKER-016).
 - `COPY --exclude=` / `ADD --exclude=` (DOCKER-028) — stable since 1.19; `COPY --parents` (DOCKER-031) — stable since 1.20.
 - `ADD --checksum=` (≥1.6, SEC-017) and `ADD --unpack=` (≥1.17).
-- `RUN --mount=type=secret,env=` (≥1.10, DOCKER-010).
+- `RUN --mount=type=secret,env=` (≥1.10, SEC-006).
 - `# check=...` directives and `--check` lint pragmas (DOCKER-029) — require ≥1.8.
 
 The failure mode is usually a confusing parse error ("unknown flag:
@@ -1639,15 +1627,15 @@ The failure mode is usually a confusing parse error ("unknown flag:
 message. The fix is one line at the top of the file — there is no good
 reason to omit it.
 
-Cross-link [SEC-002](#sec-002--use-buildkit). SEC-002 makes the case
-for *using* BuildKit; DOCKER-027 is the per-file declaration that the
-file targets a known frontend version.
+Cross-link [SEC-002](./security-build.md#sec-002--don-t-disable-buildkit-with-docker_buildkit0).
+SEC-002 guards against legacy `DOCKER_BUILDKIT=0` overrides; DOCKER-027 is the
+per-file declaration that the file targets a known frontend version.
 
 **How.** First line, always:
 
 ```dockerfile
 # syntax=docker/dockerfile:1
-FROM python:3.12-slim@sha256:...
+FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 ```
 
 Don't pin a minor to "require" a feature: `:1` always resolves to the
@@ -2098,15 +2086,16 @@ invalidates the step, the same as a `COPY` would.
 
 ```dockerfile
 # syntax=docker/dockerfile:1
-FROM golang:1.25 AS build
+FROM golang:1.26-trixie AS build
 WORKDIR /build
 # source visible to this step only; output goes outside the read-only mount
 RUN --mount=type=bind,target=. \
     --mount=type=cache,target=/root/.cache/go-build \
-    go build -o /out/app ./cmd/app
+    CGO_ENABLED=0 go build -o /out/app ./cmd/app
 
-FROM gcr.io/distroless/static-debian12
-COPY --from=build /out/app /app
+FROM gcr.io/distroless/static-debian13:nonroot AS final
+COPY --from=build --link --chown=65532:65532 /out/app /app
+USER 65532:65532
 ENTRYPOINT ["/app"]
 ```
 
@@ -2126,27 +2115,33 @@ off when the input is large and the output is small.
 
 ---
 
-## DOCKER-040 — Use `COPY --chown=<uid>:<gid>` instead of a follow-up `RUN chown -R`
+## DOCKER-040 — Use `COPY --chown` and `COPY --chmod` instead of follow-up `RUN chown` / `RUN chmod`
 
-**What.** Set non-root file ownership during `COPY` with
+**What.** Set non-root file ownership and permissions during `COPY` with
 `COPY --chown=10001:10001` (using numeric IDs whenever `--link` is also passed,
-DOCKER-016) instead of `COPY` followed by `RUN chown -R app:app /app`.
+DOCKER-016) and `COPY --chmod=0755` for executable scripts, instead of `COPY`
+followed by `RUN chown -R` or `RUN chmod +x`.
 
 **Why.** On overlayfs, every `RUN` creates a new layer, and changing ownership
-or permissions on files from an earlier layer triggers a **copy-up** of every
+or mode bits on files from an earlier layer triggers a **copy-up** of every
 touched file into the new layer. Running `RUN chown -R` on a 200 MB
 `/app/.venv` or `/app/node_modules` silently duplicates the entire directory —
-doubling image size for zero functional gain.
+doubling image size for zero functional gain. For scripts, `COPY --chmod=0755`
+also prevents broken execute bits when contributors check out the repo on
+Windows.
 
 **How.**
 
 ```dockerfile
-# bad — duplicates every file in /app/.venv into a second layer
+# bad — duplicates every file in /app/.venv and entrypoint.sh into a second layer
 COPY --from=builder /app/.venv /app/.venv
 RUN chown -R 10001:10001 /app/.venv
+COPY entrypoint.sh /usr/local/bin/entrypoint
+RUN chmod +x /usr/local/bin/entrypoint
 
-# good — sets ownership at copy time, zero duplication
+# good — sets ownership and mode bits at copy time, zero duplication
 COPY --from=builder --link --chown=10001:10001 /app/.venv /app/.venv
+COPY --link --chown=10001:10001 --chmod=0755 entrypoint.sh /usr/local/bin/entrypoint
 ```
 
 **When NOT to apply.** Directories created inside the same `RUN` that sets
@@ -2383,24 +2378,52 @@ codename (`scratch`, `ghcr.io/astral-sh/uv:0.13.7` distroless).
 
 ---
 
-## DOCKER-048 — Avoid production Dockerfile anti-patterns (`--squash`, debug tools in prod, `pip --upgrade`, PM-as-PID-1)
+## DOCKER-048 — Avoid production Dockerfile anti-patterns (`--squash`, debug tools in prod, `pip --upgrade`)
 
-**What.** Reject four recurring Dockerfile anti-patterns in production images:
+**What.** Reject three recurring general Dockerfile anti-patterns in production
+images (see NODE-003 and UV-013 for banning package managers like `npm start`
+or `uv run` as production PID 1):
 1. **`docker build --squash`** — legacy/deprecated experimental flag; use multi-stage builds (DOCKER-001).
 2. **Installing debug/network utilities (`curl`, `wget`, `vim`, `procps`, `net-tools`) in final runtime stages** — use language-native `HEALTHCHECK`s (DOCKER-007) and `docker debug` / ephemeral debug containers instead.
 3. **`RUN pip install --upgrade pip` on every build** — pointless network churn, layer bloat, and non-reproducibility.
-4. **Running package managers (`npm start`, `pnpm start`, `yarn start`, `uv run`) as production PID 1** — swallows signals, adds memory overhead, and forces shipping build/package tooling into runtime (NODE-003, UV-013).
 
-**Why.** Each anti-pattern either inflates CVE count and image size, breaks
-layer caching and reproducibility, or disrupts graceful `SIGTERM` shutdown in
-production.
+**Why.** Each anti-pattern inflates CVE count and image size, breaks layer
+caching and reproducibility, or hands attackers post-exploitation utilities
+inside production containers.
 
-**How.** Flag all four during code review and `containers-audit`, and replace
-them with multi-stage builds, direct runtime entrypoints behind `tini`, and
-language-native healthchecks.
+**How.** Flag all three during code review and `containers-audit`, and replace
+them with multi-stage builds and language-native healthchecks.
 
 **When NOT to apply.** Dedicated interactive `dev` targets (`--target dev`) or
 CLI toolbox images where utilities like `curl`/`jq` are the explicit purpose of
 the container.
+
+---
+
+## DOCKER-049 — Avoid `VOLUME` instructions in application Dockerfiles
+
+**What.** Do not declare `VOLUME ["/app/data"]` inside application Dockerfiles;
+declare persistent volumes at deploy time in `compose.yml` (COMPOSE-002) or
+Kubernetes manifests instead.
+
+**Why.** `VOLUME` inside a Dockerfile causes two surprising failure modes:
+1. **Silent build-time data loss.** Any subsequent `RUN` instruction (later in the same Dockerfile or in any derived child image) that modifies files under the declared `VOLUME` path is **silently discarded** by Docker/BuildKit.
+2. **Orphaned anonymous volumes.** Every `docker run` or CI test run that omits an explicit `-v` mount silently creates a persistent anonymous volume on the host disk that survives container exit unless `--rm` is passed.
+
+Cite: [Dockerfile reference — VOLUME](https://docs.docker.com/reference/dockerfile/#volume).
+
+**How.**
+
+```dockerfile
+# bad — silently drops later writes and leaks anonymous volumes on every `docker run`
+VOLUME ["/app/data"]
+
+# good — create the directory with non-root ownership; mount volumes in compose.yml / Kubernetes
+RUN mkdir -p /app/data && chown 10001:10001 /app/data
+```
+
+**When NOT to apply.** Official stateful database base images (e.g., Postgres,
+Redis) that intentionally mandate an anonymous volume fallback so users never
+accidentally write database files into the slow overlayfs writable layer.
 
 ---

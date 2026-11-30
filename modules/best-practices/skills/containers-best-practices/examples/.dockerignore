@@ -1,4 +1,4 @@
-# Annotated baseline .dockerignore (SEC-001, SEC-011, SEC-013, SEC-015)
+# Annotated baseline .dockerignore (SEC-001, SEC-013, SEC-015)
 # Patterns match from the build context root; prefix nested patterns with `**/`.
 # For maximum isolation (especially in monorepos), consider an allowlist instead
 # (`*` followed by explicit `!src/`, `!pyproject.toml`, etc.) — see examples/README.md.
@@ -20,7 +20,7 @@
 **/*.p12
 **/secrets/
 
-# Python (SEC-011 — host .venv has wrong OS/arch binaries)
+# Python (SEC-015 — host .venv has wrong OS/arch binaries)
 **/.venv
 **/venv
 **/__pycache__
@@ -35,7 +35,7 @@
 **/build
 **/*.egg-info
 
-# Node.js / Bun / Frontend (SEC-011 — host node_modules has wrong native addons)
+# Node.js / Bun / Frontend (SEC-015 — host node_modules has wrong native addons)
 **/node_modules
 **/npm-debug.log*
 **/yarn-error.log*

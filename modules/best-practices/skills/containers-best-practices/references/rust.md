@@ -198,8 +198,8 @@ and private git dependencies via `--mount=type=ssh` (with
 `CARGO_NET_GIT_FETCH_WITH_CLI=true`), never via `ARG` or baked
 `.cargo/credentials.toml` (SEC-006, SEC-020).
 
-**Why.** `ARG` tokens persist in image history and provenance (DOCKER-010,
-BUILDX-008); copied `.cargo/credentials.toml` files remain recoverable from
+**Why.** `ARG` tokens persist in image history and provenance (SEC-006,
+SEC-014, BUILDX-008); copied `.cargo/credentials.toml` files remain recoverable from
 prior layers even if deleted in a later `RUN`.
 
 **How.**

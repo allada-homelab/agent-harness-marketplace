@@ -235,7 +235,7 @@ with BuildKit's host-scoped secret (`GIT_AUTH_TOKEN.<host>`) or
 `~/.netrc` into a layer.
 
 **Why.** `ARG GITHUB_TOKEN` persists in `docker history` and BuildKit provenance
-attestations (DOCKER-010, BUILDX-008), and `COPY .netrc` bakes credentials into
+attestations (SEC-006, SEC-014, BUILDX-008), and `COPY .netrc` bakes credentials into
 the image layer permanently.
 
 **How.**

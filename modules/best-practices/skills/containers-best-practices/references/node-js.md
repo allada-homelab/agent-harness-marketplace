@@ -266,7 +266,7 @@ stock `nginx` runs root on port 80 (DOCKER-005). Caching `index.html` as
 `immutable` serves stale HTML pointing at deleted JS chunk hashes after deploy.
 Declaring `ARG VITE_*` before `npm ci` busts the entire dependency cache on
 every config tweak, and any secret in `VITE_*` is baked into public browser JS
-and image provenance (DOCKER-010, BUILDX-008).
+and image provenance (SEC-006, SEC-014, BUILDX-008).
 
 **How.** See [`examples/react-spa-nginx.Dockerfile`](../examples/react-spa-nginx.Dockerfile)
 for the complete Dockerfile and inline Nginx config. Caddy is a clean
@@ -380,7 +380,7 @@ ORM query engines.
 never `COPY .npmrc` with literal tokens or `ARG NPM_TOKEN` (SEC-006, SEC-014).
 
 **Why.** `ARG NPM_TOKEN` lands in `docker history` and BuildKit provenance
-attestations (DOCKER-010, BUILDX-008). `COPY .npmrc` bakes the token into an
+attestations (SEC-006, SEC-014, BUILDX-008). `COPY .npmrc` bakes the token into an
 immutable layer even if a later `RUN rm /root/.npmrc` deletes it.
 
 **How.**

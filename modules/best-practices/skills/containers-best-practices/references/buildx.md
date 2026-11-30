@@ -18,6 +18,7 @@
 - BUILDX-013 — Set `context: .` in build-push-action when earlier steps generate files
 - BUILDX-014 — On `pull_request`, build but don't log in or push
 - BUILDX-015 — Copy multi-platform images between registries with `buildx imagetools create`
+- BUILDX-016 — Use named build contexts (`--build-context`) to share monorepo siblings without widening `.`
 <!-- /toc -->
 
 Detailed explanation for each `BUILDX-NNN` rule. These cover the
@@ -26,10 +27,9 @@ multi-target builds with bake, and the `--load` / `--push` / `--output`
 distinction that trips up most newcomers.
 
 These rules pair with the BuildKit-side rules in `dockerfile.md`
-(DOCKER-009 cache mounts, DOCKER-010 secret mounts, DOCKER-017
-multi-arch cache scoping) and the security/build rules in
-`security-build.md` (SEC-002 BuildKit-by-default, SEC-004
-multi-platform, SEC-006 secret mounts).
+(DOCKER-009 cache mounts, DOCKER-017 multi-arch cache scoping) and the
+security/build rules in `security-build.md` (SEC-002 BuildKit enabled,
+SEC-004 multi-platform, SEC-006 secret mounts).
 
 Citations point at [Docker build docs](https://docs.docker.com/build/),
 [cache backend reference](https://docs.docker.com/build/cache/backends/),
@@ -667,8 +667,8 @@ supports:
 
 **`mode=max` records build-arg values.** Max-mode provenance includes
 the values of every build argument, and build arguments are visible in
-image history too — never pass a secret as `--build-arg` (DOCKER-010,
-SEC-006), least of all under `mode=max`. `docker/build-push-action`
+image history too — never pass a secret as `--build-arg` (SEC-006,
+SEC-014), least of all under `mode=max`. `docker/build-push-action`
 (v4+) adds provenance by default with a different level than the CLI:
 **`mode=max` for a public repository** and `mode=min` for a private
 one, so a public repo publishes its build-arg values with no flag set.
@@ -1048,5 +1048,57 @@ where pull/tag/push copies everything there is. Copies between
 registries you don't have credentials for on both sides at once.
 Prefer `build-push-action` with several `tags:` across registries
 when you are building anyway.
+
+---
+
+## BUILDX-016 — Use named build contexts (`--build-context`) to share monorepo siblings without widening `.`
+
+**What.** When a service Dockerfile in a monorepo needs a sibling directory
+(e.g., shared `libs/common/` or prebuilt frontend assets) in addition to its
+own service directory, pass it as a **named build context**
+(`docker buildx build --build-context common=./libs/common ./services/api` or
+`contexts` in `docker-bake.hcl` / Compose `build.additional_contexts`) and
+read it via `COPY --from=common` or `RUN --mount=from=common,...`.
+
+**Why.** The naive workaround is setting the build context to the entire
+monorepo root (`.`), which forces Docker to hash and transfer every unrelated
+service's files and requires maintaining complex per-service `.dockerignore`
+overrides. Named build contexts keep each service's primary context small and
+cache-isolated while giving explicit read-only access to shared siblings.
+
+**How.**
+
+```dockerfile
+# syntax=docker/dockerfile:1
+FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS builder
+WORKDIR /app
+# Pull only the named sibling context — primary context stays ./services/api
+COPY --from=common --link ./ /app/libs/common/
+```
+
+```bash
+docker buildx build \
+  --build-context common=./libs/common \
+  -t ghcr.io/myorg/api:latest \
+  ./services/api
+```
+
+In `docker-bake.hcl`:
+
+```hcl
+target "api" {
+  context = "./services/api"
+  contexts = {
+    common = "./libs/common"
+  }
+}
+```
+
+Cite: [Build contexts — additional build contexts](https://docs.docker.com/build/concepts/context/#additional-build-contexts),
+[Compose build — additional_contexts](https://docs.docker.com/reference/compose-file/build/#additional_contexts).
+
+**When NOT to apply.** Single-package repositories where `.` is already the
+service root, or uv/pnpm/Go workspaces that intentionally resolve a single
+root lockfile from the repo root.
 
 ---

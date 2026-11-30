@@ -4,14 +4,12 @@
 **Contents:**
 
 - SEC-001 — Always have a `.dockerignore`
-- SEC-002 — Use BuildKit
+- SEC-002 — Don't disable BuildKit (`DOCKER_BUILDKIT=0`)
 - SEC-004 — Build multi-platform with `buildx` only when needed
-- SEC-005 — Never leak `.git`, lockfile-only artifacts, or `node_modules` into images
 - SEC-006 — Use BuildKit secret mounts for build-time credentials
 - SEC-008 — Combine related `RUN` steps; don't chase a minimum layer count
 - SEC-009 — Use the compose `secrets:` block, not environment variables
 - SEC-010 — Don't substitute ARGs in `@sha256:` digests; use literal version+digest pairs
-- SEC-011 — Add `.venv` (and other platform-specific build dirs) to `.dockerignore`
 - SEC-012 — Don't `COPY` `.env` files into images
 - SEC-013 — Add `.git/` to `.dockerignore` (and never `COPY .git`)
 - SEC-014 — Don't put secrets in `ARG` or `ENV` names matching `*SECRET*` / `*TOKEN*` / `*PASSWORD*` / `*KEY*` / `*CREDENTIAL*`
@@ -127,52 +125,31 @@ Tune per project. Critically, **exclude `.env*` but include `.env.example`**
 
 ---
 
-## SEC-002 — Use BuildKit
+## SEC-002 — Don't disable BuildKit (`DOCKER_BUILDKIT=0`)
 
-**What.** Build with BuildKit, not the legacy builder: `docker build`
-on Docker Engine ≥23.0 (BuildKit is the default there), or
-`docker buildx build` (buildx always drives BuildKit).
+**What.** Never set `DOCKER_BUILDKIT=0` in CI configs, Makefiles, or shell
+scripts. BuildKit has been the default builder since Docker Engine 23.0 (and
+`docker buildx` always drives BuildKit); the legacy builder is deprecated. Pair
+with `# syntax=docker/dockerfile:1` in every Dockerfile (DOCKER-027).
 
-**Why.** BuildKit is required for `RUN --mount=type=cache` (DOCKER-009),
-`--mount=type=secret` (DOCKER-010 / SEC-006), `--mount=type=ssh`,
-`HEREDOC` syntax, named contexts, multi-stage parallelism, and SBOM/provenance
-attestation. The legacy builder supports none of these. BuildKit is
-**the default** builder since Docker Engine 23.0, so the old
-`DOCKER_BUILDKIT=1` toggle is unnecessary on any current engine. The
-legacy builder is **deprecated**; new projects should not rely on it.
+**Why.** Forcing the legacy builder via `DOCKER_BUILDKIT=0` silently breaks
+`RUN --mount=type=cache` (DOCKER-009), `--mount=type=secret` (SEC-006),
+`--mount=type=ssh` (SEC-020), `HEREDOC` syntax, `COPY --link`/`--exclude`/`--parents`,
+parallel multi-stage execution (DOCKER-043), and SBOM/provenance attestations.
 
 Cite: [BuildKit](https://docs.docker.com/build/buildkit/),
 [legacy builder deprecation](https://docs.docker.com/engine/deprecated/#legacy-builder-for-linux-images).
 
-**How.** First line of any Dockerfile that uses BuildKit features:
-
-```dockerfile
-# syntax=docker/dockerfile:1
-```
-
-The `# syntax=` directive pins the *frontend* parser version —
-independent of your Docker engine version — so the feature set you're
-targeting is stable. **Use `:1`** (not a pinned minor like `:1.7`).
-Docker's own [frontend docs](https://docs.docker.com/build/buildkit/dockerfile-frontend/)
-say: "We recommend using `docker/dockerfile:1`, which always points to
-the latest stable release of the version 1 syntax, and receives both
-'minor' and 'patch' updates." Pin a specific minor only when you have a
-hard reproducibility requirement and are willing to manually bump for
-security patches.
-
-For CI: enable buildx in the runner:
+**How.** Remove any `DOCKER_BUILDKIT=0` environment overrides (and drop
+obsolete `DOCKER_BUILDKIT=1` boilerplate on Engine ≥23.0). In GitHub Actions,
+initialize Buildx with a pinned action (BUILDX-010):
 
 ```yaml
 - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 ```
 
-**When NOT to apply.** Two real cases:
-
-1. **Windows containers.** BuildKit lacks Windows-container feature parity, so legacy is currently the only path. This is the main remaining exception.
-2. **Air-gapped environments** without internet access to fetch the frontend image. (Workaround: pull `docker/dockerfile:1` once into your local registry.)
-
-Otherwise, BuildKit is strictly better and the legacy builder is on
-borrowed time.
+**When NOT to apply.** Windows containers (where BuildKit still lacks feature
+parity). Otherwise, never disable BuildKit.
 
 ---
 
@@ -220,54 +197,6 @@ For cheaper builds, use native runners per architecture:
 
 **When NOT to apply.** When all targets are one arch. Don't pay the build
 cost for portability you don't need.
-
----
-
-## SEC-005 — Never leak `.git`, lockfile-only artifacts, or `node_modules` into images
-
-**What.** Three specific things that show up in images more often than they
-should:
-
-- **`.git`** — pulls your entire repo history into the image, including any rotated/leaked secrets in old commits, and any branch names that hint at internal projects.
-- **`node_modules` (or similar)** — bloats the image and may include native binaries built against the wrong libc.
-- **Lockfile-only artifacts** — `target/` (Rust), `.gradle/`, `.idea/`, IDE caches, coverage reports.
-
-All three are addressed by SEC-001 (`.dockerignore`), but they're common
-enough specific footguns to call out.
-
-**Why.** `.git` exposure is the worst: an attacker who pulls your image
-can browse your entire git history. If anyone ever committed a secret and
-later "removed" it (without rewriting history), it's still there. This has
-caused real production credential leaks.
-
-**How.** Make sure `.dockerignore` includes:
-
-```
-.git
-.gitignore
-node_modules
-target
-.gradle
-coverage
-*.log
-.idea
-.vscode
-```
-
-And — separately — don't write `COPY . .` followed by `RUN something-that-reads-all-files`.
-If you need git metadata at build time (commit SHA for a version tag), pass
-it as a build arg:
-
-```dockerfile
-ARG GIT_SHA
-LABEL org.opencontainers.image.revision=$GIT_SHA
-```
-
-```bash
-docker build --build-arg GIT_SHA=$(git rev-parse HEAD) .
-```
-
-**When NOT to apply.** Never — these belong out of images.
 
 ---
 
@@ -619,74 +548,6 @@ digest entirely and rely on the tag alone. Don't mix the two.
 
 ---
 
-## SEC-011 — Add `.venv` (and other platform-specific build dirs) to `.dockerignore`
-
-**What.** Beyond the obvious `.git` / `node_modules` exclusions (SEC-001
-/ SEC-005), make sure your `.dockerignore` excludes platform-specific
-build artifacts the host may have created: Python's `.venv/`, Rust's
-`target/`, Gradle's `.gradle/`, frontend `dist/`, plus tool caches like
-`.ruff_cache/`, `.mypy_cache/`, `.pytest_cache/`.
-
-**Why.** Two separate failure modes:
-
-1. **Platform mismatch.** A `.venv/` built on macOS arm64 contains
-   mach-o binaries that segfault inside a Linux container. Same for
-   `node_modules/` with native addons (`sharp`, `esbuild`,
-   `better-sqlite3`). The uv guide is [explicit](https://docs.astral.sh/uv/guides/integration/docker/#using-uv-in-docker):
-   "It is best practice to add `.venv` to a `.dockerignore` file...
-   the project virtual environment is dependent on your local platform
-   and should be created from scratch in the image."
-2. **Bloat and cache invalidation.** Even when the host artifacts are
-   compatible, copying them into the build context inflates the context
-   tarball (often by hundreds of MB) and busts the cache on every host
-   build, because the artifacts change with every local run.
-
-**How.** Extend the `.dockerignore` baseline from SEC-001:
-
-```
-# Python — platform-specific
-.venv
-venv
-__pycache__
-*.py[cod]
-*$py.class
-.pytest_cache
-.mypy_cache
-.ruff_cache
-.tox
-.nox
-
-# Node — platform-specific
-node_modules
-.next
-.nuxt
-.parcel-cache
-
-# Rust
-target
-
-# Java / Kotlin
-.gradle
-build
-
-# Frontend build outputs
-dist
-out
-.svelte-kit
-
-# Tool caches
-.cache
-.turbo
-```
-
-If your repo has multiple language ecosystems, include all of their
-build dirs — `COPY . .` doesn't care which subtree it's pulling from.
-
-**When NOT to apply.** Never. These paths should not be in container
-images regardless of stack.
-
----
-
 ## SEC-012 — Don't `COPY` `.env` files into images
 
 **What.** Reject any `COPY .env`, `COPY *.env`, `COPY .env.*`, or wildcard
@@ -759,7 +620,7 @@ allowing the copy.
 
 **What.** `.git/` must be excluded by `.dockerignore`, and no Dockerfile
 instruction should explicitly `COPY .git` into a stage that ends up in
-the final image. This is a *specific instance* of SEC-001 / SEC-005, but
+the final image. This is a *specific instance* of SEC-001 / SEC-015, but
 flag it separately because the failure mode is uniquely severe.
 
 **Why.** The `.git/` directory contains the **entire repository history**.
@@ -964,9 +825,17 @@ baseline:
 **Why.** Empirically, `.dockerignore` files drift: someone adds it once
 during scaffolding with three patterns, the repo grows new ecosystems
 (adds a Python venv, adopts pnpm, picks up cargo), and the ignore list
-never gets updated. Five months later `COPY . .` ships a 400MB
+never gets updated. Five months later `COPY . .` ships a 400 MB
 `node_modules` and a developer's `.env.local` because nothing flagged
 the gap.
+
+Platform-specific host build directories (`.venv`, `node_modules` with
+native addons like `sharp`/`esbuild`/`better-sqlite3`, Rust `target/`,
+`.gradle/`) are especially dangerous: a macOS arm64 `.venv/` contains
+Mach-O binaries that segfault inside a Linux container, inflates the
+build context by hundreds of MB, and busts the cache on every local run.
+The uv guide is explicit: *"the project virtual environment is dependent
+on your local platform and should be created from scratch in the image."*
 
 Checking for *existence* misses the most common real failure mode
 (coverage gaps). Checking against a baseline catches it.
@@ -1084,8 +953,7 @@ they slurp:
 
 - `.git/` and its history (SEC-013)
 - `.env*` files with secrets (SEC-012)
-- `.venv/` / `node_modules/` with platform-mismatched binaries (SEC-011)
-- IDE state, OS metadata, logs, build artifacts (SEC-005)
+- `.venv/` / `node_modules/` with platform-mismatched binaries, IDE state, OS metadata, logs, and build artifacts (SEC-015)
 
 The instruction itself isn't wrong — it's idiomatic and convenient — but
 it's only safe when `.dockerignore` is actually doing its job. The two
@@ -1329,11 +1197,13 @@ Cite: [Dockerfile reference — RUN --mount=type=ssh](https://docs.docker.com/re
 
 ```dockerfile
 # syntax=docker/dockerfile:1
-FROM golang:1.22 AS builder
+FROM golang:1.26-trixie AS builder
 WORKDIR /src
 
-# Tell git to trust github.com's host key (otherwise the clone prompts and hangs)
-RUN mkdir -p -m 0700 ~/.ssh && ssh-keyscan github.com >> ~/.ssh/known_hosts
+# Pin known_hosts rather than running unverified `ssh-keyscan` (which is TOFU/MITM-prone; see DEVC-019).
+# Publish GitHub's documented host keys in a committed `known_hosts` file or verify fingerprints:
+COPY known_hosts /root/.ssh/known_hosts
+RUN chmod 0644 /root/.ssh/known_hosts
 
 RUN --mount=type=ssh \
     --mount=type=cache,target=/go/pkg/mod \
@@ -1602,14 +1472,15 @@ Cite: [Docker Hardened Images](https://docs.docker.com/dhi/),
 **How.**
 
 ```dockerfile
-# build in a full image, run on a hardened/minimal one
+# build in a full or -dev image, run on a hardened/minimal one (DOCKER-044)
+# Note: for Python venvs, the hardened base must provide the same Python minor at the same path (UV-006, UV-014).
 FROM python:3.13-trixie AS build
 # ... build the venv ...
 
 # e.g. a DHI, Chainguard, or distroless runtime
 FROM <hardened-base>
-COPY --from=build /app/.venv /app/.venv
-USER nonroot
+COPY --from=build --link --chown=65532:65532 /app/.venv /app/.venv
+USER 65532:65532
 ENTRYPOINT ["/app/.venv/bin/python", "-m", "app"]
 ```
 
