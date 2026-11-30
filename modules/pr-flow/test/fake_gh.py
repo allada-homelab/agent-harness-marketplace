@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""A `gh` stand-in for pr-flow tests. See Task 3 interfaces for the replay schema."""
+"""A `gh` stand-in for pr-flow tests. Replays canned responses from FAKE_GH_REPLAY."""
 import json
 import os
+import subprocess
 import sys
 
 argv = sys.argv[1:]
@@ -20,12 +21,6 @@ def save():
 
 if argv[:2] == ["pr", "view"]:
     views = replay.get("pr_view") or []
-    if "--jq" in argv and ".url" in argv:
-        url = replay.get("pr_url") or ""
-        if not url:
-            sys.exit(1)
-        print(url)
-        sys.exit(0)
     if "--json" in argv and "url,state" in argv:
         url = replay.get("pr_url") or ""
         if not url:
@@ -66,11 +61,19 @@ elif argv[0] == "api" and "/actions/runs" in argv[1]:
         # runs: the head's runs as [{"id": …, "name": <workflow name>}].
         print(json.dumps(replay.get("runs", [])))
 elif argv[:2] == ["api", "graphql"]:
-    n = int(replay.get("threads_unresolved", 0))
-    k = int(replay.get("threads_outdated", 0))
-    nodes = ([{"isResolved": False, "isOutdated": False}] * (n - k) + [{"isResolved": False, "isOutdated": True}] * k
-             + [{"isResolved": True, "isOutdated": False}])
-    print(json.dumps({"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": nodes}}}}}))
+    gql_resps = replay.get("graphql_responses")
+    if gql_resps:
+        cur = gql_resps[0] if len(gql_resps) == 1 else gql_resps.pop(0)
+        save()
+        print(json.dumps(cur))
+    else:
+        n = int(replay.get("threads_unresolved", 0))
+        k = int(replay.get("threads_outdated", 0))
+        nodes = ([{"isResolved": False, "isOutdated": False}] * (n - k)
+                 + [{"isResolved": False, "isOutdated": True}] * k
+                 + [{"isResolved": True, "isOutdated": False}])
+        print(json.dumps({"data": {"repository": {"pullRequest": {
+            "reviewThreads": {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": nodes}}}}}))
 elif argv[:2] == ["run", "view"]:
     print("\n".join(f"LOG-FOR-{argv[2]} line {i}" for i in range(300)))
 elif argv[:2] == ["pr", "merge"]:
@@ -86,14 +89,23 @@ elif argv[:2] == ["pr", "merge"]:
             sys.exit(1)
     if views:
         merged = dict(views[-1], state="MERGED")
-        # merge_lag: how many post-merge `pr view` reads still say OPEN (GitHub read-after-write lag).
-        replay["pr_view"] = [dict(views[-1], state="OPEN")] * int(replay.get("merge_lag", 0)) + [merged]
+        # merge_lag / merge_lag_fail: post-merge `pr view` reads that still say OPEN or fail transiently.
+        lag_fails = [{"__fail__": True}] * int(replay.get("merge_lag_fail", 0))
+        lag_opens = [dict(views[-1], state="OPEN")] * int(replay.get("merge_lag", 0))
+        replay["pr_view"] = lag_fails + lag_opens + [merged]
         save()
 elif argv[:2] == ["pr", "list"] and "--base" in argv:
     print("\n".join(replay.get("stacked", {}).get(argv[argv.index("--base") + 1], [])))
 elif argv[:2] == ["pr", "list"]:
     head = argv[argv.index("--head") + 1]
-    print("1" if head in replay.get("merged_branches", []) else "0")
+    if "prs_by_head" in replay:
+        print(json.dumps(replay["prs_by_head"].get(head, [])))
+    elif head in replay.get("merged_branches", []):
+        p = subprocess.run(["git", "rev-parse", f"refs/heads/{head}"], capture_output=True, text=True)
+        sha = p.stdout.strip() if p.returncode == 0 else ""
+        print(json.dumps([{"state": "MERGED", "headRefOid": sha}]))
+    else:
+        print("[]")
 else:
     print(f"fake_gh: unhandled {argv}", file=sys.stderr)
     sys.exit(1)

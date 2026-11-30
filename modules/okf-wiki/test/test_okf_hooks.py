@@ -316,7 +316,7 @@ def test_a_wiki_only_commit_does_not_nudge(repo):
     committed_wiki(repo, "a")
     start(repo)
     concept(repo, "b")
-    run(repo, "index")                            # a capture's validate regenerates the index
+    run(repo, "index")                            # a capture's stamp/index regenerates the index
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", "capture b")
     assert stop(repo) is None

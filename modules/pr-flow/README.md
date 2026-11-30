@@ -1,83 +1,104 @@
 # pr-flow
 
 Branch + worktree → PR → watch until green → (merge when told) → teardown.
-One skill (`skills/pr-flow/SKILL.md`), one script beside it (`pr-flow.py`), one
-PostToolUse hook that hints — never blocks — when a tracked file is edited on a
-protected branch in a repo's main checkout, and after any `git push` that the
-push needs `pr-flow watch` before it is reported.
 
-Verbs: `start <slug> [--base <branch>] [--carry [<path>...] | --leave-dirty]`, `open`,
-`watch [--merge | --merge-if-only <prefix>...]`, `teardown [branch]`, `gc`. A global
-`-C <path>` (before the verb, like `git -C`) runs any verb as if started in `<path>`,
-so an agent can run `pr-flow -C <worktree> watch --merge` bare, without a `cd … &&`
-in front that a `pr-flow` permission allow rule would not match.
-`--merge-if-only` merges only when `git diff origin/<base>...<green head>` lists
-nothing outside the given prefixes, for a PR class the user standing-approved. Repeat
-it to allow several; each prefix matches itself as an exact file and everything under
-it as a directory, so `.wiki` never matches `.wikiish/` and `a.tsv` never matches
-`a.tsv.bak`. `teardown` and `gc` remove the
-worktree and delete the branch locally **and on origin**, and only once it is
-merged — an ancestor of `origin/<base>`, or a merged PR on GitHub (squash and
-rebase merges). `open` from a fork clone owner-qualifies the head.
-Exit codes: 0 green/merged/ok · 10 checks-failed · 11 conflict · 12 review ·
-13 closed · 14 timeout · 15 attempts-exhausted · 2 refusal.
+One skill (`skills/pr-flow/SKILL.md`), one script (`skills/pr-flow/pr-flow.py`) exposed via
+`bin/pr-flow`, and one hook (`hooks/protected-branch.py`) registered for both `PreToolUse`
+and `PostToolUse`. Claude Code, pi, and dsh all add `bin/` to the Bash `PATH` while the
+module is enabled, so agents invoke `pr-flow` directly.
 
-`start` holds an exclusive lock on `<git-common-dir>/pr-flow-start.lock` for its whole
-run, so parallel starts in one repo (a workflow's isolated agents) queue instead of
-failing on git's no-retry locks (`.git/config`, and the commit-graph a fetch writes
-under `fetch.writeCommitGraph`).
-`start` refuses a local branch that already exists without a worktree, and if the
-worktree cannot be created after a `--carry` it restores the carried work to main
-before failing, so no stash entry is ever left behind. It refuses on a dirty main checkout by default — pass `--carry` to move
-every uncommitted change into the new worktree, or `--carry <path>...` for
-specific ones, or `--leave-dirty` to branch anyway and leave every one of them
-on main — so another session's edits are never swept up by accident. `open`
-refuses, before pushing, a branch with no commits ahead of its base (usually a
-commit a pre-commit hook rejected). On Claude Code, `bin/pr-flow` puts a bare
-`pr-flow` on the Bash `PATH` while the plugin is enabled; other harnesses run
-`skills/pr-flow/pr-flow.py` with `python3`. Every fetch names an explicit
-`+refs/heads/<b>:refs/remotes/origin/<b>` refspec, so a single-branch clone (fetch
-refspec covering only the default branch) still gets the tracking refs that `start
---base`, `watch`'s pushed-head check and `teardown`'s merged check read. The
-`--base` it was started with is recorded (`branch.<name>.pr-flow-base`) and
-used by `open`, `watch`'s conflict hint, and `teardown`'s merged-into check, so
-a worktree started off a non-default base stays consistent through the whole
-flow. `watch` also reports `review` for a draft PR or one `mergeStateStatus:
-BLOCKED` by branch protection, and its `--merge` binds to the head commit it
-last polled green (`gh pr merge --match-head-commit`) — if the head moved
-since, it refuses rather than merging a newer, unreviewed commit; the same
-refusal names gh's message and the other likely causes (a merge commit on a
-rebase-merged branch, or a branch-protection rule unmet). `--merge` reads the
-repo's allowed methods and uses a merge commit, else rebase, else squash; the
-conflict and behind-base hints follow the same choice, so a rebase-merged repo
-is told to rebase onto the base and `push --force-with-lease`, because GitHub
-cannot rebase-merge a branch carrying a merge commit. A branch in a stack (its
-base is not a protected branch, or open PRs are based on it) is told the same,
-with the PRs above it to rebase in turn. A green head that is
-behind its base is reported with a hint, since "require branches to be up to
-date" protection refuses such a merge. An empty
-`statusCheckRollup` is either no CI for this PR (none configured, or every
-workflow's `paths` filter misses the change) or the gap right after `open`'s
-push before GitHub Actions registers its check runs. `watch` tells them apart
-with `gh api repos/{owner}/{repo}/actions/runs?head_sha=`: a matching workflow
-usually registers a run within seconds, so zero runs on a head whose
-`mergeStateStatus` is `CLEAN`, held for `--no-runs-confirm` seconds (default
-20), is a verified green that `--merge` acts on — except in a repo with a
-workflow that runs on every pull request (an `on: pull_request` with no
-`paths`/`paths-ignore` filter). There zero runs only means GitHub has not
-dispatched the run yet, which has taken over ten minutes, so `watch` skips the
-shortcut and waits out the grace window, and `--merge` refuses the unverified
-result. Otherwise the empty rollup is
-polled, at most every `--no-checks-poll` seconds (default 15, no backoff), for
-up to `--no-checks-grace` seconds (default 300, reset whenever the head moves)
-before `watch` treats it as an unverified green — a check that shows up during
-the grace window is classified normally, failure included. Every poll also fetches
-`origin/<branch>` and refuses to classify a snapshot whose `headRefOid` is not
-the commit actually pushed: right after a push GitHub's PR object can still
-report the previous head with its already-green checks, which used to come back
-`green` in seconds for a commit whose CI had not started. That wait is bounded by
-the same grace window; past it the snapshot is classified but `--merge` refuses,
-as it does after an empty rollup. The post-merge confirmation read tolerates the
-same lag (five reads, two seconds apart) before giving up.
+## Commands
 
-Tests: `uv run --with pytest --python 3.12 pytest -q modules/pr-flow/test`.
+Global option: `-C <path>` (before the verb, like `git -C`) runs any verb as if started in
+`<path>`, so an agent can run `pr-flow -C <worktree> watch --merge` bare without a
+`cd … &&` prefix that a permission allow rule would not match.
+
+- `pr-flow start <slug> [--base <branch>] [--carry [<path>...] | --leave-dirty]`
+- `pr-flow open [--title <title>] [--body-file <path>] [--draft]`
+- `pr-flow watch [--merge | --merge-if-only <prefix>...]`
+- `pr-flow teardown [branch]`
+- `pr-flow gc [--dry-run]`
+
+Exit codes: `0` green/merged/ok · `10` checks-failed · `11` conflict · `12` review ·
+`13` closed · `14` timeout · `15` attempts-exhausted · `2` refusal.
+
+Every non-refusal verdict prints `pr-flow: <verb> <verdict> [<url-or-path>]` as its final
+stdout line; refusals print `pr-flow: <reason>` to stderr and exit 2.
+
+## Start & worktree setup
+
+`start` holds an exclusive lock on `<git-common-dir>/pr-flow-start.lock` for its whole run,
+so parallel starts in one repo queue instead of failing on git's no-retry locks
+(`.git/config`, and the commit-graph a fetch writes under `fetch.writeCommitGraph`).
+
+- Refuses protected branch names, a local branch that already exists without a worktree, or
+  a worktree path collision with another branch.
+- Refuses on a dirty main checkout by default — pass `--carry` to move all uncommitted
+  changes into the new worktree, `--carry <path>...` for specific paths, or `--leave-dirty`
+  to branch anyway and leave them untouched on main. If creating or seeding the worktree
+  fails after stashing, `start` restores the carried work to main before failing.
+- Copies gitignored files matched by `.worktreeinclude` (refusing paths outside the repo or
+  virtualenvs with `pyvenv.cfg`, preserving symlinks inside matched directories).
+- Records `--base` in `branch.<name>.pr-flow-base` so `open`, `watch`, and `teardown` stay
+  consistent on non-default bases.
+- Every fetch uses an explicit `+refs/heads/<b>:refs/remotes/origin/<b>` refspec so
+  single-branch clones still populate tracking refs.
+
+## Open, watching & merging
+
+`open` refuses detached `HEAD`, protected branches, branches with no commits ahead of their
+base, and branches whose PR is already `MERGED` (checked before pushing). From a fork clone
+it owner-qualifies `--head`.
+
+`watch` polls until a terminal verdict:
+
+- **Stale-head protection**: every poll queries `git ls-remote origin refs/heads/<branch>`
+  and refuses to classify a snapshot whose `headRefOid` lags the pushed commit (bounded by
+  `--no-checks-grace`, after which it classifies unverified and `--merge` refuses).
+- **Empty `statusCheckRollup`**: once `--no-runs-confirm` (default 20s) has elapsed, `watch`
+  queries `actions/runs?head_sha=` for a `CLEAN` PR — zero runs means no CI applies (verified
+  green, `--merge` allowed), unless the repo has an unfiltered `pull_request` /
+  `pull_request_target` workflow, in which case it waits out `--no-checks-grace` (default
+  300s) and treats the result as unverified. Empty-rollup and stale-head sleeps are capped at
+  `--no-checks-poll` (default 15s).
+- **Review verdict**: reports pending `ownership` gates, draft PRs, unresolved review threads
+  and `CHANGES_REQUESTED`, and `mergeStateStatus: BLOCKED` by branch protection.
+- **Merging**: `--merge` binds to the green commit (`gh pr merge --match-head-commit`),
+  chooses the repo's allowed method (merge commit, else rebase, else squash), and tolerates
+  post-merge read-after-write lag (five reads, two seconds apart). `--merge-if-only <prefix>`
+  (repeatable) merges only when `git diff origin/<base>...<green head>` lists nothing outside
+  the given exact files or directories.
+- **Sync hints**: conflict and behind-base hints tell the agent to rebase +
+  `push --force-with-lease` on rebase-only repos or stacked branches, and merge otherwise.
+
+## Teardown & GC
+
+`teardown` and `gc` remove the worktree and delete the branch locally **and on origin**, only
+after verifying it is merged — either an ancestor of `origin/<base>` or a `MERGED` PR on
+GitHub whose `headRefOid` matches the local branch tip (with no `OPEN` PR for that branch).
+
+- `gc --dry-run` reports which worktrees would be swept without removing anything or invoking
+  `devc`.
+- When `devc` is on `PATH`, teardown runs `devc down <worktree>` (best-effort, with a
+  process-group timeout) before removing the worktree. Inside a dev container that exports
+  `LOCAL_WORKSPACE_FOLDER`, `pr-flow` translates the worktree path to its host path so `devc`
+  matches the container's host-path label.
+
+## Hooks
+
+`hooks/protected-branch.py` runs on both hook events:
+
+- **`PreToolUse` (Bash)**: blocks (exit 2) mutating `git` commands targeting a repo's main
+  checkout on a protected branch (`fetch`, `pull --ff-only`, and read-only commands are
+  allowed; a repo can opt out via `git config pr-flow.allowMainCheckout true`), bare
+  `git worktree add` anywhere, and shared-stack `git stash` commands (`list`, `show`,
+  `create`, and `apply <sha>` are allowed).
+- **`PostToolUse` (Edit/Write/NotebookEdit, Bash)**: hints once per session per repo when a
+  tracked file is edited on a protected branch in the main checkout, and reminds after any
+  `git push` to run `pr-flow watch` before reporting the push.
+
+## Tests
+
+```sh
+uv run --with pytest pytest -q modules/pr-flow/test
+```

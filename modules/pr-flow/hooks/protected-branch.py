@@ -25,14 +25,11 @@ import tempfile
 
 PROTECTED = {"main", "master", "dev", "develop", "production", "release"}
 EDIT_TOOLS = {"Edit", "Write", "NotebookEdit"}
-SEP = r"(?:^|[;&|(\n])\s*"
-GIT = re.compile(SEP + r"(?:[A-Za-z_]\w*=\S*\s+)*git((?:\s+-[Cc]\s+\S+)*)\s+([\w-]+)(?=[\s;&|)]|$)([^;&|\n]*)")
 MUTATING = {"commit", "checkout", "switch", "reset", "clean", "rebase", "merge", "cherry-pick", "revert",
             "restore", "am", "pull", "stash"}
-# Reading the stack, and applying a named entry; pop/drop/clear/branch or a bare apply act on
-# whichever entry is on top, possibly another session's.
-STASH_OK = re.compile(r"\s+((list|show|create)(?=\s|$)|apply(\s+-\S+)*\s+[^-\s])")
-CD = re.compile(SEP + r"cd\s+([^\s;&|)]+)")
+GIT_VAL_FLAGS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"}
+ENV_ASSIGN = re.compile(r"^[A-Za-z_]\w*=")
+HEREDOC_DELIM = re.compile(r"""^\s*(?:'([^']+)'|"([^"]+)"|\\(\S+)|([^\s;&|<>()'"`]+))""")
 
 
 def git(d, *args):
@@ -41,52 +38,271 @@ def git(d, *args):
 
 def protected_main(d):
     """(root, branch) when `d` is in a repo's main checkout on a protected branch, else None."""
-    top = git(d, "rev-parse", "--show-toplevel")
-    if top.returncode:
+    p = git(d, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir",
+            "--abbrev-ref", "HEAD")
+    if p.returncode:
         return None
-    branch = git(d, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+    lines = p.stdout.splitlines()
+    if len(lines) != 4:
+        return None
+    top, git_dir, common_dir, branch = lines
     if branch not in PROTECTED:
         return None
-    dirs = git(d, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir").stdout.split()
-    if len(dirs) != 2 or dirs[0] != dirs[1]:
+    if git_dir != common_dir:
         return None  # linked worktree: a branch here is the agent's own
     if git(d, "config", "--bool", "pr-flow.allowMainCheckout").stdout.strip() == "true":
         return None
-    return top.stdout.strip(), branch
+    return top, branch
 
 
 def resolve(base, path):
     """`path` taken from `base`, or None when the shell would have to expand it."""
     if base is None or "$" in path or "`" in path:
         return None
-    p = os.path.join(base, os.path.expanduser(path.strip("\"'")))
+    p = os.path.join(base, os.path.expanduser(path))
     return os.path.realpath(p) if os.path.isdir(p) else None
+
+
+def _strip_heredocs(cmd):
+    """Drop heredoc bodies so literal text inside `<<EOF ... EOF` is never parsed as commands."""
+    out = []
+    pending = []
+    for line in cmd.splitlines():
+        if pending:
+            strip_tabs, delim = pending[0]
+            cand = line.lstrip("\t") if strip_tabs else line
+            if cand == delim:
+                pending.pop(0)
+            continue
+        out.append(line)
+        in_s = in_d = False
+        i = 0
+        while i < len(line):
+            ch = line[i]
+            if in_s:
+                if ch == "'":
+                    in_s = False
+            elif in_d:
+                if ch == "\\" and i + 1 < len(line):
+                    i += 2
+                    continue
+                if ch == '"':
+                    in_d = False
+            else:
+                if ch == "\\" and i + 1 < len(line):
+                    i += 2
+                    continue
+                if ch == "'":
+                    in_s = True
+                elif ch == '"':
+                    in_d = True
+                elif ch == "#" and (i == 0 or line[i - 1] in (" ", "\t")):
+                    break
+                elif ch == "<" and i + 1 < len(line) and line[i + 1] == "<":
+                    if i + 2 < len(line) and line[i + 2] == "<":
+                        i += 3  # here-string <<<, not a heredoc
+                        continue
+                    j = i + 2
+                    strip_tabs = False
+                    if j < len(line) and line[j] == "-":
+                        strip_tabs = True
+                        j += 1
+                    m = HEREDOC_DELIM.match(line[j:])
+                    if m:
+                        delim = next(g for g in m.groups() if g is not None)
+                        pending.append((strip_tabs, delim))
+                        i = j + m.end()
+                        continue
+            i += 1
+    return "\n".join(out)
+
+
+def _iter_commands(cmd):
+    """Split a shell command into simple commands (lists of unquoted tokens) plus subshell markers."""
+    s = _strip_heredocs(cmd)
+    tokens = []
+    cur = []
+    in_tok = False
+    in_s = in_d = False
+    i = 0
+    n = len(s)
+
+    def flush_tok():
+        nonlocal in_tok
+        if in_tok:
+            tokens.append("".join(cur))
+            cur.clear()
+            in_tok = False
+
+    def flush_cmd():
+        flush_tok()
+        if tokens:
+            res = list(tokens)
+            tokens.clear()
+            return res
+        return None
+
+    while i < n:
+        ch = s[i]
+        if in_s:
+            if ch == "'":
+                in_s = False
+            else:
+                cur.append(ch)
+            i += 1
+            continue
+        if in_d:
+            if ch == "\\" and i + 1 < n:
+                nxt = s[i + 1]
+                if nxt == "\n":
+                    i += 2
+                    continue
+                if nxt in ('"', "\\"):
+                    cur.append(nxt)
+                else:
+                    cur.append("\\")
+                    cur.append(nxt)
+                i += 2
+                continue
+            if ch == '"':
+                in_d = False
+            else:
+                cur.append(ch)
+            i += 1
+            continue
+        # Unquoted
+        if ch == "\\" and i + 1 < n:
+            nxt = s[i + 1]
+            if nxt != "\n":
+                cur.append(nxt)
+                in_tok = True
+            i += 2
+            continue
+        if ch == "'":
+            in_s = True
+            in_tok = True
+            i += 1
+            continue
+        if ch == '"':
+            in_d = True
+            in_tok = True
+            i += 1
+            continue
+        if ch == "#" and not in_tok:
+            while i < n and s[i] != "\n":
+                i += 1
+            continue
+        if ch in (" ", "\t"):
+            flush_tok()
+            i += 1
+            continue
+        if ch in (";", "|", "&", "\n"):
+            c = flush_cmd()
+            if c is not None:
+                yield c
+            i += 1
+            continue
+        if ch in ("(", ")"):
+            c = flush_cmd()
+            if c is not None:
+                yield c
+            yield (ch,)
+            i += 1
+            continue
+        cur.append(ch)
+        in_tok = True
+        i += 1
+
+    c = flush_cmd()
+    if c is not None:
+        yield c
+
+
+def _iter_git_commands(cmd, initial_cwd):
+    """Yield `(target_dir, verb, rest_tokens)` for each `git` invocation in `cmd`."""
+    current_cwd = initial_cwd
+    cwd_stack = []
+    for item in _iter_commands(cmd):
+        if isinstance(item, tuple):
+            if item[0] == "(":
+                cwd_stack.append(current_cwd)
+            elif item[0] == ")" and cwd_stack:
+                current_cwd = cwd_stack.pop()
+            continue
+        tokens = item
+        while tokens and ENV_ASSIGN.match(tokens[0]):
+            tokens = tokens[1:]
+        if not tokens:
+            continue
+        if tokens[0] == "cd":
+            args = tokens[1:]
+            if args and args[0] == "--":
+                args = args[1:]
+            if args:
+                current_cwd = resolve(current_cwd, args[0])
+            continue
+        if tokens[0] != "git":
+            continue
+        target = current_cwd
+        i = 1
+        while i < len(tokens) and tokens[i].startswith("-"):
+            tok = tokens[i]
+            if tok == "--":
+                i += 1
+                break
+            if tok == "-C":
+                if i + 1 < len(tokens):
+                    target = resolve(target, tokens[i + 1])
+                    i += 2
+                else:
+                    i += 1
+            elif tok.startswith("-C") and len(tok) > 2:
+                target = resolve(target, tok[2:])
+                i += 1
+            elif tok == "-c":
+                i += 2
+            elif tok.startswith("-c") and len(tok) > 2:
+                i += 1
+            elif tok in GIT_VAL_FLAGS:
+                i += 2
+            else:
+                i += 1
+        if i >= len(tokens):
+            continue
+        yield target, tokens[i], tokens[i + 1:]
+
+
+def _stash_allowed(rest):
+    """Reading the stack, and applying a named entry; pop/drop/clear/branch or a bare apply
+    act on whichever entry is on top, possibly another session's."""
+    if not rest:
+        return False
+    sub = rest[0]
+    if sub in ("list", "show", "create"):
+        return True
+    if sub == "apply":
+        return any(not t.startswith("-") for t in rest[1:])
+    return False
 
 
 def block(ev):
     if ev.get("tool_name") != "Bash":
         return None
     cmd = (ev.get("tool_input") or {}).get("command") or ""
-    for m in GIT.finditer(cmd):
-        flags, verb, rest = m.groups()
-        if verb == "worktree" and re.match(r"\s+add(?=\s|$)", rest):
+    initial_cwd = ev.get("cwd") or os.getcwd()
+    for target, verb, rest in _iter_git_commands(cmd, initial_cwd):
+        if verb == "worktree" and rest and rest[0] == "add":
             return ("pr-flow: make worktrees with `pr-flow start <slug>` (`--base <branch>` for one off "
                     "another branch), not `git worktree add`: start applies the setup rules (no copied "
                     "virtualenvs, .worktreeinclude, a recorded base) that a bare add skips.")
-        if verb == "stash" and not STASH_OK.match(rest):
+        if verb == "stash" and not _stash_allowed(rest):
             return ("pr-flow: every worktree and session shares one stash stack, so this can take or drop "
                     "another session's entry. Set work aside with a WIP commit, or `git stash create` and "
                     "`git stash apply <sha>`.")
         if verb not in MUTATING or (verb == "pull" and "--ff-only" in rest):
             continue
-        if verb == "stash" and re.match(r"\s+(list|show|create)(?=\s|$)", rest):
+        if verb == "stash" and rest and rest[0] in ("list", "show", "create"):
             continue
-        target = ev.get("cwd") or os.getcwd()
-        cds = [c for c in CD.finditer(cmd) if c.start() < m.start()]
-        if cds:
-            target = resolve(target, cds[-1].group(1))
-        for c in re.finditer(r"-C\s+(\S+)", flags):
-            target = resolve(target, c.group(1))
         hit = protected_main(target) if target else None
         if hit:
             root, branch = hit
@@ -100,7 +316,8 @@ def block(ev):
 
 def push_hint(ev):
     cmd = (ev.get("tool_input") or {}).get("command") or ""
-    if not any(m.group(2) == "push" for m in GIT.finditer(cmd)):
+    initial_cwd = ev.get("cwd") or os.getcwd()
+    if not any(verb == "push" for _, verb, _ in _iter_git_commands(cmd, initial_cwd)):
         return None
     return ("pr-flow: a push is not a result. If it updated a PR, run `pr-flow -C <worktree> watch` before "
             "reporting it: watch waits until the PR head is the commit you pushed (a GitHub error can drop a "
@@ -126,13 +343,14 @@ def hint(ev):
     if git(d, "ls-files", "--error-unmatch", "--", fp).returncode:
         return None  # untracked: .env, overlays, scratch
     sid = str(ev.get("session_id") or os.getppid())
+    sid_hash = hashlib.sha256(sid.encode()).hexdigest()[:16]
     # Own 0700 dir per user: in shared /tmp another local user could pre-create the marker
     # and silence the hint. os.open below still refuses a pre-existing file or symlink.
     mdir = os.path.join(tempfile.gettempdir(), f"pr-flow-hint-{os.getuid()}")
     os.makedirs(mdir, mode=0o700, exist_ok=True)
     if os.stat(mdir).st_uid != os.getuid() or (os.stat(mdir).st_mode & 0o077):
         return None
-    marker = os.path.join(mdir, f"{sid}.{hashlib.sha1(root.encode()).hexdigest()[:12]}")
+    marker = os.path.join(mdir, f"{sid_hash}.{hashlib.sha1(root.encode()).hexdigest()[:12]}")
     try:
         fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         os.close(fd)

@@ -42,7 +42,8 @@ session's next prompt or tool call (or its Stop hook).
 ## Design notes
 
 - **Identity.** Each session is keyed by the id its harness exports to shell commands:
-  `CLAUDE_CODE_SESSION_ID`, `PI_SESSION_ID` or `DSH_SESSION_ID`, in that order. Hooks read
+  `PI_SESSION_ID`, `DSH_SESSION_ID` or `CLAUDE_CODE_SESSION_ID`, in that order (so a nested
+  pi or dsh session uses its own id rather than an outer Claude's). Hooks read
   `session_id` from their stdin, which is the same id; the pi and dsh hook runners also export
   their variable to handlers, which is how a hook tells which harness it serves. On Claude the
   SessionStart hook also exports `SWITCHBOARD_SESSION_ID` through `CLAUDE_ENV_FILE` as a fallback.
@@ -69,6 +70,7 @@ session's next prompt or tool call (or its Stop hook).
 ## Checks
 
 ```bash
-python3 -m pytest modules/switchboard/test
+uv run --with pytest pytest modules/switchboard/test
+python3 -m unittest discover -s modules/switchboard/test
 bin/check.sh
 ```

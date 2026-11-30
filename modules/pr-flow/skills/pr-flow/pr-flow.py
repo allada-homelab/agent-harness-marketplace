@@ -44,7 +44,7 @@ def sh(*args, cwd=None, check=True, timeout=600):
     p = subprocess.run([str(a) for a in args], cwd=cwd, text=True, capture_output=True, timeout=timeout)
     if check and p.returncode:
         raise Fail(f"{' '.join(map(str, args))} failed (rc {p.returncode}): {p.stderr.strip() or p.stdout.strip()}")
-    return p.stdout.strip()
+    return p.stdout.rstrip("\r\n")
 
 
 def git(*args, cwd=None, **kw):
@@ -79,9 +79,9 @@ class Ctx:
 
 
 def repo_ctx(cwd):
-    out = git("rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", cwd=cwd).splitlines()
-    git_dir, common = Path(out[0]), Path(out[1])
-    branch = git("rev-parse", "--abbrev-ref", "HEAD", cwd=cwd)
+    out = git("rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "--abbrev-ref", "HEAD",
+              cwd=cwd).splitlines()
+    git_dir, common, branch = Path(out[0]), Path(out[1]), out[2]
     return Ctx(main_root=common.parent, common_dir=common, is_main=(git_dir == common), branch=branch)
 
 
@@ -184,15 +184,21 @@ def worktreeinclude_matches(root):
             continue
         if os.path.isabs(pattern) or pattern.startswith("~"):
             raise Fail(f".worktreeinclude: {pattern!r} must be a repo-relative pattern")
-        for src in glob.glob(str(root / pattern), recursive=True):
-            resolved = Path(src).resolve()
+        for src in glob.glob(str(root_r / pattern), recursive=True):
+            src_path = Path(src)
+            resolved = src_path.resolve()
             try:
-                rel = resolved.relative_to(root_r)
+                resolved_rel = resolved.relative_to(root_r)
             except ValueError:
                 raise Fail(f".worktreeinclude: {pattern!r} resolves outside the repo ({resolved})")
-            if rel.parts and rel.parts[0] in (".git", ".claude"):
+            try:
+                rel = Path(os.path.normpath(src)).relative_to(root_r)
+            except ValueError:
+                raise Fail(f".worktreeinclude: {pattern!r} resolves outside the repo ({src_path})")
+            if rel.parts and (rel.parts[0] == ".git" or rel.parts[:2] == (".claude", "worktrees")):
                 continue
-            ancestors = [root_r / Path(*rel.parts[:i]) for i in range(1, len(rel.parts) + 1)]
+            ancestors = ([root_r / Path(*rel.parts[:i]) for i in range(1, len(rel.parts) + 1)]
+                         + [root_r / Path(*resolved_rel.parts[:i]) for i in range(1, len(resolved_rel.parts) + 1)])
             if any((a / "pyvenv.cfg").is_file() for a in ancestors) or (
                     resolved.is_dir() and next(resolved.rglob("pyvenv.cfg"), None)):
                 raise Fail(f".worktreeinclude: {pattern!r} copies a virtualenv ({rel}); its absolute paths "
@@ -208,7 +214,7 @@ def copy_worktreeinclude(root, wt, rel_paths):
         src, dst = root / rel, wt / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         if src.is_dir():
-            shutil.copytree(src, dst, dirs_exist_ok=True)
+            shutil.copytree(src, dst, dirs_exist_ok=True, symlinks=True)
         else:
             shutil.copy2(src, dst)
 
@@ -229,113 +235,157 @@ def drop_stash(root, tag):
             return
 
 
+def _resolve_carry_path(p, cwd, root_r):
+    cand = Path(p)
+    if cand.is_absolute():
+        try:
+            return cand.resolve().relative_to(root_r)
+        except ValueError:
+            raise Fail(f"--carry {p}: path is outside the repo")
+    from_cwd = (cwd / cand).resolve()
+    try:
+        rel = from_cwd.relative_to(root_r)
+    except ValueError:
+        rel = None
+    if rel is None or (not (root_r / rel).exists() and (root_r / cand).exists()):
+        try:
+            rel = (root_r / cand).resolve().relative_to(root_r)
+        except ValueError:
+            raise Fail(f"--carry {p}: path is outside the repo")
+    return rel
+
+
+def _in_worktreeinclude(rel, include):
+    return any(rel == inc or rel.is_relative_to(inc) for inc in include)
+
+
 def cmd_start(a):
-    ctx = repo_ctx(Path.cwd())
+    cwd = Path.cwd()
+    ctx = repo_ctx(cwd)
     # Held until exit. Parallel starts (a workflow's isolated agents) otherwise fail on git's
     # no-retry locks: .git/config for the base and tracking writes, and the commit-graph a fetch
     # writes under fetch.writeCommitGraph.
-    lock = open(ctx.common_dir / "pr-flow-start.lock", "w")
-    fcntl.flock(lock, fcntl.LOCK_EX)
-    root = ctx.main_root
-    base = a.base or default_base(root)
-    branch = a.slug if "/" in a.slug else f"feat/{a.slug}"
-    if branch in PROTECTED:
-        raise Fail(f"{branch} is a protected branch name")
-    real = ensure_worktree_dirs(root)
-    existing = worktree_for_branch(root, branch)
-    if existing:
-        warn(f"worktree for {branch} already exists")
-        print(existing)
-        return done("start", "ok", existing)
-    fetch_tracking(base, root)
-    if subprocess.run([GIT, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], cwd=root,
-                      capture_output=True).returncode == 0:
-        raise Fail(f"branch {branch} already exists locally but has no worktree; delete it or pick another slug")
-    wt = real / branch.replace("/", "-")
-    include = worktreeinclude_matches(root)
-    # Exclude .worktreeinclude targets from both the dirty check and the stash — they're
-    # meant to be copied to the new worktree, not moved out of root (stash would remove the
-    # only copy of an untracked one, e.g. .env, until `stash apply` lands it in the worktree
-    # instead; and a .worktreeinclude-only diff must not trip the "main is dirty" refusal).
-    excludes = [f":(exclude){p.as_posix()}" for p in include]
-    tag = None
-    if a.leave_dirty and a.carry is not None:
-        raise Fail("--leave-dirty and --carry are mutually exclusive")
-    if ctx.is_main:
-        dirty = git("status", "--porcelain", "--", ".", *excludes, cwd=root)
-        if dirty and a.leave_dirty:
-            # Someone else's in-flight edits: the worktree branches off origin/<base>, so they
-            # neither travel with it nor get touched on main.
-            warn(f"left on main (not carried):\n{dirty}")
-        elif dirty:
-            if a.carry is None:
-                raise Fail(f"{dirty}\nmain checkout has uncommitted changes; rerun with --carry to move "
-                           "ALL of them into the new worktree, --carry <path>... for specific ones, "
-                           "or --leave-dirty to leave them all on main")
-            stash_tag = f"pr-flow start {branch} {secrets.token_hex(4)}"
-            if a.carry:
-                for p in a.carry:
-                    if Path(p) in include:
-                        raise Fail(f"{p} is a .worktreeinclude target and is copied, not moved; "
-                                   "drop it from --carry")
-                for p in a.carry:
-                    if not git("status", "--porcelain", "--", p, cwd=root):
-                        raise Fail(f"--carry {p}: no uncommitted changes for that path (typo?)")
-                git("stash", "push", "-q", "-u", "-m", stash_tag, "--", *a.carry, cwd=root)
-                carried_n = len(a.carry)
-            else:
-                git("stash", "push", "-q", "-u", "-m", stash_tag, "--", ".", *excludes, cwd=root)
-                carried_n = len(dirty.splitlines())
-            # The exclude pathspec can leave nothing to stash (e.g. the only dirty content was
-            # a .worktreeinclude match) — `git stash push` then no-ops ("No local changes to
-            # save") without creating an entry. Look it up now, immediately after the push, so
-            # that ambiguity is resolved right here rather than surfacing as a bogus "stash
-            # apply conflicted" warning later.
-            if stash_sha(root, stash_tag) is not None:
-                tag = stash_tag
-                warn(f"carried: {carried_n} path(s)")
+    with open(ctx.common_dir / "pr-flow-start.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        root = ctx.main_root
+        base = a.base or default_base(root)
+        if a.slug in PROTECTED:
+            raise Fail(f"{a.slug} is a protected branch name")
+        branch = a.slug if "/" in a.slug else f"feat/{a.slug}"
+        if branch in PROTECTED:
+            raise Fail(f"{branch} is a protected branch name")
+        real = ensure_worktree_dirs(root)
+        existing = worktree_for_branch(root, branch)
+        if existing:
+            warn(f"worktree for {branch} already exists")
+            print(existing)
+            return done("start", "ok", existing)
+        fetch_tracking(base, root)
+        if subprocess.run([GIT, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], cwd=root,
+                          capture_output=True, timeout=30).returncode == 0:
+            raise Fail(f"branch {branch} already exists locally but has no worktree; delete it or pick another slug")
+        wt = real / branch.replace("/", "-")
+        if wt.exists() or any(p.resolve() == wt.resolve() for p, _ in worktrees(root)):
+            raise Fail(f"worktree path {wt} already exists for another branch; pick another slug")
+        include = worktreeinclude_matches(root)
+        # Exclude .worktreeinclude targets from both the dirty check and the stash — they're
+        # meant to be copied to the new worktree, not moved out of root (stash would remove the
+        # only copy of an untracked one, e.g. .env, until `stash apply` lands it in the worktree
+        # instead; and a .worktreeinclude-only diff must not trip the "main is dirty" refusal).
+        excludes = [f":(exclude){p.as_posix()}" for p in include]
+        tag = None
+        if a.leave_dirty and a.carry is not None:
+            raise Fail("--leave-dirty and --carry are mutually exclusive")
+        if ctx.is_main:
+            dirty = git("status", "--porcelain", "--", ".", *excludes, cwd=root)
+            if dirty and a.leave_dirty:
+                # Someone else's in-flight edits: the worktree branches off origin/<base>, so they
+                # neither travel with it nor get touched on main.
+                warn(f"left on main (not carried):\n{dirty}")
+            elif dirty:
+                if a.carry is None:
+                    raise Fail(f"{dirty}\nmain checkout has uncommitted changes; rerun with --carry to move "
+                               "ALL of them into the new worktree, --carry <path>... for specific ones, "
+                               "or --leave-dirty to leave them all on main")
+                stash_tag = f"pr-flow start {branch} {secrets.token_hex(4)}"
+                if a.carry:
+                    root_r = root.resolve()
+                    carry_rels = [_resolve_carry_path(p, cwd, root_r) for p in a.carry]
+                    for raw_p, rel in zip(a.carry, carry_rels):
+                        if _in_worktreeinclude(rel, include):
+                            raise Fail(f"{raw_p} is a .worktreeinclude target and is copied, not moved; "
+                                       "drop it from --carry")
+                    carry_args = [rel.as_posix() for rel in carry_rels]
+                    for raw_p, rel_s in zip(a.carry, carry_args):
+                        if not git("status", "--porcelain", "--", rel_s, cwd=root):
+                            raise Fail(f"--carry {raw_p}: no uncommitted changes for that path (typo?)")
+                    git("stash", "push", "-q", "-u", "-m", stash_tag, "--", *carry_args, cwd=root)
+                    carried_n = len(carry_args)
+                else:
+                    git("stash", "push", "-q", "-u", "-m", stash_tag, "--", ".", *excludes, cwd=root)
+                    carried_n = len(dirty.splitlines())
+                # The exclude pathspec can leave nothing to stash (e.g. the only dirty content was
+                # a .worktreeinclude match) — `git stash push` then no-ops ("No local changes to
+                # save") without creating an entry. Look it up now, immediately after the push, so
+                # that ambiguity is resolved right here rather than surfacing as a bogus "stash
+                # apply conflicted" warning later.
+                if stash_sha(root, stash_tag) is not None:
+                    tag = stash_tag
+                    warn(f"carried: {carried_n} path(s)")
+            elif a.carry is not None:
+                warn("--carry ignored: nothing to carry")
         elif a.carry is not None:
-            warn("--carry ignored: nothing to carry")
-    elif a.carry is not None:
-        warn("--carry ignored: run start from the main checkout")
-    try:
-        git("worktree", "add", "-q", "-b", branch, wt, f"origin/{base}", cwd=root)
-    except Fail as e:
-        # The carried work is only in the stash at this point: put it back where it came from
-        # before failing, so a failed start is a no-op rather than a hidden stash entry.
+            warn("--carry ignored: run start from the main checkout")
+        wt_created = False
+        try:
+            git("worktree", "add", "-q", "-b", branch, wt, f"origin/{base}", cwd=root)
+            wt_created = True
+            git("config", f"branch.{branch}.pr-flow-base", base, cwd=root)
+            copy_worktreeinclude(root, wt, include)
+        except (Fail, OSError) as e:
+            if wt_created:
+                try:
+                    git("worktree", "remove", "--force", wt, cwd=root)
+                except Fail:
+                    pass
+                try:
+                    git("branch", "-D", branch, cwd=root)
+                except Fail:
+                    pass
+            # The carried work is only in the stash at this point: put it back where it came from
+            # before failing, so a failed start is a no-op rather than a hidden stash entry.
+            if tag:
+                sha = stash_sha(root, tag)
+                try:
+                    git("stash", "apply", "-q", sha, cwd=root)
+                    drop_stash(root, tag)
+                except Fail as e2:
+                    raise Fail(f"{e}\ncarried work is in stash '{tag}' (restore failed: {e2})")
+            raise e if isinstance(e, Fail) else Fail(str(e))
         if tag:
             sha = stash_sha(root, tag)
+            if sha is None:
+                raise Fail(f"stash '{tag}' was created but can no longer be found; check `git stash list` in {root}")
             try:
-                git("stash", "apply", "-q", sha, cwd=root)
+                git("stash", "apply", "-q", sha, cwd=wt)
                 drop_stash(root, tag)
-            except Fail as e2:
-                raise Fail(f"{e}\ncarried work is in stash '{tag}' (restore failed: {e2})")
-        raise
-    git("config", f"branch.{branch}.pr-flow-base", base, cwd=root)
-    copy_worktreeinclude(root, wt, include)
-    if tag:
-        sha = stash_sha(root, tag)
-        if sha is None:
-            raise Fail(f"stash '{tag}' was created but can no longer be found; check `git stash list` in {root}")
-        try:
-            git("stash", "apply", "-q", sha, cwd=wt)
-            drop_stash(root, tag)
-        except Fail as e:
-            warn(f"stash apply conflicted; entry '{tag}' kept for you to resolve: {e}")
-    print(wt)
-    return done("start", "ok", wt)
+            except Fail as e:
+                warn(f"stash apply conflicted; entry '{tag}' kept for you to resolve: {e}")
+        print(wt)
+        return done("start", "ok", wt)
 
 
-def pr_url(cwd):
+def pr_url(cwd, branch=None):
     """Look up the current branch's PR.
 
     Returns (url, state) — state is one of gh's PR states ("OPEN", "CLOSED", "MERGED").
     Returns (None, None) if gh fails (no PR exists for this branch, not pushed, etc).
     """
     try:
-        data = json.loads(gh("pr", "view", "--json", "url,state", cwd=cwd))
+        args = ["pr", "view", *([branch] if branch else []), "--json", "url,state"]
+        data = json.loads(gh(*args, cwd=cwd))
         return data.get("url"), data.get("state")
-    except Fail:
+    except (Fail, ValueError):
         return None, None
 
 
@@ -343,8 +393,16 @@ FIELDS = "state,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup,url,
 BAD = {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"}
 OK = {"SUCCESS", "SKIPPED", "NEUTRAL"}
 SLEEP_SCALE = float(os.environ.get("PR_FLOW_SLEEP", "1"))
-THREADS_Q = ("query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n)"
-             "{reviewThreads(first:100){nodes{isResolved,isOutdated}}}}}")
+THREADS_Q = (
+    "query($o:String!,$r:String!,$n:Int!,$c:String){repository(owner:$o,name:$r){pullRequest(number:$n)"
+    "{reviewThreads(first:100,after:$c){pageInfo{hasNextPage,endCursor}nodes{isResolved,isOutdated}}}}}"
+)
+PR_URL_RE = re.compile(r"https?://[^/]+/([^/]+)/([^/]+)/pull/\d+")
+
+
+def pr_owner_repo(pr):
+    m = PR_URL_RE.match(pr.get("url") or "")
+    return (m.group(1), m.group(2)) if m else (None, None)
 
 
 def poll(cwd):
@@ -354,20 +412,27 @@ def poll(cwd):
 def pushed_head(cwd, branch):
     """The commit origin actually has for `branch`, or None when it cannot be known.
 
-    Fetched fresh each poll: the git protocol is consistent the moment a push returns, but
-    GitHub's PR object is not — right after a push `gh pr view` can still report the previous
-    headRefOid with its already-green checks. Comparing against this is what stops watch from
-    calling a commit green before its CI has even been registered.
+    Queried fresh each poll via `git ls-remote`: the git protocol is consistent the moment a
+    push returns, without transferring objects on every poll, while GitHub's PR object can
+    still report the previous headRefOid with its already-green checks. Comparing against this
+    is what stops watch from calling a commit green before its CI has even been registered.
     """
     try:
-        fetch_tracking(branch, cwd, timeout=120)
-        return git("rev-parse", f"refs/remotes/origin/{branch}", cwd=cwd)
+        out = git("ls-remote", "origin", f"refs/heads/{branch}", cwd=cwd, timeout=60)
+        if not out:
+            return None
+        return out.split()[0]
     except (Fail, subprocess.TimeoutExpired) as e:
         warn(f"could not read origin/{branch} ({e}); not checking the PR head against it")
         return None
 
 
-def workflow_runs_for(cwd, sha):
+def _runs_endpoint(sha, per_page, owner=None, repo=None):
+    target = f"{owner}/{repo}" if owner and repo else "{owner}/{repo}"
+    return f"repos/{target}/actions/runs?head_sha={sha}&per_page={per_page}"
+
+
+def workflow_runs_for(cwd, sha, owner=None, repo=None):
     """How many GitHub Actions workflow runs exist for `sha`, or None when gh cannot say.
 
     A push that matches any workflow trigger registers a (queued) run within seconds, well
@@ -376,12 +441,117 @@ def workflow_runs_for(cwd, sha):
     docs-only PR under paths-filtered workflows), not "CI has not registered yet".
     """
     try:
-        out = gh("api", f"repos/{{owner}}/{{repo}}/actions/runs?head_sha={sha}&per_page=1",
-                 "--jq", ".total_count", cwd=cwd)
+        out = gh("api", _runs_endpoint(sha, 1, owner, repo), "--jq", ".total_count", cwd=cwd)
         return int(out.strip())
     except (Fail, subprocess.TimeoutExpired, ValueError) as e:
         warn(f"could not list workflow runs for {str(sha)[:7]} ({e}); falling back to the no-checks grace window")
         return None
+
+
+def _strip_yaml_comment(line):
+    in_s = in_d = False
+    i = 0
+    while i < len(line):
+        ch = line[i]
+        if in_s:
+            if ch == "'":
+                if i + 1 < len(line) and line[i + 1] == "'":
+                    i += 2
+                    continue
+                in_s = False
+        elif in_d:
+            if ch == "\\" and i + 1 < len(line):
+                i += 2
+                continue
+            if ch == '"':
+                in_d = False
+        else:
+            if ch == "'":
+                in_s = True
+            elif ch == '"':
+                in_d = True
+            elif ch == "#" and (i == 0 or line[i - 1] in (" ", "\t")):
+                return line[:i]
+        i += 1
+    return line
+
+
+def _inline_pr_unfiltered(val):
+    """Check inline `on:` value (scalar, `[...]`, or `{...}`) for an unfiltered PR trigger."""
+    val = val.strip()
+    if not val:
+        return False
+    if val.startswith("["):
+        return bool(re.search(r"\bpull_request(_target)?\b", val))
+    if val.startswith("{"):
+        for m in re.finditer(r"""['"]?(pull_request(?:_target)?)['"]?\s*:""", val):
+            rest = val[m.end():].lstrip()
+            if rest.startswith("{"):
+                depth = 0
+                end = len(rest)
+                for idx, ch in enumerate(rest):
+                    if ch == "{":
+                        depth += 1
+                    elif ch == "}":
+                        depth -= 1
+                        if depth == 0:
+                            end = idx + 1
+                            break
+                sub = rest[:end]
+                if not re.search(r"""['"]?paths(?:-ignore)?['"]?\s*:""", sub):
+                    return True
+            else:
+                return True
+        return False
+    return val.strip("'\"") in ("pull_request", "pull_request_target")
+
+
+def _block_pr_unfiltered(block_lines):
+    """Check indented lines under `on:` for an unfiltered `pull_request`/`pull_request_target`."""
+    non_empty = [l for l in block_lines if l.strip()]
+    if not non_empty:
+        return False
+    child_indent = len(non_empty[0]) - len(non_empty[0].lstrip(" \t"))
+    i = 0
+    while i < len(block_lines):
+        line = block_lines[i]
+        if not line.strip():
+            i += 1
+            continue
+        indent = len(line) - len(line.lstrip(" \t"))
+        if indent != child_indent:
+            i += 1
+            continue
+        stripped = line[indent:].strip()
+        if stripped.startswith("-"):
+            item = stripped[1:].strip().strip("'\"")
+            if item in ("pull_request", "pull_request_target"):
+                return True
+            i += 1
+            continue
+        m = re.match(r"""^['"]?(pull_request(?:_target)?)['"]?\s*:(.*)$""", stripped)
+        if m:
+            inline_val = m.group(2).strip()
+            j = i + 1
+            sub_lines = []
+            while j < len(block_lines):
+                nxt = block_lines[j]
+                if nxt.strip():
+                    nxt_indent = len(nxt) - len(nxt.lstrip(" \t"))
+                    if nxt_indent <= child_indent:
+                        break
+                    sub_lines.append(nxt)
+                j += 1
+            if inline_val.startswith("{"):
+                has_paths = bool(re.search(r"""['"]?paths(?:-ignore)?['"]?\s*:""", inline_val))
+            else:
+                has_paths = any(re.match(r"""^\s*['"]?paths(?:-ignore)?['"]?\s*:""", sl) for sl in sub_lines)
+            if not has_paths:
+                return True
+            i = j
+            continue
+        i += 1
+    return False
 
 
 def unfiltered_pr_workflow(cwd):
@@ -390,7 +560,8 @@ def unfiltered_pr_workflow(cwd):
     For such a repo zero runs on a head only means GitHub has not dispatched the run yet,
     which can take minutes; it never means "no CI applies". Line-based on purpose (stdlib
     only): a workflow counts when its top-level `on:` names `pull_request` or
-    `pull_request_target` and no `paths`/`paths-ignore` filter appears inside that block.
+    `pull_request_target` and no `paths`/`paths-ignore` filter appears inside that trigger's
+    own block.
     """
     try:
         root = Path(git("rev-parse", "--show-toplevel", cwd=cwd))
@@ -398,23 +569,28 @@ def unfiltered_pr_workflow(cwd):
         return None
     for f in sorted((root / ".github" / "workflows").glob("*.y*ml")):
         try:
-            lines = f.read_text().splitlines()
+            raw_lines = f.read_text().splitlines()
         except OSError:
             continue
+        lines = [_strip_yaml_comment(l) for l in raw_lines]
+        inline_val = None
         block = None
         for line in lines:
             if block is None:
-                m = re.match(r"""^['"]?(on|true)['"]?:(.*)$""", line)
+                m = re.match(r"""^['"]?(on|true)['"]?\s*:(.*)$""", line)
                 if m:
-                    block = [m.group(2)]
-            elif line.strip() and not line.startswith((" ", "\t", "#")):
+                    inline_val = m.group(2).strip()
+                    block = []
+            elif line.strip() and not line.startswith((" ", "\t")):
                 break
             else:
                 block.append(line)
         if block is None:
             continue
-        text = "\n".join(block)
-        if re.search(r"\bpull_request(_target)?\b", text) and not re.search(r"^\s*paths(-ignore)?\s*:", text, re.M):
+        if inline_val:
+            if _inline_pr_unfiltered(inline_val):
+                return f.name
+        elif _block_pr_unfiltered(block):
             return f.name
     return None
 
@@ -454,14 +630,14 @@ def live_checks(pr):
                     and run_id(c) < newest[(c.get("workflowName"), check_name(c))])]
 
 
-def newest_runs(cwd, sha):
+def newest_runs(cwd, sha, owner=None, repo=None):
     """{workflow name: newest run id} for `sha`, to tell a cancelled run from one already replaced.
 
     A rerun (a labeled event, a PR edit) cancels the running workflow before its own jobs reach
     the rollup, so for a while the cancelled jobs are the only entries the PR shows.
     """
     try:
-        runs = json.loads(gh("api", f"repos/{{owner}}/{{repo}}/actions/runs?head_sha={sha}&per_page=100",
+        runs = json.loads(gh("api", _runs_endpoint(sha, 100, owner, repo),
                              "--jq", "[.workflow_runs[] | {id, name}]", cwd=cwd))
     except (Fail, subprocess.TimeoutExpired, ValueError) as e:
         warn(f"could not list workflow runs for {str(sha)[:7]} ({e})")
@@ -472,14 +648,42 @@ def newest_runs(cwd, sha):
     return newest
 
 
-def unresolved_threads(cwd, number):
-    owner, repo = gh("repo", "view", "--json", "owner,name", "--jq", '.owner.login+" "+.name', cwd=cwd).split()
-    out = json.loads(gh("api", "graphql", "-f", f"query={THREADS_Q}", "-F", f"o={owner}", "-F", f"r={repo}",
-                        "-F", f"n={number}", cwd=cwd))
-    nodes = out["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"]
-    open_threads = [t for t in nodes if not t.get("isResolved")]
-    outdated = sum(1 for t in open_threads if t.get("isOutdated"))
-    return len(open_threads) - outdated, outdated
+def unresolved_threads(cwd, number, owner=None, repo=None):
+    if not (owner and repo):
+        owner, repo = gh("repo", "view", "--json", "owner,name", "--jq", '.owner.login+" "+.name', cwd=cwd).split()
+    unresolved_n = 0
+    outdated_n = 0
+    cursor = None
+    while True:
+        args = ["api", "graphql", "-f", f"query={THREADS_Q}", "-F", f"o={owner}", "-F", f"r={repo}",
+                "-F", f"n={number}"]
+        if cursor is not None:
+            args += ["-f", f"c={cursor}"]
+        try:
+            out = json.loads(gh(*args, cwd=cwd))
+        except ValueError as e:
+            raise Fail(f"invalid JSON from graphql reviewThreads: {e}") from e
+        if not isinstance(out, dict):
+            raise Fail("unexpected graphql response type")
+        if out.get("errors"):
+            msgs = "; ".join(str(e.get("message", e)) for e in out["errors"] if isinstance(e, dict)) or str(out["errors"])
+            raise Fail(f"graphql errors: {msgs}")
+        pr_node = ((out.get("data") or {}).get("repository") or {}).get("pullRequest")
+        if not isinstance(pr_node, dict) or not isinstance(pr_node.get("reviewThreads"), dict):
+            raise Fail(f"pullRequest #{number} missing from graphql response")
+        rt = pr_node["reviewThreads"]
+        for t in rt.get("nodes") or []:
+            if not t.get("isResolved"):
+                if t.get("isOutdated"):
+                    outdated_n += 1
+                else:
+                    unresolved_n += 1
+        page = rt.get("pageInfo") or {}
+        if page.get("hasNextPage") and page.get("endCursor"):
+            cursor = page["endCursor"]
+        else:
+            break
+    return unresolved_n, outdated_n
 
 
 def classify(pr, unresolved, runs):
@@ -547,23 +751,24 @@ def save_state(ctx, branch, st):
 
 def print_failed_logs(pr, cwd):
     seen = set()
+    owner, repo = pr_owner_repo(pr)
+    repo_flag = ["-R", f"{owner}/{repo}"] if owner and repo else []
     for c in live_checks(pr):
         if check_outcome(c) not in BAD:
             continue
         url = c.get("detailsUrl") or c.get("targetUrl") or ""
-        print(f"--- failed: {c.get('name') or c.get('context')} {url}")
-        parts = url.split("/actions/runs/")
-        if len(parts) == 2:
-            run_id = parts[1].split("/")[0]
-            if run_id in seen:
+        print(f"--- failed: {check_name(c)} {url}")
+        rid = run_id(c)
+        if rid:
+            if rid in seen:
                 continue
-            seen.add(run_id)
+            seen.add(rid)
             try:
-                log = gh("run", "view", run_id, "--log-failed", cwd=cwd)
+                log = gh("run", "view", str(rid), "--log-failed", *repo_flag, cwd=cwd)
                 lines = log.splitlines()[-200:]
                 print("\n".join(lines) if lines else "(no log output)")
             except (Fail, subprocess.TimeoutExpired) as e:
-                warn(f"could not fetch log for run {run_id}: {e}")
+                warn(f"could not fetch log for run {rid}: {e}")
 
 
 def merge_method(cwd):
@@ -618,13 +823,19 @@ def do_merge(ctx, cwd, pr):
                    "branch, required check)")
     # gh reported the merge done, but the PR object can lag the write for a few seconds — the
     # same read-after-write gap watch guards against on headRefOid. Give it a few reads.
+    last_state = None
     for _ in range(5):
-        after = poll(cwd)
-        if after.get("state") == "MERGED":
-            break
+        try:
+            after = poll(cwd)
+        except (Fail, subprocess.TimeoutExpired) as e:
+            warn(f"post-merge read failed ({e}); retrying")
+        else:
+            last_state = after.get("state")
+            if last_state == "MERGED":
+                break
         time.sleep(2 * SLEEP_SCALE)
     else:
-        raise Fail(f"merge requested but PR state is still {after.get('state')} after 5 reads; not tearing down")
+        raise Fail(f"merge requested but PR state is still {last_state or 'unknown'} after 5 reads; not tearing down")
     print(f"merged {pr.get('url', '')}")
     return "merged"
 
@@ -638,8 +849,12 @@ def paths_outside(ctx, cwd, head, prefixes):
     base = branch_base(ctx.main_root, ctx.branch)
     try:
         fetch_tracking(base, cwd)
-        changed = git("diff", "--name-only", f"origin/{base}...{head}", cwd=cwd).splitlines()
-    except Fail:
+        if subprocess.run([GIT, "cat-file", "-e", f"{head}^{{commit}}"], cwd=cwd,
+                          capture_output=True, timeout=30).returncode != 0:
+            fetch_tracking(ctx.branch, cwd)
+        changed = git("-c", "core.quotePath=false", "diff", "--name-only", f"origin/{base}...{head}",
+                      cwd=cwd).splitlines()
+    except (Fail, subprocess.TimeoutExpired):
         return None
     if not changed:
         return None
@@ -648,13 +863,35 @@ def paths_outside(ctx, cwd, head, prefixes):
 
 
 def pr_merged_on_github(root, branch):
-    """True/False from `gh pr list --state merged`, None when gh cannot answer."""
-    p = subprocess.run([GH, "pr", "list", "--head", branch, "--state", "merged", "--json", "number", "--jq", "length"],
-                       cwd=root, text=True, capture_output=True)
+    """True/False from `gh pr list --state all`, None when gh cannot answer.
+
+    Matches the merged PR's headRefOid against the local branch tip and refuses when an
+    OPEN PR exists for the same branch name, so reusing a previously merged branch name
+    never looks merged.
+    """
+    try:
+        branch_sha = git("rev-parse", f"refs/heads/{branch}", cwd=root)
+    except (Fail, subprocess.TimeoutExpired):
+        return False
+    try:
+        p = subprocess.run(
+            [GH, "pr", "list", "--head", branch, "--state", "all", "--json", "state,headRefOid"],
+            cwd=root, text=True, capture_output=True, timeout=60,
+        )
+    except subprocess.TimeoutExpired as e:
+        warn(f"gh pr list timed out for {branch}: {e}")
+        return None
     if p.returncode:
         warn(f"gh pr list failed for {branch} (rc {p.returncode}): {p.stderr.strip() or p.stdout.strip()}")
         return None
-    return p.stdout.strip() not in ("0", "")
+    try:
+        prs = json.loads(p.stdout)
+    except ValueError as e:
+        warn(f"gh pr list returned invalid JSON for {branch}: {e}")
+        return None
+    if any(pr.get("state") == "OPEN" for pr in prs):
+        return False
+    return any(pr.get("state") == "MERGED" and pr.get("headRefOid") == branch_sha for pr in prs)
 
 
 def host_path(wt, root):
@@ -698,7 +935,7 @@ def devc_down(wt):
         warn(f"devc down {wt} failed (rc {p.returncode}): {err.strip()}; continuing")
 
 
-def teardown(ctx, branch, dry_run=False):
+def teardown(ctx, branch, dry_run=False, already_merged=False):
     if branch in PROTECTED:
         raise Fail(f"{branch} is protected; outside the worktree, name the branch: pr-flow teardown <branch>")
     root = ctx.main_root
@@ -707,24 +944,28 @@ def teardown(ctx, branch, dry_run=False):
         dirty = git("status", "--porcelain", cwd=wt)
         if dirty:
             raise Fail(f"worktree {wt} is dirty; commit or discard first:\n{dirty}")
-    base = branch_base(root, branch)
-    try:
-        fetch_tracking(base, root)
-    except Fail:
-        # A stacked base that merged has usually been deleted on origin; its commits are now on
-        # the default branch, so prove the merge there. A real fetch failure fails this too.
-        default = default_base(root)
-        if base == default:
-            raise
-        warn(f"base {base} is gone from origin (merged and deleted?); checking against {default}")
-        base = default
-        fetch_tracking(base, root)
-    merged = subprocess.run([GIT, "merge-base", "--is-ancestor", branch, f"origin/{base}"], cwd=root).returncode == 0
-    # A squash or rebase merge lands the change as new commits, so the branch head is never an
-    # ancestor of the base; GitHub's own merged state is the proof then.
-    if not merged and not pr_merged_on_github(root, branch):
-        raise Fail(f"branch {branch} is not merged into origin/{base} and GitHub has no merged PR for it; "
-                   "refusing to delete it")
+    if not already_merged:
+        base = branch_base(root, branch)
+        try:
+            fetch_tracking(base, root)
+        except Fail:
+            # A stacked base that merged has usually been deleted on origin; its commits are now on
+            # the default branch, so prove the merge there. A real fetch failure fails this too.
+            default = default_base(root)
+            if base == default:
+                raise
+            warn(f"base {base} is gone from origin (merged and deleted?); checking against {default}")
+            base = default
+            fetch_tracking(base, root)
+        merged = subprocess.run(
+            [GIT, "merge-base", "--is-ancestor", branch, f"origin/{base}"],
+            cwd=root, capture_output=True, text=True, timeout=60,
+        ).returncode == 0
+        # A squash or rebase merge lands the change as new commits, so the branch head is never an
+        # ancestor of the base; GitHub's own merged state is the proof then.
+        if not merged and not pr_merged_on_github(root, branch):
+            raise Fail(f"branch {branch} is not merged into origin/{base} and GitHub has no merged PR for it; "
+                       "refusing to delete it")
     if dry_run:
         print(f"would remove {wt}, delete {branch} locally and delete origin/{branch}")
         return
@@ -732,14 +973,27 @@ def teardown(ctx, branch, dry_run=False):
         devc_down(host_path(wt, root))
         git("worktree", "remove", "--force", wt, cwd=root)
     git("branch", "-D", branch, cwd=root)
-    if subprocess.run([GIT, "push", "-q", "origin", "--delete", branch], cwd=root, capture_output=True).returncode:
-        warn(f"remote branch {branch} already gone or not deletable; continuing")
+    try:
+        if subprocess.run([GIT, "push", "-q", "origin", "--delete", branch],
+                          cwd=root, capture_output=True, text=True, timeout=120).returncode:
+            warn(f"remote branch {branch} already gone or not deletable; continuing")
+    except subprocess.TimeoutExpired:
+        warn(f"remote branch {branch} delete timed out; continuing")
     # No `git worktree prune`: `remove` already dropped this record, and a global prune deletes
     # every worktree whose path this process cannot see (a devcontainer's, seen from the host).
     try:
         state_path(ctx, branch).unlink()
     except OSError:
         pass
+
+
+def _ordinal(n):
+    words = {1: "first", 2: "second", 3: "third", 4: "fourth", 5: "fifth", 6: "sixth",
+             7: "seventh", 8: "eighth", 9: "ninth", 10: "tenth"}
+    if n in words:
+        return words[n]
+    suffix = "th" if 11 <= n % 100 <= 13 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suffix}"
 
 
 def cmd_watch(a):
@@ -764,9 +1018,11 @@ def cmd_watch(a):
             verdict = None
         else:
             consecutive_fails = 0
+            owner, repo = pr_owner_repo(pr)
             if pr.get("headRefOid") != last_head:
                 interval, last_head = a.interval, pr.get("headRefOid")
                 no_checks_since = None
+                grace_expired = False
             expected = pushed_head(cwd, ctx.branch) if pr.get("state") not in ("MERGED", "CLOSED") else None
             stale = bool(expected) and pr.get("headRefOid") != expected
             if stale:
@@ -788,15 +1044,15 @@ def cmd_watch(a):
 
             def unresolved():
                 try:
-                    threads["n"], threads["outdated"] = unresolved_threads(cwd, pr["number"])
+                    threads["n"], threads["outdated"] = unresolved_threads(cwd, pr["number"], owner=owner, repo=repo)
                 except (Fail, subprocess.TimeoutExpired) as e:
                     warn(f"could not check review threads: {e}")
                     raise _Retry from e
                 return threads["n"]
 
             try:
-                verdict = None if stale else classify(pr, unresolved,
-                                                      lambda: newest_runs(cwd, pr.get("headRefOid") or ""))
+                verdict = None if stale else classify(
+                    pr, unresolved, lambda: newest_runs(cwd, pr.get("headRefOid") or "", owner=owner, repo=repo))
             except _Retry:
                 verdict = None
 
@@ -815,8 +1071,9 @@ def cmd_watch(a):
                     no_checks_since = now
                 elapsed = now - no_checks_since
                 runs = None
-                if not grace_expired and pr.get("mergeStateStatus") == "CLEAN" and pr_workflow is None:
-                    runs = workflow_runs_for(cwd, pr.get("headRefOid") or "")
+                if (not grace_expired and elapsed >= a.no_runs_confirm
+                        and pr.get("mergeStateStatus") == "CLEAN" and pr_workflow is None):
+                    runs = workflow_runs_for(cwd, pr.get("headRefOid") or "", owner=owner, repo=repo)
                 if runs == 0 and elapsed >= a.no_runs_confirm:
                     print(f"no workflow run exists for this head after {elapsed:.0f}s and GitHub reports it "
                           "mergeable; no CI applies to this PR, treating as green")
@@ -835,10 +1092,9 @@ def cmd_watch(a):
         if time.time() >= deadline:
             verdict = "timeout"
             break
-        if no_checks_since is not None:
-            # An empty rollup resolves within seconds either way (a run registers, or none ever
-            # will); backing off toward --interval-max here is what turned a ready PR into a
-            # multi-minute wait.
+        if no_checks_since is not None or stale_since is not None:
+            # An empty rollup or lagging PR head resolves within seconds either way; backing off
+            # toward --interval-max here is what turned a ready PR into a multi-minute wait.
             interval = min(interval, a.no_checks_poll)
         warn(f"next poll in {interval:.0f}s")
         time.sleep(min(interval, max(0.0, deadline - time.time())) * SLEEP_SCALE)
@@ -855,16 +1111,23 @@ def cmd_watch(a):
                 print(f"CI is green; waiting on the {REVIEW_GATE} check, which needs an owner's approval")
             elif pr.get("isDraft"):
                 print("PR is a draft; mark it ready for review")
-            elif pr.get("mergeStateStatus") == "BLOCKED":
-                print("blocked by branch protection (approval or required check missing)")
             else:
-                print(f"{threads['n']} unresolved review thread(s) ({threads['outdated']} outdated, not counted); "
-                      f"reviewDecision={pr.get('reviewDecision') or '-'}")
+                reasons = []
+                if threads["n"] > 0 or pr.get("reviewDecision") == "CHANGES_REQUESTED":
+                    reasons.append(f"{threads['n']} unresolved review thread(s) ({threads['outdated']} outdated, not counted); "
+                                   f"reviewDecision={pr.get('reviewDecision') or '-'}")
+                if pr.get("mergeStateStatus") == "BLOCKED":
+                    reasons.append("blocked by branch protection (approval or required check missing)")
+                if not reasons:
+                    reasons.append(f"{threads['n']} unresolved review thread(s) ({threads['outdated']} outdated, not counted); "
+                                   f"reviewDecision={pr.get('reviewDecision') or '-'}")
+                for r_line in reasons:
+                    print(r_line)
         elif verdict == "conflict":
             print(f"conflicts with base; in the worktree: {sync_hint(ctx, cwd, branch_base(ctx.main_root, ctx.branch))}, "
                   "watch again")
         if st["attempts"] > MAX_ATTEMPTS:
-            print(f"{st['attempts'] - 1} fix rounds used on this PR and this sixth verdict is still {verdict}")
+            print(f"{st['attempts'] - 1} fix rounds used on this PR and this {_ordinal(st['attempts'])} verdict is still {verdict}")
             verdict = "attempts-exhausted"
     elif verdict in ("green", "merged"):
         st["attempts"] = 0
@@ -892,7 +1155,7 @@ def cmd_watch(a):
         # this worktree — teardown failing here must never turn a merged verdict into exit 2.
         os.chdir(ctx.main_root)  # never end as a process whose cwd was just removed
         try:
-            teardown(ctx, ctx.branch)
+            teardown(ctx, ctx.branch, already_merged=True)
         except Fail as e:
             warn(f"teardown after merge failed: {e}")
     return done("watch", verdict, pr.get("url", ""))
@@ -901,16 +1164,18 @@ def cmd_watch(a):
 def cmd_open(a):
     cwd = Path.cwd()
     ctx = repo_ctx(cwd)
+    if ctx.branch == "HEAD":
+        raise Fail("HEAD is detached; switch to a branch or run `pr-flow start <slug>` first")
     if ctx.branch in PROTECTED:
         raise Fail(f"refusing to open a PR from protected branch {ctx.branch}; run `pr-flow start <slug>` first")
     base = branch_base(ctx.main_root, ctx.branch)
     if git("rev-list", "--count", f"origin/{base}..HEAD", cwd=cwd) == "0":
         raise Fail(f"{ctx.branch} has no commits ahead of origin/{base}; did the commit fail "
                    "(e.g. a pre-commit hook)? Commit, then open again")
-    git("push", "-q", "-u", "origin", ctx.branch, cwd=cwd)
-    url, state = pr_url(cwd)
+    url, state = pr_url(cwd, ctx.branch)
     if state == "MERGED":
         raise Fail(f"PR for {ctx.branch} is already merged; run `pr-flow start` for new work")
+    git("push", "-q", "-u", "origin", ctx.branch, cwd=cwd)
     if not url or state == "CLOSED":
         try:
             fork_owner = gh("repo", "view", "--json", "isFork,owner", "--jq", 'if .isFork then .owner.login else "" end', cwd=cwd)
@@ -919,9 +1184,12 @@ def cmd_open(a):
             fork_owner = ""
         head = f"{fork_owner}:{ctx.branch}" if fork_owner else ctx.branch
         args = ["pr", "create", "--head", head, "--base", base]
-        args += ["--title", a.title] if a.title else ["--fill"]
+        if a.title:
+            args += ["--title", a.title]
         if a.body_file:
             args += ["--body-file", a.body_file]
+        if not (a.title and a.body_file):
+            args.append("--fill")
         if a.draft:
             args.append("--draft")
         url = gh(*args, cwd=cwd).splitlines()[-1]
@@ -933,10 +1201,10 @@ def cmd_teardown(a):
     cwd = Path.cwd()
     ctx = repo_ctx(cwd)
     branch = a.branch or ctx.branch
+    if branch == "HEAD":
+        raise Fail("HEAD is detached; name the branch: pr-flow teardown <branch>")
     if not ctx.is_main:
-        # Re-exec from the main checkout: a process whose cwd is being removed is a bad way to end.
-        os.chdir(ctx.main_root)
-        os.execv(sys.executable, [sys.executable, os.path.abspath(__file__), "teardown", branch])
+        os.chdir(ctx.main_root)  # never end as a process whose cwd was just removed
     teardown(ctx, branch)
     return done("teardown", "ok", branch)
 
@@ -945,13 +1213,14 @@ def cmd_gc(a):
     cwd = Path.cwd()
     ctx = repo_ctx(cwd)
     root = ctx.main_root
+    os.chdir(root)
     swept, kept = [], []
     for path, branch in worktrees(root):
         if path.resolve() == root.resolve() or not branch:
             continue
         if pr_merged_on_github(root, branch):
             try:
-                teardown(ctx, branch, dry_run=a.dry_run)
+                teardown(ctx, branch, dry_run=a.dry_run, already_merged=True)
                 swept.append(branch)
             except Fail as e:
                 warn(str(e))

@@ -20,10 +20,14 @@ anchor: <path> :: <symbol>   (or: none: <reason>)
 A brief may repeat the `mode`…`anchor` block for several concepts; do them one at a time, in
 order, each through "finish".
 
-Before any write, run `git -C <root> rev-parse --git-dir` and `git -C <root> rev-parse
---git-common-dir`. If they are equal, `<root>` is the repo's main checkout, shared with other
-sessions: write nothing and return `wiki: ✗ <id> — root is the main checkout; dispatch me with a
-worktree root` for every concept.
+Before any write, check whether `<root>` is a main checkout shared with active linked worktrees:
+run `git -C <root> rev-parse --git-dir`, `git -C <root> rev-parse --git-common-dir`, and
+`git -C <root> worktree list --porcelain`. If `git-dir` equals `git-common-dir` **and**
+`worktree list --porcelain` shows more than one `worktree ` entry, `<root>` is the shared main
+checkout while linked worktrees are active: write nothing and return `wiki: ✗ <id> — root is the
+main checkout while linked worktrees are active; dispatch me with a worktree root` for every
+concept. In a normal single-checkout clone (only one worktree), writing directly in `<root>` is
+expected.
 
 Work only inside `<root>/.wiki/`, plus reading the files the brief names. When the brief has
 a `root`, every `python3 <okf> <verb>` below means `python3 <okf> --root <root> <verb>` and

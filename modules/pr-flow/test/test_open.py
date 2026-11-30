@@ -1,5 +1,5 @@
 import json
-from conftest import git, run
+from pr_flow_testlib import git, run
 
 
 def gh_calls(root):
@@ -103,3 +103,49 @@ def test_open_from_a_fork_qualifies_head_with_owner(repo):
     assert r.returncode == 0, r.stderr
     create = next(c for c in gh_calls(wt) if c[:2] == ["pr", "create"])
     assert create[create.index("--head") + 1] == "me:feat/fk"
+
+
+def test_open_title_without_body_file_passes_fill_and_never_prompts(repo, tmp_path):
+    root, _ = repo
+    assert run("start", "titled", cwd=root).returncode == 0
+    wt = root / ".claude" / "worktrees" / "feat-titled"
+    (wt / "a.txt").write_text("a\n")
+    git("add", "a.txt", cwd=wt)
+    git("commit", "-q", "-m", "a", cwd=wt)
+    r = run("open", "--title", "My Title", "--draft", cwd=wt, replay={"pr_url": ""})
+    assert r.returncode == 0, r.stderr
+    create = next(c for c in gh_calls(wt) if c[:2] == ["pr", "create"])
+    assert "--title" in create and create[create.index("--title") + 1] == "My Title"
+    assert "--fill" in create
+    assert "--draft" in create
+
+    body = tmp_path / "body.md"
+    body.write_text("Body text\n")
+    r2 = run("open", "--title", "My Title", "--body-file", str(body), cwd=wt, replay={"pr_url": ""})
+    assert r2.returncode == 0, r2.stderr
+    create2 = [c for c in gh_calls(wt) if c[:2] == ["pr", "create"]][-1]
+    assert "--title" in create2 and "--body-file" in create2 and "--fill" not in create2
+
+
+def test_open_refuses_merged_pr_before_pushing(repo):
+    root, origin = repo
+    assert run("start", "already", cwd=root).returncode == 0
+    wt = root / ".claude" / "worktrees" / "feat-already"
+    (wt / "a.txt").write_text("a\n")
+    git("add", "a.txt", cwd=wt)
+    git("commit", "-q", "-m", "a", cwd=wt)
+    r = run("open", cwd=wt, replay={"pr_url": "https://github.com/o/r/pull/3", "pr_state": "MERGED"})
+    assert r.returncode == 2
+    assert "merged" in r.stderr
+    # Must NOT have pushed/resurrected the branch on origin.
+    assert not git("ls-remote", "--heads", str(origin), "feat/already", cwd=root)
+
+
+def test_open_refuses_detached_head(repo):
+    root, _ = repo
+    assert run("start", "det", cwd=root).returncode == 0
+    wt = root / ".claude" / "worktrees" / "feat-det"
+    git("checkout", "-q", "--detach", cwd=wt)
+    r = run("open", cwd=wt, replay={})
+    assert r.returncode == 2
+    assert "detached" in r.stderr

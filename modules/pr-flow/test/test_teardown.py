@@ -4,7 +4,7 @@ import shutil
 import time
 
 import pytest
-from conftest import git, run
+from pr_flow_testlib import git, run
 from test_watch import pr, check, last
 
 
@@ -481,3 +481,64 @@ def test_merge_and_merge_if_only_are_exclusive(repo):
     root, _ = repo
     r = run("watch", "--merge", "--merge-if-only", ".wiki/", cwd=root)
     assert r.returncode == 2 and "not allowed with" in r.stderr
+
+
+def test_teardown_refuses_reused_branch_with_older_merged_pr_sha(repo):
+    root, wt = squash_merged_branch(repo, "reuse1")
+    r = run("teardown", "feat/reuse1", cwd=root,
+            replay={"prs_by_head": {"feat/reuse1": [{"state": "MERGED", "headRefOid": "0" * 40}]}})
+    assert r.returncode == 2
+    assert "not merged" in r.stderr and wt.exists()
+
+
+def test_teardown_refuses_when_open_pr_exists_alongside_merged_pr(repo):
+    root, wt = squash_merged_branch(repo, "reuse2")
+    sha = git("rev-parse", "refs/heads/feat/reuse2", cwd=root)
+    r = run("teardown", "feat/reuse2", cwd=root,
+            replay={"prs_by_head": {"feat/reuse2": [
+                {"state": "MERGED", "headRefOid": sha},
+                {"state": "OPEN", "headRefOid": sha},
+            ]}})
+    assert r.returncode == 2
+    assert "not merged" in r.stderr and wt.exists()
+
+
+def test_teardown_refuses_detached_head_without_branch_arg(repo):
+    root, wt = merged_branch(repo, "det")
+    git("checkout", "-q", "--detach", cwd=wt)
+    r = run("teardown", cwd=wt)
+    assert r.returncode == 2
+    assert "detached" in r.stderr and wt.exists()
+
+
+def test_gc_from_inside_swept_worktree_chdirs_to_root(repo):
+    root, wt = merged_branch(repo, "gcself")
+    r = run("gc", cwd=wt, replay={"merged_branches": ["feat/gcself"]})
+    assert r.returncode == 0, r.stderr
+    assert not wt.exists()
+    assert "swept: feat/gcself" in r.stdout
+
+
+def test_watch_merge_recovers_from_transient_post_merge_poll_errors(repo):
+    root, _ = repo
+    assert run("start", "lagerr", cwd=root).returncode == 0
+    wt = root / ".claude" / "worktrees" / "feat-lagerr"
+    (wt / "l.txt").write_text("l\n")
+    git("add", "l.txt", cwd=wt)
+    git("commit", "-q", "-m", "l", cwd=wt)
+    git("push", "-q", "-u", "origin", "feat/lagerr", cwd=wt)
+    head = git("rev-parse", "HEAD", cwd=wt)
+    r = run("watch", "--merge", cwd=wt,
+            replay={"pr_view": [pr(checks=[check("SUCCESS")], head=head)], "merge_lag_fail": 2})
+    assert r.returncode == 0, r.stderr
+    assert "post-merge read failed" in r.stderr
+    assert last(r).startswith("pr-flow: watch merged")
+    assert not wt.exists()
+
+
+def test_merge_if_only_handles_non_ascii_filenames(repo):
+    wt, head = pushed_pr_branch(repo, "utf8", [".wiki/café.md"])
+    r = run("watch", "--merge-if-only", ".wiki/", cwd=wt,
+            replay={"pr_view": [pr(checks=[check("SUCCESS")], head=head)]})
+    assert r.returncode == 0, r.stderr
+    assert last(r).startswith("pr-flow: watch merged")
