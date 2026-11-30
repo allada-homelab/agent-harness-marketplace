@@ -1,7 +1,7 @@
 ---
 name: python-best-practices
 description: Use when working with Python projects — `.py` files, `pyproject.toml` (non-`[tool.uv]` sections), `ruff.toml`, `.ruff.toml`, `pytest.toml`, `conftest.py`, `mypy.ini`, `pyrightconfig.json`, `.python-version` — or when asked about Python layout, typing, linting, testing, async, logging, packaging, auditing, or profiling. Mentions of pytest, pytest-asyncio, anyio, mypy, pyright, basedpyright, pyrefly, ty, ruff, structlog, hatch, uv_build, or setuptools-scm are triggers. Covers PY- rules; use uv-best-practices for uv (`UVP-`) and containers-best-practices for Docker (`UV-`).
-user-invocable: false
+user-invocable: true
 ---
 
 # Python best practices

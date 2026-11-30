@@ -1,7 +1,7 @@
 ---
 name: containers-best-practices
 description: Use when working with Dockerfiles, compose.yml, buildx, devcontainer.json, or .dockerignore — including Python (uv/pip), Go, Node/TS/Bun/React, Rust, and polyglot builds. Covers image hardening, multi-stage builds, BuildKit cache/secret mounts, standalone Dockerfile examples, compose services, GPU/Model Runner, dev containers, and security footguns. For non-container packaging use python-, uv-, or go-best-practices.
-user-invocable: false
+user-invocable: true
 ---
 
 # Container best practices

@@ -1,7 +1,7 @@
 ---
 name: repo-best-practices
 description: Use when editing repository hygiene, Git config, and CI plumbing — .pre-commit-config.yaml hooks, .github/dependabot.yml or Renovate config, GitHub Actions workflows (.github/workflows/*.yml, SHA pinning, OIDC, permissions, concurrency, timeout-minutes, runs-on, zizmor, actions.lock / gh-actions-lock), CodeQL, secret scanning push protection (gitleaks), Repository Rulesets, CODEOWNERS, .gitignore/.env hygiene, .gitattributes/.editorconfig, or justfile task-runner recipes. Covers the REPO- rule family. Language-agnostic repo plumbing; language rules live in the language skills.
-user-invocable: false
+user-invocable: true
 ---
 
 # Repository best practices

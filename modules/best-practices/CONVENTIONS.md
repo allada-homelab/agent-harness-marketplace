@@ -321,7 +321,7 @@ Every domain skill's `SKILL.md` follows this skeleton:
 ---
 name: <domain>-best-practices
 description: <third-person sentence with strong trigger keywords. Mention the file types, tools, and prompts that should activate this skill.>
-user-invocable: false
+user-invocable: true
 ---
 
 # <Domain> best practices
@@ -368,11 +368,11 @@ Each topic's `index.md` lists its rules with a one-line summary, grouped by appl
 
 Key details:
 
-- **`user-invocable: false`** is the default for background knowledge
-  skills so they auto-activate without cluttering the slash-command
-  menu. Set `user-invocable: true` together with `argument-hint:` only
-  for dual-mode interactive skills (like `qpkg-best-practices`) or
-  dedicated `*-audit` skills (like `containers-audit`).
+- **`user-invocable: true`** on every skill, so a user can load any
+  rule set by name from the slash-command menu; Claude still
+  auto-activates it from the description. Add `argument-hint:` only
+  when the skill takes arguments: dual-mode interactive skills (like
+  `qpkg-best-practices`) and `*-audit` skills (like `containers-audit`).
 - **`## Finding rules` belongs in the top 50 lines** (right after the
   intro paragraph). `tools/rules.py render` writes the block between
   its markers — the layout, the lookup and search commands with this

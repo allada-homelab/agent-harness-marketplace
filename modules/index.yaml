@@ -172,7 +172,7 @@ modules:
       tool — as one self-contained file the user opens locally; design, dataviz and diagramming guidance
       plus a check-and-deliver flow.
 - name: best-practices
-  version: 0.18.0
+  version: 0.19.0
   kinds:
   - skills
   - dsh-plugin
@@ -219,7 +219,7 @@ modules:
     - dsh
     - pi
     tags: []
-    command: false
+    command: true
     summary: Use when working with Dockerfiles, compose.yml, buildx, devcontainer.json, or .dockerignore
       — including Python (uv/pip), Go, Node/TS/Bun/React, Rust, and polyglot builds.
   - name: databases-best-practices
@@ -229,7 +229,7 @@ modules:
     - dsh
     - pi
     tags: []
-    command: false
+    command: true
     summary: Use when working with SQLite or PostgreSQL (Postgres) from Python — sqlite3, aiosqlite, WAL/PRAGMAs,
       busy_timeout, STRICT tables, psycopg v3, asyncpg, SQLAlchemy 2.0 (DeclarativeBase, Mapped, naming_convention,
       async_sessionmaker), PgBouncer, Alembic migrations, CREATE INDEX CONCURRENTLY, statement_timeout,
@@ -242,7 +242,7 @@ modules:
     - dsh
     - pi
     tags: []
-    command: false
+    command: true
     summary: Use when building or reviewing FastAPI services — APIRouter layout, create_app() factories,
       lifespan/TypedDict state, Pydantic v2 models, PATCH exclude_unset, Query() models, UploadFile streaming,
       WebSockets, Depends()/Security() async vs sync, OAuth2/JWT/Argon2 auth, pydantic-settings, async
@@ -256,7 +256,7 @@ modules:
     - dsh
     - pi
     tags: []
-    command: false
+    command: true
     summary: Use when working with Go code — .go files, go.mod, go.sum, go.work, go test / vet / fix /
       tool / staticcheck / golangci-lint / govulncheck, package layout, errors.Is / errors.AsType and
       %w, context, goroutines, sync.WaitGroup.Go and errgroup, iter.Seq, log/slog, net/http servers, CrossOriginProtection,
@@ -268,7 +268,7 @@ modules:
     - dsh
     - pi
     tags: []
-    command: false
+    command: true
     summary: Use when working with gRPC — .proto files and Protobuf Editions / proto3 schema design, buf
       or protoc generation, protovalidate, grpc-go / grpcio / grpclib servers and clients, google.rpc
       status codes and rich errors, deadlines, retries, streaming RPCs, interceptors, otelgrpc StatsHandler,
@@ -281,7 +281,7 @@ modules:
     - dsh
     - pi
     tags: []
-    command: false
+    command: true
     summary: Use when adding, editing, or reviewing rules in the best-practices library — rule files (references/<topic>/<ID>--<slug>.md),
       PREFIX-NNN IDs, frontmatter (tags, x-bp-when, x-bp-requires), severity, What/Why/How/When-NOT-to-apply
       bodies, SKILL.md shape, description rules, and tools/rules.py.
@@ -292,7 +292,7 @@ modules:
     - dsh
     - pi
     tags: []
-    command: false
+    command: true
     summary: Use when working with Python projects — `.py` files, `pyproject.toml` (non-`[tool.uv]` sections),
       `ruff.toml`, `.ruff.toml`, `pytest.toml`, `conftest.py`, `mypy.ini`, `pyrightconfig.json`, `.python-version`
       — or when asked about Python layout, typing, linting, testing, async, logging, packaging, auditing,
@@ -317,7 +317,7 @@ modules:
     - dsh
     - pi
     tags: []
-    command: false
+    command: true
     summary: Use when editing repository hygiene, Git config, and CI plumbing — .pre-commit-config.yaml
       hooks, .github/dependabot.yml or Renovate config, GitHub Actions workflows (.github/workflows/*.yml,
       SHA pinning, OIDC, permissions, concurrency, timeout-minutes, runs-on, zizmor, actions.lock / gh-actions-lock),
@@ -330,7 +330,7 @@ modules:
     - dsh
     - pi
     tags: []
-    command: false
+    command: true
     summary: Use when working with uv, Astral's Python package and project manager — `uv sync` / `add`
       / `lock` / `run` / `tool` / `build` / `publish` / `audit` / `export` / `version`, `uvx`, `uv.lock`,
       `.python-version`, PEP 723 inline scripts, or a `pyproject.toml` with `[tool.uv]` or `[dependency-groups]`.

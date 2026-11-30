@@ -1,7 +1,7 @@
 ---
 name: go-best-practices
 description: Use when working with Go code — .go files, go.mod, go.sum, go.work, go test / vet / fix / tool / staticcheck / golangci-lint / govulncheck, package layout, errors.Is / errors.AsType and %w, context, goroutines, sync.WaitGroup.Go and errgroup, iter.Seq, log/slog, net/http servers, CrossOriginProtection, graceful shutdown, database/sql, os.Root, fuzzing, synctest, t.Context(), or omitzero. Covers the GO- rule family. Container packaging lives in containers-best-practices, gRPC rules in grpc-best-practices.
-user-invocable: false
+user-invocable: true
 ---
 
 # Go best practices

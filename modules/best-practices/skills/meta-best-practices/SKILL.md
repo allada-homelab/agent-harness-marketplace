@@ -1,7 +1,7 @@
 ---
 name: meta-best-practices
 description: Use when adding, editing, or reviewing rules in the best-practices library — rule files (references/<topic>/<ID>--<slug>.md), PREFIX-NNN IDs, frontmatter (tags, x-bp-when, x-bp-requires), severity, What/Why/How/When-NOT-to-apply bodies, SKILL.md shape, description rules, and tools/rules.py. Activate on "add a rule", "rule format", "severity scale", "new domain skill", or when generating content for any *-best-practices skill.
-user-invocable: false
+user-invocable: true
 ---
 
 # Library format spec
@@ -255,7 +255,7 @@ rejects any `x-bp-when` in it.
 ---
 name: <domain>-best-practices
 description: <see "description field rules" below>
-user-invocable: false
+user-invocable: true
 ---
 
 # <Domain> best practices
@@ -300,11 +300,11 @@ Each topic's `index.md` lists its rules with a one-line summary, grouped by appl
 
 Conventions for `SKILL.md`:
 
-- **Set `user-invocable: false`** on background knowledge skills so
-  they auto-activate without cluttering the slash-command menu. Use
-  `user-invocable: true` + `argument-hint:` only for dual-mode
-  interactive skills (like `qpkg-best-practices`) or dedicated
-  `*-audit` skills (like `containers-audit`).
+- **Set `user-invocable: true`** on every skill, so a user can load any
+  rule set by name from the slash-command menu; Claude still
+  auto-activates it from the description. Add `argument-hint:` only
+  when the skill takes arguments: dual-mode interactive skills (like
+  `qpkg-best-practices`) and `*-audit` skills (like `containers-audit`).
 - **Put `## Finding rules` in the top 50 lines**, right after the intro
   paragraph. `tools/rules.py render` fills the block between its markers
   (layout, lookup and search commands with this skill's own example ID

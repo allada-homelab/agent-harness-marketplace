@@ -1,7 +1,7 @@
 ---
 name: databases-best-practices
 description: Use when working with SQLite or PostgreSQL (Postgres) from Python — sqlite3, aiosqlite, WAL/PRAGMAs, busy_timeout, STRICT tables, psycopg v3, asyncpg, SQLAlchemy 2.0 (DeclarativeBase, Mapped, naming_convention, async_sessionmaker), PgBouncer, Alembic migrations, CREATE INDEX CONCURRENTLY, statement_timeout, lock_timeout, idle_in_transaction_session_timeout, SKIP LOCKED, UPSERT/RETURNING, JSONB, TIMESTAMPTZ, UUIDv7, EXPLAIN ANALYZE, or pg_stat_statements. Covers SQLITE- and PG- rules; FastAPI route/lifespan wiring lives in fastapi-best-practices.
-user-invocable: false
+user-invocable: true
 ---
 
 # Databases best practices
