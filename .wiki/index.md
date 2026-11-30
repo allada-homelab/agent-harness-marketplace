@@ -1,5 +1,5 @@
 ---
-okf_version: "0.2"
+okf_version: "0.3"
 ---
 
 # Gotcha
@@ -15,6 +15,7 @@ okf_version: "0.2"
 * [Controlled headless claude -p runs for skill measurement](./claude-p-controlled-skill-runs.md) - Measure a skill instruction with claude -p --tools '' --strict-mcp-config and no --bare: without strict MCP, an auth-reminder leaks into output; --bare fails under OAuth login.
 * [docker buildx build --check does not build examples](./buildx-check-does-not-build-examples.md) - docker buildx build --check passes Dockerfiles that never build: it only lints. Verify container examples in an isolated builder against a fixture, because a pass proves nothing about a build.
 * [dsh session.v4 tool results carry the result at message level](./dsh-v4-tool-result-shape.md) - dsh session.v4 tool/result rows hold the result on the message itself, so a v3-only parser stores empty text and no call link; read the message-level form too.
+* [Hermes takes modules from a homelab list and copies only skills, agents and bin](./hermes-seeds-skills-agents-only.md) - Enabling a marketplace module on Hermes: modules.tsv does not reach it. Homelab's seed loop copies only skills, agents and bin, so hook-only modules cannot run there.
 * [Hook running a large CLI as a script pays compile and argparse per call](./hook-cli-script-pays-compile-per-call.md) - Module hook adds about 60 ms per tool call when bin/ is a big Python script: it recompiles and rebuilds argparse each run. Keep bin a shim that imports the CLI, and dispatch hook early.
 * [Installed skill edits revert on reinstall — edit the marketplace source, not the installed copy](./installed-skill-edits-revert-on-reinstall.md) - Editing ~/.dsh/profiles/web/node_modules/@allada-homelab/<m>/skills/<s>/SKILL.md is ephemeral: a reinstall re-creates it from modules/<m>/ in agent-harness-marketplace.
 * [Multiple modules' pytest tests run in one session—conftest imports collide](./module-tests-share-one-pytest-session.md) - pytest collects modules/*/test/ in one session, so from conftest import X resolves to the first conftest.py on sys.path; load shared data by path or put it in a sibling module instead.
