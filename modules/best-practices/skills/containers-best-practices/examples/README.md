@@ -3,8 +3,9 @@
 Complete, rule-annotated, standalone Dockerfiles that compose the general
 (`DOCKER-*`, `SEC-*`) and language-specific (`UV-*`, `GOC-*`, `NODE-*`,
 `RUST-*`) rules from [`../SKILL.md`](../SKILL.md). Every example pins real
-multi-arch OCI manifest-list digests (DOCKER-047, SEC-010) and passes
-`docker buildx build --check` (DOCKER-029).
+multi-arch OCI manifest-list digests (DOCKER-047, SEC-010) and is verified with
+both `docker buildx build --check` (DOCKER-029) and ephemeral fixture build+run
+smoke tests via [`../../../tools/verify-container-examples.sh`](../../../tools/verify-container-examples.sh).
 
 > **Keep digests fresh (DOCKER-002):** Replace the pinned digests with your
 > project's current pins (`docker buildx imagetools inspect <image>:<tag> --format '{{.Manifest.Digest}}'`)
@@ -28,7 +29,7 @@ multi-arch OCI manifest-list digests (DOCKER-047, SEC-010) and passes
 | [`rust.Dockerfile`](./rust.Dockerfile) | **Rust (`cargo-chef`)** | Pinned `lukemathwalker/cargo-chef`, `planner` → `builder` with cargo registry/git/`target` cache mounts + mandatory in-`RUN` binary copy-out (+ ephemeral GHA `type=gha` note), `--locked`, `distroless/cc-debian13:nonroot`, binary `--healthcheck` |
 | [`polyglot-python-react.Dockerfile`](./polyglot-python-react.Dockerfile) | **Polyglot: React/Vite + Python/`uv`** | Parallel BuildKit DAG with narrow `frontend/` and `backend/` copies so edits never cross-invalidate, zero Node/npm in final slim Python image |
 | [`polyglot-go-react.Dockerfile`](./polyglot-go-react.Dockerfile) | **Polyglot: React/Vite + Go** | Parallel BuildKit DAG with both frontend and Go compiling on `$BUILDPLATFORM` (zero QEMU!), assembled into ~15 MB `distroless/static-debian13:nonroot` |
-| [`cli-tools.Dockerfile`](./cli-tools.Dockerfile) | **Multi-target (`dev`/`prod`) & CLI tooling** | Shared pinned `base`, ephemeral `--mount=from=` for `uv` (DOCKER-041), `uv tool install` with `UV_TOOL_BIN_DIR=/usr/local/bin` (UV-009), `COPY --from` pinned CLI OCI image (`yq`), `ADD --checksum=sha256:...` pattern, clean `prod` target with zero dev tools |
+| [`cli-tools.Dockerfile`](./cli-tools.Dockerfile) | **Multi-target (`dev`/`prod`) & CLI tooling** | Shared pinned `base`, ephemeral `--mount=from=` for `uv` (DOCKER-041), `uv tool install` with `UV_TOOL_BIN_DIR=/opt/uv-bin` outside `UV_TOOL_DIR=/opt/uv-tools` (UV-009), `COPY --from` pinned CLI OCI image (`yq`), `ADD --checksum=sha256:...` pattern, clean `prod` target with zero dev tools |
 
 *(Complete recipes for **`pnpm` monorepos** — including Node 25+ without Corepack, `pnpm deploy --prod`, and `COPY --parents` — and **Next.js `output: "standalone"`** live in [`../references/node-js.md`](../references/node-js.md) under `NODE-004` and `NODE-007`.)*
 
@@ -119,8 +120,18 @@ example, changing only runtime metadata:
 
 ## Verifying Examples Locally
 
-Run BuildKit's built-in Dockerfile linter (DOCKER-029) against any example:
+Run BuildKit's built-in Dockerfile linter (DOCKER-029) across all examples:
 
 ```bash
-docker buildx build --check -f examples/python-uv.Dockerfile .
+./modules/best-practices/tools/verify-container-examples.sh --check-only
+```
+
+Or run the full end-to-end fixture build + runtime smoke check (builds every
+Dockerfile against minimal temporary fixtures, executes each container under
+`--read-only`, verifies healthchecks/UIDs, and cleans up all temporary files,
+containers, and images):
+
+```bash
+# Verify all 11 Dockerfiles (pass one or more names to run a subset, e.g. cli-tools go)
+./modules/best-practices/tools/verify-container-examples.sh
 ```

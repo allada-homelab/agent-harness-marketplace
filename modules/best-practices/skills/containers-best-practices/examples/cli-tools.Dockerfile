@@ -58,20 +58,21 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 # Create non-root user and own empty dirs BEFORE installing tools (avoids overlayfs chown -R copy-up — DOCKER-040)
+# Keep UV_TOOL_BIN_DIR outside UV_TOOL_DIR so `uv tool list` does not warn about a malformed 'bin' tool dir.
 RUN groupadd --system --gid 10001 dev \
  && useradd --system --uid 10001 --gid 10001 --create-home --shell /bin/bash dev \
- && mkdir -p /opt/uv-tools/bin /app \
- && chown 10001:10001 /opt/uv-tools /opt/uv-tools/bin /app
+ && mkdir -p /opt/uv-tools /opt/uv-bin /app \
+ && chown 10001:10001 /opt/uv-tools /opt/uv-bin /app
 
 # 3. Install Python CLI tools as the non-root user onto PATH via UV_TOOL_BIN_DIR + uid/gid cache mount (UV-009, DOCKER-009)
 USER 10001:10001
 ENV UV_LINK_MODE=copy \
     UV_PYTHON_DOWNLOADS=0 \
     UV_NO_MANAGED_PYTHON=1 \
-    UV_TOOL_BIN_DIR=/opt/uv-tools/bin \
+    UV_TOOL_BIN_DIR=/opt/uv-bin \
     UV_TOOL_DIR=/opt/uv-tools \
     UV_CACHE_DIR=/tmp/uv-cache \
-    PATH="/opt/uv-tools/bin:$PATH"
+    PATH="/opt/uv-bin:$PATH"
 
 RUN --mount=type=cache,id=uv-dev-${TARGETARCH:-amd64},target=/tmp/uv-cache,uid=10001,gid=10001,sharing=locked \
     uv tool install ruff==0.14.0 \
