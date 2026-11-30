@@ -79,6 +79,17 @@ PR. Read `meta-best-practices` and the module's `CONVENTIONS.md` first.
   by deleting its file.
 - Record each source's pinned ref and commit in the rule set's SKILL.md, so
   the next sweep knows its base.
+- Stamp provenance on every rule you wrote or confirmed, after editing it,
+  with `tools/rules.py stamp` from `modules/best-practices/` (never by hand):
+  - **`--by process:rules-sweep`** always.
+  - **`--verified-against`**: the sources the verdict read, as
+    `<name> <ref> (<sha12>)` from `args.json`, joined with `; `.
+  - **`--changed`** for `new` and `update` verdicts; leave it off for `keep`
+    and for an existing rule the judge marked `supported`.
+  - **`--source <id>=<url>`** for each page in the verdict's `sources`:
+    `https://github.com/<repo>/blob/<sha>/<path inside the clone>`, with a short
+    kebab id naming the page (`uv-sync`).
+  - Stamp nothing for a rejected verdict or a rule the docs were `silent` on.
 - Bump the module version, run `tools/rules.py render`, `tools/rules.py lint`
   and `bin/check.sh`, and name the
   fleet pin bump in the handoff.

@@ -59,6 +59,7 @@ tools/new-skill.sh <domain>                                   # scaffolds skills
 tools/rules.py new <skill> <topic> <PREFIX> <slug> "Title"    # writes the next rule file as a stub
 tools/rules.py render                                         # topic index.md files, root index.md, SKILL.md finding-rules blocks
 tools/rules.py lint                                           # filenames, IDs, frontmatter, tags, four-part body, dead links
+tools/rules.py stamp <file>... --by <actor> [--changed] ...   # provenance: generated / verified / sources, with the real time
 ```
 
 The format is [`CONVENTIONS.md`](CONVENTIONS.md), mirrored as the

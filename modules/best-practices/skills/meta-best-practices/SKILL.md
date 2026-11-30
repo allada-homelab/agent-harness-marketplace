@@ -164,6 +164,11 @@ Strict requirements:
   concrete reason explicitly (not a bare `Never.`).
 - **No TODO/WIP markers in committed rules.** `tools/rules.py new`
   writes `TODO` placeholders that lint rejects until they are filled.
+- **Provenance (`generated`, `verified`, `sources`) is written only by
+  `tools/rules.py stamp`.** A `verified` event counts while its `at` is
+  at or after `generated.at`. After changing a stamped rule's meaning
+  by hand, run `tools/rules.py stamp <file> --by human:<you> --changed`
+  so it stops reading as verified. `rules-sweep` stamps what it checks.
 
 ## Tags
 
