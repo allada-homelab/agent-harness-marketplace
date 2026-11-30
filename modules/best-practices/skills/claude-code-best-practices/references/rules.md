@@ -11,7 +11,7 @@ Each follows the four-part **What / Why / How / When NOT to apply** shape.
 frontmatter listing globs.
 
 **Why.** An unscoped rule loads at launch in every session, which makes
-it mechanically the same as putting it in CLAUDE.md — it pays the
+it mechanically the same as putting it in `CLAUDE.md` — it pays the
 always-loaded cost for guidance most sessions don't need.
 
 **How.**
@@ -24,7 +24,7 @@ Handlers validate input with the shared zod schemas in src/api/schemas.
 ```
 
 **When NOT to apply.** A rule that must hold in every session, or must
-survive compaction, is deliberately unscoped (CC-028).
+survive compaction, is deliberately unscoped ([CC-028](#cc-028)).
 
 ---
 
@@ -48,7 +48,7 @@ share a file.
 
 **What.** For a concern that appears in several directories ("migrations
 are append-only"), use one path-scoped rule with several globs instead of
-copies in each directory's CLAUDE.md.
+copies in each directory's `CLAUDE.md`.
 
 **Why.** Copies drift apart; a single rule has one place to change, and
 its globs say exactly where it applies.
@@ -59,29 +59,33 @@ its globs say exactly where it applies.
 ---
 paths: ["services/*/migrations/**"]
 ---
+Migrations are append-only; create a new file rather than editing an applied one.
 ```
 
 **When NOT to apply.** Guidance specific to one directory belongs in that
-directory's CLAUDE.md.
+directory's `CLAUDE.md` ([CC-022](./claude-md.md#cc-022)).
 
 ---
 
-## CC-028 — Only unscoped rules survive compaction
+## CC-028 — Only unscoped rules and root CLAUDE.md survive compaction
 
 **What.** A constraint that must hold for the whole session lives in an
-unscoped rule or the project-root CLAUDE.md. Rules with `paths:` reload
-only when a matching file is touched again after compaction.
+unscoped rule or the project-root `CLAUDE.md`. Both path-scoped rules
+(`paths:`) and subdirectory `CLAUDE.md` files ([CC-022](./claude-md.md#cc-022))
+reload after compaction only when a matching file or directory is touched
+again.
 
-**Why.** Claude Code re-injects the project-root CLAUDE.md and unscoped
-rules from disk after compaction, but path-scoped rules load into message
-history when their trigger file is touched and are summarized away with
-it. A path-scoped rule that must always apply can be silently missing for
-the rest of a long session.
+**Why.** Claude Code re-injects the project-root `CLAUDE.md` and unscoped
+rules from disk after compaction, whereas path-scoped rules and nested
+`CLAUDE.md` files enter message history on demand and are summarized away
+with it. A scoped constraint that must always apply can silently vanish
+for the remainder of a long session.
 
-**How.** If a scoped rule must persist across compaction, drop its
-`paths:` frontmatter or move it to the project-root CLAUDE.md — and weigh
-that against its every-session cost (CC-025).
+**How.** If a scoped rule or nested instruction must persist across
+compaction, drop its `paths:` frontmatter or move it to the project-root
+`CLAUDE.md` — weighing that against its every-session token cost
+([CC-025](#cc-025), [CC-019](./claude-md.md#cc-019)).
 
-**When NOT to apply.** Guidance that only matters while working on the
-matching files can stay scoped; it comes back when those files are
-touched.
+**When NOT to apply.** Guidance that only matters while actively editing
+the matching files can stay scoped; it reloads automatically as soon as
+those files are touched again.

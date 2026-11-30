@@ -16,68 +16,80 @@ Detailed entries for `GRPC-004..GRPC-006`. Each follows the four-part
 ## GRPC-004 — Return canonical `google.rpc.Code` values mapped from your domain; never invent codes
 
 **What.** Errors use the canonical codes from `google.rpc.Code` (16 error codes
-plus `OK`) —
-`NOT_FOUND`, `INVALID_ARGUMENT`, `PERMISSION_DENIED`, `UNAUTHENTICATED`,
-`RESOURCE_EXHAUSTED`, `UNAVAILABLE`, `DEADLINE_EXCEEDED`, `INTERNAL`, ... —
-returned via `status.Error(codes.X, "message")`. Map your domain conditions
-onto them; never invent new codes and never return HTTP-flavored payloads
-("404 Not Found" as text) or transport-specific codes.
+plus `OK`) — `NOT_FOUND`, `INVALID_ARGUMENT`, `PERMISSION_DENIED`,
+`UNAUTHENTICATED`, `RESOURCE_EXHAUSTED`, `UNAVAILABLE`, `DEADLINE_EXCEEDED`,
+`INTERNAL`, etc. — returned via `status.Error(codes.X, "message")`. Map your
+domain conditions onto them; never invent custom numeric codes and never return
+HTTP-flavored payloads (`"404 Not Found"` as text) or transport-specific codes.
 
 **Why.** Clients write handling logic against the *code*: retry on
 `UNAVAILABLE`/`DEADLINE_EXCEEDED`, refresh credentials on `UNAUTHENTICATED`,
 bail on `INTERNAL`. Ad-hoc codes and HTTP-looking strings break automation — a
 client seeing `"HTTP 404"` as message text can't branch, retries misfire, and
 an `INTERNAL`-worth crash surfaced as `NOT_FOUND` misroutes load. The canonical
-set also maps cleanly to HTTP statuses for gRPC-Gateway/transcoding.
+set also maps cleanly to HTTP statuses for Connect, gRPC-Gateway, and Envoy
+transcoding ([GRPC-035](./tooling.md#grpc-035)).
 
 **How.**
 
-```go
-// grpc-go — return via the status package in the handler/service
-return status.Error(codes.NotFound, "user not found")
+| Domain condition | Canonical code (`codes.*`) | Typical client behavior |
+|---|---|---|
+| Entity does not exist | `codes.NotFound` | Do not retry; surface missing resource |
+| Malformed / invalid input | `codes.InvalidArgument` | Fix request; do not retry |
+| Missing or expired credentials | `codes.Unauthenticated` | Refresh token / re-authenticate |
+| Valid identity, forbidden action | `codes.PermissionDenied` | Do not retry; request access/scope |
+| State conflict / duplicate | `codes.AlreadyExists` / `codes.FailedPrecondition` | Re-read state before retrying |
+| Quota or rate limit hit | `codes.ResourceExhausted` | Back off; respect retry hint |
+| Transient backend outage | `codes.Unavailable` | Retry via `retryPolicy` ([GRPC-023](./reliability.md#grpc-023)) |
+| Caller cancelled / timed out | `context.Canceled` / `context.DeadlineExceeded` | Mapped automatically by `grpc-go` |
+| Unexpected server failure | `codes.Internal` | Log/alert; do not leak internals |
 
-// typical mapping
-not found            -> codes.NotFound
-bad request input    -> codes.InvalidArgument
-authn failed         -> codes.Unauthenticated
-authz failed         -> codes.PermissionDenied
-rate limited/abuse   -> codes.ResourceExhausted
-backend exploded     -> codes.Internal
-cancelled            -> context.Canceled (grpc-go maps automatically)
+```go
+// grpc-go — return canonical status codes at the service boundary
+if errors.Is(err, domain.ErrUserNotFound) {
+    return nil, status.Error(codes.NotFound, "user not found")
+}
 ```
 
-**When NOT to apply.** Choosing *which* canonical code is judgment per error
-(`RESOURCE_EXHAUSTED` vs `UNAVAILABLE`); the rule is that it is one of the 16
-and reflects the client's actual recovery behavior. Cross-service protocols
-with deliberate replay semantics may deviate — document it publicly.
+**When NOT to apply.** Choosing *which* canonical code fits an edge case is
+judgment (`RESOURCE_EXHAUSTED` vs `UNAVAILABLE`, `FAILED_PRECONDITION` vs
+`INVALID_ARGUMENT`); the rule is that the code is one of the 16 canonical
+values and reflects the client's actual recovery behavior. Never invent
+out-of-range status codes.
 
 ---
 
 ## GRPC-005 — Add machine-readable detail with `google.rpc.ErrorInfo`/`status.WithDetails`
 
 **What.** When a client must branch programmatically — refresh a token, change
-scope, retry with a backoff hint, show specific copy — attach structured detail
-via `google.rpc.ErrorInfo` (fields: `reason`, `domain`, `metadata`) with
-`status.New(...).WithDetails(...)`. Reserve the human message for logs and UI.
+scope, retry with a backoff hint, or highlight invalid form fields — attach
+structured detail via `google.rpc.ErrorInfo` (fields: `reason`, `domain`,
+`metadata`) or `google.rpc.BadRequest` with `status.New(...).WithDetails(...)`.
+Reserve the human message for logs and UI, and always check the error returned
+by `WithDetails`.
 
 **Why.** The code alone (`PERMISSION_DENIED`) doesn't tell a program *why* or
 *what to do*; parsing the human message string for behavior is brittle
 (localization, drift, non-contract text). Encoding the reason as data — e.g.
 `reason: "SCOPE_UPGRADE_REQUIRED"` with the offending scope in `metadata` —
-lets a client branch on a stable, typed value.
+lets a client branch on a stable, typed value. Silently ignoring the error from
+`WithDetails` can return a nil `*status.Status` (which panics on `st.Err()`) if
+a detail message fails to marshal.
 
 **How.**
 
 ```go
 st := status.New(codes.PermissionDenied, "scope not allowed")
-if st2, err := st.WithDetails(&errdetails.ErrorInfo{
+if detailed, err := st.WithDetails(&errdetails.ErrorInfo{
     Reason:   "SCOPE_UPGRADE_REQUIRED",
     Domain:   "iam.example.com",
-    Metadata: map[string]string{"user_id": uid},
+    Metadata: map[string]string{"required_scope": "users:write"},
 }); err == nil {
-    st = st2
+    st = detailed
+} else {
+    slog.ErrorContext(ctx, "attach error details failed", "err", err)
 }
-return st.Err()
+return nil, st.Err()
 ```
 
 Client reads it back with `status.Convert(err)` and ranges over `st.Details()`,
@@ -93,65 +105,83 @@ for _, d := range st.Details() {
 ```
 
 For a request rejected on several fields by a hand-written check (one the
-`buf.validate` interceptor of GRPC-013 cannot express: cross-field rules,
-uniqueness against the database), return `INVALID_ARGUMENT` with one
-`errdetails.BadRequest` that lists every bad field, so a client can mark
-each input instead of parsing the message or fixing one field per round
-trip:
+`buf.validate` interceptor of [GRPC-013](./interceptors.md#grpc-013) cannot
+express: cross-field rules, uniqueness against the database), return
+`INVALID_ARGUMENT` with one `errdetails.BadRequest` that lists every bad field:
 
 ```go
-st, err := status.New(codes.InvalidArgument, "invalid request").WithDetails(&errdetails.BadRequest{
+st := status.New(codes.InvalidArgument, "invalid request")
+if detailed, err := st.WithDetails(&errdetails.BadRequest{
     FieldViolations: []*errdetails.BadRequest_FieldViolation{
         {Field: "email", Description: "must contain @"},
         {Field: "address.zip", Description: "must be 5 digits"},
     },
-})
+}); err == nil {
+    st = detailed
+} else {
+    slog.ErrorContext(ctx, "attach bad request details failed", "err", err)
+}
+return nil, st.Err()
 ```
 
 `Field` is the dot-separated path of the proto field. Include at most one
 `BadRequest` ([AIP-193](https://google.aip.dev/193): "Each type of detail
-payload must be included at most once"); the GRPC-013 interceptor already
-attaches `buf.validate.Violations`, so don't duplicate it.
+payload must be included at most once"); the [GRPC-013](./interceptors.md#grpc-013)
+interceptor already attaches `buf.validate.Violations`, so don't duplicate it.
 
-**When NOT to apply.** Terminal, self-explanatory errors (`NOT_FOUND` with the
-ID in the message) don't need detail — add it the moment a client must branch.
-Always check the error returned by `WithDetails` (it can fail for unregistered
-detail types); never ignore it silently.
+**When NOT to apply.** Terminal, self-explanatory errors (`NOT_FOUND` where the
+client only reports "missing") don't need extra detail payloads — add
+`ErrorInfo` or `BadRequest` the moment a client must branch programmatically.
+Always check the error returned by `WithDetails` so a marshaling failure never
+dereferences a nil status.
 
 ---
 
 ## GRPC-006 — Translate internal errors to gRPC status only at the service boundary
 
-**What.** The service boundary is where plain errors become gRPC errors. Don't
-let raw database errors, stack traces, exception classes, or internal type
-names escape. Log the cause server-side (with an ID), and map unknown/foreign
-failures to `codes.Internal` with a generic message.
+**What.** The service boundary is where plain domain/infrastructure errors
+become gRPC status errors. Don't let raw database errors, SQL queries, stack
+traces, or internal type names escape to clients. Preserve context cancellation
+and deadline errors (`context.Canceled`, `context.DeadlineExceeded`), map known
+domain errors to canonical codes ([GRPC-004](#grpc-004)), log unexpected causes
+server-side with `slog.ErrorContext`, and return `codes.Internal` with a
+generic message for unknown failures.
 
 **Why.** A leaked SQL error or raw stack is a debugging gift to anyone probing
-your service — and often PII (a row value appears in the error text). An
-unknown failure must degrade to `INTERNAL`, never to a misleading specific
-code a client will act on wrongly. Translating at the boundary also keeps the
-rest of the codebase free of gRPC-isms: handlers return plain Go errors, and
-one interceptor/service maps them (the gRPC analog of GO-006's boundary
-discipline).
+your service — and often exposes PII (a row value appears in the error text).
+Blindly mapping *every* `err != nil` to `codes.Internal` is equally broken: it
+turns expected `ErrNotFound` domain errors and client cancellations/deadlines
+([GRPC-008](./reliability.md#grpc-008)) into false 5xx/Internal alerts.
+Translating at the boundary keeps the rest of the codebase free of gRPC types —
+the gRPC analog of [GO-006](../../go-best-practices/references/errors.md#go-006)'s
+boundary discipline.
 
 **How.**
 
 ```go
-func (s *usersSvc) GetUser(ctx context.Context, req *pb.GetUserRequest) (*pb.User, error) {
-    u, err := s.repo.Find(ctx, req.UserId)
+func (s *usersSvc) GetUser(ctx context.Context, req *pb.GetUserRequest) (*pb.GetUserResponse, error) {
+    u, err := s.repo.Find(ctx, req.GetUserId())
     if err != nil {
-        slog.Error("get user failed", "user_id", req.UserId, "err", err) // server-side only
-        return nil, status.Error(codes.Internal, "internal error")
+        switch {
+        case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+            return nil, status.FromContextError(err).Err()
+        case errors.Is(err, domain.ErrUserNotFound):
+            return nil, status.Error(codes.NotFound, "user not found")
+        default:
+            slog.ErrorContext(ctx, "get user failed", "user_id", req.GetUserId(), "err", err)
+            return nil, status.Error(codes.Internal, "internal error")
+        }
     }
-    if u == nil {
-        return nil, status.Error(codes.NotFound, "user not found")
-    }
-    return u.ToProto(), nil
+    return &pb.GetUserResponse{User: u.ToProto()}, nil
 }
 ```
 
-**When NOT to apply.** Client-side, or internal in-process calls: mapping there
-is waste — do it at the process boundary (public RPC methods, gateways). In a
-dev environment you control, returning more detail is fine, but keep mapping in
-one place so prod behavior is uniform.
+When many RPCs share the same domain-to-status mapping, centralize it in a
+small helper or boundary interceptor so handlers never forget to preserve
+context errors or redact unknown causes.
+
+**When NOT to apply.** Inside domain packages, repositories, or in-process
+helpers: returning `status.Error` there couples business logic to gRPC
+transport. In a local dev environment you control, returning richer internal
+error messages can be toggled behind a dev flag, but keep the mapping in one
+boundary layer so production behavior is uniform.

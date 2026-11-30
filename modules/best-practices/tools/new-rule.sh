@@ -2,28 +2,32 @@
 # new-rule.sh — append a rule stub to an existing skill.
 #
 # Usage:
-#   tools/new-rule.sh <domain> <RULE-ID> "rule title"
+#   tools/new-rule.sh <domain> <RULE-ID> "rule title" [topic-file]
 #
 # Examples:
 #   tools/new-rule.sh python PY-001 "src/ layout vs flat layout"
-#   tools/new-rule.sh containers DOCKER-027 "Use --no-install-recommends"
+#   tools/new-rule.sh repo REPO-019 "Pin GitHub Actions by commit SHA" github-actions
+#   tools/new-rule.sh containers DOCKER-027 "Use --no-install-recommends" dockerfile
 #
 # Appends a four-part stub (What / Why / How / When-NOT-to-apply) to
 # references/<topic>.md and adds the one-liner to the rule index in
-# SKILL.md. If the reference file doesn't exist yet, it's created with
-# a heading derived from the rule ID prefix.
+# SKILL.md. When [topic-file] is omitted, <topic> defaults to the
+# lowercased rule ID prefix; pass [topic-file] (with or without .md)
+# for multi-file single-prefix skills. If the reference file doesn't
+# exist yet, it's created with a heading derived from the prefix/topic.
 
 set -euo pipefail
 
-if [[ $# -lt 3 ]]; then
-  echo "usage: $0 <domain> <RULE-ID> \"title\"" >&2
-  echo "example: $0 python PY-001 \"src/ layout vs flat layout\"" >&2
+if [[ $# -lt 3 || $# -gt 4 ]]; then
+  echo "usage: $0 <domain> <RULE-ID> \"title\" [topic-file]" >&2
+  echo "example: $0 repo REPO-019 \"Pin GitHub Actions by commit SHA\" github-actions" >&2
   exit 2
 fi
 
 DOMAIN="$1"
 RULE_ID="$2"
 TITLE="$3"
+TOPIC_ARG="${4:-}"
 
 if [[ ! "$RULE_ID" =~ ^[A-Z]{2,7}-[0-9]{3,}$ ]]; then
   echo "error: rule ID must match ^[A-Z]{2,7}-[0-9]{3,}$ (got: $RULE_ID)" >&2
@@ -46,14 +50,22 @@ if [[ ! -f "$TEMPLATE" ]]; then
   exit 1
 fi
 
-# Derive a topic file name from the rule prefix (lowercased). The author
-# can rename / split topics later; this is just a starting point.
+# Derive a topic file name from the optional 4th argument, or fall back to
+# the lowercased rule prefix.
 PREFIX="${RULE_ID%%-*}"
-TOPIC="$(echo "$PREFIX" | tr '[:upper:]' '[:lower:]')"
+if [[ -n "$TOPIC_ARG" ]]; then
+  TOPIC="${TOPIC_ARG%.md}"
+  if [[ ! "$TOPIC" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
+    echo "error: topic-file must be lowercase kebab-case without path separators (got: $TOPIC_ARG)" >&2
+    exit 2
+  fi
+else
+  TOPIC="$(echo "$PREFIX" | tr '[:upper:]' '[:lower:]')"
+fi
 REF_FILE="${SKILL_DIR}/references/${TOPIC}.md"
 
 # Check for collision: rule ID must not already exist anywhere in this skill.
-if grep -RqE "^## ${RULE_ID} " "${SKILL_DIR}/references" 2>/dev/null; then
+if grep -RqE "^## ${RULE_ID}( |$)" "${SKILL_DIR}/references" 2>/dev/null; then
   echo "error: rule $RULE_ID already exists somewhere in ${SKILL_DIR}/references/" >&2
   exit 1
 fi
@@ -78,13 +90,24 @@ EOF
   echo "created: $REF_FILE"
 fi
 
-# Append the entry.
-{
-  echo
-  echo "$ENTRY"
-  echo
-  echo "---"
-} >> "$REF_FILE"
+# Append the entry, or insert it above a trailing "### Retired rule IDs"
+# section so the tombstones stay last (CONVENTIONS.md).
+if grep -q '^### Retired rule IDs' "$REF_FILE"; then
+  tmp="$(mktemp)"
+  trap 'rm -f "$tmp"' EXIT
+  ENTRY="$ENTRY" awk '
+    /^### Retired rule IDs/ && !done { print ENVIRON["ENTRY"]; print ""; print "---"; print ""; done = 1 }
+    { print }
+  ' "$REF_FILE" > "$tmp"
+  cat "$tmp" > "$REF_FILE"
+else
+  {
+    echo
+    echo "$ENTRY"
+    echo
+    echo "---"
+  } >> "$REF_FILE"
+fi
 
 # Add a one-liner to the SKILL.md rule index.
 # Look for a "## Rules — " section that references the topic file; if

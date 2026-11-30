@@ -12,13 +12,15 @@
 - QPKG-018 — Declare dependencies with `Dependency=` and wait for them
 - QPKG-019 — Export `QNAP_QPKG` in the service script
 - QPKG-020 — Keep the PID file in `/var/run` and logs on a data volume
+- QPKG-049 — Write scripts in BusyBox/POSIX `/bin/sh`, qualify `/sbin/`, and lint with `shellcheck`
+- QPKG-050 — Implement graceful `stop` with `SIGTERM`, bounded wait, `SIGKILL`, and PID cleanup
 <!-- /toc -->
 
-Detailed entries for `QPKG-012..QPKG-020`. Each follows the four-part
-**What / Why / How / When NOT to apply** shape. The service script is the file
-named by `QPKG_SERVICE_PROGRAM`; QTS links it as `/etc/init.d/<script>` and
-runs it as root at boot, shutdown, and on every App Center start, stop and
-restart. The QDK template is `shared/init.sh` in
+Detailed entries for `QPKG-012..QPKG-020`, `QPKG-049`, and `QPKG-050`. Each
+follows the four-part **What / Why / How / When NOT to apply** shape. The
+service script is the file named by `QPKG_SERVICE_PROGRAM`; QTS links it as
+`/etc/init.d/<script>` and runs it as root at boot, shutdown, and on every
+App Center start, stop and restart. The QDK template is `shared/init.sh` in
 [qnap-dev/QDK](https://github.com/qnap-dev/QDK).
 
 ---
@@ -47,7 +49,7 @@ case "$1" in
         echo "$QPKG_NAME is disabled."
         exit 1
     fi
-    do_start
+    do_start || exit 1
     ;;
   stop) do_stop ;;
 esac
@@ -145,15 +147,17 @@ design; manage those with `setcfg` and clean them up on uninstall
 
 **What.** `start` launches the daemon, records its PID, then polls the
 process and its port or health endpoint until it answers or a bounded timeout
-passes. It exits non-zero on timeout. It never ends in a bare background `&`
-and reports success. `QPKG_TIMEOUT` covers the wait.
+passes. On failure or timeout, kill the backgrounded daemon, remove the PID
+file, and `return 1` from the helper ([QPKG-017](#qpkg-017)) so the top-level
+`start` branch exits non-zero. Never end in a bare background `&` and report
+success. `QPKG_TIMEOUT` covers the wait.
 
 **Why.** App Center shows a package as running when `start` exits 0. A start
 that backgrounds the daemon and returns reports success even when the daemon
 dies a second later on a bad config or a busy port, and the user sees a
-"running" package that serves nothing. QNAP's own QuObjects starts its Swift
-servers with `swift.sh start &`. App Center service actions also have a
-default timeout (OneCD's
+"running" package that serves nothing. Leaving an unresponsive daemon running
+after a timeout leaks a zombie/orphan process that blocks the port on the
+next retry. App Center service actions also have a default timeout (OneCD's
 [IncreaseTimeouts](https://github.com/OneCDOnly/IncreaseTimeouts) raises it),
 so the wait must be bounded.
 
@@ -161,14 +165,29 @@ so the wait must be bounded.
 
 ```sh
 # qpkg.cfg: QPKG_TIMEOUT="120,60"   (start,stop seconds)
-"$QPKG_ROOT/bin/myapp" --config "$QPKG_ROOT/etc/myapp.conf" >>"$LOG" 2>&1 &
-echo $! > "/var/run/$QPKG_NAME.pid"
-i=0
-until curl --silent --fail --max-time 1 "http://127.0.0.1:$PORT/health" >/dev/null; do
-    kill -0 "$(cat "/var/run/$QPKG_NAME.pid")" 2>/dev/null || { echo "$QPKG_NAME died"; exit 1; }
-    i=$((i + 1)); [ "$i" -ge 90 ] && { echo "$QPKG_NAME: no answer in 90 s"; exit 1; }
-    sleep 1
-done
+start_daemon() {
+    PIDFILE="/var/run/$QPKG_NAME.pid"
+    "$QPKG_ROOT/bin/myapp" --config "$QPKG_ROOT/etc/myapp.conf" >>"$LOG" 2>&1 &
+    pid=$!
+    echo "$pid" > "$PIDFILE"
+    i=0
+    until curl --silent --fail --max-time 1 "http://127.0.0.1:$PORT/health" >/dev/null; do
+        if ! kill -0 "$pid" 2>/dev/null; then
+            rm -f "$PIDFILE"
+            echo "$QPKG_NAME died"
+            return 1
+        fi
+        i=$((i + 1))
+        if [ "$i" -ge 90 ]; then
+            kill "$pid" 2>/dev/null || true
+            rm -f "$PIDFILE"
+            echo "$QPKG_NAME: no answer in 90 s"
+            return 1
+        fi
+        sleep 1
+    done
+    return 0
+}
 ```
 
 **When NOT to apply.** A package with no long-running process (a CLI tool,
@@ -178,23 +197,33 @@ a set of symlinks) has nothing to poll.
 
 ## QPKG-017 — A `start` that finds a component running still starts the rest
 
-**What.** Starting is idempotent per component: a helper that finds its
-daemon already running returns, it does not `exit`. `start` then goes on to
-the remaining components.
+**What.** Starting is idempotent per component: each helper checks its own
+PID file (`kill -0 "$(cat "$PIDFILE")"`) rather than global `pidof`, returns
+`0` if already running (never `exit`), and `start` proceeds to start the
+remaining components.
 
 **Why.** `exit` inside a shell function ends the whole script. QuObjects'
 `start_oss_daemon` runs `pidof oss-daemon && exit 0`, so when that daemon
 survived a partial stop, `start` exits successfully without starting the
-account updater, the scanner or Swift. App Center shows the package running
-while its S3 endpoint is down.
+account updater, the scanner or Swift. Using global `pidof` also false-matches
+processes with the same binary name running inside Container Station
+containers sharing the host PID view.
 
 **How.**
 
 ```sh
-start_api() {
-    pidof myapp-api >/dev/null && return 0
-    "$QPKG_ROOT/bin/myapp-api" &
+is_running() {
+    [ -f "$1" ] || return 1
+    pid=$(cat "$1")
+    [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
 }
+
+start_api() {
+    is_running "/var/run/$QPKG_NAME-api.pid" && return 0
+    "$QPKG_ROOT/bin/myapp-api" >>"$LOG" 2>&1 &
+    echo $! > "/var/run/$QPKG_NAME-api.pid"
+}
+
 do_start() { start_api && start_worker && start_web; }
 ```
 
@@ -206,8 +235,9 @@ do_start() { start_api && start_worker && start_web; }
 
 **What.** A package that needs another QPKG declares it in its `qpkg.conf`
 entry with `Dependency=` (colon-separated), set in `pkg_post_install`. `start`
-also waits, with a bounded retry, for the paths and services it needs. Do not
-rely on `QPKG_RC_NUM` for ordering.
+also waits, with a bounded retry, for the paths and services it needs (returning
+non-zero from helpers per [QPKG-017](#qpkg-017)). Do not rely on `QPKG_RC_NUM`
+for ordering.
 
 **Why.** After a reboot QTS ignores `QPKG_RC_NUM` and renumbers packages by
 their order in `qpkg.conf`, starting at 100 (QDK guide §5). Since QTS 5.2.0
@@ -223,12 +253,20 @@ after a manual restart.
 pkg_post_install() {
     $CMD_SETCFG "$QPKG_NAME" Dependency "Entware" -f "$SYS_QPKG_CONFIG_FILE"
 }
-# service script, inside do_start
-i=0
-until [ -x /opt/bin/opkg ]; do
-    i=$((i + 1)); [ "$i" -ge 60 ] && { echo "Entware not ready"; exit 1; }
-    sleep 1
-done
+
+# service script, inside do_start helper
+wait_for_entware() {
+    i=0
+    until [ -x /opt/bin/opkg ]; do
+        i=$((i + 1))
+        if [ "$i" -ge 60 ]; then
+            echo "Entware not ready"
+            return 1
+        fi
+        sleep 1
+    done
+    return 0
+}
 ```
 
 **When NOT to apply.** A self-contained package with no dependency on another
@@ -259,22 +297,116 @@ export QNAP_QPKG=$QPKG_NAME
 
 **What.** The PID file goes in `/var/run/<name>.pid`. Logs go under the
 package or data directory on a volume, with a size cap or rotation the
-package implements itself.
+package implements itself — rotating **before** launching the daemon (or via
+daemon log-reopen / `copytruncate`) so an open file descriptor does not keep
+writing to the renamed file.
 
 **Why.** `/var/run` is cleared at boot, so a stale PID never survives a
 reboot. The root filesystem is a small RAM disk (QPKG-015): logs written
 under `/var/log` or `/tmp` vanish at reboot, when you need them most, and an
 unbounded log there can fill RAM. No built-in QTS rotation for QPKG logs is
-documented, so an uncapped log on a volume grows forever.
+documented, so an uncapped log on a volume grows forever. Running `mv "$LOG"
+"$LOG.1"` while a daemon already holds `$LOG` open moves the directory entry
+without changing the open fd — the daemon keeps growing `$LOG.1` indefinitely.
 
 **How.**
 
 ```sh
-PIDFILE=/var/run/$QPKG_NAME.pid
-LOG=$QPKG_ROOT/log/$QPKG_NAME.log
+PIDFILE="/var/run/$QPKG_NAME.pid"
+LOG="$QPKG_ROOT/log/$QPKG_NAME.log"
 mkdir -p "$QPKG_ROOT/log"
-[ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 10485760 ] && mv "$LOG" "$LOG.1"
+
+# Rotate BEFORE starting the daemon (no process holds $LOG open yet):
+if [ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 10485760 ]; then
+    mv -f "$LOG" "$LOG.1"
+fi
 ```
 
-**When NOT to apply.** A daemon with its own rotating log writer only needs
-the directory.
+If rotating via cron while the daemon is running, signal the daemon to reopen
+its log file (`SIGHUP`/`SIGUSR1`) or copy-and-truncate (`cp "$LOG" "$LOG.1"
+&& : > "$LOG"`).
+
+**When NOT to apply.** A daemon with its own built-in size-capped rotating
+log writer only needs the log directory created.
+
+---
+
+## QPKG-049 — Write scripts in BusyBox/POSIX `/bin/sh`, qualify `/sbin/`, and lint with `shellcheck`
+
+**What.** Write `package_routines` and `shared/<name>.sh` in POSIX `/bin/sh`
+compatible with QTS's BusyBox userland (no bashisms such as `[[ ]]`, arrays,
+`local` reliance outside POSIX, or GNU-only flags), qualify QNAP utilities
+under `/sbin/` (`/sbin/getcfg`, `/sbin/setcfg`, `/sbin/log_tool`), and run
+`shellcheck -s sh` in CI.
+
+**Why.** QTS runs init scripts and `qinstall.sh` under `/bin/sh` with
+BusyBox applets and a minimal `PATH` at boot. Bash-only syntax (`[[`,
+`set -o pipefail`, process substitution `<(...)`) or GNU-only flags
+(`sed -r`, `grep -P`, `readlink -f` variants on older BusyBox) pass on an
+Ubuntu dev box and abort mid-boot on the NAS. Unqualified `getcfg` fails
+when `/sbin` is absent from `PATH` under cron or early init.
+
+**How.**
+
+```sh
+#!/bin/sh
+set -eu
+
+CONF=/etc/config/qpkg.conf
+QPKG_NAME=myapp
+QPKG_ROOT=$(/sbin/getcfg "$QPKG_NAME" Install_Path -d "" -f "$CONF")
+```
+
+In CI:
+
+```sh
+shellcheck -s sh shared/myapp.sh package_routines
+```
+
+**When NOT to apply.** Never for `shared/<name>.sh` or `package_routines`;
+only a standalone helper script explicitly executed by a bundled interpreter
+(such as Python) can ignore BusyBox `/bin/sh` limits.
+
+---
+
+## QPKG-050 — Implement graceful `stop` with `SIGTERM`, bounded wait, `SIGKILL`, and PID cleanup
+
+**What.** `do_stop` reads the PID from `/var/run/<name>.pid`, sends
+`SIGTERM`, polls `kill -0` under a bounded timeout (matching the second
+number in `QPKG_TIMEOUT`), escalates to `SIGKILL` only if the process is
+still alive, and always removes the PID file.
+
+**Why.** Calling `kill -9` immediately corrupts embedded databases (SQLite,
+BoltDB, Badger) and skips flush handlers. Conversely, sending bare `kill`
+without waiting lets `restart` launch a second instance while the first still
+holds the port or DB lock (causing `restart` to fail under QPKG-030), and
+leaving a stale PID file breaks idempotent `start` checks (QPKG-017).
+
+**How.**
+
+```sh
+do_stop() {
+    PIDFILE="/var/run/$QPKG_NAME.pid"
+    if [ ! -f "$PIDFILE" ]; then
+        return 0
+    fi
+    pid=$(cat "$PIDFILE")
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+        kill -TERM "$pid" 2>/dev/null || true
+        i=0
+        while kill -0 "$pid" 2>/dev/null; do
+            i=$((i + 1))
+            if [ "$i" -ge 30 ]; then
+                kill -KILL "$pid" 2>/dev/null || true
+                break
+            fi
+            sleep 1
+        done
+    fi
+    rm -f "$PIDFILE"
+}
+```
+
+**When NOT to apply.** A package with no long-running daemon (symlinks or
+cron-only scripts) has no process to signal, though `stop` still cleans up
+out-of-tree runtime state (QPKG-015).

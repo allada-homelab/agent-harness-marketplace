@@ -4,18 +4,17 @@
 **Contents:**
 
 - UVP-060 — Use `migrate-to-uv` for poetry / pip-tools / PDM / Hatch — manually verify the resolver-output diff
-- UVP-061 — `uv export --format requirements.txt --no-hashes --no-dev` for downstream consumers; generate, never commit
 - UVP-062 — Prefer `uv export --format pylock.toml` over `requirements.txt` when downstream supports PEP 751
 - UVP-074 — Generate a CycloneDX SBOM with `uv export --format cyclonedx1.5`
 <!-- /toc -->
 
-Detailed entries for `UVP-060..UVP-062` and `UVP-074`. Covers migrating to uv from
-pip / poetry / pdm / hatch, the `uv export` escape hatch for
-downstream consumers that need `requirements.txt`, the newer
-`pylock.toml` (PEP 751) export format, and CycloneDX SBOM export.
+Detailed entries for `UVP-060`, `UVP-062`, and `UVP-074`. Covers migrating to uv from
+pip / poetry / pdm / hatch, the newer `pylock.toml` (PEP 751) export
+format, and CycloneDX SBOM export. For `requirements.txt` export
+patterns, see [UVP-014](./lockfile.md#uvp-014).
 
 Citations point at
-[Astral's `migrate-to-uv` tool](https://github.com/astral-sh/migrate-to-uv),
+[`osprey-oss/migrate-to-uv`](https://github.com/osprey-oss/migrate-to-uv),
 the
 [Rippling migration write-up](https://www.rippling.com/blog/rippling-migration-to-uv-from-poetry-python-dependency-management-at-scale),
 [uv's pip migration guide](https://docs.astral.sh/uv/guides/migration/pip-to-project/),
@@ -127,101 +126,6 @@ projects with a non-uv lockfile/manifest.
 
 ---
 
-## UVP-061 — `uv export --format requirements.txt --no-hashes --no-dev` for downstream consumers; generate, never commit
-
-**What.** When a downstream consumer (AWS Lambda layers,
-old-school PaaS deploys, some CI gates) requires `requirements.txt`,
-generate it from the lockfile via `uv export` as a build artifact —
-don't commit it.
-
-```bash
-# dependency-only artifact (e.g. a Lambda layer)
-uv export --locked --format requirements.txt \
-  --no-hashes \
-  --no-dev \
-  --no-emit-project \
-  -o requirements.txt
-
-# bundle that includes the project itself (e.g. a Lambda zip)
-uv export --locked --format requirements.txt --no-dev --no-editable \
-  -o requirements.txt
-```
-
-**Why.** Two failure modes from committing it:
-
-1. **Drift from `uv.lock`** — both files describe deps, but only `uv.lock` is updated by `uv` operations. A committed `requirements.txt` becomes stale the moment someone runs `uv add` and forgets to regenerate. Deploys silently install old versions; tests pass against the current lockfile but production runs against the stale requirements.
-2. **It's redundant.** The lockfile is the source of truth. Committing the export adds a second source that can disagree.
-
-uv's docs are explicit: "In general, we recommend against using both
-a `uv.lock` and a `requirements.txt` file."
-([uv export docs](https://docs.astral.sh/uv/concepts/projects/export/))
-
-The newer `pylock.toml` format (PEP 751) is supported by `uv export`
-since 0.6.15 and is preferred over `requirements.txt` when downstream
-tools support it — same "generate, don't commit" rule applies. See
-UVP-062 for the pylock-specific guidance; this rule continues to
-cover `requirements.txt` for Lambda / PaaS / legacy targets that
-haven't adopted PEP 751.
-
-**How.**
-
-```yaml
-# .github/workflows/deploy.yml
-jobs:
-  deploy:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@<sha>
-      - uses: astral-sh/setup-uv@<sha> # v8.1.0
-      - name: Export requirements for Lambda layer
-        run: |
-          uv export --locked \
-            --format requirements.txt \
-            --no-hashes \
-            --no-dev \
-            --no-emit-project \
-            -o requirements.txt
-      - name: Build Lambda deployment artifact
-        run: |
-          pip install -r requirements.txt --target ./package
-          cd package && zip -r ../layer.zip .
-      - name: Publish layer
-        run: aws lambda publish-layer-version ...
-```
-
-If your CI gate or organization *insists* on a committed
-`requirements.txt`, generate it with `--no-header` and verify it
-matches the lockfile-generated version on every PR. The default
-header records the full command, including the `-o` path, so an
-export to a different path never compares equal:
-
-```yaml
-# committed with: uv export --locked --format requirements.txt --no-hashes --no-dev --no-header -o requirements.txt
-- name: Check requirements.txt is current
-  run: |
-    uv export --locked --format requirements.txt --no-hashes --no-dev --no-header \
-      | diff requirements.txt - || \
-      { echo "requirements.txt is stale; regenerate with 'uv export'"; exit 1; }
-```
-
-That makes the lockfile remain the source of truth even when a
-copy is committed.
-
-Flag rationale:
-
-- `--locked` — Fail when `uv.lock` is out of date with `pyproject.toml` ("The lockfile at `uv.lock` needs to be updated, but `--locked` was provided."). With `--frozen`, as in uv's [Lambda guide](https://docs.astral.sh/uv/guides/integration/aws-lambda/), a stale lock is exported as-is with no error; use `--frozen` only after a separate `uv lock --check` gate.
-- `--no-editable` — Needed when the export includes the project. Without it the project line is `-e .`, an editable install that does not work in a zip or layer; with it the line is `.`.
-- `--no-hashes` — Lambda layer install via `pip install -r` doesn't need hash verification (the wheel is already trusted via the lockfile); hashes make the file noisy.
-- `--no-dev` — Strip dev-group deps from the export. Critical: without this, `pytest` and friends ship to production.
-- `--no-emit-project` — Don't include the project itself as a `-e .` line. Lambda layer / deploy artifacts install the project separately.
-
-**When NOT to apply.** Pure interop scripts that generate, use, and
-discard `requirements.txt` in one CI step — no commit, no
-persistence. The rule is about *committed* `requirements.txt`
-alongside the lockfile.
-
----
-
 ## UVP-062 — Prefer `uv export --format pylock.toml` over `requirements.txt` when downstream supports PEP 751
 
 **What.** [PEP 751](https://peps.python.org/pep-0751/) defines
@@ -229,12 +133,12 @@ alongside the lockfile.
 exporting to it since 0.6.15:
 
 ```bash
-uv export --format pylock.toml --no-dev -o pylock.toml
+uv export --locked --format pylock.toml --no-dev -o pylock.toml
 ```
 
 When the downstream tool (a CI gate, a deploy step, another package
 manager) understands `pylock.toml`, prefer it over `requirements.txt`.
-Same "generate, don't commit" rule as UVP-061 applies.
+Same "generate, don't commit" rule as [UVP-014](./lockfile.md#uvp-014) applies.
 
 `pylock.toml` does **not** replace `uv.lock`. Keep `uv.lock` as the
 project's lockfile; export `pylock.toml` only as an interchange
@@ -252,7 +156,7 @@ The blocker in 2026 is still **adoption gaps in deploy targets**:
 - Google App Engine, Heroku-style PaaS — same.
 - Older self-hosted private registries / proxies that read requirements files.
 
-For *those* targets, UVP-061 (`requirements.txt`) is still correct.
+For *those* targets, [UVP-014](./lockfile.md#uvp-014) (`requirements.txt`) is still correct.
 For modern targets — `pip install` ≥ 26.1, Nix's Python infra, most
 new tooling — `pylock.toml` is preferred.
 
@@ -281,9 +185,9 @@ For platforms still on `requirements.txt`, generate both as needed:
 
 ```yaml
 - name: Export pylock.toml (preferred)
-  run: uv export --format pylock.toml --no-dev -o pylock.toml
+  run: uv export --locked --format pylock.toml --no-dev -o pylock.toml
 - name: Export requirements.txt (fallback for Lambda)
-  run: uv export --format requirements.txt --no-hashes --no-dev -o requirements.txt
+  run: uv export --locked --format requirements.txt --no-hashes --no-dev -o requirements.txt
 ```
 
 `pylock.toml` from `uv export` always includes hashes. uv 0.13.7
@@ -305,7 +209,7 @@ it matches the lockfile on every PR:
 
 **When NOT to apply.** Deploy targets that don't yet understand
 `pylock.toml` — Lambda, older PaaS, anything pinned to a pre-26.1
-pip. For those, stay on UVP-061 (`requirements.txt`) until the
+pip. For those, stay on [UVP-014](./lockfile.md#uvp-014) (`requirements.txt`) until the
 target catches up.
 
 ---
@@ -332,7 +236,7 @@ separate scanner that might misparse uv's lock format.
 **How.**
 
 ```bash
-uv export --format cyclonedx1.5 --preview-features sbom-export --no-dev -o sbom.json   # CI artifact
+uv export --locked --format cyclonedx1.5 --preview-features sbom-export --no-dev -o sbom.json   # CI artifact
 ```
 
 **When NOT to apply.** Projects with no supply-chain compliance
@@ -340,3 +244,7 @@ requirement and no consumer for the artifact — generating an SBOM nobody
 reads just adds CI time.
 
 ---
+
+### Retired rule IDs
+
+- <a id="uvp-061"></a>**`UVP-061`** — Retired; consolidated into [UVP-014](./lockfile.md#uvp-014--dont-commit-requirementstxt-alongside-uvlock). Number is intentionally left unused per `CONVENTIONS.md`.

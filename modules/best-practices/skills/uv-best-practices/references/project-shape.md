@@ -17,10 +17,11 @@
 - UVP-090 — Never embed credentials in git or direct-URL dependencies
 - UVP-091 — Declare `[tool.uv] cache-keys` for build inputs outside `pyproject.toml`, and keep `pyproject.toml` in the list
 - UVP-092 — Put uv settings at the workspace root, in one file
+- UVP-097 — Constrain isolated PEP 517 build backends with `[tool.uv] build-constraint-dependencies`
 <!-- /toc -->
 
 Detailed entries for `UVP-001..UVP-008`, `UVP-016`, `UVP-063`,
-`UVP-064` and `UVP-090..UVP-092`. Each follows
+`UVP-064`, `UVP-090..UVP-092`, and `UVP-097`. Each follows
 the four-part **What / Why / How / When NOT to apply** shape.
 
 Citations point at the [uv concepts docs](https://docs.astral.sh/uv/concepts/projects/)
@@ -307,7 +308,7 @@ Three other ways workspaces silently hurt:
 2. **`default-groups` is workspace-wide.** Each member can't have its own. If one member has heavy dev deps and another is lean, both pay the cost.
 3. **Undeclared imports pass.** uv can't stop one member from importing a package that only another member declares ([uv workspaces docs](https://docs.astral.sh/uv/concepts/projects/workspaces/#when-not-to-use-workspaces)). The member's tests pass in the shared venv, then it breaks when installed alone or published. Catch it by running each member's tests after `uv sync --package <member>`, which installs only that member and its own dependencies: an import of a sibling's dependency then fails with `ModuleNotFoundError`.
 
-**How — when a workspace is right.**
+**How.** When a workspace is right:
 
 ```toml
 # root pyproject.toml — at the repo root
@@ -429,18 +430,21 @@ required-version = ">=0.5.14"      # baseline (this field itself)
 # required-version = ">=0.6.15"     # `uv export --format pylock.toml` (UVP-062)
 # required-version = ">=0.7.0"      # `uv version` manages project version (UVP-053)
 # required-version = ">=0.8.0"      # uv_build is the default init backend (UVP-029); --check exits 1 not 2; `uv version` errors outside a project
-# required-version = ">=0.9.0"      # Python 3.14 becomes uv's default managed Python (UVP-073)
-# required-version = ">=0.10.0"     # add-bounds + `uv workspace list` stable (UVP-063, UVP-069)
-# required-version = ">=0.11.4"     # `uv lock --upgrade-group` (UVP-070)
+# required-version = ">=0.9.17"     # relative `exclude-newer` spans (UVP-075)
+# required-version = ">=0.10.0"     # add-bounds, extra-build-dependencies, `uv workspace list` stable (UVP-063, UVP-069, UVP-083)
+# required-version = ">=0.11.4"     # `uv lock --upgrade-group` (UVP-070); `UV_MALWARE_CHECK=1` in 0.11.16 (UVP-095)
+# required-version = ">=0.12.0"     # bare `uv init` creates packaged src/ layout (UVP-005); `prerelease-package` in 0.12.1 (UVP-086)
+# required-version = ">=0.13.0"     # Python 3.15 becomes uv's default managed Python (UVP-050)
 ```
 
-Combine with the GitHub Actions `setup-uv` `version:` input (or the
-container image tag) to make the floor enforced end-to-end:
+Combine with the GitHub Actions `setup-uv` `version:` input (UVP-080) or
+the container image tag ([UV-001](../../containers-best-practices/references/uv-python.md#uv-001))
+to make the floor enforced end-to-end:
 
 ```yaml
-- uses: astral-sh/setup-uv@<sha> # v8.1.0
+- uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
   with:
-    version: "0.7.19"             # ≥ required-version
+    version: "0.13.7"             # ≥ required-version (UVP-080)
     enable-cache: true
 ```
 
@@ -782,5 +786,61 @@ models = { workspace = true }
 **When NOT to apply.** A project that is not a workspace has one
 `pyproject.toml`, so its settings are already at the root. The
 `uv.toml` precedence rule still applies to it.
+
+---
+
+## UVP-097 — Constrain isolated PEP 517 build backends with `[tool.uv] build-constraint-dependencies`
+
+**What.** When dependencies must be compiled from source distributions
+(sdists), pin or bound the build-backend packages (`setuptools`,
+`cython`, `wheel`, `hatchling`, `scikit-build-core`) using
+`[tool.uv] build-constraint-dependencies` (in the `uv pip` interface:
+`--build-constraints` / `UV_BUILD_CONSTRAINT`; `uv sync` has no such flag).
+
+**Why.** `uv.lock` pins your project's runtime and dev dependencies,
+not the ephemeral isolated build environments uv creates when building
+a third-party sdist from source. Without build constraints:
+
+1. **Unannounced build breakage on a frozen lockfile.** Even with
+   `uv sync --locked`, a new major release of `setuptools` or `cython`
+   uploaded to PyPI is pulled into the isolated PEP 517 build
+   environment and can break an older sdist's `setup.py` overnight.
+2. **Unconstrained supply-chain surface.** Build-time backends run
+   arbitrary Python code during install. Constraining versions (and
+   optionally requiring hashes via `require-build-hashes`) bounds what
+   can execute during sdist builds.
+
+Per UVP-092, `build-constraint-dependencies` is read **only** from the
+workspace root's `pyproject.toml`, never from `uv.toml` or workspace
+members.
+
+**How.**
+
+```toml
+# root pyproject.toml
+[tool.uv]
+build-constraint-dependencies = [
+  "setuptools>=77,<82",
+  "cython>=3.0,<3.2",
+  "wheel>=0.45,<1",
+]
+```
+
+For stricter supply-chain verification (e.g. air-gapped or regulated
+builds that cannot forbid sdists via UVP-098), install from an exported
+requirements file through the `uv pip` interface, which takes a hashed
+build constraints file and enforces hashes on build requirements
+(`--require-build-hashes` is experimental; uv 0.13.8 warns on it):
+
+```bash
+uv export --locked --no-emit-project -o requirements.txt
+uv pip sync --require-hashes --build-constraints build-constraints.txt \
+  --require-build-hashes requirements.txt
+```
+
+**When NOT to apply.** Projects that install pre-built wheels only and
+forbid sdist builds altogether (`no-build = true`, see UVP-098), or
+pure-Python projects whose lockfile resolves exclusively to wheels with
+no sdist compilation in any environment.
 
 ---

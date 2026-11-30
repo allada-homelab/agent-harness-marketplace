@@ -4,14 +4,15 @@
 **Contents:**
 
 - GO-010 — Set timeouts on `http.Server`; wrap slow handlers in `http.TimeoutHandler`
-- GO-011 — Outbound HTTP: carry context and give the client a timeout
+- GO-011 — Outbound HTTP: reuse `*http.Client`, carry context, set timeouts, and drain `resp.Body`
 - GO-020 — Shut down `http.Server` gracefully on SIGINT/SIGTERM
 - GO-021 — Route with `http.ServeMux` method and wildcard patterns; read wildcards with `r.PathValue`
 - GO-027 — Cap request bodies with `http.MaxBytesReader` and answer 413 on `*http.MaxBytesError`
+- GO-032 — Defend cookie-authenticated endpoints against CSRF with `http.CrossOriginProtection`
 <!-- /toc -->
 
-Detailed entries for `GO-010..GO-011`, `GO-020..GO-021` and `GO-027`. Each follows the four-part
-**What / Why / How / When NOT to apply** shape.
+Detailed entries for `GO-010..GO-011`, `GO-020..GO-021`, `GO-027`, and `GO-032`.
+Each follows the four-part **What / Why / How / When NOT to apply** shape.
 
 ---
 
@@ -20,9 +21,10 @@ Detailed entries for `GO-010..GO-011`, `GO-020..GO-021` and `GO-027`. Each follo
 **What.** An `http.Server{Addr: "..."}` with no timeouts accepts slowloris and
 lets one slow client hold a connection forever. Set at least
 `ReadHeaderTimeout`, and also `ReadTimeout`, `WriteTimeout`, `IdleTimeout`. For
-handlers whose latency you don't control (a backend call, a big transform),
-wrap them in `http.TimeoutHandler` so a dead dependency can't hold a connection
-open.
+bounded unary handlers whose latency you don't control, wrap them in
+`http.TimeoutHandler`; for individual streaming/upload routes that need a
+different deadline than the server default, override per-request deadlines with
+`http.NewResponseController(w)`.
 
 **Why.** Go's `http.Server` defaults almost every timeout field to *zero*,
 meaning "no timeout". A client that trickles bytes (slowloris, a stalled
@@ -35,69 +37,95 @@ a footgun.
 
 ```go
 srv := &http.Server{
-    Addr:              ":8080",
-    ReadHeaderTimeout: 5 * time.Second,   // minimum you should always set
-    ReadTimeout:       10 * time.Second,
-    WriteTimeout:      30 * time.Second,
-    IdleTimeout:       60 * time.Second,
-    Handler:           mux,
+	Addr:              ":8080",
+	ReadHeaderTimeout: 5 * time.Second, // minimum you should always set
+	ReadTimeout:       10 * time.Second,
+	WriteTimeout:      30 * time.Second,
+	IdleTimeout:       60 * time.Second,
+	Handler:           mux,
 }
 ```
 
-Slow upstream behind a handler (server-side timeout, returns 503 on expiry):
+Slow upstream behind a non-streaming handler (server-side timeout, returns 503
+on expiry):
 
 ```go
 slow := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-    // calls an external API; may hang
+	// calls an external API; respects r.Context()
 })
-mux.Handle("/expensive", http.TimeoutHandler(slow, 30*time.Second, "upstream timeout"))
+mux.Handle("GET /expensive", http.TimeoutHandler(slow, 30*time.Second, "upstream timeout"))
 ```
 
-**When NOT to apply.** `WriteTimeout` must exceed your *slowest legitimate*
-response body. If you serve large downloads, SSE, or streaming, a short
-`WriteTimeout` kills them — set `WriteTimeout: 0` and lean on
-`ReadTimeout`/`IdleTimeout` plus each handler's own context and deadline.
+Per-route deadline extension for a single streaming/upload handler without
+disabling the server's `WriteTimeout` globally:
+
+```go
+rc := http.NewResponseController(w)
+_ = rc.SetWriteDeadline(time.Now().Add(5 * time.Minute))
+```
+
+**When NOT to apply.** `http.TimeoutHandler` buffers the entire response body
+in memory and does not implement `http.Flusher` or `http.Hijacker` — never wrap
+SSE, chunked streaming, large downloads, or WebSocket upgrade handlers in it.
+For servers that mostly stream, set `WriteTimeout: 0` (or override per route
+via `http.ResponseController`) and lean on `ReadHeaderTimeout`, `IdleTimeout`,
+and per-handler contexts.
 
 ---
 
-## GO-011 — Outbound HTTP: carry context and give the client a timeout
+## GO-011 — Outbound HTTP: reuse `*http.Client`, carry context, set timeouts, and drain `resp.Body`
 
-**What.** Every outbound request runs under a deadline: either build a client
-with a `Timeout`, or derive `req = req.WithContext(ctx)` from a caller context
-that already has a deadline. Never rely on `http.DefaultClient`'s zero
-`Timeout`, and always `defer resp.Body.Close()`.
+**What.** Construct one `*http.Client` (or one per upstream policy) at startup
+and reuse it across requests; never allocate a new `http.Client{Transport: ...}`
+per request, and never rely on `http.DefaultClient`'s zero `Timeout`. Pass a
+deadline-bearing `ctx` via `http.NewRequestWithContext`, raise
+`Transport.MaxIdleConnsPerHost` when talking heavily to one host, and always
+drain and close `resp.Body`.
 
 **Why.** `http.DefaultClient` has no timeout, so an unresponsive peer blocks
-the calling goroutine indefinitely — the client-side analog of GO-010, where
-callers rarely run their own watchdog. One hung call in service A fans out into
-leaked goroutines in every service waiting on A. Forgetting to close
-`resp.Body` leaks a pooled connection (and prevents reuse under load).
+the calling goroutine indefinitely — the client-side analog of GO-010. Creating
+a fresh `http.Transport` per call leaks idle connection goroutines and disables
+TCP/TLS connection reuse. Even with a reused client, Go's `http.DefaultTransport`
+defaults `MaxIdleConnsPerHost` to `2` (far too low for service-to-service
+traffic, causing constant TCP/TLS churn), and closing an unread `resp.Body`
+discards the underlying HTTP/1.1 connection instead of returning it to the pool.
 
 **How.**
 
 ```go
-client := &http.Client{Timeout: 10 * time.Second}
+tr := http.DefaultTransport.(*http.Transport).Clone()
+tr.MaxIdleConns = 100
+tr.MaxIdleConnsPerHost = 32
+
+client := &http.Client{
+	Transport: tr,
+	Timeout:   10 * time.Second,
+}
 
 req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 if err != nil {
-    return err
+	return err
 }
 resp, err := client.Do(req)
 if err != nil {
-    return err
+	return err
 }
-defer resp.Body.Close()
+defer func() {
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	_ = resp.Body.Close()
+}()
 ```
 
-`req.WithContext(ctx)` and `client.Timeout` compose: a timeout of zero disables
-the client-level cap, so keep the field non-zero unless the request context is
-the only deadline source.
+`http.NewRequestWithContext` and `client.Timeout` compose: the shorter deadline
+wins. Capping the drain with `io.LimitReader` lets small unread error bodies
+reuse the connection without letting a malicious multi-GB response stall cleanup.
 
-**When NOT to apply.** Long-lived streams (SSE, long-poll, WebSocket upgrade)
-must *not* have an overall `Timeout` — they assert liveness with keepalive and
-are bounded by `ctx` cancellation instead. Short-lived one-shot CLI calls can
-use a plain `http.Get` only when you accept the zero-timeout default; prefer a
-bounded client in anything that runs in a server.
+**When NOT to apply.** Long-lived streams (SSE, long-poll, streaming downloads)
+must *not* set an overall `client.Timeout` (which includes reading the response
+body) — set `ResponseHeaderTimeout` on the `Transport` and bound the stream
+with `ctx` cancellation instead. One-shot CLIs making a single call can skip
+tuning `MaxIdleConnsPerHost`, but should still set a `Timeout` and close
+`resp.Body`.
 
 ---
 
@@ -118,81 +146,98 @@ land half-applied, and the error budget burns on every routine rollout rather
 than on any actual bug. `Shutdown` instead closes the listeners, then idle
 connections, then waits for active handlers to return. The paired footgun is
 the sentinel: after `Shutdown`, `Serve`/`ListenAndServe` return
-`http.ErrServerClosed` *immediately*, so a `log.Fatal(srv.ListenAndServe())`
-kills the process mid-drain and reintroduces exactly the hard drop you added
-shutdown to prevent.
+`http.ErrServerClosed` *immediately*, so exiting on that error kills the
+process mid-drain and reintroduces the hard drop you added shutdown to prevent.
 
 **How.** Extends GO-001's `run(ctx) error` shape; the server goroutine has an
-explicit stop path per GO-008.
+explicit stop path per GO-008. For containerized deployments, pair this with
+proper PID 1 signal forwarding
+([DOCKER-006](../../containers-best-practices/references/dockerfile.md#docker-006)),
+distroless/static packaging
+([GOC-004](../../containers-best-practices/references/go.md#goc-004)), and a
+matching `stop_grace_period`
+([COMPOSE-042](../../containers-best-practices/references/compose.md#compose-042)).
+For gRPC servers, see
+[GRPC-025](../../grpc-best-practices/references/tooling.md#grpc-025).
 
 ```go
 func run(ctx context.Context) error {
-    ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
-    defer stop()
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
-    srv := &http.Server{Addr: ":8080", Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	// Derive a base context that stays live while unary requests drain,
+	// and is canceled only if shutdown budget expires.
+	baseCtx, cancelBase := context.WithCancel(context.Background())
+	defer cancelBase()
 
-    srvErr := make(chan error, 1)          // buffered: goroutine never blocks on exit
-    go func() { srvErr <- srv.ListenAndServe() }()
+	srv := &http.Server{
+		Addr:              ":8080",
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return baseCtx },
+	}
 
-    select {
-    case err := <-srvErr:                  // failed to bind, or died on its own
-        return err
-    case <-ctx.Done():                     // signal arrived
-    }
+	srvErr := make(chan error, 1) // buffered: goroutine never blocks on exit
+	go func() { srvErr <- srv.ListenAndServe() }()
 
-    // Fresh context — ctx is already canceled by the signal.
-    shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-    defer cancel()
-    if err := srv.Shutdown(shutdownCtx); err != nil {
-        return err
-    }
-    if err := <-srvErr; !errors.Is(err, http.ErrServerClosed) {
-        return err
-    }
-    return nil
+	select {
+	case err := <-srvErr: // failed to bind, or died on its own
+		return err
+	case <-ctx.Done(): // signal arrived
+	}
+
+	// Fresh context — ctx is already canceled by the signal.
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		cancelBase() // abort handlers that outlived the drain budget
+		return err
+	}
+	if err := <-srvErr; !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
 }
 ```
 
 Keep the drain budget under the platform's kill grace period (Kubernetes
-defaults `terminationGracePeriodSeconds` to 30) so *you* decide what gets
-dropped, not SIGKILL.
+defaults `terminationGracePeriodSeconds` to 30, Docker Compose `stop_grace_period`
+to 10) so *you* decide what gets dropped, not SIGKILL. Avoid passing the
+signal-canceled `ctx` directly into `BaseContext` unless you *want* every
+in-flight handler's `r.Context()` canceled the instant SIGTERM arrives.
 
 **When NOT to apply.** A short-lived CLI or one-shot job that holds no
 connections doesn't need any of this. Two documented limits matter when it
-does: `Shutdown` "does not attempt to close nor wait for hijacked connections
-such as WebSockets" — a hijacked connection is terminal state the server no
-longer owns — so a WebSocket/SSE service must notify those connections itself,
-typically from a `srv.RegisterOnShutdown` hook (which per its own docs "should
-start protocol-specific graceful shutdown, but should not wait for shutdown to
-complete") plus its own connection registry. And if the shutdown context
-expires, `Shutdown` returns the context's error with handlers still running;
-reach for `srv.Close` only when you genuinely want the abrupt stop.
+does: `Shutdown` does not close or wait for hijacked connections such as
+WebSockets, so a WebSocket/SSE service must notify those connections itself
+from a `srv.RegisterOnShutdown` hook (which should start protocol-specific
+teardown without blocking) plus its own connection registry. If the shutdown
+context expires, `Shutdown` returns the context's error with handlers still
+running; call `cancelBase()` / `srv.Close()` when you genuinely want an abrupt
+stop.
 
 ---
 
 ## GO-021 — Route with `http.ServeMux` method and wildcard patterns; read wildcards with `r.PathValue`
 
 **What.** Register handlers on the standard `http.ServeMux` with the Go
-1.22 pattern syntax, `[METHOD ][HOST]/[PATH]`: `"GET /items/{id}"`,
+1.22+ pattern syntax, `[METHOD ][HOST]/[PATH]`: `"GET /items/{id}"`,
 `"GET /files/{path...}"` (the rest of the path), and `"GET /{$}"` (exactly
 `/`). Read a wildcard with `r.PathValue("id")`. Don't hand-parse
 `r.URL.Path`, and don't add a third-party router just to get methods and
-path parameters.
+path parameters. For cookie-authenticated state-changing routes, wrap the mux
+in `http.CrossOriginProtection` (GO-032).
 
 **Why.** Prefix routing with `strings.Split` and `if r.Method != ...` checks
-in each handler is code that gets method handling wrong (no 405, no
-`Allow` header) and mis-parses paths. The mux does this once. On Go
-1.27.3: a POST to a `GET`/`DELETE` route gets `405` with `Allow: DELETE,
-GET, HEAD`, a `GET` pattern also matches `HEAD`, the most specific pattern
-wins, and two conflicting patterns panic at registration instead of one
-shadowing the other at runtime. The trap is the `go` line in `go.mod`,
-not the toolchain version. In a module that says `go 1.21`, `"GET
-/items/{id}"` matches nothing: `GET /items/5` returns 404 and nothing
-reports an error. `PathValue` does not fail `go build` there either: on
-go1.27.4 the module builds and runs, and the route 404s. Only `go vet` and
-`go test` (which runs vet's version check) report "http.(*Request).PathValue
-requires go1.22 or later (module is go1.21)".
+in each handler gets method handling wrong (no `405 Method Not Allowed`, no
+`Allow` header) and mis-parses paths. `http.ServeMux` handles this once: a
+`POST` to a `GET`/`DELETE` route gets `405` with `Allow: DELETE, GET, HEAD`,
+a `GET` pattern also matches `HEAD`, the most specific pattern wins, and two
+conflicting patterns panic at registration instead of one shadowing the other
+at runtime. The trap is the `go` line in `go.mod`, not the installed toolchain
+version: in a module declaring `go 1.21`, `"GET /items/{id}"` compiles and
+runs, yet `GET /items/5` silently returns `404` (only `go vet` / `go test`
+report that `PathValue` requires `go1.22` or later).
 
 **How.**
 
@@ -204,19 +249,19 @@ mux.HandleFunc("GET /files/{path...}", serveFile) // remainder, slashes included
 mux.HandleFunc("GET /{$}", home)                  // exactly "/", not every path
 
 func getItem(w http.ResponseWriter, r *http.Request) {
-    id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-    if err != nil {
-        http.Error(w, "bad id", http.StatusBadRequest)
-        return
-    }
-    fmt.Fprintf(w, "item %d", id)
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		http.Error(w, "bad id", http.StatusBadRequest)
+		return
+	}
+	fmt.Fprintf(w, "item %d", id)
 }
 ```
 
-**When NOT to apply.** Patterns the mux cannot express still need a
-router or your own parsing: wildcards must be whole segments
-(`"/b_{bucket}"` is invalid), and there are no regex constraints. Raise a
-module's `go` line to 1.22 or later before you rely on patterns. Make sure
+**When NOT to apply.** Patterns the mux cannot express still need a third-party
+router or your own parsing: wildcards must be whole segments (`"/b_{bucket}"`
+is invalid), and there are no regex constraints. Raise the module's `go` line
+to `1.22` or later before relying on patterns, and ensure
 `GODEBUG=httpmuxgo121=1` is not set, because it restores the old matching.
 
 ---
@@ -226,46 +271,101 @@ module's `go` line to 1.22 or later before you rely on patterns. Make sure
 **What.** In every handler that reads a request body (`json.NewDecoder(r.Body)`,
 `io.ReadAll`, form parsing), wrap `r.Body` first:
 `r.Body = http.MaxBytesReader(w, r.Body, limit)`. When the read fails,
-test `errors.As(err, &mbe)` with `var mbe *http.MaxBytesError` and reply
-`413 Request Entity Too Large`, not 400 or 500. Set the limit per route
-from what the route legitimately accepts; do it in a middleware if every
-route shares one limit.
+test `errors.AsType[*http.MaxBytesError](err)` (GO-005; or `errors.As` on Go
+< 1.26) and reply `413 Request Entity Too Large`, not `400` or `500`. For JSON
+APIs, reject unknown fields when appropriate (`dec.DisallowUnknownFields()`)
+and reject trailing garbage after the first JSON value.
 
 **Why.** `http.Server` limits header size (`MaxHeaderBytes`), not body
 size, and GO-010's timeouts bound how long a client takes, not how much it
-sends. A client on a fast link fits a large body inside any sane
-`ReadTimeout`. Checked live on go1.27.4: a handler that decoded JSON from
-`r.Body` accepted a 64 MiB body and held all of it (`decoded 67108864 bytes
-into memory`); with a 1 MiB `MaxBytesReader` the same request got `413 body
-over 1048576 bytes`. Concurrent requests multiply the memory, so a few
-clients can exhaust the process.
+sends. A client on a fast link fits a 64 MiB body inside any sane
+`ReadTimeout`; concurrent requests multiply the memory until the process is
+OOM-killed. Wrapping `r.Body` with `http.MaxBytesReader` bounds memory per
+request and signals the server to close the connection after replying `413`.
+Meanwhile, `json.NewDecoder.Decode` stops after the first JSON value and
+silently ignores trailing bytes (`{"id":1}{"id":2}`), which can cause
+request-smuggling or validation mismatches with proxies.
 
 Source: <https://pkg.go.dev/net/http#MaxBytesReader>
-
-> MaxBytesReader prevents clients from accidentally or maliciously sending a large request and wasting server resources.
-> — Go 1.27 docs
 
 **How.**
 
 ```go
 func createItem(w http.ResponseWriter, r *http.Request) {
-    r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1 MiB
-    var in Item
-    if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-        var mbe *http.MaxBytesError
-        if errors.As(err, &mbe) {
-            http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
-            return
-        }
-        http.Error(w, "bad request", http.StatusBadRequest)
-        return
-    }
-    // ...
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1 MiB
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+
+	var in Item
+	if err := dec.Decode(&in); err != nil {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		http.Error(w, "request body must contain a single JSON object", http.StatusBadRequest)
+		return
+	}
+	// ...
 }
 ```
 
+Set the limit per route from what the route legitimately accepts; apply it in a
+middleware if every route shares one default limit.
+
 **When NOT to apply.** Upload routes that stream the body to disk or object
-storage in chunks: give them their own, larger limit (or none, with a
-quota) instead of the API default. A reverse proxy that enforces the limit
-on every path to the server already covers it; keep the in-process limit
-anyway if the service is also reachable directly.
+storage in chunks need their own, larger limit (or a streaming quota) instead
+of the JSON API default. Omit `DisallowUnknownFields()` on public APIs that
+must stay forward-compatible with newer clients sending additional fields. A
+reverse proxy that enforces body limits on every path already covers the edge,
+but keeping the in-process limit protects the service if it is ever reached
+directly.
+
+---
+
+## GO-032 — Defend cookie-authenticated endpoints against CSRF with `http.CrossOriginProtection`
+
+**Requires.** go>=1.25
+
+**What.** Wrap cookie-authenticated `http.Handler` trees with
+`http.NewCrossOriginProtection()` so the standard library rejects unsafe
+cross-origin browser requests (`POST`, `PUT`, `PATCH`, `DELETE`) using the
+browser's `Sec-Fetch-Site` and `Origin` headers — with no synchronizer tokens
+or session-store state required.
+
+**Why.** Classic HTML forms and `fetch` calls from attacker-controlled sites
+automatically attach your users' cookies on cross-origin state-changing
+requests. Hand-rolled CSRF token middlewares are easy to misconfigure (missing
+routes, token leaks, SameSite edge cases, or broken multi-tab UX), and relying
+solely on `SameSite=Lax` still leaves same-site subdomain attacks and older
+edge cases exposed. Go 1.25's `http.CrossOriginProtection` implements the
+modern Fetch-Metadata defense: safe methods (`GET`, `HEAD`, `OPTIONS`) and
+same-origin requests pass, while cross-origin unsafe requests are rejected
+with `403 Forbidden` unless explicitly allow-listed.
+
+**How.**
+
+```go
+csrf := http.NewCrossOriginProtection()
+if err := csrf.AddTrustedOrigin("https://app.example.com"); err != nil {
+	return fmt.Errorf("configure trusted origin: %w", err)
+}
+// Exempt machine-to-machine webhook endpoints that authenticate via HMAC signature:
+csrf.AddInsecureBypassPattern("/webhooks/")
+
+srv := &http.Server{
+	Addr:              ":8080",
+	Handler:           csrf.Handler(mux),
+	ReadHeaderTimeout: 5 * time.Second,
+}
+```
+
+**When NOT to apply.** Pure token-authenticated APIs that never accept ambient
+browser credentials (cookies, HTTP Basic auth, client TLS certs) and require an
+explicit `Authorization: Bearer` header on every request are not vulnerable to
+cookie CSRF. Remember that `CrossOriginProtection` is a CSRF defense, not a
+CORS policy — if a separate browser origin legitimately calls your API, you
+still need explicit CORS headers alongside `AddTrustedOrigin`.

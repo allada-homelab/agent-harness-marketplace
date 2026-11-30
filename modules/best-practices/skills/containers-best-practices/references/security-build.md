@@ -1076,9 +1076,10 @@ Cite: [best practices — ADD or COPY](https://docs.docker.com/build/building/be
 ## SEC-019 — `.env` files must be in `.gitignore`, not just `.dockerignore`
 
 **What.** SEC-001 / SEC-015 cover excluding `.env*` from the *Docker
-build context*. This rule checks the *git working tree*: any `.env`,
-`.env.local`, `.env.production`, etc. present in the repo root must be
-listed in `.gitignore`, and must not already be tracked by git.
+build context*. This rule checks the *git working tree* (canonical repo-level
+rule: [REPO-024](../../repo-best-practices/references/hooks-and-bots.md#repo-024)):
+any `.env`, `.env.local`, `.env.production`, etc. present in the repo root must
+be listed in `.gitignore`, and must not already be tracked by git.
 
 Specifically, flag:
 
@@ -1356,7 +1357,8 @@ only, never on a shared runner.
 **What.** Pin every third-party security scanner or build tool you pull
 (Trivy, Grype, Docker Scout, syft/cosign images) by `@sha256:` digest,
 and pin every GitHub Action by a full commit SHA — not a floating
-`@v0` / `:latest` tag.
+`@v0` / `:latest` tag (see [REPO-019](../../repo-best-practices/references/github-actions.md#repo-019)
+for the canonical GitHub Actions SHA-pinning rule).
 
 **Why.** In the March 2026 Trivy supply-chain compromise
 ([CVE-2026-33634 / GHSA-69fq-xp46-6x23](https://github.com/advisories/GHSA-69fq-xp46-6x23),

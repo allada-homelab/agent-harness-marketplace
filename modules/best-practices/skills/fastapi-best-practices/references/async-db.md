@@ -4,17 +4,20 @@
 **Contents:**
 
 - FAPI-070 — Never use a sync SQLAlchemy `Session` inside an `async def` route
-- FAPI-071 — Create one async engine per process, in `lifespan` — not per request
+- FAPI-071 — Create one async engine and `async_sessionmaker` per process, in `lifespan` — not per request
 - FAPI-072 — Manage schema with Alembic; don't call `create_all()` in production
+- FAPI-096 — Configure `async_sessionmaker(expire_on_commit=False)` and explicit eager loading (`selectinload` + `lazy="raise"`)
 <!-- /toc -->
 
-Detailed entries for `FAPI-070..FAPI-072`. Each follows the four-part
+Detailed entries for `FAPI-070..FAPI-072` and `FAPI-096`. Each follows the four-part
 **What / Why / How / When NOT to apply** shape.
 
 Citations point at the
 [FastAPI SQL databases docs](https://fastapi.tiangolo.com/tutorial/sql-databases/),
 [SQLAlchemy asyncio docs](https://docs.sqlalchemy.org/en/20/orm/extensions/asyncio.html),
-and [Alembic docs](https://alembic.sqlalchemy.org/).
+and [Alembic docs](https://alembic.sqlalchemy.org/). For PostgreSQL pool
+sizing, timeouts, drivers, migrations, and SQLite async guidance, see
+[`databases-best-practices`](../../databases-best-practices/SKILL.md).
 
 ---
 
@@ -22,34 +25,55 @@ and [Alembic docs](https://alembic.sqlalchemy.org/).
 
 **What.** An `async def` handler must not call a synchronous
 `sqlalchemy.orm.Session` (`session.execute(...)` on a sync session). Use
-`AsyncSession` from `sqlalchemy.ext.asyncio` with an async driver
-(`postgresql+asyncpg://`), or make the handler a `def` so FastAPI runs it
-in the thread pool.
+`AsyncSession` from an `async_sessionmaker(expire_on_commit=False)`
+(FAPI-096) attached to an engine created in `lifespan` (FAPI-071) with
+an async driver (`postgresql+psycopg://` default or
+`postgresql+asyncpg://` per
+[PG-019](../../databases-best-practices/references/postgres-connections.md#pg-019)),
+or make the handler a `def` so FastAPI runs it in the thread pool.
 
 **Why.** A sync DB call inside `async def` blocks the event loop for the
 whole round-trip — every other concurrent request stalls behind it. It's
 the single most common FastAPI performance bug, and it's silent: a
 single-request test passes fine and the app only falls over under
-concurrent load. (This is the DB-specific case of FAPI-040.)
+concurrent load. (This is the DB-specific case of FAPI-040 and
+[PY-041](../../python-best-practices/references/async.md#py-041); for
+SQLite in async apps, see
+[SQLITE-022](../../databases-best-practices/references/sqlite-connections.md#sqlite-022).)
 
 **How.**
 
 ```python
-from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession
+from collections.abc import AsyncIterator
+from typing import Annotated
 
-engine = create_async_engine("postgresql+asyncpg://...")
+from fastapi import Depends, HTTPException, Request, status
+from sqlalchemy.ext.asyncio import AsyncSession
 
-async def get_db() -> AsyncIterator[AsyncSession]:
-    async with AsyncSession(engine) as session:
-        yield session
+
+async def get_db(request: Request) -> AsyncIterator[AsyncSession]:
+    async with request.app.state.session_factory() as session:
+        try:
+            yield session
+        except Exception:
+            await session.rollback()
+            raise
+
+
+DbSession = Annotated[AsyncSession, Depends(get_db)]
+
 
 @router.get("/items/{item_id}")
-async def get_item(item_id: int, db: Annotated[AsyncSession, Depends(get_db)]) -> ItemOut:
-    return await db.get(Item, item_id)
+async def get_item(item_id: int, db: DbSession) -> ItemOut:
+    item = await db.get(Item, item_id)
+    if item is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Item not found")
+    return ItemOut.model_validate(item)
 ```
 
-For a legacy sync-only data layer, wrap the call:
-`await run_in_threadpool(sync_query, ...)`.
+Create the engine and `async_sessionmaker` inside `lifespan` (FAPI-071,
+FAPI-096), never at module import time. For a legacy sync-only data
+layer, wrap the call: `await run_in_threadpool(sync_query, ...)`.
 
 **When NOT to apply.** A fully synchronous app where every route is `def`
 (FastAPI threads them) is internally consistent and fine — the rule is
@@ -57,31 +81,64 @@ specifically against *mixing* a sync session into an `async def` route.
 
 ---
 
-## FAPI-071 — Create one async engine per process, in `lifespan` — not per request
+## FAPI-071 — Create one async engine and `async_sessionmaker` per process, in `lifespan` — not per request
 
-**What.** `create_async_engine(...)` owns a connection pool. Create it
-once at startup (in `lifespan`, stored on `app.state`) and share it.
+**What.** `create_async_engine(...)` owns a connection pool. Create the
+engine and its `async_sessionmaker(expire_on_commit=False)` once at
+startup (in `lifespan`, stored on `app.state` or yielded in a
+`TypedDict` per FAPI-094) and dispose the engine on shutdown. Size the
+pool conservatively per replica per
+[PG-001](../../databases-best-practices/references/postgres-connections.md#pg-001)
+and configure driver-appropriate timeouts per
+[PG-014](../../databases-best-practices/references/postgres-connections.md#pg-014)
+and [PG-019](../../databases-best-practices/references/postgres-connections.md#pg-019).
 Never call `create_async_engine` inside the per-request session
 dependency.
 
 **Why.** Creating an engine per request throws away and rebuilds the pool
 every time, so each request opens a fresh TCP (and TLS) connection to the
 database — adding latency and, under load, exhausting the database's
-connection limit. The pool only helps if it lives for the process.
+connection limit. Conversely, an oversized per-process `pool_size`
+(e.g. `20`) multiplied across replicated pods (FAPI-090) exhausts
+Postgres `max_connections` — follow
+[PG-001](../../databases-best-practices/references/postgres-connections.md#pg-001)
+(`pool_size=5, max_overflow=10` as a starting budget, adjusted for
+replica count).
 
 **How.**
 
 ```python
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+
 @asynccontextmanager
-async def lifespan(app: FastAPI):
-    app.state.engine = create_async_engine(settings.db_url, pool_size=20)
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    engine = create_async_engine(
+        settings.db_url.get_secret_value(),  # postgresql+psycopg://... (PG-019)
+        pool_size=5,                         # sized per replica (PG-001)
+        max_overflow=10,
+        pool_pre_ping=True,
+        pool_recycle=1800,
+        pool_timeout=30,
+        # psycopg v3 uses `options`; asyncpg uses `server_settings` (PG-014)
+        connect_args={
+            "options": "-c statement_timeout=10000 -c lock_timeout=5000 -c idle_in_transaction_session_timeout=30000"
+        },
+    )
+    app.state.engine = engine
+    app.state.session_factory = async_sessionmaker(engine, expire_on_commit=False)
     try:
         yield
     finally:
-        await app.state.engine.dispose()
+        await engine.dispose()
+
 
 async def get_db(request: Request) -> AsyncIterator[AsyncSession]:
-    async with AsyncSession(request.app.state.engine) as session:
+    async with request.app.state.session_factory() as session:
         yield session
 ```
 
@@ -95,7 +152,8 @@ the per-*request* anti-pattern this rule targets.
 
 **What.** `Base.metadata.create_all()` is fine for a SQLite demo or a
 quickstart. Production schema changes go through Alembic migration
-scripts run before the app starts.
+scripts (initialized with the async template when using an async engine)
+run before the app starts.
 
 **Why.** `create_all()` is purely additive — it creates missing tables
 but never alters or drops existing columns. A renamed or retyped column
@@ -107,17 +165,87 @@ reviewable, ordered migration.
 **How.**
 
 ```bash
-alembic init alembic
+alembic init -t async alembic
 alembic revision --autogenerate -m "add users.last_login"
 alembic upgrade head        # run in CI/CD before starting the app
 ```
 
 Run migrations as a **single** pre-deploy step — not from `lifespan`, and
 not once per replica. With multiple pods (FAPI-090), N replicas each
-running `upgrade head` on startup race each other; a dedicated job (a
-Kubernetes `Job` or init container) applies them exactly once. Remove any
-`create_all()` from `lifespan` once Alembic is wired.
+running `upgrade head` on startup race each other; use a dedicated
+one-shot job (a Kubernetes `Job`, init container, or Compose
+`service_completed_successfully` per
+[COMPOSE-012](../../containers-best-practices/references/compose.md#compose-012))
+serialized with an advisory lock
+([PG-003](../../databases-best-practices/references/postgres-migrations.md#pg-003)).
+Verify migrations against models
+([PG-004](../../databases-best-practices/references/postgres-migrations.md#pg-004))
+and test upgrade/downgrade round-trips
+([PG-005](../../databases-best-practices/references/postgres-migrations.md#pg-005)).
+Remove any `create_all()` from `lifespan` once Alembic is wired.
 
 **When NOT to apply.** Throwaway prototypes, SQLite-backed demos, and
 test fixtures where the schema is recreated from scratch each run —
 `create_all()` is the simpler choice there.
+
+---
+
+## FAPI-096 — Configure `async_sessionmaker(expire_on_commit=False)` and explicit eager loading (`selectinload` + `lazy="raise"`)
+
+**What.** Build async sessions through
+`async_sessionmaker(engine, expire_on_commit=False)` (never bare
+`AsyncSession(engine)`), default ORM relationships to `lazy="raise"`
+(or `lazy="raise_on_sql"`), and explicitly load every relationship a
+response needs via `selectinload()` or `joinedload()` before Pydantic
+serializes the ORM object. See
+[PG-018](../../databases-best-practices/references/postgres-schema-sqlalchemy.md#pg-018)
+and [PG-027](../../databases-best-practices/references/postgres-schema-sqlalchemy.md#pg-027)
+for the database-side SQLAlchemy 2.0 details.
+
+**Why.** SQLAlchemy's default `expire_on_commit=True` expires every
+loaded attribute on `await session.commit()`. In FastAPI, returning an
+ORM model to Pydantic response serialization (or accessing `order.items`
+in a route) then triggers an implicit synchronous lazy load — which
+cannot `await` inside attribute access and crashes at runtime with
+`sqlalchemy.exc.MissingGreenlet: greenlet_spawn has not been called`.
+Setting `lazy="raise"` turns accidental lazy loads into immediate,
+obvious test failures instead of production 500s or hidden N+1 queries.
+
+**How.**
+
+```python
+from sqlalchemy import ForeignKey, select
+from sqlalchemy.ext.asyncio import async_sessionmaker
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, selectinload
+
+session_factory = async_sessionmaker(engine, expire_on_commit=False)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Order(Base):
+    __tablename__ = "orders"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # Fail loudly instead of silently triggering async-incompatible lazy SQL:
+    items: Mapped[list["OrderItem"]] = relationship(lazy="raise")
+
+
+@router.get("/orders/{order_id}")
+async def get_order(order_id: int, db: DbSession) -> OrderOut:
+    stmt = (
+        select(Order)
+        .where(Order.id == order_id)
+        .options(selectinload(Order.items))
+    )
+    order = await db.scalar(stmt)
+    if order is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Order not found")
+    return OrderOut.model_validate(order)
+```
+
+**When NOT to apply.** Purely synchronous SQLAlchemy apps where `def`
+routes run in threads — implicit lazy loads won't raise `MissingGreenlet`
+there, though `lazy="raise"` + `selectinload` still pays off to prevent
+N+1 query regressions.

@@ -5,7 +5,7 @@
 
 - PY-060 — `license` is an SPDX string (PEP 639); table form deprecated
 - PY-061 — Derive version from git tags; declare `dynamic = ["version"]`
-- PY-062 — Publish via Trusted Publishing (OIDC), not API tokens
+- PY-062 — Publish via Trusted Publishing (OIDC) with PEP 740 attestations, not API tokens
 - PY-063 — Build with `uv build` or `python -m build`; produce sdist + wheel
 - PY-107 — Typed libraries ship a `py.typed` marker inside the package
 - PY-064 — Verify on TestPyPI before publishing to PyPI
@@ -16,18 +16,17 @@
 - PY-072 — PEP 723 inline script metadata for standalone scripts
 - PY-108 — Never pass `--break-system-packages`; create a virtual environment
 - PY-073 — Use `datetime.now(UTC)`; never `datetime.utcnow()`
-- PY-075 — Enable PEP 740 build provenance attestations
 - PY-077 — Audit dependencies for known CVEs in CI
-- PY-078 — Profile with `scalene` or `py-spy` before reaching for C / mypyc / Rust
-- PY-089 — For uv-managed pure-Python projects, prefer the `uv_build` backend
+- PY-078 — Profile with `scalene`, `py-spy`, or `profiling.sampling` before reaching for C / mypyc / Rust
 - PY-090 — Pin dependency hashes and verify them in CI
 - PY-095 — Use `lazy import` (PEP 810) for heavy modules that most runs don't use
+- PY-131 — Pass `encoding="utf-8"` on text I/O (<3.15) and `check=True, timeout=` on `subprocess.run`
 <!-- /toc -->
 
 Detailed entries for `PY-060..PY-066` plus newer
 packaging-and-security-adjacent rules (`PY-070`, `PY-072`,
-`PY-073`, `PY-075`, `PY-077`, `PY-078`, `PY-089`, `PY-090`, `PY-095`,
-`PY-107`, `PY-108`, `PY-109`). Each follows the four-part
+`PY-073`, `PY-077`, `PY-078`, `PY-090`, `PY-095`,
+`PY-107..PY-109`, `PY-131`). Each follows the four-part
 **What / Why / How / When NOT to apply** shape.
 
 Citations point at the
@@ -147,7 +146,7 @@ says a backend CANNOT fill in a key that `dynamic` does not list.
 
 ```toml
 [build-system]
-requires = ["hatchling", "hatch-vcs"]
+requires = ["hatchling>=1.27", "hatch-vcs"]
 build-backend = "hatchling.build"
 
 [project]
@@ -162,7 +161,7 @@ For setuptools-based projects, use `setuptools-scm`:
 
 ```toml
 [build-system]
-requires = ["setuptools>=68", "setuptools-scm>=8"]
+requires = ["setuptools>=77.0.3", "setuptools-scm>=8"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -185,7 +184,7 @@ runtime) reads from package metadata:
 ```python
 # src/mypackage/__init__.py
 from importlib.metadata import version
-__version__ = version("mypackage")
+__version__ = version("my-package")   # pass the distribution name from [project] name
 ```
 
 When a project keeps a version in source *and* in metadata (a
@@ -212,7 +211,7 @@ provide it.
 
 ```toml
 [build-system]
-requires = ["hatchling", "hatch-vcs"]
+requires = ["hatchling>=1.27", "hatch-vcs"]
 build-backend = "hatchling.build"
 
 [project]
@@ -233,7 +232,7 @@ setuptools-scm setup:
 
 ```toml
 [build-system]
-requires = ["setuptools>=68", "setuptools-scm>=8"]
+requires = ["setuptools>=77.0.3", "setuptools-scm>=8"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools_scm]
@@ -242,6 +241,10 @@ write_to = "src/mypackage/_version.py"
 version_scheme = "post-release"        # or "guess-next-dev", etc.
 local_scheme = "no-local-version"      # important for PyPI publishing
 ```
+
+In CI release workflows, check out with `fetch-depth: 0` so tags are present
+when `hatch-vcs` or `setuptools-scm` computes the version (PY-062,
+[UVP-027](../../uv-best-practices/references/packaging.md#uvp-027)).
 
 Tag and release:
 
@@ -263,14 +266,20 @@ uv build
 
 ---
 
-## PY-062 — Publish via Trusted Publishing (OIDC), not API tokens
+## PY-062 — Publish via Trusted Publishing (OIDC) with PEP 740 attestations, not API tokens
 
 **What.** Configure PyPI Trusted Publishing for your GitHub Actions
-workflow. The publish step uses
-`pypa/gh-action-pypi-publish` with `id-token: write` permission —
-no API token needed. Build in its own job and pass `dist/` to the
-publish job as an artifact: the
-[PyPA guide](https://packaging.python.org/en/latest/guides/publishing-package-distribution-releases-using-github-actions-ci-cd-workflows/)
+workflow. Build in a dedicated job (`uv build --no-sources`, see
+[UVP-026](../../uv-best-practices/references/packaging.md#uvp-026)) and pass
+`dist/` to a separate publish job that uses
+`pypa/gh-action-pypi-publish` (v1.11.0+, pinned by commit SHA) with
+`id-token: write` permission — no API token needed. Keep PEP 740 build
+provenance attestations enabled (the default on `gh-action-pypi-publish`
+v1.11.0+): never set `attestations: false`. (For uv-native publishing via
+`uv publish` + `astral-sh/attest-action`, see
+[UVP-027](../../uv-best-practices/references/packaging.md#uvp-027).)
+
+The [PyPA guide](https://packaging.python.org/en/latest/guides/publishing-package-distribution-releases-using-github-actions-ci-cd-workflows/)
 says building distributions in a publishing job is unsupported, and
 publishing jobs should only download the built artifacts and upload
 them.
@@ -283,32 +292,40 @@ on:
   release:
     types: [published]
 
+permissions: {}
+
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@<sha>     # v5
         with:
-          fetch-depth: 0                  # need full history for hatch-vcs
-      - uses: astral-sh/setup-uv@<sha>    # v8
-      - run: uv build
+          fetch-depth: 0                  # need full history for hatch-vcs / setuptools-scm
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@<sha>    # v9.0.0
+        with:
+          version: "0.13.7"
+          enable-cache: false
+      - run: uv build --no-sources
       - uses: actions/upload-artifact@<sha>
         with: { name: dist, path: dist/ }
 
   publish:
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     environment: pypi              # require manual approval in repo settings
     permissions:
-      id-token: write              # MANDATORY for OIDC trusted publishing
+      id-token: write              # MANDATORY for OIDC trusted publishing & PEP 740 attestations
     steps:
       - uses: actions/download-artifact@<sha>
         with: { name: dist, path: dist/ }
       - name: Publish to PyPI
-        uses: pypa/gh-action-pypi-publish@<sha>    # release/v1
-        # No `with: password:` — OIDC handles auth
+        uses: pypa/gh-action-pypi-publish@<sha>    # release/v1 (v1.11.0+)
+        # No `with: password:` (OIDC handles auth) and no `attestations: false`
 ```
 
 Register the trusted publisher at
@@ -320,11 +337,12 @@ Register the trusted publisher at
 - Workflow filename: `publish.yml`
 - Environment name: `pypi`
 
-**Why.** Three real reasons:
+**Why.** Four real reasons:
 
 1. **Long-lived API tokens are a persistent credential.** Stored as a `secrets.PYPI_API_TOKEN`, a token can be exfiltrated by a malicious dependency, a compromised CI step, or a leaked log. Once leaked, the attacker has unlimited time to publish malicious releases.
 2. **OIDC tokens are ephemeral.** GitHub issues a short-lived (~15-minute) JWT signed by GitHub's keys, scoped to one workflow run. PyPI verifies the signature and the claim (this repo, this workflow, this environment). A leaked OIDC token expires before it can be reused.
-3. **Trusted Publishing is PyPI's current recommendation.** It's been the default-recommended path since 2023; PyPI's UI nudges users toward it. API tokens still work but are documented as the legacy path.
+3. **PEP 740 provenance attestations come free with Trusted Publishing.** `pypa/gh-action-pypi-publish` v1.11.0+ generates and uploads signed [PEP 740](https://peps.python.org/pep-0740/) attestations by default using the same `id-token: write` permission, tying each uploaded wheel/sdist to the exact repository, workflow file, commit SHA, and runner identity. Setting `attestations: false`, pinning an older action (<v1.11.0), or falling back to an API token drops this provenance chain.
+4. **Trusted Publishing is PyPI's current recommendation.** API tokens still work but are documented as the legacy path.
 
 The GitHub environment requirement (`environment: pypi`) adds a
 manual-approval gate — combined with OIDC, even a compromised
@@ -337,7 +355,9 @@ Once Trusted Publishing works, remove the old `PYPI_API_TOKEN` and
 your PyPI and TestPyPI account settings. A token left in place is
 still a working credential.
 
-**How.** End-to-end shape:
+**How.** End-to-end shape (with TestPyPI pre-flight per PY-064, pinned runner
+per [REPO-016](../../repo-best-practices/references/github-actions.md#repo-016),
+and SHA-pinned actions per [REPO-019](../../repo-best-practices/references/github-actions.md#repo-019)):
 
 ```yaml
 # .github/workflows/publish.yml
@@ -347,15 +367,24 @@ on:
   release:
     types: [published]
 
+permissions: {}
+
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@<sha>
         with:
           fetch-depth: 0
-      - uses: astral-sh/setup-uv@<sha>
-      - run: uv build
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@<sha>   # v9.0.0
+        with:
+          version: "0.13.7"
+          enable-cache: false
+      - run: uv build --no-sources
       - uses: actions/upload-artifact@<sha>
         with:
           name: dist
@@ -363,7 +392,8 @@ jobs:
 
   publish-testpypi:
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     environment:
       name: testpypi
       url: https://test.pypi.org/p/my-package
@@ -372,13 +402,14 @@ jobs:
     steps:
       - uses: actions/download-artifact@<sha>
         with: { name: dist, path: dist/ }
-      - uses: pypa/gh-action-pypi-publish@<sha>
+      - uses: pypa/gh-action-pypi-publish@<sha>   # release/v1 (v1.11.0+)
         with:
           repository-url: https://test.pypi.org/legacy/
 
   publish-pypi:
     needs: publish-testpypi
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     environment:
       name: pypi
       url: https://pypi.org/p/my-package
@@ -387,19 +418,24 @@ jobs:
     steps:
       - uses: actions/download-artifact@<sha>
         with: { name: dist, path: dist/ }
-      - uses: pypa/gh-action-pypi-publish@<sha>
-        # No URL = defaults to PyPI
+      - uses: pypa/gh-action-pypi-publish@<sha>   # release/v1 (v1.11.0+)
+        # No URL = defaults to PyPI; PEP 740 attestations uploaded automatically
 ```
 
-Setup: register the publishers at
-`https://pypi.org/manage/account/publishing/` and
-`https://test.pypi.org/manage/account/publishing/` matching the
-environment names.
+Register both publishers at `https://pypi.org/manage/account/publishing/` and
+`https://test.pypi.org/manage/account/publishing/` matching the environment
+names. After publishing, verify the uploaded PEP 740 attestation:
+
+```bash
+uvx pypi-attestations verify pypi --repository https://github.com/OWNER/REPO \
+  pypi:my_package-1.2.3-py3-none-any.whl
+# Or inspect the "Provenance" section on https://pypi.org/project/my-package/<version>/
+```
 
 **When NOT to apply.** Two cases:
 
-1. **Private indexes (Artifactory, internal Pulp).** Trusted Publishing is a PyPI/TestPyPI feature; private indexes typically still require API tokens or basic auth.
-2. **Publishing from non-GitHub CI** without OIDC support. GitLab supports OIDC for PyPI; CircleCI does too. If your CI doesn't, fall back to short-lived API tokens (rotated frequently, scoped to one project, stored as a CI secret).
+1. **Private indexes (Artifactory, internal Pulp).** Trusted Publishing and PEP 740 attestations via `gh-action-pypi-publish` work on PyPI and TestPyPI; private indexes typically require API tokens or basic auth (configure via `[[tool.uv.index]]` per [UVP-087](../../uv-best-practices/references/packaging.md#uvp-087)).
+2. **Publishing from non-GitHub CI** without OIDC/Sigstore support. GitLab supports OIDC for PyPI; CircleCI does too. If your CI doesn't, fall back to short-lived project-scoped API tokens (rotated frequently, stored as a CI secret).
 
 ---
 
@@ -1212,85 +1248,6 @@ enable it.
 
 ---
 
-## PY-075 — Enable PEP 740 build provenance attestations
-
-**What.** Publish through Trusted Publishing (PY-062) with
-`pypa/gh-action-pypi-publish` v1.11.0 or newer, and PyPI receives
-**PEP 740 attestations** for each distribution: signed records
-that tie the artifact back to the workflow and commit that produced
-it. The [PyPA publishing guide](https://packaging.python.org/en/latest/guides/publishing-package-distribution-releases-using-github-actions-ci-cd-workflows/)
-says that from v1.11.0 the action "generates and uploads PEP
-740-compatible attestations for each distribution by default. No
-additional manual signing steps are required." The publish job needs
-only `id-token: write`. Do not set `attestations: false` on the
-action, which turns them off.
-
-```yaml
-publish-pypi:
-  needs: build                   # PY-062 — build in its own job
-  runs-on: ubuntu-latest
-  environment:
-    name: pypi
-    url: https://pypi.org/p/my-package
-  permissions:
-    id-token: write              # Trusted Publishing; attestations ride on it
-  steps:
-    - uses: actions/download-artifact@<sha>
-      with: { name: dist, path: dist/ }
-    - uses: pypa/gh-action-pypi-publish@<sha>   # release/v1, v1.11.0+
-      # No `with:` block — attestations are on by default.
-```
-
-**Why.** Without attestations, anyone with publish rights — or
-anyone who compromises an API token, a CI runner, or a maintainer
-account — can publish a tampered wheel that looks identical to a
-legitimate one. Trusted Publishing solves the auth problem; PEP 740
-solves the **provenance** problem.
-
-Concretely, a PEP 740 attestation records:
-
-- The workflow file path (`.github/workflows/publish.yml`).
-- The repository (`org/repo`).
-- The commit SHA the build was produced from.
-- The runner identity (GitHub-hosted vs. self-hosted).
-
-Downstream projects (Linux distros, conda-forge, internal mirrors)
-can validate the chain before accepting the artifact. See
-[the PyPI announcement](https://blog.pypi.org/posts/2024-11-14-pypi-now-supports-digital-attestations/)
-and [PEP 740](https://peps.python.org/pep-0740/) for the full spec.
-
-The ways to lose them are an old action pin (before v1.11.0), an
-explicit `attestations: false`, or publishing with an API token: the
-action's `attestations` input is documented as "Only works with PyPI
-and TestPyPI via Trusted Publishing."
-
-**How.** Use PY-062's workflow unchanged: a `build` job that uploads
-`dist/` as an artifact, and a publish job with `id-token: write`
-that downloads it and runs `pypa/gh-action-pypi-publish` pinned to a
-v1.11.0-or-newer commit. Nothing else is needed.
-
-Verify after publish:
-
-```bash
-# Show the attestation PyPI accepted
-pip install pypi-attestations
-python -m pypi_attestations inspect my-package
-
-# Or via PyPI's web UI:
-# https://pypi.org/project/my-package/<version>/  → "Provenance" section
-```
-
-This rule **extends** PY-062 rather than replacing it: Trusted
-Publishing is still the auth mechanism; PEP 740 is the additional
-provenance layer that rides on the same OIDC token.
-
-**When NOT to apply.** Two cases:
-
-1. **Private indexes.** Same boundary as PY-062 — the action documents attestations as working only with PyPI and TestPyPI via Trusted Publishing, so don't expect them on Artifactory or an internal Pulp.
-2. **Non-GitHub CI without Sigstore signing.** PEP 740 attestations are produced via Sigstore; the GitHub Action handles this transparently. GitLab + Sigstore is possible but more setup; CircleCI etc. have varied support. If your CI doesn't have a clean Sigstore path, you can ship without attestations — but you give up the provenance signal until you can.
-
----
-
 ## PY-077 — Audit dependencies for known CVEs in CI
 
 **What.** Run [`pip-audit`](https://pypi.org/project/pip-audit/)
@@ -1399,23 +1356,29 @@ uv audit --locked --preview-features audit-command
 
 ---
 
-## PY-078 — Profile with `scalene` or `py-spy` before reaching for C / mypyc / Rust
+## PY-078 — Profile with `scalene`, `py-spy`, or `profiling.sampling` before reaching for C / mypyc / Rust
 
 **What.** When a pure-Python workload is too slow, **measure
 first**. Reach for [`scalene`](https://github.com/plasma-umass/scalene)
 for line-level local profiling (CPU + memory + native-time
-attribution) and [`py-spy`](https://github.com/benfred/py-spy) for
-low-overhead sampling against running production processes. Only
-*after* the profile points at a specific hot path should you
-consider `mypyc`, Cython, or a Rust extension.
+attribution), [`py-spy`](https://github.com/benfred/py-spy) for
+low-overhead sampling against running production processes, or — on
+Python 3.15+ — the stdlib `profiling.sampling` (Tachyon, PEP 799)
+profiler with zero extra install. Only *after* the profile points at
+a specific hot path should you consider `mypyc`, Cython, or a Rust
+extension.
 
 ```bash
-# Local — line-level cost breakdown, CPU + memory
-uvx scalene src/myapp/cli.py
+# Python 3.15+ — zero-install stdlib sampling profiler (Tachyon)
+python -m profiling.sampling run src/myapp/cli.py
+python -m profiling.sampling attach 12345
+
+# Local — line-level cost breakdown, CPU + memory (pin uvx tool version per UVP-041)
+uvx scalene@1.5.55 src/myapp/cli.py
 
 # Local / production — attach to a running process by PID
-sudo uvx py-spy top --pid 12345
-sudo uvx py-spy record --pid 12345 -o profile.svg --duration 30
+sudo uvx py-spy@0.4.0 top --pid 12345
+sudo uvx py-spy@0.4.0 record --pid 12345 -o profile.svg --duration 30
 ```
 
 **Why.** Two failure modes from skipping the profile step:
@@ -1448,25 +1411,29 @@ newest Python.
 **How.**
 
 ```bash
-# Quick CPU+memory profile of a script
-uvx scalene path/to/script.py
+# Python 3.15+ — stdlib sampling profiler (zero extra dependency)
+python -m profiling.sampling run src/myapp/main.py
+python -m profiling.sampling attach "$(pgrep -f myapp)"
+
+# Quick CPU+memory profile of a script (pin version per UVP-041)
+uvx scalene@1.5.55 path/to/script.py
 
 # Profile a specific function with reduced output
-uvx scalene --only-functions hot_module.expensive_call \
+uvx scalene@1.5.55 --only-functions hot_module.expensive_call \
             --cpu-percent-threshold 1 \
             src/myapp/main.py
 
 # Attach to a running process — sample for 30s, write a flamegraph
-sudo uvx py-spy record --pid $(pgrep -f myapp) -o flamegraph.svg -d 30
+sudo uvx py-spy@0.4.0 record --pid "$(pgrep -f myapp)" -o flamegraph.svg -d 30
 
 # Live top-style view of a running process
-sudo uvx py-spy top --pid $(pgrep -f myapp)
+sudo uvx py-spy@0.4.0 top --pid "$(pgrep -f myapp)"
 ```
 
 Workflow:
 
 1. Reproduce the slow path with a representative workload.
-2. Run `scalene` (locally) or `py-spy record` (against a representative process).
+2. Run `profiling.sampling` (3.15+), `scalene` (locally), or `py-spy record` (against a representative process).
 3. Read the top entries by inclusive CPU time. Cross-reference with native-time column (scalene): if the time is in `numpy.sum`, you're not going to speed that up by rewriting `numpy`.
 4. *Then* pick the optimization. Often it's "stop calling this in a loop," "cache the result," or "move it to a `ProcessPoolExecutor`" (PY-040). Native rewrites are the last resort.
 
@@ -1475,36 +1442,6 @@ Workflow:
 1. **The workload is provably I/O-bound.** Profile shows >80% time in `select`/`epoll`/socket reads. No amount of mypyc speeds that up; address with async (PY-040) or batching.
 2. **There's no actual performance complaint.** Don't profile for hypothetical wins; profile when something is observably too slow.
 3. **You're optimizing a hot path that's already in a C extension.** numpy, pandas, lxml — the Python wrapper around them is typically microseconds. Rewriting that wrapper buys nothing.
-
-## PY-089 — For uv-managed pure-Python projects, prefer the `uv_build` backend
-
-**What.** When a project is managed with uv, Astral's native `uv_build`
-backend is a zero-config, fast `[build-system]` choice for pure-Python
-packages. It is the default backend for `uv init --lib` / `--package`
-since uv 0.8.0. See [UVP-029](../../uv-best-practices/references/packaging.md)
-for the uv-side detail and PY-004 for the full backend decision table.
-
-**Why.** For a pure-Python package already in the uv ecosystem,
-`uv_build` is simpler than wiring up hatchling and noticeably faster (no
-separate build-stack import). It's complementary to PY-004, which keeps
-hatchling as the general default — `uv_build` is the better pick
-specifically when uv already manages the project.
-
-**How.**
-
-```toml
-[build-system]
-requires = ["uv_build>=0.13.8,<0.14.0"]   # what `uv init --lib` writes on uv 0.13.8
-build-backend = "uv_build"
-```
-
-Keep the bounds on the uv minor you use and move them when you upgrade
-uv: a range that excludes every published `uv_build` cannot resolve.
-
-**When NOT to apply.** Anything with C/Rust extensions, custom build
-hooks, or hatch plugins — stay on hatchling / maturin / scikit-build-core
-(PY-004). Non-uv workflows where you don't want a uv dependency in the
-build chain. `uv_build` is pure-Python only.
 
 ---
 
@@ -1591,3 +1528,49 @@ on the process-wide `-X lazy_imports=all` / `PYTHON_LAZY_IMPORTS=all` only
 if the whole dependency tree is tested that way.
 
 ---
+
+## PY-131 — Pass `encoding="utf-8"` on text I/O (<3.15) and `check=True, timeout=` on `subprocess.run`
+
+**What.** Always pass `encoding="utf-8"` explicitly to `open()`,
+`Path.read_text()`, and `Path.write_text()` in code that supports Python
+<3.15 (ruff `PLW1514`), and invoke external processes with an argument
+sequence plus `check=True` and an explicit `timeout=` — never
+`shell=True` with interpolated or untrusted input.
+
+**Why.** Two common silent runtime bugs:
+
+1. **Locale-dependent file encoding (<3.15).** Before PEP 686 makes UTF-8 the default in Python 3.15, omitting `encoding=` uses the OS locale (`cp1252` on Windows, `ASCII` in minimal containers without `LC_ALL`), raising `UnicodeDecodeError` or silently corrupting non-ASCII text on another host.
+2. **Silent subprocess failure, hangs, and command injection.** `subprocess.run(["git", ...])` without `check=True` silently ignores non-zero exit codes; without `timeout=`, a wedged child process hangs the worker or CI job forever; `shell=True` with f-strings turns metacharacters in filenames or user arguments into arbitrary command execution (ruff `S602`/`S603`).
+
+**How.**
+
+```python
+from pathlib import Path
+import subprocess
+
+text = Path("config.toml").read_text(encoding="utf-8")
+Path("out.txt").write_text(text, encoding="utf-8")
+
+result = subprocess.run(
+    ["git", "rev-parse", "--short", "HEAD"],
+    check=True,
+    capture_output=True,
+    text=True,
+    encoding="utf-8",
+    timeout=10,
+)
+commit = result.stdout.strip()
+```
+
+**When NOT to apply.** Binary I/O (`"rb"` / `"wb"` / `read_bytes()`), or
+files whose format explicitly requires another encoding (e.g., UTF-16
+BOM CSVs — still pass that encoding explicitly). For `subprocess.run`,
+omit `check=True` only when you explicitly branch on `result.returncode`
+immediately afterward.
+
+---
+
+### Retired rule IDs
+
+- <a id="py-075"></a>**PY-075** — Consolidated into [PY-062](#py-062) (PEP 740 build provenance attestations are enabled by default in Trusted Publishing with `pypa/gh-action-pypi-publish` v1.11.0+).
+- <a id="py-089"></a>**PY-089** — Consolidated into [PY-004](./project-layout.md#py-004) and [UVP-029](../../uv-best-practices/references/packaging.md#uvp-029) (`uv_build` backend guidance).

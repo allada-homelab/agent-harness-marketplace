@@ -6,12 +6,12 @@
 - CC-076 — Prefer an installed CLI
 - CC-077 — Disconnect servers you don't use
 - CC-078 — Pair an MCP server with a skill
-- CC-079 — Secrets out of a committed `.mcp.json`
+- CC-079 — Use `${VAR}` in `.mcp.json` and know scope override order
 - CC-082 — Server instructions and tool descriptions: short, critical text first
 <!-- /toc -->
 
 Detailed entries for `CC-076..CC-079` and `CC-082` — MCP server configuration
-(`.mcp.json`). Each follows the four-part
+(`.mcp.json`) and MCP server authoring. Each follows the four-part
 **What / Why / How / When NOT to apply** shape.
 
 ---
@@ -44,7 +44,8 @@ injected content to reach.
 **How.** Run `/context all`, find the servers with high cost and no
 recent use, and remove them.
 
-**When NOT to apply.** Never.
+**When NOT to apply.** Never leave idle MCP servers connected — each one
+expands prompt-injection attack surface and adds tool-listing overhead.
 
 ---
 
@@ -64,26 +65,38 @@ self-explanatory.
 
 ---
 
-## CC-079 — Secrets out of a committed `.mcp.json`
+## CC-079 — Use `${VAR}` in `.mcp.json` and know scope override order
 
-**What.** A committed `.mcp.json` reads secrets from environment
-variables. Know the scope order: local, then project, then user (then
-plugin servers and claude.ai connectors); entries are not merged across
-scopes, and a managed server outranks all of them.
+**What.** Pass credentials to committed `.mcp.json` servers via `${VAR}`
+environment-variable expansion (general secret hygiene and scanning live in
+[CC-010](./instructions.md#cc-010),
+[REPO-004](../../repo-best-practices/references/hooks-and-bots.md#repo-004),
+and [REPO-024](../../repo-best-practices/references/hooks-and-bots.md#repo-024)).
+Know MCP scope precedence: **managed > local > project > user** (then plugin
+servers and claude.ai connectors); entries with the same server name
+**override** rather than merge across scopes.
 
-**Why.** A token in a committed file has leaked to everyone with the
-repository. Because scopes don't merge, a same-named server in a
-higher-precedence scope silently replaces the project's definition.
+**Why.** Hardcoded keys leak immediately when `.mcp.json` is committed, and
+because MCP scopes replace rather than deep-merge, a same-named server in
+local or user config silently drops env vars or args defined in the
+project's `.mcp.json`.
 
 **How.**
 
 ```json
-{ "mcpServers": { "warehouse": {
-    "command": "warehouse-mcp",
-    "env": { "WAREHOUSE_TOKEN": "${WAREHOUSE_TOKEN}" } } } }
+{
+  "mcpServers": {
+    "warehouse": {
+      "command": "warehouse-mcp",
+      "env": { "WAREHOUSE_TOKEN": "${WAREHOUSE_TOKEN}" }
+    }
+  }
+}
 ```
 
-**When NOT to apply.** Never.
+**When NOT to apply.** Never commit raw credentials in `.mcp.json` or assume
+MCP server configs deep-merge across scopes — always use `${VAR}` expansion
+and inspect higher-precedence scopes when an MCP server behaves unexpectedly.
 
 ---
 

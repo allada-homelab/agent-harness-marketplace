@@ -82,10 +82,16 @@ async def readyz(request: Request) -> JSONResponse:
 ```
 
 ```dockerfile
-# Liveness only; the image's own Python, no curl.
+# Liveness only; the image's own Python, no curl (DOCKER-007).
 HEALTHCHECK --interval=15s --timeout=3s --start-period=10s --retries=3 \
     CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2)"]
 ```
+
+For container and Compose healthcheck patterns (wait-on dependencies and
+local-only proxy health endpoints), see
+[DOCKER-007](../../containers-best-practices/references/dockerfile.md#docker-007),
+[COMPOSE-011](../../containers-best-practices/references/compose.md#compose-011),
+and [COMPOSE-014](../../containers-best-practices/references/compose.md#compose-014).
 
 **When NOT to apply.** Docker and Compose have a single healthcheck and
 don't route by readiness, so there `/readyz` is informational (point the
@@ -206,7 +212,11 @@ def instrument_app(app: FastAPI, telemetry: Telemetry) -> None:
     )
 ```
 
-Call `telemetry.shutdown()` in the lifespan's `finally` (FAPI-004), and
+Call `telemetry.shutdown()` in the lifespan's `finally` (FAPI-004), pair
+with an explicit graceful-shutdown timeout (FAPI-100) and Compose
+`stop_grace_period`
+([COMPOSE-042](../../containers-best-practices/references/compose.md#compose-042))
+so buffered spans/metrics finish flushing before `SIGKILL`, and
 instrument the SQLAlchemy engine with the same providers
 (`SQLAlchemyInstrumentor().instrument(engine=engine.sync_engine,
 tracer_provider=..., meter_provider=...)`) so an HTTP span and its SQL
@@ -262,6 +272,7 @@ import re
 import uuid
 from contextvars import ContextVar
 
+from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 request_id: ContextVar[str | None] = ContextVar("request_id", default=None)
@@ -278,12 +289,15 @@ class RequestIdMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        incoming = dict(scope["headers"]).get(b"x-request-id", b"").decode("latin-1")
+        incoming = Headers(scope=scope).get("x-request-id", "")
         rid = incoming if VALID_REQUEST_ID.fullmatch(incoming) else uuid.uuid4().hex
+        # Also store on scope["state"] so outer ServerErrorMiddleware 500 handlers (FAPI-052)
+        # can still read request.state.request_id after the ContextVar resets.
+        scope.setdefault("state", {})["request_id"] = rid
 
         async def send_with_id(message: Message) -> None:
             if message["type"] == "http.response.start":
-                message["headers"] = [*message.get("headers", []), (b"x-request-id", rid.encode())]
+                MutableHeaders(scope=message)["x-request-id"] = rid
             await send(message)
 
         reset_token = request_id.set(rid)
@@ -312,9 +326,14 @@ class ContextFilter(logging.Filter):
 
 Add the middleware last (`app.add_middleware(RequestIdMiddleware)` after
 instrumenting the app) so it is outermost and every log line of the
-request carries the id. If logging goes through a `QueueHandler`, attach
-the filter to the queue handler so it runs in the request's task, where
-the ContextVar and active span are still set.
+request carries the id. Pair with `contextvars` redaction
+([PY-055](../../python-best-practices/references/logging.md#py-055)),
+structured JSON stdout logging
+([PY-056](../../python-best-practices/references/logging.md#py-056)),
+and non-blocking `QueueHandler` / `QueueListener`
+([PY-076](../../python-best-practices/references/logging.md#py-076)) —
+attach `ContextFilter` to the `QueueHandler` so it runs in the request's
+task where the ContextVar and active span are still set.
 
 **When NOT to apply.** Behind a gateway that already assigns the request
 id, trust only the gateway's header and drop the client's. If every

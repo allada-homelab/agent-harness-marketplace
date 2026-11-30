@@ -10,7 +10,7 @@ command: `/best-practices:containers-audit` on Claude Code,
 
 | Skill | Scope |
 |---|---|
-| [`containers-best-practices`](skills/containers-best-practices/) | Docker, dev containers, compose, buildx, container-side uv (`DOCKER-`, `COMPOSE-`, `DEVC-`, `BUILDX-`, `SEC-`, `UV-`) |
+| [`containers-best-practices`](skills/containers-best-practices/) | Docker, dev containers, compose, buildx, container-side uv, Go, Node/TS/Bun/React, Rust, and standalone `./examples/` (`DOCKER-`, `COMPOSE-`, `DEVC-`, `BUILDX-`, `SEC-`, `UV-`, `GOC-`, `NODE-`, `RUST-`) |
 | [`uv-best-practices`](skills/uv-best-practices/) | uv as a Python project tool — project shape, lockfile, environments, CI, tools, Python versions, migration (`UVP-`) |
 | [`python-best-practices`](skills/python-best-practices/) | Python project conventions — layout, typing, linting, testing, async, logging, packaging (`PY-`) |
 | [`fastapi-best-practices`](skills/fastapi-best-practices/) | FastAPI services — structure, models, settings, dependencies, lifespan, errors, security, async DB, testing, deployment, observability (`FAPI-`, `OBS-`, `API-`) |
@@ -51,23 +51,23 @@ What a `containers-audit` run does:
 The library is designed to grow one domain at a time. From this directory:
 
 ```bash
-tools/new-skill.sh <domain>                    # scaffolds skills/<domain>-best-practices/
-tools/new-rule.sh <domain> PREFIX-001 "Title"  # appends a four-part stub + index one-liner
-tools/render-index.sh                          # regenerates INDEX.md
-tools/lint.sh                                  # rule-ID, orphan, dead-link and frontmatter checks
+tools/new-skill.sh <domain>                              # scaffolds skills/<domain>-best-practices/
+tools/new-rule.sh <domain> PREFIX-001 "Title" [topic]    # appends a four-part stub + index one-liner
+tools/render-index.sh                                    # regenerates INDEX.md and reference-file Contents
+tools/lint.sh                                            # rule-ID, four-part body, orphan, dead-link, Requires./when:, and frontmatter checks
 ```
 
 The format is [`CONVENTIONS.md`](CONVENTIONS.md), mirrored as the
 `meta-best-practices` skill so the agent follows the same conventions when it
 writes rules in-session. `tests/activation-examples.md` freezes which queries
-each skill should and should not activate on. `tools/lint.sh` is the
-library's own check; the marketplace gate `bin/check.sh` enforces the
-portable skill contract on top and does not run it.
+each skill should and should not activate on. The marketplace CI gate
+`bin/check.sh` runs both the `tools/render-index.sh` drift check and
+`tools/lint.sh`, alongside `bin/lint-skills.py` for the portable skill contract.
 
-Rule prefixes in use: `DOCKER`, `DEVC`, `COMPOSE`, `BUILDX`, `SEC`, `UV`
-(containers), `UVP` (uv), `PY` (python), `FAPI` (fastapi), `GO` (go), `GRPC`
-(grpc), `QPKG` (qpkg), `CC` and `PROMPT` (claude-code). `SKILL` is retired (published
-only in best-practices 0.5.0); do not reuse its numbers. `FE` is reserved for a future `frontend-best-practices`.
+Active rule prefixes are tracked in the generated [`INDEX.md`](INDEX.md); check
+it before picking a new one. `SKILL` is retired (published only in
+best-practices 0.5.0); do not reuse its numbers. `FE` is reserved for a future
+`frontend-best-practices`.
 
 ## Provenance
 
@@ -109,7 +109,8 @@ discipline, and the authoring tools are unchanged.
 skill and its best-practices reference, built from Anthropic's Claude Code
 docs (best practices, features overview, skills, plugins), the Agent
 Skills authoring guide, the Claude prompting guides, and the Claude blog.
-Every factual claim was re-checked against those docs on 2026-10-09.
+Initial factual claims were verified against those docs at import time; see
+each skill's `SKILL.md` for its current last-checked watermark.
 Where the reference generalized model-specific advice, the rule now names
 the model (PROMPT-007, PROMPT-008, CC-055). Its review procedure became
 `references/review.md`. Its companion `updating-agent-practices`

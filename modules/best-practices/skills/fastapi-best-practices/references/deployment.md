@@ -4,11 +4,12 @@
 **Contents:**
 
 - FAPI-090 — Run one Uvicorn process per container; let the orchestrator replicate
-- FAPI-091 — Set `--forwarded-allow-ips` and `root_path` when running behind a proxy
+- FAPI-091 — Set `--proxy-headers`, `--forwarded-allow-ips`, and `root_path` when running behind a proxy
 - FAPI-092 — Never combine `allow_origins=["*"]` with `allow_credentials=True` in CORS
+- FAPI-100 — Enforce request body size limits and an explicit `--timeout-graceful-shutdown` on Uvicorn
 <!-- /toc -->
 
-Detailed entries for `FAPI-090..FAPI-092`. Each follows the four-part
+Detailed entries for `FAPI-090..FAPI-092` and `FAPI-100`. Each follows the four-part
 **What / Why / How / When NOT to apply** shape.
 
 Citations point at the
@@ -16,19 +17,24 @@ Citations point at the
 [behind a proxy](https://fastapi.tiangolo.com/advanced/behind-a-proxy/),
 and [CORS](https://fastapi.tiangolo.com/tutorial/cors/).
 
-Container packaging itself (base image, non-root, `.dockerignore`) lives
-in [`containers-best-practices`](../../containers-best-practices/SKILL.md).
+Container packaging itself (base image, non-root, PID 1 signal handling,
+`.dockerignore`) lives in
+[`containers-best-practices`](../../containers-best-practices/SKILL.md).
 
 ---
 
 ## FAPI-090 — Run one Uvicorn process per container; let the orchestrator replicate
 
 **What.** In Kubernetes or any container orchestrator, start the app with
-a single process: `fastapi run app/main.py` or
-`uvicorn app.main:app --host 0.0.0.0 --port 8000`. Prefer one process per
-container and avoid `--workers N` or Gunicorn inside it; scale by running
-more pods. (Workers-per-container is a valid model too, but it muddies the
-per-pod accounting described below.)
+a single process:
+`uvicorn app.main:create_app --factory --host 0.0.0.0 --port 8000` (or
+`fastapi run app/main.py --host 0.0.0.0 --port 8000`). Put `.venv/bin` on
+`PATH` and invoke `uvicorn` directly — never wrap production PID 1 in
+`uv run` ([UV-013](../../containers-best-practices/references/uv-python.md#uv-013)) —
+and run behind `tini` / `--init` for clean PID 1 signal handling
+([DOCKER-006](../../containers-best-practices/references/dockerfile.md#docker-006)).
+Prefer one process per container and avoid `--workers N` or Gunicorn
+inside it; scale by running more pods.
 
 **Why.** Multiple workers inside one container blur per-pod metrics (each
 worker has its own memory, so the orchestrator's autoscaling signal is
@@ -40,7 +46,9 @@ the right scaling primitive.
 **How.**
 
 ```dockerfile
-CMD ["fastapi", "run", "app/main.py", "--host", "0.0.0.0", "--port", "8000"]
+# Put .venv/bin on PATH (UV-013) and run under tini (DOCKER-006);
+# set explicit graceful-shutdown timeout below stop_grace_period (FAPI-100).
+CMD ["uvicorn", "app.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "25"]
 ```
 
 ```yaml
@@ -56,28 +64,42 @@ way to use all cores.
 
 ---
 
-## FAPI-091 — Set `--forwarded-allow-ips` and `root_path` when running behind a proxy
+## FAPI-091 — Set `--proxy-headers`, `--forwarded-allow-ips`, and `root_path` when running behind a proxy
 
-**What.** Behind nginx, Traefik, or a cloud load balancer, start the
-server with `--forwarded-allow-ips` set to the proxy's IP (or `"*"` when
-the network already restricts who can reach the app) so forwarded
-`X-Forwarded-*` headers are trusted. If the proxy strips a path prefix,
-also set `root_path` (`--root-path /api/v1` or `FastAPI(root_path=...)`).
+**What.** Behind nginx, Traefik, or a cloud load balancer, run
+**`uvicorn`** directly with `--proxy-headers` and
+`--forwarded-allow-ips` set to the proxy's IP/CIDR (or set
+`FORWARDED_ALLOW_IPS` in the environment when launching via
+`fastapi run`, since `fastapi run` does **not** accept a
+`--forwarded-allow-ips` CLI flag). If the proxy strips a path prefix,
+also set `--root-path /api/v1` (or `FastAPI(root_path=...)`).
 
 **Why.** Without trusting forwarded headers, `request.url.scheme` reports
 `http` even when the client used HTTPS — breaking redirect URLs and
-`Secure`-cookie logic. Without `root_path`, the `/docs` UI requests the
-OpenAPI schema from the wrong path and 404s, so Swagger UI is unusable
-through the proxy.
+`Secure`-cookie logic. Passing `--forwarded-allow-ips` to `fastapi run`
+fails at startup (`No such option: --forwarded-allow-ips`) because
+`fastapi-cli` does not expose that Uvicorn flag; it only reads
+`FORWARDED_ALLOW_IPS` from the environment (while enabling
+`--proxy-headers` by default). Without `root_path`, `/docs` requests the
+OpenAPI schema from the wrong path and 404s through the proxy.
 
 **How.**
 
 ```bash
-fastapi run app/main.py --forwarded-allow-ips="203.0.113.0/24" --root-path /api/v1
+# Preferred: invoke uvicorn directly with explicit proxy flags
+uvicorn app.main:create_app --factory \
+  --host 0.0.0.0 --port 8000 \
+  --proxy-headers \
+  --forwarded-allow-ips="203.0.113.0/24" \
+  --root-path /api/v1
+
+# Or if using fastapi-cli, pass FORWARDED_ALLOW_IPS via environment variable
+FORWARDED_ALLOW_IPS="203.0.113.0/24" fastapi run app/main.py --root-path /api/v1
 ```
 
-Set `--forwarded-allow-ips` to specific proxy addresses rather than `"*"`
-unless the app is unreachable except through the proxy.
+Set `--forwarded-allow-ips` / `FORWARDED_ALLOW_IPS` to specific proxy
+addresses or CIDRs rather than `"*"` unless the app is network-isolated
+and unreachable except through the proxy.
 
 **When NOT to apply.** An app exposed directly with no proxy in front
 needs neither flag — and don't set `--forwarded-allow-ips="*"` on a
@@ -99,6 +121,15 @@ combination, but some middleware silently emits the bad headers rather
 than erroring, so the misconfiguration ships and "works" until a browser
 rejects it (or an attacker exploits a misimplementation).
 
+Also watch the **500 + CORS ordering footgun**: Starlette places
+`ServerErrorMiddleware` *outside* all user middleware (FAPI-052),
+including `CORSMiddleware`. When an unhandled exception produces a `500`,
+the response bypasses `CORSMiddleware` and arrives without
+`Access-Control-Allow-Origin`, causing browsers to report a misleading
+CORS failure instead of HTTP 500. Handle expected domain errors cleanly
+inside the app (API-003) and configure your edge proxy to add CORS
+headers on `5xx` responses if browser clients need to read `500` bodies.
+
 **How.**
 
 ```python
@@ -108,11 +139,104 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=[settings.frontend_url],   # explicit, from config
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
 )
 ```
 
 **When NOT to apply.** A genuinely public, unauthenticated, read-only API
 can use `allow_origins=["*"]` — but only *without* `allow_credentials`,
 since there are no credentials to protect.
+
+---
+
+## FAPI-100 — Enforce request body size limits and an explicit `--timeout-graceful-shutdown` on Uvicorn
+
+**What.** Cap HTTP request body sizes both at the reverse proxy and in
+a pure-ASGI middleware (returning `413 Content Too Large` for both
+`Content-Length` headers and chunked streams), and pass
+`--timeout-graceful-shutdown` (e.g. `25` seconds) to Uvicorn set strictly
+below the orchestrator's `terminationGracePeriodSeconds` or Compose
+`stop_grace_period`
+([COMPOSE-042](../../containers-best-practices/references/compose.md#compose-042)).
+
+**Why.** Two production resilience defaults are missing out of the box:
+
+1. **No request body limit.** Neither Uvicorn nor FastAPI caps request
+   body size by default. A single client posting a 500 MB JSON body (or
+   chunked stream without `Content-Length`) can OOM-kill the worker
+   before route validation ever runs.
+2. **Unbounded graceful shutdown wait.** Without
+   `--timeout-graceful-shutdown`, Uvicorn waits indefinitely for
+   long-lived or slow connections after `SIGTERM` until Kubernetes or
+   Docker sends `SIGKILL` — aborting in-flight requests and skipping
+   `lifespan` `finally:` cleanup (DB pool disposal and OTel span flush,
+   FAPI-004, OBS-003). Setting `--timeout-graceful-shutdown` a few
+   seconds below `stop_grace_period` guarantees `lifespan` teardown runs
+   before `SIGKILL`.
+
+**How.**
+
+```bash
+# Leave ~5s headroom for lifespan shutdown (DB pool dispose + OTel flush)
+# inside a 30s Kubernetes terminationGracePeriodSeconds / Compose stop_grace_period.
+uvicorn app.main:create_app --factory \
+  --host 0.0.0.0 --port 8000 \
+  --timeout-graceful-shutdown 25
+```
+
+```python
+from fastapi import HTTPException, status
+from fastapi.responses import JSONResponse
+from starlette.datastructures import Headers
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+
+class MaxBodySizeMiddleware:
+    def __init__(self, app: ASGIApp, max_bytes: int = 1_048_576) -> None:
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        content_length = Headers(scope=scope).get("content-length")
+        if content_length and content_length.isdigit() and int(content_length) > self.max_bytes:
+            resp = JSONResponse(
+                {"type": "about:blank", "title": "Content Too Large", "status": 413, "detail": "Request body exceeds limit."},
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                media_type="application/problem+json",
+            )
+            await resp(scope, receive, send)
+            return
+
+        received = 0
+
+        async def limited_receive() -> Message:
+            nonlocal received
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > self.max_bytes:
+                    # FastAPI turns any other exception raised while reading the body
+                    # into a 400; an HTTPException passes through to the app's
+                    # handler (FAPI-050) as a 413.
+                    raise HTTPException(
+                        status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                        detail="Request body exceeds limit.",
+                    )
+            return message
+
+        await self.app(scope, limited_receive, send)
+```
+
+Also enforce matching body caps at the edge proxy (e.g. nginx
+`client_max_body_size`) and ensure PID 1 forwards `SIGTERM` cleanly
+([DOCKER-006](../../containers-best-practices/references/dockerfile.md#docker-006)).
+
+**When NOT to apply.** Dedicated large-file upload routes should exempt
+themselves from the small JSON body cap and enforce streaming chunk
+limits per FAPI-101 instead. Always keep `--timeout-graceful-shutdown`
+configured in production.

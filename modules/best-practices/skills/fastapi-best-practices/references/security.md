@@ -5,7 +5,7 @@
 
 - FAPI-060 — Hash passwords with Argon2 via `pwdlib`; never plaintext, MD5, or SHA-1
 - FAPI-061 — Verify against a dummy hash when the user lookup misses (timing attack)
-- FAPI-062 — Never put secrets, PII, or session state in a JWT payload
+- FAPI-062 — Never put secrets, PII, or session state in a JWT payload, and enforce `algorithms=` + required claims on decode
 - FAPI-063 — Point `OAuth2PasswordBearer(tokenUrl=...)` at the real token endpoint path
 - API-001 — Compare bearer tokens with `hmac.compare_digest` on bytes, never `==`
 <!-- /toc -->
@@ -23,58 +23,85 @@ and [OAuth2 with scopes](https://fastapi.tiangolo.com/advanced/security/oauth2-s
 
 **What.** Use `pwdlib` for password hashing and verification:
 `PasswordHash.recommended()` selects Argon2. FastAPI's own security
-tutorial uses `pwdlib[argon2]` (it moved off `passlib[bcrypt]`).
+tutorial uses `pwdlib[argon2]` (it moved off `passlib[bcrypt]`). Always
+offload Argon2 hashing and verification off the asyncio event loop
+(`run_in_threadpool`).
 
 **Why.** Plaintext, MD5, and SHA-1 password storage have been cracked in
 bulk from real breaches (LinkedIn 2012, RockYou). Fast general-purpose
 hashes are GPU-crackable at scale; Argon2 is memory-hard, the Password
-Hashing Competition winner, and the current OWASP recommendation. bcrypt
-remains acceptable, but new code should default to Argon2.
+Hashing Competition winner, and the current OWASP recommendation. Because
+Argon2 is intentionally slow (~50–200 ms per hash), calling `.hash()` or
+`.verify()` directly inside an `async def` route stalls the entire event
+loop for every concurrent request (FAPI-040); `argon2-cffi` releases the
+GIL in C, so `run_in_threadpool` keeps the loop responsive.
 
 **How.**
 
 ```python
 from pwdlib import PasswordHash
+from starlette.concurrency import run_in_threadpool
 
 password_hash = PasswordHash.recommended()
 
-hashed = password_hash.hash(plain_password)            # at registration
-ok = password_hash.verify(plain_password, hashed)      # at login
+# Offload off the event loop in async routes (argon2-cffi releases the GIL):
+hashed = await run_in_threadpool(password_hash.hash, plain_password)             # registration
+ok, updated_hash = await run_in_threadpool(
+    password_hash.verify_and_update, plain_password, stored_hash
+)                                                                                # login + transparent rehash
 ```
 
 Install with `uv add "pwdlib[argon2]"`.
 
 **When NOT to apply.** Migrating an existing bcrypt store can keep
 verifying bcrypt hashes while re-hashing to Argon2 on next successful
-login — don't force a flag-day rehash you can't do (you never have the
-plaintext at rest). Never an excuse to keep MD5/SHA-1.
+login (`PasswordHash((Argon2Hasher(), BcryptHasher()))` with
+`verify_and_update`) — don't force a flag-day rehash you can't do (you
+never have the plaintext at rest). Never an excuse to keep MD5/SHA-1.
 
 ---
 
 ## FAPI-061 — Verify against a dummy hash when the user lookup misses (timing attack)
 
 **What.** In `authenticate_user`, if the username isn't found, still run a
-hash verification against a constant dummy hash before returning failure.
-Don't short-circuit out before any hashing happens.
+hash verification against a constant dummy hash (offloaded off the event
+loop) before returning failure. Never compute the dummy hash at module
+import time — use a pre-computed Argon2id hash string or compute it
+lazily/in `lifespan`.
 
 **Why.** Hashing is deliberately slow; a missing user that returns
 immediately is measurably faster than a found user whose (wrong) password
 gets hashed and compared. That timing difference lets an attacker
 enumerate valid usernames. Running the verification unconditionally makes
-both paths take the same time.
+both paths take the same time. Computing `DUMMY_HASH = password_hash.hash(...)`
+at module import time stalls every worker startup, CLI invocation, and
+pytest import.
 
 **How.**
 
 ```python
-DUMMY_HASH = password_hash.hash("dummy-password")   # module level
+from functools import lru_cache
+from starlette.concurrency import run_in_threadpool
 
-def authenticate_user(username: str, password: str) -> User | None:
-    user = repo.get_by_username(username)
+
+@lru_cache(maxsize=1)
+def get_dummy_hash() -> str:
+    # Computed once lazily (or store a pre-computed Argon2id hash constant matching your params)
+    return password_hash.hash("dummy-password-never-matched")
+
+
+async def authenticate_user(username: str, password: str, repo: UserRepo) -> User | None:
+    user = await repo.get_by_username(username)
     if user is None:
-        password_hash.verify(password, DUMMY_HASH)  # burn the same time
+        await run_in_threadpool(password_hash.verify, password, get_dummy_hash())
         return None
-    if not password_hash.verify(password, user.hashed_password):
+    ok, updated_hash = await run_in_threadpool(
+        password_hash.verify_and_update, password, user.hashed_password
+    )
+    if not ok:
         return None
+    if updated_hash is not None:
+        await repo.update_password_hash(user.id, updated_hash)
     return user
 ```
 
@@ -85,30 +112,51 @@ there's little reason to drop it.
 
 ---
 
-## FAPI-062 — Never put secrets, PII, or session state in a JWT payload
+## FAPI-062 — Never put secrets, PII, or session state in a JWT payload, and enforce `algorithms=` + required claims on decode
 
 **What.** A JWT is base64-encoded and signed, **not encrypted** — anyone
 holding the token can read the payload. Store only the minimum
 non-sensitive claims needed to identify the subject and authorize:
-`sub`, `exp`, and optionally `scope`. Never passwords, emails, or
-business data.
+`sub`, `exp`, and optionally `scope`. When verifying with `jwt.decode`,
+always pass an explicit `algorithms=[...]` allow-list and
+`options={"require": ["exp", "sub"]}`.
 
 **Why.** Tokens travel in headers, sit in browser storage or cookies,
-land in proxy access logs, and show up in packet captures. A token
-carrying PII becomes a data-leak vector every place it's logged or
-cached. Look up everything else by `sub` server-side.
+land in proxy access logs, and show up in packet captures — PII in a
+payload leaks everywhere the token passes. On the verification side,
+omitting an explicit `algorithms=` allow-list (or accepting the token's
+own header algorithm) enables `alg: none` and RS256-to-HS256
+key-confusion attacks, and omitting `require: ["exp", "sub"]` accepts
+tokens with no expiration claim at all.
 
 **How.**
 
 ```python
+import jwt
+
+JWT_ALGORITHM = "HS256"
+
+# Encode — minimal claims, always with exp
 to_encode = {"sub": str(user.id), "exp": expire, "scope": " ".join(scopes)}
-token = jwt.encode(to_encode, settings.jwt_secret.get_secret_value(), algorithm="HS256")
+token = jwt.encode(
+    to_encode,
+    settings.jwt_secret.get_secret_value(),
+    algorithm=JWT_ALGORITHM,
+)
+
+# Decode — explicit algorithm allow-list and mandatory claims
+payload = jwt.decode(
+    token,
+    settings.jwt_secret.get_secret_value(),
+    algorithms=[JWT_ALGORITHM],
+    options={"require": ["exp", "sub"]},
+)
 ```
 
 Use **PyJWT** (`pyjwt`) for `jwt.encode` / `jwt.decode` — FastAPI's
 current security tutorial uses it; the older `python-jose` is effectively
-unmaintained. Always set `exp`; fetch profile data in `get_current_user`
-from the subject, not the token.
+unmaintained. Fetch profile data in `get_current_user` from `sub`
+server-side, never from the token.
 
 **When NOT to apply.** Never store secrets/PII in the payload. If you
 genuinely must carry confidential data in a token, that's JWE (encrypted

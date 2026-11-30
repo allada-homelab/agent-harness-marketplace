@@ -1,6 +1,6 @@
 ---
 name: meta-best-practices
-description: Use when adding, editing, or reviewing rules in the best-practices library — covers the rule-ID format (PREFIX-NNN), severity scale, four-part What/Why/How/When-NOT-to-apply reference structure, SKILL.md shape, third-person description-field rules, and the authoring scripts. Activate on phrases like "best practices format", "add a rule", "rule format", "severity scale", "new domain skill", or when generating content for any *-best-practices skill.
+description: Use when adding, editing, or reviewing rules in the best-practices library — covers rule-ID format (PREFIX-NNN), severity scale, four-part What/Why/How/When-NOT-to-apply entries, Requires. version floors, ## Applicability tags, SKILL.md shape, description-field rules, portable-skill lint rules, and authoring scripts. Activate on phrases like "best practices format", "add a rule", "rule format", "severity scale", "new domain skill", or when generating content for any *-best-practices skill.
 user-invocable: false
 ---
 
@@ -25,7 +25,7 @@ Activate when any of these are true:
 - About to create a new domain skill in the library.
 - Editing a `SKILL.md` description field (most load-bearing thing).
 - Reviewing a PR that touches `modules/best-practices/`.
-- The user asks about rule format, severity scale, or library conventions.
+- The user asks about rule format, severity scale, `Requires.`, `## Applicability`, or library conventions.
 
 ## Library shape
 
@@ -34,17 +34,19 @@ modules/best-practices/
 ├── CONVENTIONS.md                  # human spec (mirrors this skill)
 ├── INDEX.md                        # generated cross-skill rule index
 ├── skills/<domain>-best-practices/
-│   ├── SKILL.md                    # entry point: description + scope + rule index
-│   └── references/                 # detail, keyed by rule ID
-│       ├── <topic>.md
-│       └── ...
+│   ├── SKILL.md                    # entry point: description + Start here + Coverage + rule index
+│   ├── references/                 # detail, keyed by rule ID
+│   │   ├── <topic>.md
+│   │   └── ...
+│   └── examples/                   # optional: complete, verified standalone templates
 ├── tools/                          # authoring scripts (see "Adding content")
 └── tests/activation-examples.md    # "this query should activate this skill"
 ```
 
 One skill per domain. One reference file per topic within a domain.
-Topic names are lowercased prefixes (`dockerfile.md` for `DOCKER-*`,
-`security-build.md` when one file holds multiple prefixes).
+Skills whose rules compose into full starter files (like
+`containers-best-practices`) may also ship verified templates in an
+`examples/` directory alongside `references/`.
 
 ## Rule IDs
 
@@ -53,22 +55,37 @@ NNN is zero-padded to at least 3 digits.
 
 The prefixes in use are the ones in the generated `INDEX.md` at the
 module root; check it before picking a new one, since a hand-kept list
-here drifts. The module README records retired prefixes (`SKILL`), which
-are never reused either.
+here drifts. The module README records retired (`SKILL`) and reserved
+(`FE`) prefixes, which are never reused either.
 
 Rules:
 
-- One prefix can span multiple reference files only if the
-  alternative (separate prefixes) creates more confusion than it
-  resolves. Within `containers-best-practices`, `SEC-*` deliberately
-  spans `security-build.md` (the main file) but cross-references
-  rules elsewhere.
+- **Single-prefix, multi-file topic layout is the standard.** Most
+  domain skills use one prefix spread across topic files (`PY-*` across
+  `project-layout.md`, `typing.md`, `linting.md`, ...; similarly
+  `UVP-*`, `GO-*`, `GRPC-*`, `QPKG-*`, `REPO-*`). Multi-prefix skills
+  (`containers-best-practices`, `fastapi-best-practices`,
+  `databases-best-practices`, `claude-code-best-practices`) are fine
+  when sub-domains are clearly distinct.
 - New skills introduce new prefixes. **Never re-use a prefix
-  that's already in another skill in the library** — the
-  `tools/lint.sh` cross-skill collision warning catches this.
+  that's already in another skill in the library** — `tools/lint.sh`
+  emits a cross-skill prefix collision warning.
 - Number assignment is first-come-first-served. Gaps are allowed
-  (for deprecated rules). **Never reuse a published number** with a
+  (for retired rules). **Never reuse a published number** with a
   different rule, even after deletion.
+- When retiring or consolidating a rule, remove its `SKILL.md` bullet
+  and leave an HTML-anchored tombstone under `### Retired rule IDs` at
+  the bottom of its reference file:
+
+```markdown
+---
+
+### Retired rule IDs
+
+- <a id="docker-010"></a>**`DOCKER-010`** — Retired; consolidated into [SEC-006](security-build.md#sec-006). Number is intentionally left unused per `CONVENTIONS.md`.
+```
+
+(In a real reference file, prefix same-directory links with `./`.)
 
 ## Severity (assigned by audits, not stored in the rule)
 
@@ -120,9 +137,10 @@ Strict requirements:
 - **Heading is exactly `## RULE-NNN — title`** (two hashes, rule ID,
   em dash, title). This is what `lint.sh` matches.
 - **What/Why/How/When NOT to apply are bold-prefixed paragraphs**,
-  not subheadings.
-- **Don't omit "When NOT to apply".** Even "Never" rules state it
-  explicitly.
+  not subheadings. `tools/lint.sh` fails if any of the four markers
+  is missing under a `## RULE-NNN` heading.
+- **Don't omit "When NOT to apply".** Even "Never" rules state a
+  concrete reason explicitly (not a bare `Never.`).
 - **No TODO/WIP markers in committed rules.** Stubs at the
   whole-file level are fine while scaffolding a new skill; half-
   written rule entries are not.
@@ -152,9 +170,10 @@ Syntax: one or more terms, each `<component>>=<version>`, optionally
 followed by ` (preview)` or ` (preview: <feature>)` when the feature
 is behind a preview or experimental flag. `, ` joins terms that are
 all required; ` or ` joins alternatives (a stdlib floor or its
-backport: `python>=3.13 or typing-extensions>=4.10`). Components are lowercase names (`python`, `go`,
-`sqlite`, `postgres`, `uv`, `ruff`, `pytest`, `fastapi`, `starlette`,
-`compose`, `buildkit`, `dockerfile`). Example:
+backport: `python>=3.13 or typing-extensions>=4.10`). Components are
+lowercase names (`python`, `go`, `sqlite`, `postgres`, `uv`, `ruff`,
+`pytest`, `fastapi`, `starlette`, `compose`, `buildx`, `buildkit`,
+`dockerfile`, `claude-code`, `gh-actions-lock`, `grpc-go`). Example:
 `uv>=0.13 (preview: check-command), python>=3.12`.
 
 When to add one:
@@ -189,23 +208,29 @@ skill's `SKILL.md`, one row per tag:
 ```markdown
 | Tag | Applies when | Detect |
 |---|---|---|
-| `workspace` | The repo is a uv workspace | `grep -q '^\[tool\.uv\.workspace\]' pyproject.toml` |
+| `workspace` | The repo is a uv workspace | `git grep -q '^\[tool\.uv\.workspace\]' -- pyproject.toml` |
 ```
 
+Prefer `git grep` / `git ls-files` over raw `grep -r .` in `Detect`
+commands so untracked directories (`.venv/`, `node_modules/`,
+`target/`) are not scanned.
+
 A rule that matters only for some repositories ends its index line
-with `_(when: <tag>)_`, before any `_(requires …)_` suffix. A rule
-with no `when:` suffix applies to every project in the domain. The
-tag lives only on the index line, because filtering is what it is
-for: an audit runs the detect commands once, then reads only the
-rules whose tag matched, plus every untagged rule.
+with `_(when: <tag>)_`, **before** any `_(requires …)_` suffix
+(`tools/lint.sh` enforces this ordering). A rule with no `when:`
+suffix applies to every project in the domain. The tag lives only on
+the index line, because filtering is what it is for: an audit runs
+the detect commands once, then reads only the rules whose tag
+matched, plus every untagged rule.
 
 ```markdown
 - **UVP-007** — Workspace inter-member deps need both … _(when: workspace)_
 ```
 
-The uv skill is the first to define a vocabulary. A skill without an
-`## Applicability` table has no tags, and the lint rejects any
-`when:` suffix in it.
+Skills with separable repo shapes (`containers-best-practices`,
+`python-best-practices`, `uv-best-practices`, and others) define an
+`## Applicability` table. A skill without one has no tags, and
+`tools/lint.sh` rejects any `when:` suffix in it.
 
 ## SKILL.md shape
 
@@ -213,6 +238,7 @@ The uv skill is the first to define a vocabulary. A skill without an
 ---
 name: <domain>-best-practices
 description: <see "description field rules" below>
+user-invocable: false
 ---
 
 # <Domain> best practices
@@ -221,6 +247,17 @@ A curated rule set for <one-sentence scope>. Each rule has a stable
 ID and a one-line summary. Full **What / Why / How / When-not-to-apply**
 entries live in `references/`.
 
+## Start here — read `references/`, not just the rule index
+
+The rule index below is a **map, not the full guidance** — one-line
+summaries omit critical flags, caveats, and exceptions.
+
+1. Scan the relevant section(s) below for rule IDs that apply.
+2. For each rule, open the corresponding `references/` file and read
+   the full **What / Why / How / When NOT to apply** entry — never
+   guess flags or exceptions from the one-line summary alone.
+3. Cite the stable rule ID when explaining a change.
+
 ## When to apply this skill
 
 Activate when any of these are true:
@@ -228,24 +265,43 @@ Activate when any of these are true:
 - <specific trigger 1>
 - <specific trigger 2>
 
-## How to use the rule index
+## Coverage
 
-1. Scan the relevant section(s) below for rule IDs that apply.
-2. For each rule, open the corresponding `references/` file and read
-   **only that rule's entry** — they're keyed by ID.
-3. Cite the rule ID when explaining a change.
+Topics the rule index covers, for matching against the task at hand:
+
+- **<Topic 1>** — <key subtopics covered>
+
+## Applicability
+
+<!-- Optional: include when rules split across repo shapes. -->
+
+Rules were last checked on YYYY-MM-DD against <upstream versions> by
+the `rules-sweep` command in `best-practices-maintainer`.
 
 ## Rules — <Topic 1>
 
-See [`references/<topic1>.md`](references/<topic1>.md).
+See [`references/<topic1>.md`](./<references-dir>/<topic1>.md).
+<!-- In a real skill, replace `<references-dir>` with `references` so the link carries a `./` prefix verified by bin/lint-skills.py. -->
 
 - **PREFIX-001** — One-line summary.
 - **PREFIX-002** — One-line summary.
 ```
 
-The SKILL.md body is **lean**. Detail lives in `references/`. The
-SKILL.md you read is the entry point — the agent loads `references/<topic>.md`
-on-demand when applying a specific rule.
+Conventions for `SKILL.md`:
+
+- **Set `user-invocable: false`** on background knowledge skills so
+  they auto-activate without cluttering the slash-command menu. Use
+  `user-invocable: true` + `argument-hint:` only for dual-mode
+  interactive skills (like `qpkg-best-practices`) or dedicated
+  `*-audit` skills (like `containers-audit`).
+- **Put `## Start here` in the top 50 lines**, right after the intro
+  paragraph (and mention `examples/` there too when the skill ships
+  standalone templates).
+- **Keep `SKILL.md` lean.** Detail lives in `references/`; the agent
+  loads `references/<topic>.md` on-demand when applying a rule.
+- **Record a `Last checked` provenance line** (date + upstream
+  versions/commits) when a skill is swept so future `rules-sweep`
+  runs know where to start.
 
 ## Description-field rules
 
@@ -255,9 +311,10 @@ description = skill never fires; broad description = fires on
 unrelated prompts.
 
 1. **Lead with "Use when …".** The library's descriptions open with a
-   "Use when …" trigger clause. Never write "I", "you" or "This skill".
-   This satisfies the third-person rule in `claude-code-best-practices`
-   (CC-032), because it addresses the harness rather than the user.
+   "Use when …" trigger clause. Never write "I", "you", "This skill",
+   or "This plugin". This satisfies the third-person rule in
+   `claude-code-best-practices` (CC-032), because it addresses the
+   harness rather than the user.
 2. **Lead with concrete triggers.** File types, tool names, command
    names — things that literally appear in prompts or files in
    context.
@@ -267,12 +324,14 @@ unrelated prompts.
    "Python best practices" if both might match.
 5. **No marketing language.** "comprehensive", "ultimate",
    "essential" are noise. Trigger keywords are signal.
+6. **Stay within length bounds.** `<= 1024` chars (`bin/lint-skills.py`
+   hard fail) and `>= 80` chars (`tools/lint.sh` warning).
 
 Good:
 
-> Use when working with Dockerfiles, docker-compose, buildx, or dev
-> containers. Covers DOCKER-, COMPOSE-, DEVC-, BUILDX-, SEC-, UV-
-> rule families.
+> Use when working with Dockerfiles, compose.yml, buildx, or dev
+> containers. Covers DOCKER-, COMPOSE-, DEVC-, BUILDX-, SEC-, UV-,
+> GOC-, NODE-, RUST- rule families.
 
 Bad:
 
@@ -292,20 +351,29 @@ tools/new-skill.sh python    # creates skills/python-best-practices/
 
 Then edit `skills/python-best-practices/SKILL.md`:
 
-- Replace `__FILL IN__` markers in the description.
-- Write the "When to apply" section.
+- Replace `__FILL IN__` markers in the description and `## Coverage`.
+- Write the "When to apply" section (and optional `## Applicability`).
 - Add `## Rules — <Topic>` sections as you add rules.
 
 ### New rule
 
 ```bash
+# default topic file = lowercased prefix (references/py.md)
 tools/new-rule.sh python PY-001 "src/ layout vs flat layout"
+
+# explicit topic file for multi-file single-prefix skills (with or without .md)
+tools/new-rule.sh repo REPO-019 "Pin GitHub Actions by commit SHA" github-actions
 ```
 
 This:
 
-- Appends a four-part stub to `references/py.md` (or creates it).
-- Adds a one-liner to `SKILL.md`'s rule index.
+- Appends a four-part stub to `references/<topic>.md` (creating it if
+  needed), where `<topic>` is the optional 4th argument or the
+  lowercased prefix.
+- Adds a one-liner to `SKILL.md`: if a section referencing
+  `references/<topic>.md` already exists, appends the bullet to the
+  end of `SKILL.md` with a note to move it under the right `## Rules`
+  section; otherwise creates a new `## Rules` section at the bottom.
 
 Then edit the four sections (What / Why / How / When NOT to apply)
 following the structure above.
@@ -316,43 +384,72 @@ Always run:
 
 ```bash
 tools/render-index.sh   # regenerate INDEX.md and reference-file Contents
-tools/lint.sh           # verify before committing
+tools/lint.sh           # verify library rules before committing
 ```
 
-`render-index.sh` also rewrites the generated **Contents** list at the
-top of every reference file over 100 lines; never edit it by hand.
+`render-index.sh` also rewrites the generated `**Contents:**` list
+between `<!-- toc: generated by tools/render-index.sh -->` and
+`<!-- /toc -->` at the top of every reference file over 100 lines
+with more than one `## ` heading; never edit it by hand and never
+keep a separate manual `## Contents` section.
 
 ## Cross-skill references
 
-Use plain relative markdown links:
+Use plain relative markdown links. Depth depends on the source file:
+
+- **From `SKILL.md`** — one `../` hop up to `skills/`:
 
 ```markdown
 See [`UV-007`](../containers-best-practices/references/uv-python.md#uv-007)
 in `containers-best-practices` for the container-side equivalent.
 ```
 
-In a real skill, write same-skill asset links with a `./` prefix
-so the marketplace's `bin/lint-skills.py`
-verifies them too. `tools/lint.sh` checks that the linked path exists; it does **not**
-check that the anchor resolves (anchors are case-folded and
+- **From `references/*.md`** — two `../` hops up to `skills/` (e.g.
+  reaching `uv-best-practices/references/tools.md#uvp-040` from
+  another skill's reference file).
+- **Same-skill assets from `SKILL.md`** — always prefix with `./` so
+  the marketplace's `bin/lint-skills.py` verifies them too.
+
+`tools/lint.sh` checks that every linked path exists; it does **not**
+check that the fragment anchor resolves (anchors are case-folded and
 hyphen-normalized in GitHub-flavored markdown).
 
 ## What lint enforces
 
-`tools/lint.sh` exits non-zero on:
+### Library lint (`tools/lint.sh`)
+
+Exits non-zero on:
 
 1. **Rule ID format** — anything not `^[A-Z]{2,7}-[0-9]{3,}$`.
 2. **Rule ID duplication within a skill** — two `## SAME-ID` headers.
-3. **Orphaned rule** — `## RULE-NNN` in references but not in SKILL.md index.
-4. **Missing rule** — entry in SKILL.md index without a `## RULE-NNN` header in references.
+3. **Orphaned rule** — `## RULE-NNN` in references without a matching `- **RULE-NNN**` bullet in the `SKILL.md` index.
+4. **Missing rule** — entry in `SKILL.md` index without a `## RULE-NNN` header in `references/` (or missing `references/` directory).
 5. **Dead link** — local markdown link to a non-existent path.
-6. **Frontmatter format** — missing `name:` / `description:`, or description starting with first/second person.
+6. **Frontmatter format** — missing YAML frontmatter (`---`), `name:` not matching the directory name, or missing `description:` are hard failures. First/second-person `description:` (`I`, `You`, `This skill`, `This plugin`) and length `< 80` chars emit warnings (`warn`, exit 0).
 7. **`Requires.` syntax** — a `**Requires.**` line that doesn't match the grammar above, or one that isn't directly under its rule heading.
 8. **`Requires.` agreement** — a rule's index suffix `_(requires …)_` and its reference `**Requires.**` line differ, or only one of them exists.
-9. **Applicability tags** — an index suffix `_(when: <tag>)_` whose tag is not a row of the skill's `## Applicability` table.
+9. **Applicability tags & suffix order** — an index suffix `_(when: <tag>)_` whose tag is not a row of the skill's `## Applicability` table, or `_(requires …)_` placed before `_(when: …)_`.
+10. **Four-part rule body** — a `## RULE-NNN` heading in `references/*.md` missing any of `**What.**`, `**Why.**`, `**How.**`, or `**When NOT to apply.**`.
 
-Cross-skill prefix collisions emit a warning (not a failure) — same
-prefix in two skills is suspicious but allowed if intentional.
+Cross-skill rule-ID and prefix collisions emit warnings (not
+failures) — the same prefix in two skills is suspicious but allowed
+if intentional.
+
+### Marketplace portable-skill lint (`bin/lint-skills.py`)
+
+Run by `bin/check.sh` alongside the `render-index.sh` drift check and
+`tools/lint.sh`. Hard failures on every `SKILL.md`:
+
+- `name:` must be kebab-case and match the skill directory.
+- `description:` must be present and `<= 1024` chars.
+- Portable frontmatter contract: no Claude-only keys (`allowed-tools`,
+  `model`, `hooks`, `context`, etc.) unless scoped with
+  `harness: [claude]` or unlocked by portable `context: fork`.
+- No absolute OS paths or home-directory `~` paths, no `${CLAUDE_*}`
+  expansion tokens, and no bang-backtick dynamic commands in the
+  `SKILL.md` body.
+- Every `./` and `../` path in `SKILL.md` (including inside fenced
+  code blocks) must exist inside the module.
 
 ## When generating content in-session
 

@@ -20,9 +20,9 @@ Citations point at the [uv package guide](https://docs.astral.sh/uv/guides/packa
 and the [uv_build backend docs](https://docs.astral.sh/uv/concepts/build-backend/).
 
 For lockfile export to `requirements.txt` / `pylock.toml`, see
-[`migration.md`](migration.md) (UVP-061, UVP-062). For the project
-shape that determines what gets built, see
-[`project-shape.md`](project-shape.md) (UVP-005, UVP-008, UVP-016).
+[`lockfile.md`](./lockfile.md) (UVP-014) and [`migration.md`](./migration.md)
+(UVP-062). For the project shape that determines what gets built, see
+[`project-shape.md`](./project-shape.md) (UVP-005, UVP-008, UVP-016).
 
 ---
 
@@ -88,13 +88,15 @@ See the [uv package guide](https://docs.astral.sh/uv/guides/package/#building-yo
 # Or as a separate "release-readiness" check on every PR to main
 jobs:
   release-readiness:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@<sha>
+      - uses: actions/checkout@<40-char-commit-sha> # v5.0.0
         with: { persist-credentials: false }
-      - uses: astral-sh/setup-uv@<sha> # v8.1.0
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: "0.13.7"
       - name: Build without [tool.uv.sources]
         run: uv build --no-sources
       - name: Install the wheel in isolation
@@ -144,8 +146,8 @@ add a trusted publisher naming the GitHub org, repo, workflow
 filename and environment. The job's `environment` name must match
 that entry.
 
-**How — full workflow** (follows the official example in the uv
-GitHub Actions guide).
+**How.** Full workflow (follows the official example in the uv
+GitHub Actions guide):
 
 ```yaml
 # .github/workflows/release.yml
@@ -157,42 +159,45 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@<sha>
+      - uses: actions/checkout@<40-char-commit-sha> # v5.0.0
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@<sha> # v8.1.0
+          fetch-depth: 0             # required for VCS-derived dynamic versions (hatch-vcs / setuptools-scm)
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
         with:
+          version: "0.13.7"
           enable-cache: false        # no cache in a release job
       - run: uv build --no-sources   # UVP-026
       # Optional, but recommended: smoke-test both distributions
       - run: uv run --isolated --no-project --with dist/*.whl tests/smoke_test.py
       - run: uv run --isolated --no-project --with dist/*.tar.gz tests/smoke_test.py
-      - uses: actions/upload-artifact@<sha>
+      - uses: actions/upload-artifact@<40-char-commit-sha> # v4
         with:
           name: dist
           path: dist/
 
   publish:
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment:
       name: pypi                     # must match the trusted publisher on PyPI
     permissions:
       id-token: write                # mint the OIDC token
     steps:
-      - uses: astral-sh/setup-uv@<sha> # v8.1.0
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
         with:
+          version: "0.13.7"
           enable-cache: false
-      - uses: actions/download-artifact@<sha>
+      - uses: actions/download-artifact@<40-char-commit-sha> # v4
         with:
           name: dist
           path: dist/
       - name: Generate PEP 740 attestations
-        uses: astral-sh/attest-action@<sha> # v0.0.7
+        uses: astral-sh/attest-action@<40-char-commit-sha> # v0.0.7
       - run: uv publish              # trusted publishing; uploads the attestations too
 ```
 

@@ -16,10 +16,11 @@
 - UVP-083 — Augment build dependencies with `extra-build-dependencies` instead of `no-build-isolation-package`
 - UVP-084 — Do not `uv pip install` into a project environment
 - UVP-085 — Keyring index auth needs `keyring-provider = "subprocess"` and a `keyring` on PATH, installed from public PyPI
+- UVP-098 — Set `no-build = true` (`UV_NO_BUILD=1`) in hardened CI and production to forbid sdist execution
 <!-- /toc -->
 
-Detailed entries for `UVP-020..UVP-025`, `UVP-066`, `UVP-068`, `UVP-077`
-and `UVP-082..UVP-085`. Covers production sync
+Detailed entries for `UVP-020..UVP-025`, `UVP-066`, `UVP-068`, `UVP-077`,
+`UVP-082..UVP-085`, and `UVP-098`. Covers production sync
 patterns, `uv run` vs venv activation, `UV_PROJECT_ENVIRONMENT`,
 `default-groups` configuration, PEP 723 inline scripts, and named
 indexes via `[[tool.uv.index]]`.
@@ -48,29 +49,19 @@ together.
 
 **How.**
 
-```dockerfile
-# Dockerfile — production stage
-WORKDIR /app
-COPY pyproject.toml uv.lock ./
-
-# layer 1: deps only, cache-friendly
-RUN uv sync --frozen --no-dev --no-install-project
-
-COPY src/ src/
-
-# layer 2: project itself, no editable link
-RUN uv sync --frozen --no-dev --no-editable
-```
-
-(Note: `--frozen` here, not `--locked` — the lockfile was already
-validated upstream in CI. See UVP-011.)
-
-Outside Docker — generic deploy:
-
 ```bash
-# fail loudly if lockfile is stale; install only prod deps; not editable
+# Generic production deploy: fail loudly if lockfile is stale;
+# install only prod deps; install project as a non-editable wheel
 uv sync --locked --no-dev --no-editable
 ```
+
+For multi-stage Dockerfile builds (two-pass `--no-install-project` layer
+caching, copying `/app/.venv` into the final image, and `--locked` vs
+`--frozen` in containers), see
+[UV-002](../../containers-best-practices/references/uv-python.md#uv-002),
+[UV-005](../../containers-best-practices/references/uv-python.md#uv-005),
+and [UV-006](../../containers-best-practices/references/uv-python.md#uv-006)
+in `containers-best-practices`.
 
 If you have additional groups beyond `dev` that shouldn't ship in
 production (test, docs), exclude them too. `--no-default-groups` is
@@ -186,14 +177,6 @@ system broken." ([config docs](https://docs.astral.sh/uv/concepts/projects/confi
 
 **How.**
 
-```dockerfile
-# Dockerfile — pin the absolute venv path
-ENV UV_PROJECT_ENVIRONMENT=/app/.venv
-WORKDIR /app
-COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev
-```
-
 ```bash
 # CI step that runs across multiple projects
 for proj in packages/*; do
@@ -203,17 +186,17 @@ for proj in packages/*; do
 done
 ```
 
+For setting `UV_PROJECT_ENVIRONMENT` inside container builds (including
+the system-Python caveats), see
+[UV-007](../../containers-best-practices/references/uv-python.md#uv-007)
+in `containers-best-practices`.
+
 **When NOT to apply.** Don't set `UV_PROJECT_ENVIRONMENT` at all if
 you're happy with the default `.venv/` next to `pyproject.toml`.
 The variable exists for non-default layouts; setting it
-unnecessarily is just one more thing that can go wrong.
-
-A separate note on `VIRTUAL_ENV`: uv **ignores** `VIRTUAL_ENV`
-during project operations by default. If you activated a custom
-venv via `source .../activate` and then run `uv add foo`, uv creates
-a *second* `.venv/` at the project root and installs there. To make
-uv respect the active venv, pass `--active` to the uv command, or
-set `UV_PROJECT_ENVIRONMENT` to its absolute path. ([uv#14747](https://github.com/astral-sh/uv/issues/14747))
+unnecessarily is just one more thing that can go wrong. To make uv
+respect an already-activated `VIRTUAL_ENV` instead of pinning a fixed
+path, use `--active` (see UVP-068).
 
 ---
 
@@ -330,6 +313,9 @@ uv run --script analyze.py
 
 # upgrade-and-relock in one shot
 uv lock --script analyze.py --upgrade-package httpx
+
+# audit a locked script's dependencies against OSV (UVP-028)
+uv audit --script analyze.py --locked --preview-features audit-command
 ```
 
 To make a script executable, give it the documented shebang above its
@@ -729,5 +715,68 @@ Artifact Registry, `aws` for CodeArtifact).
 **When NOT to apply.** Indexes that accept a static token: pass it with
 `UV_INDEX_<NAME>_PASSWORD` or `uv auth login` (UVP-025) and skip
 keyring entirely.
+
+---
+
+## UVP-098 — Set `no-build = true` (`UV_NO_BUILD=1`) in hardened CI and production to forbid sdist execution
+
+**What.** When all third-party dependencies provide pre-built wheels for
+your target platforms, forbid source-distribution builds in CI and
+production with `UV_NO_BUILD=1` (`--no-build`) or `[tool.uv] no-build = true`.
+First-party project and workspace packages are still built; only
+third-party sdist builds are blocked.
+
+**Why.** Building a third-party sdist executes arbitrary Python code
+(`setup.py` or a PEP 517 build backend) on the build machine with full
+access to CI environment variables and the filesystem:
+
+1. **Supply-chain code execution.** Compromised packages frequently
+   publish a wheel-less sdist (or omit wheels for one platform) so
+   `setup.py` executes during `sync` or `install`. Blocking sdist builds
+   eliminates install-time code execution from third-party packages.
+2. **Hidden compiler and build-backend variance.** An unexpected sdist
+   fallback (e.g. a new Python minor version before a dependency ships
+   wheels) silently invokes `gcc`/`cargo` or fails unpredictably on
+   minimal runners instead of failing fast with a clear "no wheel
+   available" error.
+
+Note from `uv sync --help`: when `--no-build` is enabled, uv still
+builds first-party workspace/project packages and editable requirements
+(so `--no-editable` per UVP-020 remains important in production), and
+reuses any already-cached wheels from earlier builds.
+
+**How.**
+
+```yaml
+# Hardened CI / production deploy — refuse third-party sdist builds
+env:
+  UV_NO_BUILD: "1"
+steps:
+  - run: uv sync --locked --no-dev --no-editable
+```
+
+Or enforce it across the project in `pyproject.toml`:
+
+```toml
+# pyproject.toml
+[tool.uv]
+no-build = true
+```
+
+If one third-party dependency genuinely ships no wheel for your platform,
+apply `no-build-package` selectively or constrain build backends with
+`build-constraint-dependencies` (UVP-097) instead of leaving sdist
+builds open globally:
+
+```toml
+[tool.uv]
+no-build-package = ["cryptography", "pydantic-core"]
+```
+
+**When NOT to apply.** Projects that intentionally compile third-party
+dependencies from source (e.g. custom C/CUDA flags or a package that
+only publishes sdists). In those environments, constrain build backends
+with `build-constraint-dependencies` (UVP-097) and pre-build internal
+wheels in an isolated stage.
 
 ---

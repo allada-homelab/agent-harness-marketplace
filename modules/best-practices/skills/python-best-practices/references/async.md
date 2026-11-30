@@ -13,18 +13,19 @@
 - PY-067 — Keep strong refs to `create_task` results; or the task vanishes
 - PY-099 — Await or schedule every coroutine call; a bare call never runs
 - PY-068 — Prefer `asyncio.timeout()` (3.11+) over `asyncio.wait_for`
-- PY-079 — Free-threaded Python: don't adopt in production yet
+- PY-079 — Free-threaded Python: audit `sys._is_gil_enabled()` and benchmark before production adoption
 - PY-083 — Use `InterpreterPoolExecutor` for CPU-bound work on Python 3.14+
 - PY-084 — Use `asyncio.get_running_loop()`, never `asyncio.get_event_loop()`
 - PY-100 — Configure the loop with `loop_factory`, not event loop policies
 - PY-085 — Introspect stuck async apps with `python -m asyncio ps` / `pstree`
 - PY-123 — Catch `TaskGroup` failures with `except*`, not `except`
+- PY-128 — Bound async fan-out with `asyncio.Semaphore` or `anyio.CapacityLimiter`
+- PY-129 — Set explicit outbound HTTP timeouts and reuse `httpx.AsyncClient` pools
 <!-- /toc -->
 
-Detailed entries for `PY-040..PY-049` plus newer cross-cutting
-async rules (`PY-067`, `PY-068`, `PY-079`, `PY-083`..`PY-085`,
-`PY-099`..`PY-101`). Each follows the
-four-part **What / Why / How / When NOT to apply** shape.
+Detailed entries for `PY-040..PY-045`, `PY-067..PY-068`, `PY-079`,
+`PY-083..PY-085`, `PY-099..PY-101`, `PY-123`, and `PY-128..PY-129`. Each
+follows the four-part **What / Why / How / When NOT to apply** shape.
 
 Citations point at the
 [asyncio docs](https://docs.python.org/3/library/asyncio.html),
@@ -43,7 +44,7 @@ and [CPython issue #117379](https://github.com/python/cpython/issues/117379)
 **What.** Use `asyncio` (or anyio) for I/O-bound work: network
 calls, disk I/O, subprocess waits, anything that blocks on
 *external* state. CPU-bound work belongs in `ProcessPoolExecutor`,
-not coroutines. (On Python 3.14+, `concurrent.interpreters.InterpreterPoolExecutor`
+not coroutines. (On Python 3.14+, `concurrent.futures.InterpreterPoolExecutor`
 is a lighter alternative for pure-Python CPU-bound work — see PY-083.)
 
 **Why.** asyncio achieves concurrency by yielding control at
@@ -60,43 +61,44 @@ computation: tokenization, image processing, numpy math.
 The runtime gives no warning. The handler just runs and the event
 loop stalls.
 
-**How.**
+**How.** Own the executor inside a context manager or application lifespan
+(never construct a `ProcessPoolExecutor` at module import time — PY-006 —
+which spawns workers on import and breaks `spawn` start methods):
 
 ```python
 import asyncio
 from concurrent.futures import ProcessPoolExecutor
 
-executor = ProcessPoolExecutor(max_workers=4)
-
-async def handle_upload(data: bytes) -> dict:
+async def handle_upload(
+    data: bytes,
+    executor: ProcessPoolExecutor,
+) -> dict[str, object]:
     # I/O — fine in async
     await save_to_blob_storage(data)
 
     # CPU — offload to a worker process
     loop = asyncio.get_running_loop()
-    result = await loop.run_in_executor(executor, process_image, data)
+    return await loop.run_in_executor(executor, process_image, data)
 
-    return result
+async def main(payload: bytes) -> None:
+    with ProcessPoolExecutor(max_workers=4) as executor:
+        await handle_upload(payload, executor)
 ```
 
-For threads (not processes — for I/O-bound C extensions that release the GIL):
+For threads (not processes — for I/O-bound C extensions that release the GIL),
+own a bounded `ThreadPoolExecutor` in the same lifecycle scope, or use
+`asyncio.to_thread()` (3.9+) for occasional calls:
 
 ```python
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 
-thread_pool = ThreadPoolExecutor(max_workers=8)
-
-async def query_legacy_db(sql: str):
+async def query_legacy_db(sql: str, pool: ThreadPoolExecutor) -> list[tuple[object, ...]]:
     loop = asyncio.get_running_loop()
     # legacy_driver.execute is sync but releases the GIL in its C extension
-    return await loop.run_in_executor(thread_pool, legacy_driver.execute, sql)
-```
+    return await loop.run_in_executor(pool, legacy_driver.execute, sql)
 
-asyncio's `asyncio.to_thread()` (3.9+) is a shortcut for the thread
-case:
-
-```python
+# Shortcut using the loop's default thread pool:
 result = await asyncio.to_thread(blocking_function, arg1, arg2)
 ```
 
@@ -168,13 +170,16 @@ import asyncio
 import logging
 import os
 
-logging.basicConfig(level=logging.WARNING)
-
-async def main():
-    # your app
+async def main() -> None:
+    ...
 
 if __name__ == "__main__":
     debug = os.getenv("ENVIRONMENT") == "development"
+    logging.basicConfig(level=logging.INFO)
+    if debug:
+        # Slow-callback warnings are emitted on the `asyncio` logger at WARNING/DEBUG;
+        # raising only `asyncio` to DEBUG exposes them without drowning app logs.
+        logging.getLogger("asyncio").setLevel(logging.DEBUG)
     asyncio.run(main(), debug=debug)
 ```
 
@@ -192,25 +197,30 @@ asyncio_mode = "auto"
 ```
 
 For long-running blocking operations that you don't have an async
-version of, `asyncio.to_thread()` offloads them:
+version of, `asyncio.to_thread()` offloads them; for HTTP, reuse a
+configured `httpx.AsyncClient` with explicit timeouts (PY-129):
 
 ```python
 # bad
-async def handler():
-    data = requests.get(URL).json()  # blocks event loop
-    return data
+async def handler() -> object:
+    return requests.get(URL).json()  # blocks event loop
 
-# good — quick wrap
-async def handler():
-    data = await asyncio.to_thread(lambda: requests.get(URL).json())
-    return data
+# good — quick wrap for sync-only libs
+async def handler() -> object:
+    return await asyncio.to_thread(lambda: requests.get(URL, timeout=10.0).json())
 
-# best — use an async library
-async def handler():
-    async with httpx.AsyncClient() as client:
-        resp = await client.get(URL)
+# best — reuse a shared async client with explicit timeouts (PY-129)
+async def handler(client: httpx.AsyncClient) -> object:
+    resp = await client.get(URL)
+    resp.raise_for_status()
     return resp.json()
 ```
+
+In FastAPI services, see also
+[FAPI-040](../../fastapi-best-practices/references/path-operations.md#fapi-040)
+(`async def` vs `def` route handlers) and
+[FAPI-070](../../fastapi-best-practices/references/async-db.md#fapi-070)
+(never use a sync SQLAlchemy `Session` inside an `async def` route).
 
 **When NOT to apply.** Two cases:
 
@@ -313,13 +323,8 @@ user cells to call `asyncio.run`. Outside notebooks, it's almost
 always covering up an architectural problem ("we have an async
 library but I want to call it from sync code at one specific
 place"). The right fix is usually to make the calling code async too,
-or to use `asyncio.run` at a higher level.
-
-A separate but related deprecation: `asyncio.get_event_loop()` is
-deprecated when there's no running loop and will be removed. Use:
-
-- `asyncio.get_running_loop()` inside async functions (errors if no loop)
-- `asyncio.run(main())` to start the loop from sync code
+or to use `asyncio.run` at a higher level. (For replacing
+`asyncio.get_event_loop()`, see PY-084.)
 
 **How.**
 
@@ -327,28 +332,12 @@ deprecated when there's no running loop and will be removed. Use:
 # Standard pattern
 import asyncio
 
-async def main():
+async def main() -> None:
     async with AsyncContext() as ctx:
         await do_stuff(ctx)
 
 if __name__ == "__main__":
     asyncio.run(main())
-```
-
-For a sync entry point that needs to call async code:
-
-```python
-# RIGHT
-def sync_entry():
-    return asyncio.run(async_helper())
-
-async def async_helper():
-    ...
-
-# WRONG
-def sync_entry():
-    loop = asyncio.get_event_loop()        # deprecated
-    return loop.run_until_complete(async_helper())
 ```
 
 A sync program that makes several top-level async calls that must
@@ -450,9 +439,9 @@ coroutine swallows" it.
 ```python
 import asyncio
 
-# TaskGroup with structured concurrency
+# TaskGroup with structured concurrency (for large or untrusted `urls`,
+# bound concurrency with a semaphore — see PY-128)
 async def fetch_all(urls: list[str]) -> list[Response]:
-    results = []
     async with asyncio.TaskGroup() as tg:
         tasks = [tg.create_task(fetch(url)) for url in urls]
     # After exiting the TaskGroup, all tasks are done or all are cancelled
@@ -625,12 +614,13 @@ use anyio.
 import anyio
 
 async def parallel_fetch(urls: list[str]) -> list[bytes]:
-    results = [None] * len(urls)
+    results: list[bytes] = [b""] * len(urls)
     async with anyio.create_task_group() as tg:
+        async def fetch_one(idx: int, u: str) -> None:
+            results[idx] = await http_get(u)
+
         for i, url in enumerate(urls):
-            async def fetch_one(idx=i, u=url):
-                results[idx] = await http_get(u)
-            tg.start_soon(fetch_one)
+            tg.start_soon(fetch_one, i, url)
     return results
 
 # Run from main — pick backend at the top level
@@ -681,16 +671,17 @@ and retrieve each task's exception in the done-callback:
 ```python
 import asyncio
 import logging
+from collections.abc import Coroutine
 
 log = logging.getLogger(__name__)
-background_tasks: set[asyncio.Task] = set()
+background_tasks: set[asyncio.Task[object]] = set()
 
-def _done(task: asyncio.Task) -> None:
+def _done(task: asyncio.Task[object]) -> None:
     background_tasks.discard(task)
     if not task.cancelled() and (exc := task.exception()) is not None:
         log.error("background task failed", exc_info=exc)
 
-def fire_and_forget(coro):
+def fire_and_forget(coro: Coroutine[object, object, object]) -> asyncio.Task[object]:
     task = asyncio.create_task(coro)
     background_tasks.add(task)
     task.add_done_callback(_done)
@@ -739,30 +730,31 @@ it removes itself from the set so the set doesn't grow unbounded.
 ```python
 import asyncio
 import logging
+from collections.abc import Coroutine
 
 log = logging.getLogger(__name__)
 
 class Service:
-    def __init__(self):
-        self._background: set[asyncio.Task] = set()
+    def __init__(self) -> None:
+        self._background: set[asyncio.Task[object]] = set()
 
-    def _done(self, task: asyncio.Task) -> None:
+    def _done(self, task: asyncio.Task[object]) -> None:
         self._background.discard(task)
         if not task.cancelled() and (exc := task.exception()) is not None:
             log.error("background task failed", exc_info=exc)
 
-    def spawn(self, coro) -> asyncio.Task:
+    def spawn(self, coro: Coroutine[object, object, object]) -> asyncio.Task[object]:
         task = asyncio.create_task(coro)
         self._background.add(task)
         task.add_done_callback(self._done)
         return task
 
-    async def handle(self, req):
+    async def handle(self, req: Request) -> Response:
         # audit_log runs concurrently; we don't await it
         self.spawn(audit_log(req))
         return await respond(req)
 
-    async def shutdown(self):
+    async def shutdown(self) -> None:
         # Wait for all background work to finish before exit; the
         # done-callback has already logged each failure
         if self._background:
@@ -772,7 +764,10 @@ class Service:
 If the work is *important* — must complete before the response is
 sent, or its failure should propagate — don't fire-and-forget at
 all. Use `await` directly, or put it in an `asyncio.TaskGroup`
-(PY-043) so failures surface as an `ExceptionGroup`.
+(PY-043) so failures surface as an `ExceptionGroup`. In FastAPI
+services, prefer `BackgroundTasks` for short post-response work or a
+durable task queue when work must survive process restarts — see
+[FAPI-043](../../fastapi-best-practices/references/path-operations.md#fapi-043).
 
 **When NOT to apply.** When you `await` the task before its
 reference goes out of scope, the rule is moot — the `await`
@@ -947,46 +942,46 @@ value bounded by a timeout, `wait_for` is equally correct.
 
 ---
 
-## PY-079 — Free-threaded Python: don't adopt in production yet
+## PY-079 — Free-threaded Python: audit `sys._is_gil_enabled()` and benchmark before production adoption
 
 **What.** Free-threaded CPython (no GIL —
-[PEP 703](https://peps.python.org/pep-0703/), graduated from
-"experimental" to "officially supported, optional" in 3.14 via
-[PEP 779](https://peps.python.org/pep-0779/)) is real, but
-production adoption is still premature. Stay on the standard
-GIL-enabled build unless every C extension and pure-Python
-dependency in your tree explicitly declares free-threading support.
+[PEP 703](https://peps.python.org/pep-0703/), officially supported as an
+optional build since 3.14 via [PEP 779](https://peps.python.org/pep-0779/)
+and further optimized in 3.15) is viable for CPU-bound multi-threaded
+workloads, but requires explicit verification before production rollout. Stay
+on the standard GIL-enabled build unless you have verified that
+`sys._is_gil_enabled()` remains `False` after importing your entire
+dependency tree and benchmarked a real end-to-end win.
 
 ```bash
-# Standard build — what you should be using in production
-python3.14
+# Standard build — default choice for I/O-bound and async services
+python3.15
 
 # Free-threaded build — opt-in; runs without the GIL
-python3.14t                # ABI suffix `t`
+python3.15t                # ABI suffix `t` (also 3.14t)
 ```
 
-**Why.** Three real concerns as of 2026:
+**Why.** Three real operational checks as of 3.14/3.15:
 
-1. **Single-threaded overhead.** Free-threaded CPython carries a single-threaded overhead vs. the GIL build — down to roughly ~5–10% in 3.14 (from higher in 3.13), improving but not gone. For workloads that don't actually run threads in parallel — most web servers, async services, batch scripts — you pay the tax for no benefit.
-2. **C extensions silently re-enable the GIL.** A C extension built without `Py_mod_gil = Py_MOD_GIL_NOT_USED` causes the free-threaded interpreter to re-enable the GIL at import time, with only a warning. You think you're running GIL-free; you're not. Auditing this across a large dependency tree is genuine work, and any new transitive dep can re-introduce the GIL.
-3. **Per-package support is still uneven.** numpy, pandas, lxml, pillow, and other heavy C-extension packages have shipped free-threaded wheels at various dates; many smaller packages have not. Track support at <https://py-free-threading.github.io/>.
+1. **Single-threaded overhead.** Free-threaded CPython still carries single-threaded overhead vs. the standard build (~5–10% in 3.14, narrowing further in 3.15). For workloads that don't actually run Python threads in parallel — most web servers, async services, batch scripts — you pay that overhead for no throughput gain.
+2. **C extensions silently re-enable the GIL.** A C extension built without `Py_mod_gil = Py_MOD_GIL_NOT_USED` causes the free-threaded interpreter to re-enable the GIL at import time, with only a `RuntimeWarning`. You think you're running GIL-free; you're not. Any new transitive dependency can re-introduce the GIL unless CI asserts `not sys._is_gil_enabled()`.
+3. **Ecosystem support is maturing but uneven.** Major scientific and web packages ship `cp314t`/`cp315t` wheels, while smaller C extensions lag behind. Track support at <https://py-free-threading.github.io/>.
 
-When you *do* migrate, do it in a non-production environment first,
-audit `sys._is_gil_enabled()` after importing every dependency, and
-benchmark — sometimes the GIL-disabled wins are smaller than
-expected because the workload was never GIL-bound in the first
-place.
+When you adopt free-threading, gate CI on `sys._is_gil_enabled() is False`
+after importing the full app and benchmark against the standard build —
+sometimes the GIL-disabled wins are smaller than expected because the
+workload was I/O-bound or already releasing the GIL in C.
 
-**How.** For evaluation:
+**How.** For evaluation and CI gating:
 
 ```bash
 # Install a free-threaded interpreter
-uv python install 3.14t
+uv python install 3.15t
 
-# Confirm it's actually free-threaded after imports
-uv run --python 3.14t python -c "
-import sys, numpy, pandas
-print('gil_enabled:', sys._is_gil_enabled())
+# Assert the GIL stays disabled after importing the full dependency graph
+uv run --python 3.15t python -c "
+import sys, myapp
+assert not sys._is_gil_enabled(), 'a dependency re-enabled the GIL'
 "
 ```
 
@@ -1009,8 +1004,8 @@ static PyModuleDef_Slot module_slots[] = {
 
 **When NOT to apply.** Two cases:
 
-1. **Pure-Python CPU-bound workload with measured parallelism wins.** If you've benchmarked the workload, every dependency is free-thread-clean, and the speedup is real, free-threaded Python may be worth the tax. Validate, don't assume.
-2. **Experimental / research environments.** The whole point of PEP 779's "officially supported, optional" status is to encourage experimentation. Just don't ship it to production unless the above checks all pass.
+1. **Verified multi-threaded CPU-bound workloads.** Once your entire dependency graph passes `assert not sys._is_gil_enabled()` in CI, thread-safety tests pass under concurrent load, and benchmarks confirm a net win over the standard build, free-threaded CPython is ready to ship.
+2. **Experimental / research environments.** Using `3.14t`/`3.15t` to test compatibility and file upstream reports is explicitly encouraged — just don't deploy it to production without the audit above.
 
 ## PY-083 — Use `InterpreterPoolExecutor` for CPU-bound work on Python 3.14+
 
@@ -1207,5 +1202,115 @@ you can handle. A `try` can have `except` or `except*`, not both.
 failure to one error (`except Exception`, FAPI-052) needs no `except*`.
 `gather` without `TaskGroup` raises the first exception unwrapped, so
 plain `except` is right there (PY-043).
+
+---
+
+## PY-128 — Bound async fan-out with `asyncio.Semaphore` or `anyio.CapacityLimiter`
+
+**What.** Whenever an async loop fans out tasks over a dynamically sized or
+large input collection (URLs, DB records, queue items), cap in-flight
+concurrency with an `asyncio.Semaphore(N)` (or `anyio.CapacityLimiter(N)` in
+anyio libraries) — or process items through a fixed worker pool reading from
+a bounded `asyncio.Queue(maxsize=...)`. Never launch unbounded
+`[tg.create_task(...) for item in items]` over arbitrary-length input.
+
+**Why.** Unbounded fan-out looks clean in small tests (`len(urls) == 5`) and
+melts down in production (`len(urls) == 10_000`):
+
+1. **Socket and file-descriptor exhaustion.** Launching thousands of concurrent
+   HTTP or DB calls trips `OSError: [Errno 24] Too many open files` (`ulimit -n`)
+   or saturates connection pools until requests time out waiting for a slot.
+2. **Memory spikes.** Creating 100,000 coroutine + `Task` objects upfront buffers
+   all payloads and stack frames in RAM simultaneously.
+3. **Downstream overload.** Bursting every request at once triggers HTTP 429 rate
+   limits or cascading timeouts against upstream APIs and databases.
+
+**How.**
+
+```python
+import asyncio
+import httpx
+
+async def fetch_all(
+    client: httpx.AsyncClient,
+    urls: list[str],
+    *,
+    max_concurrency: int = 16,
+) -> list[bytes]:
+    sem = asyncio.Semaphore(max_concurrency)
+
+    async def _one(url: str) -> bytes:
+        async with sem:
+            resp = await client.get(url)
+            resp.raise_for_status()
+            return resp.content
+
+    async with asyncio.TaskGroup() as tg:
+        tasks = [tg.create_task(_one(url)) for url in urls]
+    return [t.result() for t in tasks]
+```
+
+For very large or streaming inputs (tens of thousands of items), use a bounded
+`asyncio.Queue(maxsize=max_concurrency * 2)` and a fixed number of worker tasks
+instead of materializing one `Task` per item upfront. In anyio library code
+(PY-045), use `limiter = anyio.CapacityLimiter(max_concurrency)` with
+`async with limiter:`.
+
+**When NOT to apply.** Fixed, small fan-out (e.g., 2–5 statically known
+concurrent calls such as fetching a user profile and permissions in parallel),
+where the concurrency bound is already structural and a semaphore adds pure
+noise.
+
+---
+
+## PY-129 — Set explicit outbound HTTP timeouts and reuse `httpx.AsyncClient` pools
+
+**What.** Always pass an explicit timeout on outbound HTTP clients and
+requests (`httpx.Timeout(...)`, `requests.get(..., timeout=...)`,
+`urllib.request.urlopen(..., timeout=...)`), and create one shared
+`httpx.AsyncClient` (or `httpx.Client` / `requests.Session`) per application
+lifecycle instead of instantiating a new client per request.
+
+**Why.** Two production failure modes:
+
+1. **Missing or unbounded timeouts hang workers forever.** `requests` and
+   `urllib` default to *no timeout* (`timeout=None`); an unresponsive upstream
+   holds a thread or coroutine open indefinitely until the worker pool is
+   exhausted. `httpx` defaults to a flat 5 s timeout, which is often either too
+   short for slow uploads/streaming or too loose on connect vs read; setting
+   `httpx.Timeout(connect=5.0, read=15.0, write=10.0, pool=5.0)` makes each
+   phase explicit.
+2. **Per-request clients destroy connection pooling.** Opening `async with
+   httpx.AsyncClient() as client:` inside every handler pays a fresh TCP
+   handshake, TLS negotiation, and DNS lookup on every call, leaks ephemeral
+   ports into `TIME_WAIT` under load, and disables HTTP/2 multiplexing.
+
+**How.**
+
+```python
+import httpx
+
+TIMEOUT = httpx.Timeout(connect=5.0, read=15.0, write=10.0, pool=5.0)
+LIMITS = httpx.Limits(max_connections=100, max_keepalive_connections=20)
+
+async def main() -> None:
+    async with httpx.AsyncClient(
+        base_url="https://api.example.com",
+        timeout=TIMEOUT,
+        limits=LIMITS,
+    ) as client:
+        # Pass `client` into services/handlers (or store on app.state in FastAPI lifespan)
+        resp = await client.get("/v1/items")
+        resp.raise_for_status()
+```
+
+For synchronous callers using `requests` or `httpx.Client`, reuse a
+`requests.Session()` / `httpx.Client(timeout=TIMEOUT)` in the same way and pass
+a `(connect, read)` timeout tuple on every `requests` call (ruff's `S113` flags
+missing `requests` timeouts).
+
+**When NOT to apply.** Single-shot CLI scripts that make one HTTP request and
+exit — reusing a client across one call buys nothing, though setting an
+explicit `timeout=` still applies so the script cannot hang forever.
 
 ---

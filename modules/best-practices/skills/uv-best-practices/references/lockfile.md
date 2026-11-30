@@ -12,10 +12,11 @@
 - UVP-070 — Use `uv lock --upgrade-group <group>` to refresh one group in isolation
 - UVP-075 — Set a relative `exclude-newer` as a resolver-side release cooldown
 - UVP-086 — Scope pre-releases with `prerelease-package`, not a global `prerelease = "allow"`
+- UVP-096 — Resolve `uv.lock` merge conflicts by regenerating via `uv lock` and mark it generated in `.gitattributes`
 <!-- /toc -->
 
-Detailed entries for `UVP-010..UVP-015`, `UVP-070`, `UVP-075` and
-`UVP-086`. Each follows the four-part
+Detailed entries for `UVP-010..UVP-015`, `UVP-070`, `UVP-075`,
+`UVP-086`, and `UVP-096`. Each follows the four-part
 **What / Why / How / When NOT to apply** shape.
 
 Citations point at the [uv sync docs](https://docs.astral.sh/uv/concepts/projects/sync/)
@@ -98,36 +99,28 @@ the check needs project metadata. A deps-only layer wants
 **How.**
 
 ```bash
-# CI — enforce lockfile is current, install everything
+# CI and deploys — enforce lockfile is current, install everything
 uv sync --locked
 
-# Production Docker — lockfile already validated upstream, fast install only
-uv sync --frozen --no-dev --no-editable
+# Already validated upstream (e.g. a prior `uv lock --check` gate) or
+# dynamic-metadata deps-only stage where `pyproject.toml` can't be built yet
+uv sync --frozen --no-dev --no-install-project
 
 # Local dev — usually no flag (auto-locks); --locked if you want loud failure
 uv sync
 ```
 
-A common Dockerfile pattern that uses both:
-
-```dockerfile
-# Layer 1: deps only, fast cache reuse
-COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev --no-install-project
-
-# Layer 2: project itself, busts when source changes
-COPY src/ src/
-RUN uv sync --frozen --no-dev --no-editable
-```
-
-(See `containers-best-practices/references/uv-python.md` `UV-002`
-for the two-pass Docker sync in detail.)
+For Dockerfile two-pass syncs and when `--locked` vs `--frozen` applies
+inside container builds, see
+[UV-002](../../containers-best-practices/references/uv-python.md#uv-002)
+and [UV-005](../../containers-best-practices/references/uv-python.md#uv-005)
+in `containers-best-practices`.
 
 **When NOT to apply.** Local interactive development is one place
 bare `uv sync` (no flag) is acceptable — it auto-syncs the lockfile
 when `pyproject.toml` changes, which is what you want when iterating.
-CI and Docker should always pick one of `--locked` / `--frozen`
-explicitly.
+CI and deploys should always pick `--locked` by default (or `--frozen`
+only when a separate `uv lock --check` gate already ran).
 
 ---
 
@@ -262,54 +255,83 @@ uv's own docs say: "In general, we recommend against using both a
 ([uv export docs](https://docs.astral.sh/uv/concepts/projects/export/))
 
 **How.** If a downstream tool genuinely requires `requirements.txt`
-(some Lambda deployment paths, certain Terraform providers), generate
-it in CI as a build artifact:
+(AWS Lambda layers, older PaaS deploys, certain Terraform providers),
+generate it in CI as a build artifact using `--locked` so a stale lock
+fails the build:
 
-```yaml
-# .github/workflows/build.yml
-- name: Export requirements.txt for deploy
-  run: |
-    uv export --format requirements.txt \
-      --no-hashes --no-dev --no-emit-project \
-      -o requirements.txt
-    # use requirements.txt for the deploy step — don't commit it
-- name: Deploy
-  run: |
-    aws lambda update-function-code ...
+```bash
+# Dependency-only artifact (e.g. a Lambda layer installed separately from the app)
+uv export --locked --format requirements.txt \
+  --no-hashes --no-dev --no-emit-project \
+  -o requirements.txt
+
+# Bundle that includes the project itself (e.g. a Lambda zip — --no-editable avoids `-e .`)
+uv export --locked --format requirements.txt \
+  --no-hashes --no-dev --no-editable \
+  -o requirements.txt
 ```
 
-If you *must* commit `requirements.txt` (some CI gate insists), then
+```yaml
+# .github/workflows/deploy.yml
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@<40-char-commit-sha> # v5.0.0
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: "0.13.7"
+      - name: Export requirements.txt for deploy
+        run: |
+          uv export --locked --format requirements.txt \
+            --no-hashes --no-dev --no-emit-project \
+            -o requirements.txt
+          # use requirements.txt for the deploy step — don't commit it
+      - name: Build & deploy artifact
+        run: |
+          pip install -r requirements.txt --target ./package
+          cd package && zip -r ../layer.zip .
+```
+
+Flag rationale:
+
+- `--locked` — fails loudly if `uv.lock` is out of date with `pyproject.toml`. Use `--frozen` only after a separate `uv lock --check` gate.
+- `--no-dev` — strips dev-group deps (`pytest`, linters) from the production export.
+- `--no-emit-project` — omits the project itself when the layer holds dependencies only.
+- `--no-editable` — emits `.` instead of `-e .` when the export bundles the project itself (editable installs break inside zips/layers).
+- `--no-hashes` — optional when downstream `pip install -r` doesn't need hash lines (keep hashes if your deploy enforces `--require-hashes`).
+
+If a CI gate or organization *insists* on a committed `requirements.txt`,
 generate it with the `uv-export` hook from
 [astral-sh/uv-pre-commit](https://docs.astral.sh/uv/guides/integration/pre-commit/)
-and have CI verify the committed version matches a freshly-generated
-one. The hook's default arguments are `--frozen
---output-file=requirements.txt --quiet`
-([.pre-commit-hooks.yaml](https://github.com/astral-sh/uv-pre-commit/blob/0.13.7/.pre-commit-hooks.yaml)).
-Setting `args` replaces them, so repeat them and add the flags the CI
-check uses:
+(pinned by full commit SHA per
+[PY-024](../../python-best-practices/references/linting.md#py-024))
+and verify in CI that the committed copy matches a fresh export. The
+hook's defaults are `--frozen --output-file=requirements.txt --quiet`
+([.pre-commit-hooks.yaml](https://github.com/astral-sh/uv-pre-commit/blob/0.13.7/.pre-commit-hooks.yaml));
+setting `args` replaces them, so pass `--locked` (plus `--no-header` if
+you diff via stdout, since the default header embeds the `-o` path):
 
 ```yaml
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/astral-sh/uv-pre-commit
-    rev: 0.13.7  # pin a release tag
+    rev: <40-char-commit-sha>  # frozen: 0.13.7
     hooks:
       - id: uv-export
-        args: [--frozen, --no-hashes, --no-dev, --output-file=requirements.txt, --quiet]
+        args: [--locked, --no-hashes, --no-dev, --no-header, --output-file=requirements.txt, --quiet]
 ```
 
 ```bash
-# CI check — run the hook's exact command in place; the file's header
-# records the command line, so a different command or output path never matches
-uv export --frozen --no-hashes --no-dev --output-file=requirements.txt --quiet
-git diff --exit-code requirements.txt || \
-  { echo "requirements.txt is stale; run 'uv export'"; exit 1; }
+# CI check — matches the committed file generated with --no-header
+uv export --locked --format requirements.txt --no-hashes --no-dev --no-header \
+  | diff -u requirements.txt - || \
+  { echo "requirements.txt is stale; regenerate with 'uv export'"; exit 1; }
 ```
 
-The newer `pylock.toml` format (PEP 751) is also supported via `uv
-export --format pylock.toml` and is preferred over requirements.txt
-when downstream tools support it — same "generate, don't commit"
-rule applies.
+When downstream tools support PEP 751 (`pip>=26.1`), prefer
+`uv export --locked --format pylock.toml` (UVP-062) over
+`requirements.txt` — the same "generate, don't commit" rule applies.
 
 **When NOT to apply.** Pure interop scripts that need a one-shot
 requirements.txt — generate, use, throw away. The rule is about
@@ -350,11 +372,12 @@ before any install work, then `uv sync --locked` to install. The
 # .github/workflows/test.yml
 jobs:
   validate:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@<sha>
-      - uses: astral-sh/setup-uv@<sha> # v8.1.0
+      - uses: actions/checkout@<40-char-commit-sha> # v5.0.0
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
         with:
+          version: "0.13.7"
           enable-cache: true
 
       # Pre-gate: lockfile is current w.r.t. pyproject.toml
@@ -543,5 +566,58 @@ Re-lock them with `uv lock --upgrade-package <name>`, or with
 its whole stack on purpose, for example a scheduled pre-release CI job.
 There, pass `--prerelease allow` on that job's command line instead of
 committing it to `[tool.uv]`.
+
+---
+
+## UVP-096 — Resolve `uv.lock` merge conflicts by regenerating via `uv lock` and mark it generated in `.gitattributes`
+
+**What.** When a git merge or rebase reports conflicts in `uv.lock`,
+never resolve the `<<<<<<<` / `=======` / `>>>>>>>` conflict markers by
+hand. Resolve `pyproject.toml` first, check out one side of `uv.lock`,
+and regenerate it with `uv lock`. Mark `uv.lock` as generated in
+`.gitattributes` so code-review UIs collapse it by default.
+
+**Why.** `uv.lock` encodes resolved graph edges, markers, and artifact
+hashes (UVP-013). Two concrete failure modes come from treating it like
+a hand-merged text file:
+
+1. **Corrupted or inconsistent lockfiles.** Git's line-based 3-way merge
+   easily duplicates `[[package]]` tables, leaves mismatched wheel
+   hashes, or preserves transitive edges from only one branch. `uv sync`
+   then fails to parse the lock or fails `uv lock --check` in CI.
+2. **Unreadable PR diffs.** A single dependency bump can rewrite
+   hundreds of lines of `uv.lock`. Without `linguist-generated=true`,
+   reviewers scroll past pages of lockfile churn and miss actual
+   `pyproject.toml` or source changes.
+
+**How.**
+
+```bash
+# 1. Resolve any conflicts in pyproject.toml first, then stage it
+git add pyproject.toml
+
+# 2. Discard the conflicted uv.lock (pick either side as a starting point)
+#    and let uv re-resolve cleanly against the merged pyproject.toml
+git checkout --ours uv.lock      # or --theirs; uv preserves unaffected pins where possible
+uv lock
+uv lock --check
+
+# 3. Stage the regenerated lockfile and continue the merge/rebase
+git add uv.lock
+```
+
+Add `uv.lock` to `.gitattributes` alongside other generated lockfiles
+(see [REPO-025](../../repo-best-practices/references/hooks-and-bots.md#repo-025)):
+
+```gitattributes
+# .gitattributes
+uv.lock linguist-generated=true
+```
+
+**When NOT to apply.** Never hand-edit conflict markers in `uv.lock` —
+even on a tiny one-line diff, regenerating with `uv lock` guarantees
+TOML validity and hash consistency. The `.gitattributes` entry is
+optional only on hosts that do not honor Linguist attributes (the
+conflict-regeneration workflow still applies).
 
 ---

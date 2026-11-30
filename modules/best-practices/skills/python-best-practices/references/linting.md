@@ -17,7 +17,8 @@
 - PY-094 — Curate ruff's `select`; don't use `select = ["ALL"]` or `preview = true` in long-lived projects
 <!-- /toc -->
 
-Detailed entries for `PY-020..PY-029`. Each follows the four-part
+Detailed entries for `PY-020..PY-025`, `PY-088`, `PY-091`, `PY-094`, and
+`PY-102..PY-104`. Each follows the four-part
 **What / Why / How / When NOT to apply** shape.
 
 Citations point at the [ruff docs](https://docs.astral.sh/ruff/),
@@ -219,9 +220,12 @@ relax it where it doesn't. Three common patterns:
 "__init__.py" = ["F401", "F403"]
 "src/mypackage/_generated.py" = ["E", "F"]       # ignore most of generated code
 "scripts/**/*.py" = ["T201"]                      # print() is OK in scripts
-"conftest.py" = ["F401", "F811"]                  # pytest fixtures
 "docs/**/*.py" = ["ALL"]                          # doc snippets shouldn't lint
 ```
+
+Do **not** add `"conftest.py" = ["F401", "F811"]` to work around imported
+fixtures — share fixtures via `conftest.py` discovery or `pytest_plugins`
+instead of importing them (PY-116).
 
 **When NOT to apply.** Don't reach for per-file ignores to hide
 genuine issues — if every file in `src/mypackage/handlers/` needs
@@ -262,8 +266,8 @@ line-length = 100                 # override only what differs
 Find configs that can shadow the root:
 
 ```bash
-find . -name ruff.toml -o -name .ruff.toml
-grep -rl '^\[tool\.ruff' --include=pyproject.toml .
+git ls-files '*ruff.toml'
+git grep -l '^\[tool\.ruff' -- '*pyproject.toml'
 ```
 
 **When NOT to apply.** A sub-tree that must not follow the root's
@@ -304,7 +308,7 @@ target-version = "py311"
 [tool.ruff.format]
 quote-style = "double"        # ruff format default; "single" or "preserve" also valid
 indent-style = "space"
-docstring-code-format = true  # format code blocks inside docstrings (1.0+)
+docstring-code-format = true  # format code blocks inside docstrings
 ```
 
 **When NOT to apply.** Three real cases:
@@ -320,17 +324,26 @@ For *new* projects without an existing constraint: 88.
 ## PY-024 — pre-commit hook order: `ruff` (--fix) before `ruff-format`
 
 **What.** When configuring ruff in pre-commit, put `ruff-check` (the
-linter) *before* `ruff-format` (the formatter):
+linter) *before* `ruff-format` (the formatter). In projects that lock `ruff`
+in `uv.lock`, prefer `repo: local` hooks (per [REPO-001](../../repo-best-practices/references/hooks-and-bots.md#repo-001))
+passing `--force-exclude` (PY-103) so local commits and CI run the exact same
+ruff version; when using `ruff-pre-commit` instead, pin `rev` by full SHA:
 
 ```yaml
-# .pre-commit-config.yaml
+# .pre-commit-config.yaml — preferred when ruff is locked in the project (REPO-001)
 repos:
-  - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: 2eeb5678de71a00c0902cbda7105d328432f72cb  # frozen: v0.16.8
+  - repo: local
     hooks:
       - id: ruff-check
-        args: [--fix]
+        name: ruff (lint + fix)
+        entry: uv run ruff check --force-exclude --fix --exit-non-zero-on-fix
+        language: system
+        types_or: [python, pyi]
       - id: ruff-format
+        name: ruff (format)
+        entry: uv run ruff format --force-exclude
+        language: system
+        types_or: [python, pyi]
 ```
 
 **Why.** Lint fixes can produce output that needs reformatting:
@@ -346,13 +359,16 @@ pre-commit run reformats it. You get noisy commits.
 Running lint with `--fix` first, then format, produces a single
 clean state per commit.
 
-**How.**
+**How.** For repos without a locked local `ruff` (or when you prefer an
+isolated pre-commit environment), use `ruff-pre-commit` pinned to a full commit
+SHA (`pre-commit autoupdate --freeze` writes the `# frozen: vX.Y.Z` form; the
+official hooks already pass `--force-exclude`):
 
 ```yaml
-# .pre-commit-config.yaml
+# .pre-commit-config.yaml — remote ruff-pre-commit alternative
 repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: 2eeb5678de71a00c0902cbda7105d328432f72cb  # frozen: v0.16.8
+    rev: <40-char-commit-sha>  # frozen: v0.17.3
     hooks:
       - id: ruff-check
         name: ruff (lint + fix)
@@ -363,9 +379,8 @@ repos:
 
 `ruff-check` is the hook id the
 [ruff-pre-commit README](https://github.com/astral-sh/ruff-pre-commit) uses
-today. Pin `rev` to the full commit SHA with a `# frozen: vX.Y.Z` comment
-(`pre-commit autoupdate --freeze` writes that form) so a moved tag can't
-change what runs.
+today. Pinning `rev` to the full commit SHA prevents a moved tag from changing
+what runs (see [REPO-001](../../repo-best-practices/references/hooks-and-bots.md#repo-001)).
 
 `--exit-non-zero-on-fix` makes pre-commit fail when ruff *does*
 fix something — forcing you to re-stage the fixed file. Without it,
@@ -624,7 +639,8 @@ changing. Measuring before adding replaces guesswork. Across the extra
 families below, a 29-file LangGraph example repo had 6 findings in
 total, while `D` had 167 and `ANN` had 321.
 
-**How.** Measure, then add:
+**How.** Start from the PY-021 baseline, measure candidate families with
+`--statistics`, then append only what fits:
 
 ```bash
 ruff check --isolated --select FURB,PERF,PIE,N,DTZ,ERA,LOG,G,BLE,ISC,ICN,ASYNC,TID,SLF,FLY,TRY,C90,PLE,PLW --statistics .
@@ -632,25 +648,22 @@ ruff check --isolated --select FURB,PERF,PIE,N,DTZ,ERA,LOG,G,BLE,ISC,ICN,ASYNC,T
 
 ```toml
 [tool.ruff.lint]
+# PY-021 baseline + measured additions (prefer explicit `select` over `extend-select`)
 select = [
-    "E", "W", "F", "B", "I", "UP", "S", "SIM", "RUF",   # PY-021 baseline
+    "E", "W", "F", "B", "I", "UP", "S", "SIM", "RUF",
     "FURB", "PERF", "PIE", "N", "DTZ", "ERA", "LOG", "G", "BLE", "ISC", "ICN",
     "ASYNC", "TID", "SLF", "FLY", "TRY", "C90", "PLE", "PLW",
 ]
 ignore = ["E501", "TRY003"]   # TRY003 forbids messages at the raise site; usually noise
-
-[tool.ruff.format]
-docstring-code-format = true
 ```
 
 Let ruff report formatter conflicts rather than keeping a hand-written
 list: `ruff format` warns when a selected rule may conflict with it.
-On ruff 0.16.10, selecting `ISC`, `Q` and `COM812` together warned
-about **`COM812` only**. `ISC001` no longer needs the blanket ignore
-older guides recommend. `Q` doesn't conflict at default settings, but
-duplicates what the formatter already enforces. For inline CI
-annotations, set `RUFF_OUTPUT_FORMAT=github` in the job environment;
-pre-commit's `ruff check` picks it up with no hook change.
+Selecting `ISC`, `Q`, and `COM812` together warns about **`COM812` only**
+(`ISC001` no longer needs the blanket ignore older guides recommend; `Q`
+duplicates what the formatter already enforces). For inline CI annotations,
+set `RUFF_OUTPUT_FORMAT=github` in the job environment; pre-commit's
+`ruff check` picks it up with no hook change.
 
 **When NOT to apply.** Throwaway or exploratory repos, where trying
 `ALL` with a long `ignore` list is a quick way to discover which

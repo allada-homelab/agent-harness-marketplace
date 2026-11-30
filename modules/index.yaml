@@ -172,7 +172,7 @@ modules:
       tool — as one self-contained file the user opens locally; design, dataviz and diagramming guidance
       plus a check-and-deliver flow.
 - name: best-practices
-  version: 0.15.0
+  version: 0.16.0
   kinds:
   - skills
   - dsh-plugin
@@ -192,11 +192,13 @@ modules:
     - dsh
     - pi
     tags: []
-    command: false
-    summary: Use when writing, reviewing, or auditing Claude Code configuration or Claude prompts — CLAUDE.md
-      and CLAUDE.local.md, .claude/rules, SKILL.md skills and commands, subagents in .claude/agents, hooks
-      and permissions in settings.json, output styles, plugin.json and marketplace.json, .mcp.json, or
-      system prompts sent to the Claude API.
+    command: true
+    summary: Use when writing, reviewing, or auditing Claude Code configuration or Claude API prompts
+      — CLAUDE.md, AGENTS.md, CLAUDE.local.md, .claude/rules, SKILL.md skills and commands, .claude/agents
+      subagents (worktree isolation, maxTurns, agent-memory), hooks ("if", async, stop_hook_active), Bash
+      sandboxing and permissions in settings.json, output styles, plugin.json and marketplace.json, .mcp.json
+      and MCP tool descriptions, or Messages API calls (prompt caching, output_config.format, tool_search,
+      adaptive thinking, messages.create / messages.stream).
   - name: containers-audit
     path: modules/best-practices/skills/containers-audit/SKILL.md
     harness:
@@ -228,10 +230,11 @@ modules:
     - pi
     tags: []
     command: false
-    summary: Use when working with SQLite or PostgreSQL (Postgres) from Python — sqlite3 connections,
-      PRAGMA settings (journal_mode WAL, synchronous, foreign_keys, busy_timeout, optimize, user_version),
-      SQLite schema and migrations, Postgres via psycopg and a SQLAlchemy pool, Alembic migrations, pg_advisory_xact_lock
-      advisory locks, and SELECT FOR UPDATE row locking.
+    summary: Use when working with SQLite or PostgreSQL (Postgres) from Python — sqlite3, aiosqlite, WAL/PRAGMAs,
+      busy_timeout, STRICT tables, psycopg v3, asyncpg, SQLAlchemy 2.0 (DeclarativeBase, Mapped, naming_convention,
+      async_sessionmaker), PgBouncer, Alembic migrations, CREATE INDEX CONCURRENTLY, statement_timeout,
+      lock_timeout, idle_in_transaction_session_timeout, SKIP LOCKED, UPSERT/RETURNING, JSONB, TIMESTAMPTZ,
+      UUIDv7, EXPLAIN ANALYZE, or pg_stat_statements.
   - name: fastapi-best-practices
     path: modules/best-practices/skills/fastapi-best-practices/SKILL.md
     harness:
@@ -240,9 +243,12 @@ modules:
     - pi
     tags: []
     command: false
-    summary: Use when working with FastAPI apps — APIRouter routes, Pydantic v2 models, Depends() dependencies,
-      lifespan, OAuth2/JWT or bearer-token auth, pydantic-settings, async SQLAlchemy, TestClient/httpx
-      tests, uvicorn deployment, or OpenTelemetry, request-id logging and health probes.
+    summary: Use when building or reviewing FastAPI services — APIRouter layout, create_app() factories,
+      lifespan/TypedDict state, Pydantic v2 models, PATCH exclude_unset, Query() models, UploadFile streaming,
+      WebSockets, Depends()/Security() async vs sync, OAuth2/JWT/Argon2 auth, pydantic-settings, async
+      SQLAlchemy/async_sessionmaker/Alembic, TestClient/httpx/LifespanManager tests, RFC 9457 problem+json
+      errors, OpenAPI client generation, Uvicorn proxy/body-limit/graceful-shutdown deployment, CORS,
+      OpenTelemetry, request-id middleware, and /healthz /readyz probes (`FAPI-*`, `OBS-*`, `API-*`).
   - name: go-best-practices
     path: modules/best-practices/skills/go-best-practices/SKILL.md
     harness:
@@ -251,9 +257,10 @@ modules:
     - pi
     tags: []
     command: false
-    summary: Use when working with Go code — .go files, go.mod, go test / vet / staticcheck / golangci-lint
-      / govulncheck, package layout, errors.Is and %w, context, goroutines, channels and errgroup, net/http
-      servers and clients, graceful shutdown, parameterized SQL, or Go security.
+    summary: Use when working with Go code — .go files, go.mod, go.sum, go.work, go test / vet / fix /
+      tool / staticcheck / golangci-lint / govulncheck, package layout, errors.Is / errors.AsType and
+      %w, context, goroutines, sync.WaitGroup.Go and errgroup, iter.Seq, log/slog, net/http servers, CrossOriginProtection,
+      graceful shutdown, database/sql, os.Root, fuzzing, synctest, t.Context(), or omitzero.
   - name: grpc-best-practices
     path: modules/best-practices/skills/grpc-best-practices/SKILL.md
     harness:
@@ -262,10 +269,11 @@ modules:
     - pi
     tags: []
     command: false
-    summary: Use when working with gRPC — .proto files and proto3 schema design, buf or protoc generation,
-      grpc-go / grpcio / grpclib servers and clients, google.rpc status codes and rich errors, deadlines,
-      streaming RPCs, interceptors, TLS / mTLS credentials, server reflection and grpcurl, health checking
-      or message-size limits.
+    summary: Use when working with gRPC — .proto files and Protobuf Editions / proto3 schema design, buf
+      or protoc generation, protovalidate, grpc-go / grpcio / grpclib servers and clients, google.rpc
+      status codes and rich errors, deadlines, retries, streaming RPCs, interceptors, otelgrpc StatsHandler,
+      TLS / mTLS credentials, server reflection and grpcurl, health checking, channelz, grpc.NewClient,
+      keepalive, message-size limits, or Connect / gRPC-Web gateways.
   - name: meta-best-practices
     path: modules/best-practices/skills/meta-best-practices/SKILL.md
     harness:
@@ -274,9 +282,8 @@ modules:
     - pi
     tags: []
     command: false
-    summary: Use when adding, editing, or reviewing rules in the best-practices library — covers the rule-ID
-      format (PREFIX-NNN), severity scale, four-part What/Why/How/When-NOT-to-apply reference structure,
-      SKILL.md shape, third-person description-field rules, and the authoring scripts.
+    summary: Use when adding, editing, or reviewing rules in the best-practices library — covers rule-ID
+      format (PREFIX-NNN), severity scale, four-part What/Why/How/When-NOT-to-apply entries, Requires.
   - name: python-best-practices
     path: modules/best-practices/skills/python-best-practices/SKILL.md
     harness:
@@ -285,9 +292,9 @@ modules:
     - pi
     tags: []
     command: false
-    summary: Use when working with Python projects — `.py` files, `pyproject.toml` (without `[tool.uv]`),
-      `conftest.py`, `mypy.ini`, `pyrightconfig.json`, `.python-version` — or when the user asks about
-      Python project layout, typing, linting, testing, async, logging, packaging, dependency auditing,
+    summary: Use when working with Python projects — `.py` files, `pyproject.toml` (non-`[tool.uv]` sections),
+      `ruff.toml`, `.ruff.toml`, `pytest.toml`, `conftest.py`, `mypy.ini`, `pyrightconfig.json`, `.python-version`
+      — or when asked about Python layout, typing, linting, testing, async, logging, packaging, auditing,
       or profiling.
   - name: qpkg-best-practices
     path: modules/best-practices/skills/qpkg-best-practices/SKILL.md
@@ -297,11 +304,11 @@ modules:
     - pi
     tags: []
     command: true
-    summary: Use when building, packaging, debugging or modifying a QNAP QPKG for QTS or QuTS hero — qpkg.cfg,
-      package_routines, the QDK qbuild tool, a QPKG service (init) script, qpkg.conf, App Center install,
-      upgrade and uninstall behavior, code signing, cross-compiling a server binary for x86_64 or ARM
-      QNAP NAS models, or unpacking and patching a vendor .qpkg, or checking a QPKG build tree section
-      by section against these rules.
+    summary: Use when building, packaging, debugging or modifying a QNAP QPKG for QTS 5.x/6.x or QuTS
+      hero — qpkg.cfg, package_routines, the QDK qbuild tool, a QPKG service (init) script, qpkg.conf,
+      App Center install, upgrade and uninstall behavior, code signing, cross-compiling a server binary
+      for x86_64 or ARM QNAP NAS models, unpacking and patching a vendor .qpkg, or checking a QPKG build
+      tree section by section against these rules.
   - name: repo-best-practices
     path: modules/best-practices/skills/repo-best-practices/SKILL.md
     harness:
@@ -310,9 +317,11 @@ modules:
     - pi
     tags: []
     command: false
-    summary: Use when editing repository hygiene and CI config — .pre-commit-config.yaml hooks, .github/dependabot.yml,
-      GitHub Actions workflows (.github/workflows/*.yml, permissions, zizmor audits), CODEOWNERS, justfile
-      task-runner recipes that CI calls, or secret scanning (gitleaks).
+    summary: Use when editing repository hygiene, Git config, and CI plumbing — .pre-commit-config.yaml
+      hooks, .github/dependabot.yml or Renovate config, GitHub Actions workflows (.github/workflows/*.yml,
+      SHA pinning, OIDC, permissions, concurrency, timeout-minutes, runs-on, zizmor, actions.lock / gh-actions-lock),
+      CodeQL, secret scanning push protection (gitleaks), Repository Rulesets, CODEOWNERS, .gitignore/.env
+      hygiene, .gitattributes/.editorconfig, or justfile task-runner recipes.
   - name: uv-best-practices
     path: modules/best-practices/skills/uv-best-practices/SKILL.md
     harness:
@@ -322,9 +331,8 @@ modules:
     tags: []
     command: false
     summary: Use when working with uv, Astral's Python package and project manager — `uv sync` / `add`
-      / `lock` / `run` / `tool` / `build` / `publish`, `uvx`, a `uv.lock`, or a `pyproject.toml` with
-      `[tool.uv]` or `[dependency-groups]`, including workspaces, private registries, CI, publishing and
-      migrating from pip, poetry, PDM or Hatch.
+      / `lock` / `run` / `tool` / `build` / `publish` / `audit` / `export` / `version`, `uvx`, `uv.lock`,
+      `.python-version`, PEP 723 inline scripts, or a `pyproject.toml` with `[tool.uv]` or `[dependency-groups]`.
 - name: best-practices-maintainer
   version: 0.2.1
   kinds:
