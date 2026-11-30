@@ -377,7 +377,7 @@ modules:
     command: true
     summary: Drive a browser from any harness.
 - name: code-review
-  version: 0.2.2
+  version: 0.2.3
   kinds:
   - skills
   - dsh-plugin
@@ -431,7 +431,7 @@ modules:
     ansible-lint, node --check, tsc) and feed its findings back to the agent.
   skills: []
 - name: feature-dev
-  version: 0.1.5
+  version: 0.1.6
   kinds:
   - skills
   - dsh-plugin
