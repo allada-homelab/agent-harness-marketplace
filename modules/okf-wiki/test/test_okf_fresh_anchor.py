@@ -64,6 +64,28 @@ def test_unanchored_and_unverified(repo):
     assert res["u"] == ("UNVERIFIED", "no verified commit")
 
 
+def test_todo_skips_retired_concepts(repo):
+    concept(repo, "old", meta=GOOD_META + "status: deprecated\n")
+    assert run(repo, "todo").stdout.splitlines() == ["okf: todo none"]
+
+
+def test_verification_older_than_the_content_does_not_count(repo):
+    stamped(repo)
+    run(repo, "stamp", "x", "--by", "okf-wiki/haiku", "--generated")
+    meta = okf.load(repo / ".wiki")[0].meta
+    meta["generated"]["at"] = "2999-01-01T00:00:00Z"  # a content change after the check
+    okf.write(okf.Concept("x", repo / ".wiki" / "x.md", meta, okf.load(repo / ".wiki")[0].body))
+    assert fresh(repo)["x"] == ("UNVERIFIED", "verified only before the last content change")
+
+
+def test_latest_current_verification_is_by_time_not_list_order():
+    meta = {"generated": {"by": "a/b", "at": "2026-01-02T00:00:00Z"},
+            "verified": [{"by": "a/b", "at": "2026-03-01", "commit": "late"},
+                         {"by": "a/b", "at": "2026-02-01", "commit": "early"},
+                         {"by": "a/b", "at": "2026-01-01", "commit": "before-change"}]}
+    assert okf.current_verification(meta)["commit"] == "late"
+
+
 def test_fresh_cli_lists_states(repo):
     stamped(repo)
     r = run(repo, "fresh")
@@ -222,7 +244,7 @@ def test_todo_none_on_a_clean_bundle(repo):
 def test_todo_lists_stale_and_error_concepts(repo):
     stamped(repo)
     commit_app(repo, "def resolve_peers(strict=False):\n    return 2\n")
-    concept(repo, "bad", meta="title: no type\n")
+    concept(repo, "bad", meta="type: [gotcha\n")
     r = run(repo, "todo")
     lines = r.stdout.splitlines()
     assert r.returncode == 0 and len(lines) == 3, r.stdout

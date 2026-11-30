@@ -16,6 +16,15 @@ def test_mv_renames_and_rewrites_inbound_and_outbound_links(repo):
     assert run(repo, "validate").stdout.count("broken link") == 0
 
 
+def test_mv_rewrites_bundle_root_links_and_superseded_by(repo):
+    concept(repo, "target")
+    concept(repo, "linker", body="\nSee [the trap](/target.md).\n\n## Verify\n\n- none: x\n")
+    concept(repo, "old", meta="type: gotcha\ntitle: Old\nstatus: deprecated\nsuperseded_by: ./target.md\n")
+    assert run(repo, "mv", "target", "gotchas/target").returncode == 0
+    assert "[the trap](/gotchas/target.md)" in (repo / ".wiki/linker.md").read_text()
+    assert "superseded_by: ./gotchas/target.md" in (repo / ".wiki/old.md").read_text()
+
+
 def test_mv_refuses_bad_or_taken_targets(repo):
     concept(repo, "a")
     concept(repo, "b")

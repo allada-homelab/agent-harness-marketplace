@@ -3,7 +3,7 @@
 # requires-python = ">=3.12"
 # dependencies = []
 # ///
-"""okf-wiki: deterministic operations on the OKF v0.2 bundle at <repo>/.wiki/.
+"""okf-wiki: deterministic operations on the OKF v0.3 bundle at <repo>/.wiki/.
 
 Stdlib only. Every verb ends with one stable line `okf: <verb> <verdict> [detail]`.
 Exit codes: 0 ok, 1 findings (validate errors, broken anchors), 2 refusal or usage error,
@@ -23,14 +23,17 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from itertools import groupby
 from pathlib import Path
+from urllib.parse import unquote
 
 TYPES = ("gotcha", "decision", "runbook", "convention", "architecture", "reference")
-KEY_ORDER = ("type", "resource", "title", "description", "tags", "status", "generated",
+KEY_ORDER = ("type", "resource", "title", "description", "tags", "status", "superseded_by", "generated",
              "verified", "stale_after", "sources", "usage_window")
 BUNDLE = ".wiki"
-OKF_VERSION = "0.2"
+OKF_VERSION = "0.3"
 SEGMENT_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
-TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$")
+# RFC 3339 date-time with an offset, or a bare date meaning that day's start in UTC (OKF v0.3 §5).
+TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2}))?$")
+TS_BAD = "is not an RFC 3339 date-time with an offset or a date"
 ACTOR_RE = re.compile(r"^(okf-wiki/[a-z0-9.-]+|human:\S+|process:\S+)$")
 DESC_MAX = 200
 WORDS_MAX = 400
@@ -58,7 +61,7 @@ def now_utc() -> str:
 def parse_ts(s: str) -> datetime | None:
     if not TS_RE.match(s):
         return None
-    return datetime.fromisoformat(s.replace("Z", "+00:00"))
+    return datetime.fromisoformat(s.replace("Z", "+00:00") if "T" in s else s + "T00:00:00+00:00")
 
 
 def git(root: Path, *args: str, check: bool = True, timeout: float = 10) -> str:
@@ -419,19 +422,30 @@ class Concept:
     error: str | None = None
 
 
-def load(bundle: Path) -> list[Concept]:
-    concepts = []
+def _bundle_md(bundle: Path):
+    """(path, id) of every .md in the bundle but the reserved index.md and log.md and dot-paths."""
     for p in sorted(bundle.rglob("*.md")):
         rel = p.relative_to(bundle)
-        if any(part.startswith(".") for part in rel.parts) or p.name in ("index.md", "log.md"):
-            continue
-        c = Concept(rel.with_suffix("").as_posix(), p)
+        if not any(part.startswith(".") for part in rel.parts) and p.name not in ("index.md", "log.md"):
+            yield p, rel.with_suffix("").as_posix()
+
+
+def load(bundle: Path) -> list[Concept]:
+    """The concepts: OKF v0.3 §3.2 makes a .md without frontmatter or a non-empty `type` (a
+    README, say) not a concept. One whose frontmatter does not parse may be one, so it stays."""
+    concepts = []
+    for p, cid in _bundle_md(bundle):
+        c = Concept(cid, p)
         try:
-            fm, c.body = split(read_text(p))
+            text = read_text(p)
+            if not text.startswith("---\n"):
+                continue
+            fm, c.body = split(text)
             c.meta = parse_frontmatter(fm)
         except (FrontmatterError, UnicodeDecodeError) as e:
             c.error = str(e)
-        concepts.append(c)
+        if c.error or not _absent(c.meta.get("type")):
+            concepts.append(c)
     return concepts
 
 
@@ -574,6 +588,36 @@ def _verified_entries(meta: dict) -> list:
     return [v] if isinstance(v, dict) else (v if isinstance(v, list) else [])
 
 
+def _absent(v) -> bool:
+    """OKF v0.3 §11.2: null, an empty string and an empty list mean the key is absent."""
+    return v is None or v in ("", "null", "~") or v == [] or v == {}
+
+
+def current_verification(meta: dict) -> dict | None:
+    """The latest current verification event: OKF v0.3 §5.3 counts only events whose `at` is
+    not before generated.at, since a check of older text does not vouch for this text."""
+    gen = meta.get("generated")
+    gen_at = parse_ts(str(gen.get("at", ""))) if isinstance(gen, dict) else None
+    events = [(at, e) for e in _verified_entries(meta) if isinstance(e, dict)
+              and (at := parse_ts(str(e.get("at", "")))) and (gen_at is None or at >= gen_at)]
+    # reversed: of events tied on `at`, the one stamp appended last wins
+    return max(reversed(events), key=lambda ev: ev[0], default=(None, None))[1]
+
+
+def _current(c: Concept) -> bool:
+    """Current knowledge: OKF v0.3 §5.4 reads an absent status as stable and an unknown one as not."""
+    return str(c.meta.get("status") or "stable") in ("draft", "stable")
+
+
+def resolve_ref(bundle: Path, base: Path, target: str) -> Path | None:
+    """Where a link target or path field points (OKF v0.3 §6), or None for a URL: `/x` from
+    the bundle root, anything else from `base`, the directory of the file holding it."""
+    if URL_RE.match(target):
+        return None
+    path = unquote(target.split("#", 1)[0])
+    return bundle / path.lstrip("/") if path.startswith("/") else base / path
+
+
 def check_concept(c: Concept) -> list[Finding]:
     out: list[Finding] = []
 
@@ -589,7 +633,7 @@ def check_concept(c: Concept) -> list[Finding]:
     if c.error:
         err(f"frontmatter: {c.error}")
         return out
-    m = c.meta
+    m = {k: v for k, v in c.meta.items() if not _absent(v)}
     texts = [c.body, *_strings(m)]
     t = m.get("type")
     if not isinstance(t, str) or not t.strip():
@@ -614,17 +658,17 @@ def check_concept(c: Concept) -> list[Finding]:
         if not isinstance(gen, dict) or not gen.get("by"):
             err("`generated` must be a mapping with `by`")
         elif "at" in gen and not TS_RE.match(str(gen["at"])):
-            err(f"generated.at {gen['at']!r} is not an ISO 8601 datetime with an offset")
+            err(f"generated.at {gen['at']!r} {TS_BAD}")
     if "verified" in m:
         entries = _verified_entries(m)
-        if not entries or not all(isinstance(e, dict) and e.get("by") for e in entries):
-            err("`verified` must be a mapping or a list of mappings, each with `by`")
+        if not entries or not all(isinstance(e, dict) and e.get("by") and e.get("at") for e in entries):
+            err("`verified` must be a mapping or a list of mappings, each with `by` and `at`")
         else:
             for e in entries:
-                if "at" in e and not TS_RE.match(str(e["at"])):
-                    err(f"verified.at {e['at']!r} is not an ISO 8601 datetime with an offset")
+                if not TS_RE.match(str(e["at"])):
+                    err(f"verified.at {e['at']!r} {TS_BAD}")
     if "stale_after" in m and not TS_RE.match(str(m["stale_after"])):
-        err(f"stale_after {m['stale_after']!r} is not an ISO 8601 datetime with an offset")
+        err(f"stale_after {m['stale_after']!r} {TS_BAD}")
     src = m.get("sources", [])
     ids: set[str] = set()
     if not isinstance(src, list) or not all(isinstance(s, dict) and s.get("resource") for s in src):
@@ -644,7 +688,8 @@ def check_concept(c: Concept) -> list[Finding]:
             err(f"malformed Verify anchor (a `symbol` cannot contain a backtick; use /regex/ => N): {line}")
         else:
             warn(f"unparsed Verify line: {line}")
-    root = c.path.parents[c.id.count("/")].parent  # the bundle's parent
+    bundle = c.path.parents[c.id.count("/")]
+    root = bundle.parent
     for a in anchors:
         if os.path.isabs(a.path) or not _in_repo(root, a.path):
             warn(f"anchor path {a.path} is not repo-relative; freshness cannot check it")
@@ -657,12 +702,16 @@ def check_concept(c: Concept) -> list[Finding]:
         warn(f"body is {words} words, {words - WORDS_MAX} over {WORDS_MAX}; longest section "
              f'"{heading}" has {n} — advisory: trim once or split into two concepts, never loop')
     for _, target in LINK_RE.findall(c.body):
-        if URL_RE.match(target) or target.startswith("#"):
-            continue
-        if target.startswith("/"):
-            warn(f"link {target} is bundle-absolute; use a relative ./ link")
-        elif not (c.path.parent / target.split("#", 1)[0]).exists():
+        dest = resolve_ref(bundle, c.path.parent, target)
+        if dest is not None and not dest.exists():
             warn(f"broken link {target}")
+    if "superseded_by" in m:
+        sup = str(m["superseded_by"])
+        if m.get("status") != "deprecated":
+            warn("superseded_by means nothing without status: deprecated")
+        dest = resolve_ref(bundle, c.path.parent, sup)
+        if dest is not None and not dest.is_file():
+            warn(f"superseded_by {sup} does not resolve to a file")
     return out
 
 
@@ -684,18 +733,26 @@ def _section_words(body: str) -> list[tuple[str, int]]:
     return out
 
 
+def _root_fm_text(bundle: Path) -> str:
+    """The bundle-root index.md's frontmatter text, "" when it has none."""
+    idx = bundle / "index.md"
+    text = read_text(idx) if idx.exists() else ""
+    return split(text)[0] if text.startswith("---\n") else ""
+
+
 def check_bundle(bundle: Path, concepts: list[Concept]) -> list[Finding]:
     findings = [f for c in concepts for f in check_concept(c)]
-    idx = bundle / "index.md"
-    if idx.exists():
-        try:
-            text = read_text(idx)
-            if text.startswith("---\n"):
-                fm = parse_frontmatter(split(text)[0])
-                if set(fm) - {"okf_version"}:
-                    findings.append(Finding("error", "index", "root index.md frontmatter may only carry okf_version"))
-        except FrontmatterError as e:
-            findings.append(Finding("error", "index", f"index.md: {e}"))
+    try:
+        fm = parse_frontmatter(_root_fm_text(bundle))
+        for k in sorted(set(fm) - {"okf_version", "title", "description", "license"}):  # OKF v0.3 §8.1
+            if not k.startswith("x-"):
+                findings.append(Finding("warn", "index", f"root index.md key {k!r} is not OKF bundle "
+                                        "metadata; name your own keys x-<producer>-<name>"))
+    except (FrontmatterError, UnicodeDecodeError) as e:
+        findings.append(Finding("error", "index", f"index.md: {e}"))
+    known = {c.path for c in concepts}
+    findings += [Finding("warn", cid, "not a concept (no frontmatter `type`); consumers skip it")
+                 for p, cid in _bundle_md(bundle) if p not in known]
     for path, text in build_indexes(bundle, concepts).items():
         if path.exists() and path.read_bytes() != text.encode("utf-8"):
             rel = path.relative_to(bundle).as_posix()
@@ -732,9 +789,8 @@ def _digest_sort_key(c: Concept):
     """Digest order within a group: most-recently-verified first, so a session surfaces the
     work that just happened (most likely relevant to it) instead of a fixed title-sorted slice;
     never-verified concepts last. Tie-break by title then id keeps the digest stable."""
-    verified = _verified_entries(c.meta)
-    last = verified[-1] if verified and isinstance(verified[-1], dict) else None
-    at = parse_ts(str(last.get("at", ""))) if last and last.get("at") else None
+    last = current_verification(c.meta)
+    at = parse_ts(str(last["at"])) if last else None
     recency = -at.timestamp() if at else float("inf")
     return (recency, str(c.meta.get("title") or c.id).casefold(), c.id)
 
@@ -753,6 +809,12 @@ def _indexable(concepts: list[Concept]) -> list[Concept]:
 
 def build_indexes(bundle: Path, concepts: list[Concept]) -> dict[Path, str]:
     valid = _indexable(concepts)
+    try:
+        root_fm = _root_fm_text(bundle)
+    except (FrontmatterError, UnicodeDecodeError):
+        root_fm = ""  # validate reports it
+    # OKF v0.3 §8.1: regenerating keeps the root frontmatter (title, description, license) verbatim.
+    keep = [ln for ln in root_fm.split("\n") if ln.strip() and not ln.startswith("okf_version:")]
     dirs = {""}
     for c in valid:
         parts = c.id.split("/")[:-1]
@@ -766,15 +828,15 @@ def build_indexes(bundle: Path, concepts: list[Concept]) -> dict[Path, str]:
             if c.id.startswith(prefix) and "/" in c.id[len(prefix):]:
                 name = c.id[len(prefix):].split("/")[0]
                 subs[name] = subs.get(name, 0) + 1
-        lines = ["---", f'okf_version: "{OKF_VERSION}"', "---", ""] if d == "" else []
+        lines = ["---", f'okf_version: "{OKF_VERSION}"', *keep, "---", ""] if d == "" else []
         for t, group in groupby(sorted(here, key=_sort_key), key=lambda c: c.meta["type"]):
             lines += [f"# {t.capitalize() if t in TYPES else t}", ""]
             for c in group:
                 name = c.id.split("/")[-1]
                 title = str(c.meta.get("title") or name).replace("]", "\\]")
                 desc = str(c.meta.get("description") or "")
-                dep = " (deprecated)" if c.meta.get("status") == "deprecated" else ""
-                lines.append(f"* [{title}](./{name}.md)" + (f" - {desc}" if desc else "") + dep)
+                mark = "" if _current(c) else f" ({c.meta['status']})"
+                lines.append(f"* [{title}](./{name}.md)" + (f" - {desc}" if desc else "") + mark)
             lines.append("")
         if subs:
             lines += ["# Subdirectories", ""]
@@ -829,7 +891,7 @@ def digest(concepts: list[Concept], findings: list[Finding], stale: set[str] | N
            reflect_due: bool) -> str:
     bad = sorted({f.id for f in findings if f.level == "error" and f.id != "index"})
     usable = [c for c in _indexable(concepts)
-              if c.id not in bad and c.meta.get("status") != "deprecated"]
+              if c.id not in bad and _current(c)]
     warns = sum(1 for f in findings if f.level == "warn")
     head = f"okf-wiki:digest v{DIGEST_VERSION} · {BUNDLE}/ · {len(usable)} concepts"
     extras = []
@@ -1129,14 +1191,15 @@ def freshness(root: Path, concepts: list[Concept], timeout: float = 10) -> dict[
     res: dict[str, tuple[str, str]] = {}
     pending: dict[str, tuple[list[Anchor], dict, str]] = {}
     for c in concepts:
-        if c.error:
+        if c.error or not _current(c):  # a retired concept is not knowledge to keep fresh (OKF v0.3 §5.4)
             continue
         # Paths outside the repo (migrated container paths) have no git history to judge.
         anchors = [a for a in parse_anchors(c.body)[0] if _in_repo(root, a.path)]
-        entries = [e for e in _verified_entries(c.meta) if isinstance(e, dict)]
-        last = entries[-1] if entries else None
+        last = current_verification(c.meta)
         if not anchors:
             res[c.id] = ("UNANCHORED", "")
+        elif not last and _verified_entries(c.meta):
+            res[c.id] = ("UNVERIFIED", "verified only before the last content change")
         elif not last or not last.get("commit"):
             res[c.id] = ("UNVERIFIED", "no verified commit")
         else:
@@ -1345,28 +1408,47 @@ def cmd_digest(args) -> int:
 
 # ---- move and migrate ---------------------------------------------------------------
 
-def _relink(body: str, orig_dir: str, new_dir: str, moved: dict[str, str],
-            rebase: bool = True) -> tuple[str, int]:
-    """Point links at moved concepts' new paths; `rebase` re-anchors other links to new_dir."""
+def _retarget(target: str, bundle: str, orig_dir: str, new_dir: str, moved: dict[str, str],
+              rebase: bool) -> str | None:
+    """A link target or path field rewritten for a move, or None when it stays. A moved
+    concept's new path keeps the `/` form if it had it; `rebase` re-anchors other relative
+    targets to new_dir."""
+    dest = None if target.startswith("#") else resolve_ref(Path(bundle), Path(orig_dir), target)
+    if dest is None:
+        return None
+    dest, frag, absolute = os.path.normpath(dest), target.partition("#")[2], target.startswith("/")
+    if dest in moved:
+        dest = moved[dest]
+    elif absolute or not rebase or orig_dir == new_dir:
+        return None
+    if absolute and os.path.commonpath([dest, bundle]) == bundle:
+        rel = "/" + os.path.relpath(dest, bundle)
+    else:
+        rel = os.path.relpath(dest, new_dir)
+        rel = rel if rel.startswith("../") else "./" + rel
+    return rel + ("#" + frag if frag else "")
+
+
+def _relink(c: Concept, bundle: str, orig_dir: str, new_dir: str, moved: dict[str, str],
+            rebase: bool = True) -> int:
+    """Point c's links and its superseded_by path field (OKF v0.3 §6.2) at moved concepts'
+    new paths (see _retarget); `bundle` is the root `/` targets resolve from. Returns the count."""
     count = 0
 
     def sub(m):
         nonlocal count
-        target = m.group(2)
-        if URL_RE.match(target) or target.startswith(("#", "/")):
+        new = _retarget(m.group(2), bundle, orig_dir, new_dir, moved, rebase)
+        if new is None:
             return m.group(0)
-        path, _, frag = target.partition("#")
-        dest = os.path.normpath(os.path.join(orig_dir, path))
-        if dest in moved:
-            dest = moved[dest]
-        elif not rebase or orig_dir == new_dir:
-            return m.group(0)
-        rel = os.path.relpath(dest, new_dir)
-        rel = rel if rel.startswith("../") else "./" + rel
         count += 1
-        return f"{m.group(1)}({rel}{'#' + frag if frag else ''})"
+        return f"{m.group(1)}({new})"
 
-    return LINK_RE.sub(sub, body), count
+    c.body = LINK_RE.sub(sub, c.body)
+    sup = c.meta.get("superseded_by")
+    if isinstance(sup, str) and (new := _retarget(sup, bundle, orig_dir, new_dir, moved, rebase)):
+        c.meta["superseded_by"] = new
+        count += 1
+    return count
 
 
 def move(bundle: Path, concepts: list[Concept], old: str, new: str) -> int:
@@ -1379,18 +1461,16 @@ def move(bundle: Path, concepts: list[Concept], old: str, new: str) -> int:
     new_path = bundle / f"{new}.md"
     if new_path.exists():
         raise OkfError(f"{new} already exists")
-    old_abs, new_abs = str(c.path.resolve()), str(new_path.resolve())
+    moved, b = {str(c.path.resolve()): str(new_path.resolve())}, str(bundle.resolve())
     relinked = 0
     for other in concepts:
         if other is c or other.error:
             continue
         d = str(other.path.parent.resolve())
-        other.body, n = _relink(other.body, d, d, {old_abs: new_abs})
-        if n:
+        if _relink(other, b, d, d, moved):
             write(other)
             relinked += 1
-    c.body, _ = _relink(c.body, str(c.path.parent.resolve()), str(new_path.parent.resolve()),
-                        {old_abs: new_abs})
+    _relink(c, b, str(c.path.parent.resolve()), str(new_path.parent.resolve()), moved)
     old_path, c.path, c.id = c.path, new_path, new
     write(c)
     old_path.unlink()
@@ -1610,16 +1690,17 @@ def cmd_migrate(args) -> int:
             skipped += 1
             continue
         meta, body, note = migrate_concept(c, root)
-        body, _ = _relink(body, str(c.path.parent.resolve()), str(target.parent.resolve()),
-                          moved, rebase=False)
-        body = WIKILINK_RE.sub(lambda m: f"[[{renamed.get(m[1], m[1])}{m[2] or ''}]]", body)
+        new = Concept(nid, target, meta, body)
+        _relink(new, str(src), str(c.path.parent.resolve()), str(target.parent.resolve()),
+                moved, rebase=False)
+        new.body = WIKILINK_RE.sub(lambda m: f"[[{renamed.get(m[1], m[1])}{m[2] or ''}]]", new.body)
         for e in meta.get("verified") or []:
             if not e.get("commit") and e.get("at"):
                 sha = _commit_before(root, str(e["at"]), commit_at)
                 if sha:
                     e["commit"] = sha[:12]  # the form stamp writes (head_commit)
         if not args.dry_run:
-            write(Concept(nid, target, meta, body))
+            write(new)
         print(f"MIGRATED {c.id} -> {nid}" + (f" (NEEDS REVIEW: {note})" if note else ""))
         migrated += 1
         review += note is not None
@@ -1792,7 +1873,7 @@ def stats(root: Path, bundle: Path, days: int) -> dict:
     by_state: dict[str, int] = {}
     for st, _ in fresh.values():
         by_state[st] = by_state.get(st, 0) + 1
-    ids = [c.id for c in _indexable(concepts) if c.meta.get("status") != "deprecated"]
+    ids = [c.id for c in _indexable(concepts) if _current(c)]
     t = transcript_stats(root, days, set(ids))
     return {
         "window_days": days,
@@ -1842,14 +1923,15 @@ def _event_root(ev: dict) -> Path | None:
 
 
 FRESH_BUDGET = 1.5  # seconds of the SessionStart hook's 5 s timeout
-FRESH_LOGIC_VERSION = 1  # bump whenever freshness() classifies differently: it invalidates cached results
+FRESH_LOGIC_VERSION = 2  # bump whenever freshness() classifies differently: it invalidates cached results
 
 
 def cached_freshness(root: Path, concepts: list[Concept], tree: dict) -> dict[str, tuple[str, str]]:
     """freshness(), memoised in state_dir: keyed by HEAD, the dirty-tree fingerprints (which
-    cover uncommitted anchor and concept edits) and every verified stamp, so a repeat start
+    cover uncommitted anchor and concept edits) and every generated and verified stamp, so a repeat start
     on an unchanged repo is one file read."""
-    stamps = json.dumps([[c.id, _verified_entries(c.meta)] for c in concepts], sort_keys=True)
+    stamps = json.dumps([[c.id, _verified_entries(c.meta), c.meta.get("generated")] for c in concepts],
+                        sort_keys=True)
     key = hashlib.sha1("\0".join((str(FRESH_LOGIC_VERSION), tree["head"], tree["fp"], tree["wiki_fp"],
                                   stamps)).encode()).hexdigest()
     f = state_dir(root) / "fresh.json"

@@ -1,6 +1,6 @@
 ---
 name: wiki
-description: The contract for this repo's agent wiki at .wiki/ (Open Knowledge Format v0.2) — what belongs in it, the six concept types and their templates, the frontmatter and Verify-anchor rules, the okf.py script that does every deterministic step, and the receipt lines. Read it before writing, moving or judging any .wiki/ file; the capture, recall, ingest, tend and reflect skills build on it.
+description: The contract for this repo's agent wiki at .wiki/ (Open Knowledge Format v0.3) — what belongs in it, the six concept types and their templates, the frontmatter and Verify-anchor rules, the okf.py script that does every deterministic step, and the receipt lines. Read it before writing, moving or judging any .wiki/ file; the capture, recall, ingest, tend and reflect skills build on it.
 user-invocable: false
 ---
 
@@ -72,7 +72,10 @@ sources:
 - Link other concepts with relative links, `[<how it relates>](./<id>.md)`, and let the link
   text say how they relate ("the cache it depends on", not "see here").
 - Never write credentials, tokens or keys, not even as examples. Use `<placeholder>`.
-- To retire a concept, set `status: deprecated` and say why in the body.
+- To retire a concept, set `status: deprecated`, say why in the body, and when another concept
+  replaces it set `superseded_by: ./<id>.md`. `mv` rewrites links and `superseded_by` alike.
+- A `.md` file in `.wiki/` without a `type` (a README, say) is not a concept: `okf.py` skips
+  it and `validate` warns.
 
 ## Verify anchors
 
@@ -96,11 +99,11 @@ with `python3` from anywhere inside the repository. The last line is always
 | Verb | Use |
 |---|---|
 | `new <type> <slug> [--title T]` | scaffold a concept; exit 3 lists near-duplicates to update instead (`--force` only when they truly differ) |
-| `stamp <id> [--by <actor>] [--generated] [--verified]` | after a content change pass both; after a re-check pass `--verified`; it refuses while anchors fail |
+| `stamp <id> [--by <actor>] [--generated] [--verified]` | after a content change pass both; after a re-check pass `--verified`; it refuses while anchors fail. A check older than the last `--generated` no longer counts (OKF v0.3 §5.3), so `--generated` alone leaves the concept UNVERIFIED |
 | `validate [ids]` | conformance; fix every ERROR |
 | `anchor <id>` | evaluate the Verify anchors |
 | `fresh [ids]` | FRESH / TOUCHED / STALE / UNANCHORED / UNVERIFIED from git: TOUCHED means an anchor file changed but the anchors still pass (not ⚠); STALE (⚠) means an anchor failed or its matched text changed |
-| `todo` | one line per concept needing work (`ERROR <id>: ...`, STALE, UNVERIFIED, UNANCHORED) then `okf: todo none` or `okf: todo <n> concepts`; exit 0; TOUCHED and WARN are not work |
+| `todo` | one line per current (not deprecated) concept needing work (`ERROR <id>: ...`, STALE, UNVERIFIED, UNANCHORED) then `okf: todo none` or `okf: todo <n> concepts`; exit 0; TOUCHED and WARN are not work |
 | `mv <old> <new>` | rename and rewrite every inbound link |
 | `tags [tag...] [--suggest]` | every tag by use count; with tags, the concepts carrying each; `--suggest` lists spelling and plural variants to merge, redundant and malformed tags |
 | `retag <old> <new>`, `retag <old> --drop` | rename or merge a tag across every concept, or remove it |

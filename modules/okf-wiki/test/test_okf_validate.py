@@ -17,13 +17,19 @@ def test_good_concept_is_clean(repo):
     assert r.stdout.splitlines()[-1] == "okf: validate ok 1 concepts, 0 warnings"
 
 
-def test_missing_and_unknown_type_are_errors(repo):
-    concept(repo, "a", meta="title: A\n")
+def test_unknown_type_is_an_error(repo):
     concept(repo, "b", meta="type: Gotcha\ntitle: B\n")
-    errs = msgs(repo, "error")
-    assert "a: `type` is required" in errs
-    assert any(e.startswith("b: type 'Gotcha' is not one of") for e in errs)
+    assert any(e.startswith("b: type 'Gotcha' is not one of") for e in msgs(repo, "error"))
     assert run(repo, "validate").returncode == 1
+
+
+def test_md_without_type_is_not_a_concept_and_only_warns(repo):
+    concept(repo, "a", meta="title: A\n")
+    (repo / ".wiki" / "README.md").write_text("# About this wiki\n")
+    assert okf.load(repo / ".wiki") == []
+    assert msgs(repo, "warn") == ["README: not a concept (no frontmatter `type`); consumers skip it",
+                                  "a: not a concept (no frontmatter `type`); consumers skip it"]
+    assert run(repo, "validate").returncode == 0
 
 
 def test_bad_frontmatter_is_an_error(repo):
@@ -51,12 +57,30 @@ def test_secrets_are_errors_but_placeholders_are_not(repo):
     assert not any(e.startswith("fine:") for e in errs)
 
 
-def test_timestamp_shapes(repo):
+def test_date_only_timestamps_are_valid(repo):
     concept(repo, "ts", meta=GOOD_META + "generated: {by: okf-wiki/haiku, at: 2026-06-30}\n"
-            "stale_after: 2026-12-31\n")
-    errs = msgs(repo, "error")
-    assert any("generated.at '2026-06-30'" in e for e in errs)
-    assert any("stale_after '2026-12-31'" in e for e in errs)
+            "stale_after: \"2026-12-31\"\n")
+    assert msgs(repo, "error") == []
+
+
+def test_date_time_without_offset_is_an_error(repo):
+    concept(repo, "ts", meta=GOOD_META + "stale_after: 2026-12-31T10:00:00\n")
+    assert msgs(repo, "error") == ["ts: stale_after '2026-12-31T10:00:00' is not an RFC 3339 "
+                                   "date-time with an offset or a date"]
+
+
+def test_date_only_means_start_of_day_utc():
+    assert okf.parse_ts("2026-06-30") == okf.parse_ts("2026-06-30T00:00:00Z")
+
+
+def test_empty_values_count_as_absent(repo):
+    concept(repo, "e", meta=GOOD_META + "stale_after:\nverified: []\nstatus: null\n")
+    assert msgs(repo, "error") == []
+
+
+def test_verified_event_needs_at(repo):
+    concept(repo, "v", meta=GOOD_META + "verified: {by: okf-wiki/haiku}\n")
+    assert msgs(repo, "error") == ["v: `verified` must be a mapping or a list of mappings, each with `by` and `at`"]
 
 
 def test_bare_verified_mapping_is_accepted(repo):
@@ -65,14 +89,15 @@ def test_bare_verified_mapping_is_accepted(repo):
 
 
 def test_warnings(repo):
+    concept(repo, "good")
     long_desc = "x" * 201
     concept(repo, "w", meta=f"type: gotcha\ntitle: W\ndescription: {long_desc}\n",
-            body="\nSee [missing](./nope.md) and [abs](/x.md) and [^s9].\n")
+            body="\nSee [missing](./nope.md) and [abs](/x.md) and [root](/good.md) and [^s9].\n")
     warns = msgs(repo, "warn")
     assert "w: description is 201 chars, 1 over 200 — advisory: keep one claim" in warns
     assert "w: no `## Verify` section" in warns
     assert "w: broken link ./nope.md" in warns
-    assert "w: link /x.md is bundle-absolute; use a relative ./ link" in warns
+    assert "w: broken link /x.md" in warns
     assert "w: footnote [^s9] has no matching sources[].id" in warns
 
 
@@ -93,10 +118,33 @@ def test_hidden_dirs_and_reserved_files_are_not_concepts(repo):
     assert [c.id for c in okf.load(repo / ".wiki")] == ["a"]
 
 
-def test_index_frontmatter_may_only_carry_okf_version(repo):
+def test_index_keeps_bundle_metadata_and_bumps_okf_version(repo):
     concept(repo, "a")
-    (repo / ".wiki" / "index.md").write_text('---\nokf_version: "0.2"\ntitle: x\n---\n')
-    assert "index: root index.md frontmatter may only carry okf_version" in msgs(repo, "error")
+    (repo / ".wiki" / "index.md").write_text('---\nokf_version: "0.2"\ntitle: Acme  # hand-set\nlicense: MIT\n---\n')
+    run(repo, "index")
+    head = (repo / ".wiki" / "index.md").read_text().split("---\n")[1]
+    assert head == 'okf_version: "0.3"\ntitle: Acme  # hand-set\nlicense: MIT\n'
+    assert findings(repo) == []
+
+
+def test_index_key_outside_bundle_metadata_warns_unless_extension(repo):
+    concept(repo, "a")
+    (repo / ".wiki" / "index.md").write_text('---\nowner: me\nx-acme-team: b\n---\n')
+    run(repo, "index")
+    assert msgs(repo, "warn") == ["index: root index.md key 'owner' is not OKF bundle metadata; "
+                                  "name your own keys x-<producer>-<name>"]
+
+
+def test_superseded_by_needs_deprecated_and_a_target(repo):
+    concept(repo, "new")
+    concept(repo, "old", meta=GOOD_META + "superseded_by: ./gone.md\n")
+    assert msgs(repo, "warn") == ["old: superseded_by means nothing without status: deprecated",
+                                  "old: superseded_by ./gone.md does not resolve to a file"]
+
+
+def test_unknown_status_is_not_current(repo):
+    concept(repo, "a", meta=GOOD_META + "status: archived\n")
+    assert not okf._current(okf.load(repo / ".wiki")[0])
 
 
 def test_validate_refuses_without_a_bundle(tmp_path):

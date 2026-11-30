@@ -12,7 +12,7 @@ def test_index_groups_by_type_in_fixed_order_and_sorts_titles(repo):
     r = run(repo, "index")
     assert r.stdout.splitlines()[-1] == "okf: index written 1 files"
     assert (repo / ".wiki" / "index.md").read_text() == (
-        '---\nokf_version: "0.2"\n---\n\n'
+        '---\nokf_version: "0.3"\n---\n\n'
         "# Gotcha\n\n"
         "* [A trap](./alpha.md) - A breaks. (deprecated)\n"
         "* [b trap](./beta.md) - B breaks.\n\n"
@@ -50,7 +50,7 @@ def test_subdirectories_get_their_own_index(repo):
 def test_digest_lists_claims_marks_stale_and_excludes_invalid_and_deprecated(repo):
     concept(repo, "good", meta=meta("gotcha", "Good", "Good claim."))
     concept(repo, "old", meta=meta("gotcha", "Old", "Old claim.", "status: deprecated\n"))
-    concept(repo, "bad", meta="title: no type\n")
+    concept(repo, "bad", meta="type: Gotcha\ntitle: unknown type\n")
     concepts = okf.load(repo / ".wiki")
     text = okf.digest(concepts, okf.check_bundle(repo / ".wiki", concepts), {"good"}, False)
     lines = text.splitlines()
