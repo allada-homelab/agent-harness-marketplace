@@ -81,12 +81,15 @@ jobs:
     concurrency:
       group: tag-main # queue merges that land together; never cancel a tag push
       cancel-in-progress: false
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0 # the default depth of 1 hides every existing tag
 
       - name: Tag when this push changed modules/
+        id: tag
         run: |
           set -euo pipefail
 
@@ -122,3 +125,27 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git tag -a "$next" -m "$next — $(git log -1 --pretty=%s)"
           git push origin "$next"
+          echo "tag=$next" >> "$GITHUB_OUTPUT"
+
+  # A new tag moves the fleet pin without waiting for the dotfiles repo's daily
+  # cron: dispatch its modules-update workflow, which opens the bump PR and
+  # merges it once its tests pass. The token is a fine-grained PAT scoped to
+  # that one repo with Actions: write only — it can start workflows there, never
+  # push to it. A separate job, so a failed dispatch shows red without undoing
+  # the tag; the daily cron still catches the bump.
+  fleet-bump:
+    needs: tag
+    if: needs.tag.outputs.tag != ''
+    runs-on: ubuntu-latest
+    permissions: {} # uses its own token, not GITHUB_TOKEN
+    steps:
+      - name: Dispatch the dotfiles modules-update workflow
+        env:
+          GH_TOKEN: ${{ secrets.DOTFILES_DISPATCH_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::DOTFILES_DISPATCH_TOKEN is not set — the fleet pin waits for the daily cron"
+            exit 1
+          fi
+          gh workflow run modules-update.yml -R davidallada/.davidallada-developer-setup -f marketplace_only=true
+          echo "dispatched the fleet bump for ${{ needs.tag.outputs.tag }}"
