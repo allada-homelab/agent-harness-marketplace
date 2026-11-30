@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 
 TARGET_LINES = 1800  # one reader can hold a shard this size and still quote line numbers
-DOC_SUFFIXES = (".md", ".rst", ".json")
+DOC_SUFFIXES = (".md", ".mdx", ".rst", ".json")
 
 
 def git(*args: str, cwd: Path | None = None) -> str:
