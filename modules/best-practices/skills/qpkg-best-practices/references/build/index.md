@@ -7,7 +7,7 @@
 ## Applies to every project
 
 * [QPKG-001](QPKG-001--native-vs-container-station.md) - Choose a native QPKG or a Container Station app on purpose; a native package earns its cost only for host integration, small footprint, or a model with no container support.
-* [QPKG-002](QPKG-002--qpkg-metadata-fields.md) - Set `QPKG_NAME` (≤20 chars), `QPKG_VER` (≤10 chars, dotted numeric) and `QPKG_AUTHOR` with no whitespace.
+* [QPKG-002](QPKG-002--qpkg-metadata-fields.md) - Set `QPKG_NAME` (≤20 chars) and `QPKG_VER` (≤10 chars, dotted numeric) with no whitespace, and give `QPKG_AUTHOR` a value; a space in the author is kept.
 * [QPKG-003](QPKG-003--qbuild-strict.md) - Build with `qbuild --strict` (or `QDK_STRICT="TRUE"` in `qpkg.cfg`) so metadata warnings fail the build.
 * [QPKG-004](QPKG-004--shared-and-arch-dirs.md) - Put shared files in `shared/`, only per-arch overrides in arch dirs, and keep only the arch dirs you really ship (`x86_64`, `arm_64`, `arm-x41`).
 * [QPKG-005](QPKG-005--qts-version-bounds.md) - Set `QTS_MINI_VERSION`; set `QTS_MAX_VERSION` only for a known break.
