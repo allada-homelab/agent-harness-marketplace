@@ -31,6 +31,20 @@ rules with their one-line summaries, and the generated [`index.md`](index.md)
 at this root lists every topic. Multiple skills can activate together — a
 Dockerfile for a uv-based Python project hits both containers and uv.
 
+To audit a whole repository against one or more rule skills, write a
+checklist and fill it in; each skill's "Finding rules" step 4 tells an agent
+to do this:
+
+```bash
+tools/rules.py checklist <out-dir> python-best-practices uv-best-practices
+tools/rules.py checklist --verify <out-dir>   # exit 1 until every row is filled
+```
+
+`00-overview.md` has a row per skill and per applicability tag (`applies` /
+`n/a`; an `n/a` exempts the rules behind it), and each topic gets its own
+file with one row per rule (`pass` / `fix` / `review` / `n/a`, plus
+evidence), so several agents can split the work by topic file.
+
 What a `containers-audit` run does:
 
 1. finds every Dockerfile, compose file and `devcontainer.json` under the

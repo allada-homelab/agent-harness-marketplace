@@ -17,6 +17,10 @@ profile; this script is the only thing that writes the generated parts.
                               create the next rule in <PREFIX> as a stub
   rules.py stamp <file>... --by <actor> [--changed] [--verified-against VERSIONS] [--source ID=URL]...
                               record OKF provenance (generated / verified / sources) with the real time
+  rules.py checklist <out-dir> [<skill>...]
+                              write an audit checklist: 00-overview.md plus one file per topic
+  rules.py checklist --verify <out-dir>
+                              exit 1 unless every checklist row has a final status and evidence
 """
 
 from __future__ import annotations
@@ -131,18 +135,28 @@ def topics() -> list[Topic]:
     return out
 
 
-def applicability(skill: str) -> list[str]:
-    """Tags of the skill's `## Applicability` table, in table order."""
+def cells(line: str) -> list[str]:
+    """A markdown table row's cells; an escaped `\\|` stays inside its cell."""
+    return [c.strip() for c in re.split(r"(?<!\\)\|", line.strip())[1:-1]]
+
+
+def applicability_rows(skill: str) -> list[list[str]]:
+    """Rows of the skill's `## Applicability` table (tag, applies when, detect), in table order."""
     text = strip_fences((SKILLS / skill / "SKILL.md").read_text())
-    tags, inside = [], False
+    rows, inside = [], False
     for ln in text.split("\n"):
         if ln.startswith("## "):
             inside = ln.strip() == "## Applicability"
             continue
         m = re.match(r"^\| `([a-z0-9-]+)` \|", ln) if inside else None
         if m:
-            tags.append(m.group(1))
-    return tags
+            rows.append([m.group(1), *cells(ln)[1:3]])
+    return rows
+
+
+def applicability(skill: str) -> list[str]:
+    """Tags of the skill's `## Applicability` table, in table order."""
+    return [row[0] for row in applicability_rows(skill)]
 
 
 def strip_fences(text: str) -> str:
@@ -191,20 +205,26 @@ def entry(r: Rule) -> str:
     return line
 
 
+def group_heading(tag: str | None) -> str:
+    return CORE_HEADING if tag is None else f"## When: `{tag}`"
+
+
+def rule_groups(t: Topic) -> list[tuple[str | None, list[Rule]]]:
+    """Active rules by applicability tag: untagged first, then the skill's table order."""
+    groups: dict[str | None, list[Rule]] = collections.defaultdict(list)
+    for r in t.rules:
+        if not r.deprecated:
+            groups[r.fm.get("x-bp-when")].append(r)
+    order = [None] + [tag for tag in applicability(t.skill) if tag in groups]
+    order += sorted(tag for tag in groups if tag is not None and tag not in order)
+    return [(tag, groups[tag]) for tag in order if tag in groups]
+
+
 def render_topic(t: Topic) -> str:
     path = t.dir / "index.md"
     out = [index_head(path, t), MARKER, ""]
-    active = [r for r in t.rules if not r.deprecated]
-    groups: dict[str | None, list[Rule]] = collections.defaultdict(list)
-    for r in active:
-        groups[r.fm.get("x-bp-when")].append(r)
-    order = [None] + [tag for tag in applicability(t.skill) if tag in groups]
-    order += sorted(tag for tag in groups if tag is not None and tag not in order)
-    for tag in order:
-        if tag not in groups:
-            continue
-        out += [CORE_HEADING if tag is None else f"## When: `{tag}`", ""]
-        out += [entry(r) for r in groups[tag]] + [""]
+    for tag, rules in rule_groups(t):
+        out += [group_heading(tag), ""] + [entry(r) for r in rules] + [""]
     retired = [r for r in t.rules if r.deprecated]
     if retired:
         out += ["## Retired (IDs never reused)", ""] + [entry(r) for r in retired] + [""]
@@ -281,10 +301,15 @@ def render_guide(skill: str, skill_topics: list[Topic]) -> str:
     if tags:
         lines.append(f"   - one tag: `grep -rlE '^tags: .*\\b{tags.most_common(1)[0][0]}\\b' references/`")
     lines.append("   - any text: `grep -rli '<term>' references/`")
-    steps = []
-    if applicability(skill):
-        steps.append("To audit a repository, run each `## Applicability` check once, then read every topic's"
-                     " \"Applies to every project\" group plus the \"When:\" groups whose check matched.")
+    steps = [
+        "To audit a repository, write a checklist from this skill's directory:"
+        " `uv run --script ../../tools/rules.py checklist <out-dir> <skill>...`, naming each `*-best-practices`"
+        " skill that may apply and an `<out-dir>` outside the audited repo. In `00-overview.md`, mark each skill's"
+        " row and each applicability check `applies` or `n/a`. Then give every topic file a final status per rule:"
+        " `pass`, `fix`, `review` (a person must decide) or `n/a`, each with evidence. To split the work, give"
+        " each agent its own topic files. The audit is done only when"
+        " `uv run --script ../../tools/rules.py checklist --verify <out-dir>` exits 0.",
+    ]
     steps += ["A file with `status: deprecated` is a retired ID that is never reused; follow its `superseded_by`.",
               "Cite rule IDs in what you tell the user."]
     lines += [f"{i}. {s}" for i, s in enumerate(steps, start=4)] + [GUIDE_END]
@@ -579,6 +604,133 @@ def cmd_stamp(argv: list[str]) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- checklist
+
+OVERVIEW = "00-overview.md"
+EVERY = "every project"
+TODO = "todo"
+GROUP_STATUSES = ("applies", "n/a")
+RULE_STATUSES = ("pass", "fix", "review", "n/a")
+CHECKLIST_HOWTO = f"""\
+Every row starts `{TODO}`. In this file mark each row `applies` or `n/a`; in a topic file mark each rule
+`pass` (met), `fix` (needs a change), `review` (a person must decide) or `n/a` (does not apply).
+Every marked row needs evidence: `file:line` or a command and its result for `pass` and `fix`, the reason
+for `n/a` (a detect command with no match counts), the open question for `review`.
+An `n/a` here exempts the matching topic-file rows: the `{EVERY}` row skips the whole skill, a tag row
+skips that tag's `When:` section. Split the work by topic file: put your name in its Owner cell first.
+Done when `uv run --script <best-practices>/tools/rules.py checklist --verify <this directory>` exits 0."""
+
+
+def esc(text: str) -> str:
+    return " ".join(str(text).split()).replace("|", "\\|")
+
+
+def topic_title(t: Topic) -> str:
+    return index_head(t.dir / "index.md", t).split("\n", 1)[0].removeprefix("# ").strip()
+
+
+def cmd_checklist(out: Path, skills: list[str]) -> int:
+    by_skill = collections.defaultdict(list)
+    for t in topics():
+        if any(not r.deprecated for r in t.rules):
+            by_skill[t.skill].append(t)
+    unknown = [s for s in skills if s not in by_skill]
+    if unknown:
+        sys.exit(f"no rules in: {', '.join(unknown)} (choose from: {', '.join(sorted(by_skill))})")
+    if out.exists() and any(out.iterdir()):
+        sys.exit(f"{out} is not empty; a checklist never overwrites one being filled in")
+    lines = ["# Best-practices audit checklist", "", CHECKLIST_HOWTO, ""]
+    files: dict[Path, str] = {}
+    for skill in skills or sorted(by_skill):
+        lines += [f"## {skill}", "", "| Group | Applies when | Detect | Status | Evidence |", "|---|---|---|---|---|",
+                  f"| {EVERY} | the repo has files this skill covers (its SKILL.md `When to apply`) | — | {TODO} | |"]
+        lines += [f"| `{tag}` | {when} | {detect} | {TODO} | |" for tag, when, detect in applicability_rows(skill)]
+        lines += ["", "| Topic file | Rules | Owner |", "|---|---|---|"]
+        for t in by_skill[skill]:
+            rel = f"{skill}/{t.name}.md"
+            body = [f"# {skill} › {topic_title(t)}", "",
+                    f"Read a rule before marking it: `references/{t.name}/<ID>--*.md` in {skill}."
+                    f" Statuses and evidence: see [{OVERVIEW}](../{OVERVIEW}).", ""]
+            n = 0
+            for tag, rules in rule_groups(t):
+                body += [group_heading(tag), "", "| ID | Rule | Status | Evidence |", "|---|---|---|---|"]
+                body += [f"| {r.id} | {esc(r.fm.get('title', ''))} | {TODO} | |" for r in rules] + [""]
+                n += len(rules)
+            files[out / rel] = "\n".join(body)
+            lines.append(f"| [{rel}]({rel}) | {n} | |")
+        lines.append("")
+    files[out / OVERVIEW] = "\n".join(lines)
+    for path, text in files.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text.rstrip() + "\n")
+    print(f"wrote {len(files) - 1} topic files and {OVERVIEW} to {out}")
+    return 0
+
+
+def table_rows(path: Path):
+    """(line number, heading above, cells) for every data row of every table in a checklist file."""
+    heading = ""
+    for n, ln in enumerate(path.read_text().split("\n"), start=1):
+        if ln.startswith("## "):
+            heading = ln.strip()
+        elif ln.startswith("|"):
+            row = cells(ln)
+            if row and row[0] not in ("Group", "ID", "Topic file") and not set(row[0]) <= set("-: "):
+                yield n, heading, row
+
+
+def cmd_verify(out: Path) -> int:
+    overview = out / OVERVIEW
+    if not overview.is_file():
+        sys.exit(f"{overview}: missing; write one with rules.py checklist")
+    problems: list[str] = []
+    counts = collections.Counter()
+    skipped: set[tuple[str, str]] = set()  # (skill, group heading) marked n/a in the overview
+    topic_files: list[tuple[str, Path]] = []
+
+    def check(where: str, status: str, evidence: str, allowed: tuple[str, ...]) -> None:
+        if status == TODO:
+            problems.append(f"{where}: still {TODO}")
+        elif status not in allowed:
+            problems.append(f"{where}: status {status!r} is not one of {', '.join(allowed)}")
+        elif not evidence:
+            problems.append(f"{where}: {status} without evidence")
+
+    for n, heading, row in table_rows(overview):
+        skill = heading.removeprefix("## ")
+        where = f"{overview}:{n}"
+        if len(row) == 5:
+            group, status, evidence = row[0], row[3], row[4]
+            check(where, status, evidence, GROUP_STATUSES)
+            if status == "n/a":
+                skipped.add((skill, "*" if group == EVERY else group_heading(group.strip("`"))))
+        elif m := re.fullmatch(r"\[[^\]]+\]\(([^)]+)\)", row[0]):
+            topic_files.append((skill, out / m.group(1)))
+        else:
+            problems.append(f"{where}: not a checklist row (write a | in a cell as \\|)")
+
+    for skill, path in topic_files:
+        if (skill, "*") in skipped:
+            continue
+        if not path.is_file():
+            problems.append(f"{path}: missing (the overview links it)")
+            continue
+        for n, heading, row in table_rows(path):
+            if len(row) != 4:
+                problems.append(f"{path}:{n}: not a checklist row (write a | in a cell as \\|)")
+            elif (skill, heading) in skipped:
+                counts["skipped"] += 1
+            else:
+                check(f"{path}:{n} {row[0]}", row[2], row[3], RULE_STATUSES)
+                counts[row[2]] += 1
+
+    for p in problems:
+        print(p, file=sys.stderr)
+    summary = ", ".join(f"{counts[k]} {k}" for k in (*RULE_STATUSES, TODO, "skipped") if counts[k])
+    print(f"{len(problems)} problem(s); rules: {summary or 'none'}")
+    return 1 if problems else 0
+
+
 def main(argv: list[str]) -> int:
     if argv[:1] == ["stamp"]:
         return cmd_stamp(argv[1:])
@@ -586,6 +738,10 @@ def main(argv: list[str]) -> int:
         return cmd_render(check=argv[1:] == ["--check"])
     if argv == ["lint"]:
         return cmd_lint()
+    if argv[:2] == ["checklist", "--verify"] and len(argv) == 3:
+        return cmd_verify(Path(argv[2]))
+    if argv[:1] == ["checklist"] and len(argv) >= 2 and not argv[1].startswith("-"):
+        return cmd_checklist(Path(argv[1]), argv[2:])
     if argv[:1] == ["new"] and len(argv) == 6:
         return cmd_new(*argv[1:])
     print(__doc__, file=sys.stderr)

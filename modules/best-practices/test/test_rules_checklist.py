@@ -1,0 +1,105 @@
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+RULES = Path(__file__).resolve().parents[1] / "tools" / "rules.py"
+SKILL = "python-best-practices"
+
+
+def run(*args):
+    return subprocess.run([sys.executable, str(RULES), *args], text=True, capture_output=True)
+
+
+def mark(path, status, evidence):
+    """Fill Status and Evidence on every `todo` row."""
+    row = re.compile(r"^(\|.*?)\| todo \| \|$", re.M)
+    path.write_text(row.sub(rf"\1| {status} | {evidence} |", path.read_text()))
+
+
+def set_row(path, rule_id, status, evidence):
+    row = re.compile(rf"^(\| {rule_id} \|.*)\|[^|]*\|[^|]*\|$", re.M)
+    path.write_text(row.sub(rf"\1| {status} | {evidence} |", path.read_text()))
+
+
+def verify(out):
+    return run("checklist", "--verify", str(out))
+
+
+@pytest.fixture
+def out(tmp_path):
+    out = tmp_path / "cl"
+    p = run("checklist", str(out), SKILL)
+    assert p.returncode == 0, p.stderr
+    return out
+
+
+@pytest.fixture
+def filled(out):
+    """A checklist where every row is marked with evidence."""
+    mark(out / "00-overview.md", "applies", "detect: matched")
+    for f in (out / SKILL).glob("*.md"):
+        mark(f, "pass", "pyproject.toml:1")
+    return out
+
+
+def test_fresh_checklist_fails_verify(out):
+    p = verify(out)
+    assert p.returncode == 1
+    assert "still todo" in p.stderr
+
+
+def test_fully_marked_checklist_passes_verify(filled):
+    p = verify(filled)
+    assert p.returncode == 0, p.stderr
+    assert "0 problem(s)" in p.stdout
+
+
+def test_na_tag_in_overview_exempts_that_tags_rows(filled):
+    set_row(filled / "00-overview.md", "`pytest`", "n/a", "detect: no match")
+    set_row(filled / SKILL / "testing.md", "PY-030", "todo", "")  # PY-030 sits under `When: pytest`
+    p = verify(filled)
+    assert p.returncode == 0, p.stderr
+    assert "skipped" in p.stdout
+
+
+def test_untagged_rows_stay_required_when_a_tag_is_na(filled):
+    set_row(filled / "00-overview.md", "`pytest`", "n/a", "detect: no match")
+    set_row(filled / SKILL / "testing.md", "PY-035", "todo", "")  # PY-035 applies to every project
+    assert verify(filled).returncode == 1
+
+
+def test_na_skill_needs_no_topic_files(out):
+    mark(out / "00-overview.md", "n/a", "no python files")
+    for f in (out / SKILL).glob("*.md"):
+        f.unlink()
+    p = verify(out)
+    assert p.returncode == 0, p.stderr
+
+
+def test_marked_row_without_evidence_fails(filled):
+    set_row(filled / SKILL / "testing.md", "PY-030", "pass", "")
+    p = verify(filled)
+    assert p.returncode == 1
+    assert "PY-030: pass without evidence" in p.stderr
+
+
+def test_unknown_status_fails(filled):
+    set_row(filled / SKILL / "testing.md", "PY-030", "ok", "x.py:1")
+    p = verify(filled)
+    assert p.returncode == 1
+    assert "PY-030: status 'ok'" in p.stderr
+
+
+def test_refuses_to_overwrite_a_checklist(out):
+    p = run("checklist", str(out), SKILL)
+    assert p.returncode != 0
+    assert "not empty" in p.stderr
+
+
+def test_refuses_unknown_skill(tmp_path):
+    p = run("checklist", str(tmp_path / "cl"), "no-such-skill")
+    assert p.returncode != 0
+    assert "no rules in: no-such-skill" in p.stderr
