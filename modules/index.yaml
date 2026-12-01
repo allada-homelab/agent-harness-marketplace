@@ -4,7 +4,7 @@
 # `tags` are for client-side exclusion. Regenerate: bin/render-index.py --write
 modules:
 - name: agent-transcripts
-  version: 0.20.2
+  version: 0.21.0
   kinds:
   - skills
   - dsh-plugin
@@ -40,6 +40,19 @@ modules:
       questions about every human turn (correction, approval, frustration) and every session's request
       and final report (claimed outcome, tests claimed, shipped, open items, task kind) — and store the
       probabilities in the findings database.
+  - name: transcript-deep
+    path: modules/agent-transcripts/skills/transcript-deep/SKILL.md
+    harness:
+    - claude
+    - dsh
+    - pi
+    tags:
+    - observability
+    command: true
+    summary: Resumable deep analysis of the whole transcript history, newest session first — up to N reader
+      agents at once (default 10), each analyzing one main session end to end and fanning out to children
+      for its subagent transcripts and long page ranges, writing one markdown file per transcript and
+      recording every analysis under one run.
   - name: transcript-export-claude
     path: modules/agent-transcripts/skills/transcript-export-claude/SKILL.md
     harness:

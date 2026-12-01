@@ -21,6 +21,11 @@ session that mentions it, oldest first, with its opening request and its commit 
 `<cache>/work/<run>/sessions/`, and packs them into batches of at most `--budget`
 characters, one batch per reader. It writes `<cache>/work/<run>/manifest.json`.
 
+`corpus.py deep-plan --run <name>` queues every main session for the transcript-deep skill,
+newest last activity first, in `<cache>/work/<run>/queue.tsv` (and its subagent sessions in
+`subagents.tsv`). `deep-next` claims the next sessions from that queue and `deep-status`
+counts what is queued, claimed and done; a session is done when `<run dir>/<id>.md` exists.
+
 Selection, and why:
 - **Scripted sessions are found by their opening, not by the `injected` flag.** A session
   whose first human message is a long template shared with at least two other sessions (a
@@ -53,6 +58,7 @@ import os
 import random
 import re
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "transcript-review"))
@@ -351,6 +357,96 @@ def cmd_thread(conn, args) -> int:
     return 0
 
 
+DEEP_SQL = """
+SELECT s.id, s.native_id, s.harness, coalesce(s.ended_at, s.started_at) AS activity, s.project_key,
+  sum(m.role = 'assistant'), sum(m.role = 'user'), coalesce(sum(length(m.text)), 0),
+  (SELECT count(*) FROM sessions c WHERE c.parent_native_id = s.native_id AND c.kind != 'main')
+FROM sessions s JOIN messages m ON m.session_id = s.id
+WHERE s.kind = 'main' AND activity < :cutoff
+  AND (:since IS NULL OR activity >= :since) AND (:until IS NULL OR activity < :until)
+GROUP BY s.id
+ORDER BY activity DESC, s.native_id
+"""
+SUBAGENT_SQL = """
+SELECT c.native_id, c.started_at, (SELECT count(*) FROM messages m WHERE m.session_id = c.id)
+FROM sessions c WHERE c.parent_native_id = ? AND c.kind != 'main' ORDER BY c.started_at, c.native_id
+"""
+
+
+def tsv(path: Path) -> list[list[str]]:
+    return [line.split("\t") for line in path.read_text(encoding="utf-8").splitlines()] \
+        if path.exists() else []
+
+
+def deep_dir(args) -> Path:
+    work = resolve_dest(args.dest) / "work" / args.run
+    if not (work / "queue.tsv").exists():
+        raise SystemExit(f"no deep run at {work}; start one with `deep-plan --run {args.run}`")
+    return work
+
+
+def cmd_deep_plan(conn, args) -> int:
+    work = resolve_dest(args.dest) / "work" / args.run
+    if work.exists():  # resuming a run is deep-next on its existing dir, never a re-plan
+        raise SystemExit(f"{work} already exists; resume it with `deep-next --run {args.run}`")
+    # A session active this recently is likely still running, the orchestrator's own included.
+    cutoff = (datetime.now(timezone.utc) - timedelta(minutes=args.skip_active_minutes)
+              ).strftime("%Y-%m-%dT%H:%M:%S")
+    queue, subs, skipped = [], [], collections.Counter()
+    for db_id, native_id, harness, last, project, n_asst, n_user, chars, n_sub in conn.execute(
+            DEEP_SQL, {"cutoff": cutoff, "since": args.since, "until": args.until}):
+        if not n_asst:  # a lone /login never reached the model: nothing to analyze
+            skipped["no assistant turn"] += 1
+            continue
+        human = len(human_texts(conn, db_id, harness)) if n_user >= args.min_human_turns else 0
+        if human < args.min_human_turns:
+            skipped[f"under {args.min_human_turns} human turns"] += 1
+            continue
+        queue.append([native_id, last, project or "", str(human), str(n_sub), str(chars)])
+        subs += [[native_id, sub_id, started or "", str(n)]
+                 for sub_id, started, n in conn.execute(SUBAGENT_SQL, (native_id,))]
+    write_private(work / "queue.tsv", "".join("\t".join(r) + "\n" for r in queue))
+    write_private(work / "subagents.tsv", "".join("\t".join(r) + "\n" for r in subs))
+    print(f"deep-plan: queued {len(queue)} sessions with {len(subs)} subagent transcripts; skipped "
+          + (", ".join(f"{n} {why}" for why, n in skipped.items()) or "none")
+          + f"; sessions active since {cutoff} left out")
+    print(f"run dir: {work}")
+    return 0
+
+
+def deep_state(work: Path):
+    """(queue rows, ids claimed so far, ids done)."""
+    queue = tsv(work / "queue.tsv")
+    claimed = {r[0] for r in tsv(work / "claimed.tsv")}
+    done = {r[0] for r in queue if (work / f"{r[0]}.md").exists()}
+    return queue, claimed, done
+
+
+def cmd_deep_next(args) -> int:
+    work = deep_dir(args)
+    queue, claimed, done = deep_state(work)
+    picked = [r for r in queue if r[0] not in done and (args.reclaim or r[0] not in claimed)][:args.n]
+    path = work / "claimed.tsv"
+    assert_outside_worktree(path)
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with path.open("a", encoding="utf-8") as f:
+        f.writelines(f"{r[0]}\t{stamp}\n" for r in picked)
+    for r in picked:
+        print(f"{r[0]}\t{r[2]}\t{r[4]}")
+    return 0
+
+
+def cmd_deep_status(args) -> int:
+    work = deep_dir(args)
+    queue, claimed, done = deep_state(work)
+    open_claims = [r[0] for r in queue if r[0] in claimed and r[0] not in done]
+    print(f"queued {len(queue)}, claimed {len(claimed)}, done {len(done)}, "
+          f"unclaimed {sum(r[0] not in claimed and r[0] not in done for r in queue)}")
+    for native_id in open_claims:
+        print(f"claimed, no md: {native_id}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -383,10 +479,26 @@ def main(argv: list[str] | None = None) -> int:
     t = sub.add_parser("thread", help="every session that mentions a PR, ticket or branch")
     t.add_argument("term", help="a PR number, ticket id, branch name or other phrase")
     t.add_argument("--limit", type=int, default=60)
+    d = sub.add_parser("deep-plan", help="queue main sessions, newest last activity first")
+    d.add_argument("--run", required=True, help="run dir name under <cache>/work/")
+    d.add_argument("--since", help="last activity at or after it")
+    d.add_argument("--until", help="last activity before it")
+    d.add_argument("--min-human-turns", type=int, default=2)
+    d.add_argument("--skip-active-minutes", type=int, default=60,
+                   help="leave out sessions active this recently (likely still running)")
+    n = sub.add_parser("deep-next", help="claim the next queued sessions")
+    n.add_argument("--run", required=True)
+    n.add_argument("--n", type=int, default=1)
+    n.add_argument("--reclaim", action="store_true",
+                   help="also offer sessions claimed earlier that have no md yet")
+    st = sub.add_parser("deep-status", help="queued, claimed and done counts")
+    st.add_argument("--run", required=True)
     args = ap.parse_args(argv)
+    if args.cmd in ("deep-next", "deep-status"):  # these read only the run dir
+        return {"deep-next": cmd_deep_next, "deep-status": cmd_deep_status}[args.cmd](args)
     conn = connect(resolve_dest(args.dest))
     return {"sizes": cmd_sizes, "plan": cmd_plan, "anchors": cmd_anchors,
-            "thread": cmd_thread}[args.cmd](conn, args)
+            "thread": cmd_thread, "deep-plan": cmd_deep_plan}[args.cmd](conn, args)
 
 
 if __name__ == "__main__":

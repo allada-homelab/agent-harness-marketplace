@@ -36,11 +36,12 @@ class Index:
         self.ords: dict[int, int] = {}
 
     def session(self, native_id, harness="claude", started_at="2026-06-01T00:00:00Z",
-                kind="main", project_key="w", parent=None):
+                kind="main", project_key="w", parent=None, ended_at=None):
         cur = self.conn.execute(
             "INSERT INTO sessions (harness, native_id, file_id, cwd, project_key, kind,"
-            " parent_native_id, started_at, model) VALUES (?, ?, 1, '/w', ?, ?, ?, ?, 'test-model')",
-            (harness, native_id, project_key, kind, parent, started_at),
+            " parent_native_id, started_at, ended_at, model)"
+            " VALUES (?, ?, 1, '/w', ?, ?, ?, ?, ?, 'test-model')",
+            (harness, native_id, project_key, kind, parent, started_at, ended_at),
         )
         self.ords[cur.lastrowid] = 0
         return cur.lastrowid
@@ -1846,6 +1847,72 @@ def test_corpus_refuses_to_write_inside_a_git_worktree(tmp_path):
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     with pytest.raises(SystemExit):
         cp.write_private(repo / "out" / "s.txt", "private")
+
+
+# ------------------------------------------------------------------ deep run
+
+
+def deep_index(index):
+    """old and new are queueable; the rest are each left out for one reason."""
+    for name, ended in [("old", "2026-06-01T10:00:00Z"), ("new", "2026-06-03T10:00:00Z")]:
+        s = index.session(name, started_at="2026-05-01T00:00:00Z", ended_at=ended)
+        index.user(s, "fix the bug"); index.assistant(s, "on it"); index.user(s, "thanks")
+    index.session("sub1", kind="subagent", parent="old")
+    index.assistant(index.session("sub2", kind="subagent", parent="old"), "report")
+    login = index.session("login", ended_at="2026-06-02T00:00:00Z")
+    index.user(login, "/login"); index.user(login, "/login")
+    one = index.session("one-turn", ended_at="2026-06-02T00:00:00Z")
+    index.user(one, "hi"); index.assistant(one, "hello")
+    live = index.session("live", ended_at="2999-01-01T00:00:00Z")
+    index.user(live, "a"); index.assistant(live, "b"); index.user(live, "c")
+    index.close()
+
+
+def deep(index, capsys, *args):
+    assert cp.main(["--dest", str(index.root), *args]) == 0
+    return capsys.readouterr().out
+
+
+def test_deep_plan_queues_by_last_activity_and_skips_idle_short_and_live_sessions(index, capsys):
+    deep_index(index)
+
+    out = deep(index, capsys, "deep-plan", "--run", "d")
+
+    rows = cp.tsv(index.root / "work/d/queue.tsv")
+    assert [r[0] for r in rows] == ["new", "old"]  # ended_at, not started_at, orders them
+    assert rows[1][3:5] == ["2", "2"]  # human turns, subagent count
+    assert [r[1] for r in cp.tsv(index.root / "work/d/subagents.tsv")] == ["sub1", "sub2"]
+    assert "1 no assistant turn" in out and "1 under 2 human turns" in out
+
+
+def test_deep_plan_refuses_an_existing_run(index, capsys):
+    deep_index(index)
+    deep(index, capsys, "deep-plan", "--run", "d")
+
+    with pytest.raises(SystemExit, match="already exists"):
+        cp.main(["--dest", str(index.root), "deep-plan", "--run", "d"])
+
+
+def test_deep_next_claims_in_order_and_skips_claimed_and_done(index, capsys):
+    deep_index(index)
+    deep(index, capsys, "deep-plan", "--run", "d")
+
+    assert deep(index, capsys, "deep-next", "--run", "d") == "new\tw\t0\n"
+    assert deep(index, capsys, "deep-next", "--run", "d", "--n", "5") == "old\tw\t2\n"
+    assert deep(index, capsys, "deep-next", "--run", "d") == ""
+    (index.root / "work/d/new.md").write_text("done")
+    assert deep(index, capsys, "deep-next", "--run", "d", "--reclaim") == "old\tw\t2\n"
+
+
+def test_deep_status_counts_and_lists_claims_without_an_md(index, capsys):
+    deep_index(index)
+    deep(index, capsys, "deep-plan", "--run", "d")
+    deep(index, capsys, "deep-next", "--run", "d", "--n", "2")
+    (index.root / "work/d/old.md").write_text("done")
+
+    out = deep(index, capsys, "deep-status", "--run", "d")
+
+    assert out == "queued 2, claimed 2, done 1, unclaimed 0\nclaimed, no md: new\n"
 
 
 # ------------------------------------------------------------- anchors and threads

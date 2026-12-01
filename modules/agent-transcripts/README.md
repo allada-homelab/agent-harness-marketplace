@@ -1,7 +1,7 @@
 # agent-transcripts
 
 Export Claude Code, pi and dsh transcripts into one on-device cache and index them in a
-derived sqlite database. Ten portable skills: `transcript-export-claude`,
+derived sqlite database. Eleven portable skills: `transcript-export-claude`,
 `transcript-export-pi` and `transcript-export-dsh` each do a read-only, incremental export
 of one harness's raw session files (host directories plus dev-container docker volumes for
 claude and dsh) into a cache root outside any git worktree, `transcript-ingest` builds
@@ -10,6 +10,7 @@ questions about tool use, sessions and activity across harnesses, `transcript-sw
 scans it for sessions worth a closer look, `transcript-review` judges those sessions one
 at a time, `transcript-analyze` reads one whole session and writes an analysis of it,
 `transcript-mine` runs analyze's fan-out read over the last N days in one command,
+`transcript-deep` analyzes every session in depth, newest first, one reader per session,
 `transcript-learn` turns what sessions taught into changes to each repo's agent knowledge,
 and the optional `transcript-decide` labels turns and sessions with a decision model.
 The raw files are
@@ -95,6 +96,19 @@ briefs the fan-out uses, and a table of which setup answers which question.
 `/transcript-mine 7` runs the whole fan-out over the last seven days with these defaults:
 refresh the index, plan, read, synthesize, verify, and report, asking before
 `transcript-learn` lands anything.
+
+## The deep run
+
+`transcript-deep` reads the whole history, not a sample: one reader agent per main session,
+newest last activity first, up to `--fanout` (default 10) at once. Each reader runs
+`transcript-analyze`'s page loop on its session, may hand the session's subagent transcripts
+and long page ranges to up to `--sub-fanout` (default 5) children, records its analysis
+under one run id and writes a markdown file per transcript into the run's work dir.
+`corpus.py deep-plan` writes the queue once (sessions with at least two human turns and one
+assistant message, leaving out any active in the last hour), `deep-next` claims the next
+sessions, and `deep-status` counts what is done, where done means the session's markdown file
+exists, so a stopped run resumes where it left off. `review.py themes --run-id` rolls the run
+up at the end.
 
 ## The learning pass
 
