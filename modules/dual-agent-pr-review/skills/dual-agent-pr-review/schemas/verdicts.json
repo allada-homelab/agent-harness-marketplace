@@ -31,7 +31,7 @@
           },
           "evidence": {
             "type": "string",
-            "description": "file:line references plus quoted code that you actually read this round. A verdict with no citation is not usable."
+            "description": "file:line references plus quoted code that you actually read this round. A verdict with no citation is not usable. Tag every claim about external behaviour (a library, framework, API, CLI, another module or repository) as `CONFIRMED (<file:line | command output | doc URL>): <claim>` or `INFERRED: <claim>`; one resting on an INFERRED or untagged claim cannot be blocking."
           }
         }
       }

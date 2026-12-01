@@ -149,14 +149,16 @@ when re-read against the code. Two failure modes cost you:
   mark `confidence: low` and say what would settle it in `evidence`.
 - **A vague finding cannot be defended.** "This could race" with no specific
   interleaving will be rejected. Name the two paths and the shared state.
-- **A claim about code you cannot read is not evidence.** If the failure depends
-  on another repository or a deployed service you have no checkout of, say so
-  and set `confidence: low`.
-- **Third-party and browser runtime behavior is code you cannot read unless you
-  read it.** Cite the dependency's source `file:line` in the worktree (its
-  `node_modules/`, virtualenv or vendored copy), or start `evidence` with
-  `UNVERIFIED-RUNTIME:`. Such a finding is `confidence: low` and at most
-  `fix-later`, whatever it would cost if true.
+- **Tag every claim about external behaviour.** Whatever a finding asserts about
+  how something behaves that you did not read in this run — a library,
+  framework, API, CLI or browser, a deployed service, another module or
+  repository — is written in `evidence` as
+  `CONFIRMED (<cite>): <claim>`, the cite being a `file:line` you read (the
+  dependency's source in `node_modules/`, the virtualenv, a vendored copy, a
+  context repository), output of a command you ran, or a doc URL; or as
+  `INFERRED: <claim>` when you could not check it. A finding whose failure rests
+  on an INFERRED or untagged claim cannot be blocking: rate it non-blocking,
+  `confidence: low`, `fix-later`, and say in `evidence` what would confirm it.
 
 Set `posting_line` to a line of the same `file` inside a changed hunk of
 `diff.patch` — that is where an inline review comment can attach. When the defect
