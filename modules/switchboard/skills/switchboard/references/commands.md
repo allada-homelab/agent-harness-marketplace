@@ -29,7 +29,7 @@ it acts as `<user>-terminal`, which can hold leases and post like any session.
 | `lease <resource> wait [--timeout <dur>]` | Block until you hold it (polls every 15 s); exit 3 at the timeout (default 240m). Run it in the background. |
 | `lease <resource> acquire [--purpose P] [--ttl <dur>]` | Take it now if it is free and you are first in the queue (or the queue is empty). Exit 1 otherwise, with the reason. |
 | `lease <resource> renew [--ttl <dur>]` | Extend your lease (default 60m). |
-| `lease <resource> release --result "<r>"` | Give it up; records the result and an observed snapshot, posts it, and tells the next in queue. `--note` and `--summary` are aliases. |
+| `lease <resource> release --result "<r>" --state "<s>"` | Give it up; records the result, the shared-state statement and an observed snapshot, posts them, and tells the next in queue. `--note` and `--summary` are aliases of `--result`. `--state` is required: what is left running or was reset, with the command that showed it, or the literal `NOT checked`. A release without it is refused. |
 | `lease <resource> kick --note "<why>"` | Remove someone else's lease and tell them directly. Ask them or the user first; it does not stop their processes. `--reason` and `--result` are aliases. |
 | `digest` | What a new session is shown at start. |
 

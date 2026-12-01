@@ -1376,7 +1376,8 @@ def cmd_lease(args) -> None:
         print(msg)
         if ok:
             print("Each tool call you make keeps it alive; for a longer idle stretch, `renew --ttl 2h`. "
-                  "Done: `release --result \"pass: … | fail: …; left running: …\"`.")
+                  "Done: `release --result \"pass: … | fail: …\" --state \"<left running or reset, and the command "
+                  "that showed it> | NOT checked\"`.")
         raise SystemExit(0 if ok else 1)
     if act == "wait":
         if not db.execute("SELECT 1 FROM queue WHERE resource = ? AND session = ?", (resource, row["id"])).fetchone():
@@ -1421,10 +1422,12 @@ def cmd_lease(args) -> None:
     if act in ("release", "kick"):
         if act == "release" and (not lease or lease["holder"] != row["id"]):
             die(f"you don't hold {resource}")
+        if act == "release" and not args.state.strip():
+            die("--state needs what is left running or was reset, with the command that showed it, or `NOT checked`")
         if act == "kick" and not lease:
             die(f"{resource} has no lease to kick")
         observed = observe(resource)
-        text = args.result if act == "release" else f"kicked {lease['holder_name']}: {args.note}"
+        text = f"{args.result} | state: {args.state}" if act == "release" else f"kicked {lease['holder_name']}: {args.note}"
         warnings = release_warnings(db, row, resource, lease, observed) if act == "release" else []
         db.execute("BEGIN IMMEDIATE")
         try:
@@ -1451,7 +1454,7 @@ def cmd_lease(args) -> None:
             post(db, row, f"{resource} is free and you are first in the queue: `switchboard lease {resource} acquire`", topic="lease", to=queue[0]["session"])
         print(f"{act}d {resource}" + (f"; next: {queue[0]['name']}" if queue else ""))
         if (observed or {}).get("running"):
-            print(f"still running: {observed.get('summary')}. If you meant to leave it, your result should say so.")
+            print(f"still running: {observed.get('summary')}. If you meant to leave it, your --state should say so.")
         for w in warnings:
             print(f"warning: {w}")
         return
@@ -1571,7 +1574,10 @@ def main(argv: list[str] | None = None) -> None:
         a.add_argument("--ttl", "--minutes", "--est", dest="ttl", type=minutes)
         a = lsub.add_parser("release")
         a.add_argument("--result", "--note", "--summary", dest="result", required=True,
-                       help="pass: … | fail: … | aborted: … and what you left running")
+                       help="pass: … | fail: … | aborted: …")
+        a.add_argument("--state", required=True,
+                       help="shared state you leave: what is left running or was reset, with the command that "
+                            "showed it; or the literal `NOT checked`")
         a = lsub.add_parser("kick")
         a.add_argument("--note", "--reason", "--result", dest="note", required=True)
         s.set_defaults(fn=cmd_lease, resource=None)

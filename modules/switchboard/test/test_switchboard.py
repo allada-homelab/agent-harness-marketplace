@@ -178,20 +178,32 @@ class Switchboard(unittest.TestCase):
         self.assertIn("1. work-sid-", status)
         self.assertIn("(you)", status)
         self.cli("B", "lease", "box", "wait", "--timeout", "0", ok=False)
-        self.cli("A", "lease", "box", "release", "--result", "pass: e2e green")
+        self.cli("A", "lease", "box", "release", "--result", "pass: e2e green", "--state", "NOT checked")
         self.assertIn("first in the queue", self.cli("C", "lease", "box", "acquire", ok=False).stdout)
         nudge = self.hook("B", "prompt", prompt="?")
         self.assertIn("released box: pass: e2e green", nudge)
         self.assertIn("box is free and you are first in the queue", nudge)
         self.assertIn("acquired box", self.cli("B", "lease", "box", "wait", "--timeout", "1").stdout)
         # --note and --summary are what agents reach for; both record the result.
-        self.cli("B", "lease", "box", "release", "--note", "fail: evals red")
+        self.cli("B", "lease", "box", "release", "--note", "fail: evals red", "--state", "NOT checked")
         self.assertIn("acquired box", self.cli("C", "lease", "box", "acquire").stdout)
-        self.cli("C", "lease", "box", "release", "--summary", "aborted: smoke skipped")
+        self.cli("C", "lease", "box", "release", "--summary", "aborted: smoke skipped", "--state", "NOT checked")
         ledger = self.cli("C", "ledger", "ls", "--resource", "box").stdout
         self.assertIn("release: [box] pass: e2e green", ledger)
         self.assertIn("release: [box] fail: evals red", ledger)
         self.assertIn("release: [box] aborted: smoke skipped", ledger)
+
+    def test_release_requires_a_shared_state_statement(self):
+        self.hook("A", "session-start")
+        self.cli("A", "lease", "box", "acquire")
+        self.assertIn("--state", self.cli("A", "lease", "box", "release", "--result", "pass", ok=False).stderr)
+        self.assertIn("NOT checked", self.cli("A", "lease", "box", "release", "--result", "pass", "--state", " ",
+                                              ok=False).stderr)
+        self.assertIn("held by", self.cli("A", "lease", "box", "status").stdout)  # still held after both refusals
+        self.cli("A", "lease", "box", "release", "--result", "pass",
+                 "--state", "stack stopped (`inv status`: nothing running)")
+        self.assertIn("release: [box] pass | state: stack stopped (`inv status`: nothing running)",
+                      self.cli("A", "ledger", "ls", "--resource", "box").stdout)
 
     def test_durations_aliases_and_full_posts(self):
         self.hook("A", "session-start")
@@ -219,13 +231,13 @@ class Switchboard(unittest.TestCase):
         self.assertIn("wrote to the shared demo-db", got)
         read = "psql demo -c 'select count(*) from users'"
         self.assertEqual(self.hook("A", "post-tool", adapters="demo", tool_name="Bash", tool_input={"command": read}), "")
-        out = self.cli("A", "lease", "box", "release", "--result", "pass").stdout
+        out = self.cli("A", "lease", "box", "release", "--result", "pass", "--state", "NOT checked").stdout
         self.assertIn("warning: 1 write(s) to demo-db with no ledger entry", out)
         self.assertIn("write: [demo-db] psql demo", self.cli("A", "ledger", "ls").stdout)
         self.cli("A", "lease", "box", "acquire")
         self.hook("A", "post-tool", adapters="demo", tool_name="Bash", tool_input={"command": write})
         self.cli("A", "ledger", "add", "granted user 2 access", "--resource", "demo-db", "--rollback", "set it to 0")
-        self.assertNotIn("warning", self.cli("A", "lease", "box", "release", "--result", "pass").stdout)
+        self.assertNotIn("warning", self.cli("A", "lease", "box", "release", "--result", "pass", "--state", "NOT checked").stdout)
 
     def test_lease_posts_skip_sessions_outside_the_resource(self):
         self.hook("A", "session-start")
@@ -296,7 +308,7 @@ class Switchboard(unittest.TestCase):
         self.assertIn("doing: e2e for PR 7", self.cli("A", "who").stdout)
         with self.db() as db:
             db.execute("UPDATE sessions SET last_seen = last_seen - 30000 WHERE id = 'sid-A'")
-        self.cli("B", "lease", "box", "release", "--result", "pass")
+        self.cli("B", "lease", "box", "release", "--result", "pass", "--state", "NOT checked")
         out = self.cli("B", "who").stdout
         self.assertIn("+1 quiet for over 6h", out)
         self.assertIn("AI-1: thing", self.cli("B", "who", "--all").stdout)
@@ -687,7 +699,7 @@ class InProcess(unittest.TestCase):
                             (self.b["id"], self.b["name"]))
             return self.facts
         self.sb.observe = hijack
-        args = type("Args", (), {"resource": "box", "action": "release", "result": "done"})()
+        args = type("Args", (), {"resource": "box", "action": "release", "result": "done", "state": "NOT checked"})()
         with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "sid-A"}):
             with self.assertRaises(SystemExit) as ctx:
                 self.sb.cmd_lease(args)

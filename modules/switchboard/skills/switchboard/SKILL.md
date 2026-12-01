@@ -27,7 +27,9 @@ and follow rule 1 by hand, because the lease rule is not enforced.
    resource — it also reports what is *actually* running and flags a mismatch).
    Then `join --est <min> --purpose "<what you will prove>"`, run `wait` in the
    background where your shell tool can, and keep doing other work until it returns. Release as soon as you are done:
-   `release --result "pass: … | fail: … ; left running: …"`. Join only when you can use it the
+   `release --result "pass: … | fail: …" --state "<what is left running or was reset, and the
+   command that showed it>"`. `--state` is required. If you did not check, write `--state "NOT checked"`;
+   never guess. Join only when you can use it the
    moment it is yours; setup work (worktree bootstrap, a plain image build) happens before you
    join. When it is free and nobody is queued, `acquire --purpose "…"` takes it at once.
    `switchboard stack <verb>` is shorthand for `switchboard lease <resource> <verb>` only when
@@ -47,7 +49,7 @@ and follow rule 1 by hand, because the lease rule is not enforced.
    `switchboard ledger add "<what>" --resource <db> --rollback "<exact undo>"`. A write an adapter
    recognizes is logged as a bare `write` and nudges you for this entry; `stack release` warns
    about writes you never described and about observed facts (such as a migration revision) that
-   changed during your lease. Restore them before releasing, or say in `--result` why they stay.
+   changed during your lease. Restore them before releasing, or say in `--state` why they stay.
 5. **Talk to sessions instead of making the user relay.** Before asking the user about another
    session's work, ask that session. Before you work in an existing PR's worktree or branch,
    run `switchboard find <PR url or branch>`: another live session on it can change files under
