@@ -2254,7 +2254,7 @@ written against dsh `0.1.1-rc.2`/`0.1.2` and describe a narrower delegation surf
 - **`modules/agent-transcripts/*`** model transcripts as `kind: main | subagent`. With continuable
   children and fork-seeded children, the dsh transcript export/query should treat a continuable
   child session as its own addressable session (stable id) and a fork child as a distinct lineage,
-  and the transcript-export-dsh skill should reflect the current session-log format.
+  and the dsh export in the transcript-ingest skill should reflect the current session-log format.
 - **The subagent-model-selection preference** (a session-level allowlist of exact provider/model
   routes) is not described anywhere in the repo's skills; it changes how a skill should phrase
   "use a cheap model for the subagent" (a route may be rejected by the allowlist, not just by cost).

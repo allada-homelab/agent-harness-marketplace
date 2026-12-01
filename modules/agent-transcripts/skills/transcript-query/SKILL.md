@@ -42,10 +42,10 @@ Placeholders are positional, which keeps user-supplied strings out of the SQL te
 uv run --script ./query.py "SELECT count(*) FROM tool_calls WHERE name = ?" Bash
 ```
 
-Options: `--dest DIR` overrides the cache root (same resolution as the export and ingest
-skills), `--limit N` sets the row cap (default 50), `--width N` the per-cell character cap
+Options: `--dest DIR` overrides the cache root (same resolution as the ingest
+skill), `--limit N` sets the row cap (default 50), `--width N` the per-cell character cap
 (default 200). If the index does not exist yet, run
-`uv run --script ../transcript-ingest/transcripts.py ingest` first.
+`uv run --script ../transcript-ingest/transcripts.py refresh` first.
 
 ## Worked queries
 

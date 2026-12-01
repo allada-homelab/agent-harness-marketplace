@@ -1,5 +1,7 @@
 import json
 import os
+import shutil
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -277,6 +279,44 @@ def test_manifest_merge_keeps_other_harnesses(tmp_path):
     assert second["harnesses"]["claude"]["sources"][0]["files"] == 1
     assert second["harnesses"]["dsh"]["sources"][0]["files"] == 1
     assert (dest / "raw/dsh/host/sessions/key/sid/session.jsonl.zstd").exists()
+
+
+# ------------------------------------------------------------------ refresh
+
+
+def _refresh_env(tmp_path, monkeypatch):
+    """Claude has sessions; pi and dsh have none; docker is missing."""
+    config = tmp_path / "claude-config"
+    shutil.copytree(Path(__file__).parent / "fixtures" / "claude", config)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    _pi_env(monkeypatch, tmp_path / "pi-agent")
+    monkeypatch.setenv("DSH_HOME", str(tmp_path / "dsh-home"))
+    monkeypatch.setattr(tr.shutil, "which", lambda _: None)
+    return tmp_path / "cache"
+
+
+def test_refresh_exports_every_harness_then_ingests(tmp_path, monkeypatch, capsys):
+    dest = _refresh_env(tmp_path, monkeypatch)
+
+    assert tr.main(["refresh", "--dest", str(dest)]) == 0
+    err = capsys.readouterr().err
+    assert "no dsh transcript sources found" in err
+    assert (dest / "raw/claude/host/projects/-tmp-proj/s1.jsonl").exists()
+    manifest = json.loads((dest / "manifest.json").read_text())
+    assert set(manifest["harnesses"]) == {"claude", "pi"}  # pi's default root is always listed
+    conn = sqlite3.connect(dest / "transcripts.db")
+    assert conn.execute(
+        "SELECT count(*) FROM sessions WHERE harness = 'claude'"
+    ).fetchone()[0] > 0
+    conn.close()
+
+
+def test_refresh_dry_run_writes_nothing(tmp_path, monkeypatch, capsys):
+    dest = _refresh_env(tmp_path, monkeypatch)
+
+    assert tr.main(["refresh", "--dest", str(dest), "--dry-run"]) == 0
+    assert "(dry run)" in capsys.readouterr().out
+    assert not dest.exists()
 
 
 # ------------------------------------------------------------ atomic copies

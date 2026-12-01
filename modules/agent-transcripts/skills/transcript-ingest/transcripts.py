@@ -12,6 +12,7 @@ from docker named volumes used by dev containers are copied under
 Sources are never mutated: volume reads run in a throwaway `alpine` container with
 the volume mounted `:ro`. The output root must never be inside a git worktree.
 
+    uv run --script transcripts.py refresh [--dry-run] [--dest DIR]   # export every harness, then ingest
     uv run --script transcripts.py export claude|pi|dsh [--dry-run] [--dest DIR] [--json]
     uv run --script transcripts.py ingest [--dest DIR] [--rebuild]   # 75 = another run holds the lock
     uv run --script transcripts.py annotate [--dest DIR] [--min-sessions N] [--exclude-role R]
@@ -2239,6 +2240,14 @@ def cmd_ingest(args) -> int:
     return 0
 
 
+def cmd_refresh(args) -> int:
+    """Export every harness, then ingest; a dry run only plans the exports."""
+    dest = ["--dest", args.dest] if args.dest else []
+    for harness in HARNESSES:
+        main(["export", harness, *dest, *(["--dry-run"] if args.dry_run else [])])
+    return 0 if args.dry_run else main(["ingest", *dest])
+
+
 def cmd_stats(args) -> int:
     conn = open_db(resolve_dest(args.dest))
     print(stats(conn))
@@ -2330,6 +2339,15 @@ def main(argv: list[str] | None = None) -> int:
         help="reparse everything into a new generation, then swap it in",
     )
     p_ingest.set_defaults(func=cmd_ingest)
+
+    p_refresh = sub.add_parser(
+        "refresh", help="export every harness, then build or refresh the index"
+    )
+    p_refresh.add_argument("--dest", help="cache root")
+    p_refresh.add_argument(
+        "--dry-run", action="store_true", help="plan the exports only, write nothing"
+    )
+    p_refresh.set_defaults(func=cmd_refresh)
 
     p_stats = sub.add_parser("stats", help="summarize the cache and the index")
     p_stats.add_argument("--dest", help="cache root")

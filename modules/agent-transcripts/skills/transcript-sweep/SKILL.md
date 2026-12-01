@@ -27,7 +27,7 @@ Useful narrowing, all optional:
 - `--no-db` — skip the store; only `--out`, if given, is written.
 - `--long-result 5000`, `--long-session 150` — the two size thresholds.
 - `--top 20` — how many sessions the summary ranks.
-- `--dest DIR` — the cache root, same resolution as the export, ingest and query skills.
+- `--dest DIR` — the cache root, same resolution as the ingest and query skills.
 
 If it exits 2 saying the index is at an older parser version, run the `transcript-ingest`
 skill first; the sweep needs what the current parser records. Finding flags is not a failure:

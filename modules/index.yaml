@@ -4,7 +4,7 @@
 # `tags` are for client-side exclusion. Regenerate: bin/render-index.py --write
 modules:
 - name: agent-transcripts
-  version: 0.21.0
+  version: 0.22.0
   kinds:
   - skills
   - dsh-plugin
@@ -40,39 +40,6 @@ modules:
       questions about every human turn (correction, approval, frustration) and every session's request
       and final report (claimed outcome, tests claimed, shipped, open items, task kind) — and store the
       probabilities in the findings database.
-  - name: transcript-export-claude
-    path: modules/agent-transcripts/skills/transcript-export-claude/SKILL.md
-    harness:
-    - claude
-    - dsh
-    - pi
-    tags:
-    - observability
-    command: false
-    summary: Export Claude Code transcript JSONL from the host config directory and dev-container docker
-      volumes into the on-device agent-transcripts cache.
-  - name: transcript-export-dsh
-    path: modules/agent-transcripts/skills/transcript-export-dsh/SKILL.md
-    harness:
-    - claude
-    - dsh
-    - pi
-    tags:
-    - observability
-    command: false
-    summary: Export dsh (DeepSeek harness) zstd session logs from the host DSH_HOME and dev-container
-      docker volumes into the on-device agent-transcripts cache.
-  - name: transcript-export-pi
-    path: modules/agent-transcripts/skills/transcript-export-pi/SKILL.md
-    harness:
-    - claude
-    - dsh
-    - pi
-    tags:
-    - observability
-    command: false
-    summary: Export pi coding-agent session JSONL from its settings and default session directories into
-      the on-device agent-transcripts cache.
   - name: transcript-ingest
     path: modules/agent-transcripts/skills/transcript-ingest/SKILL.md
     harness:
@@ -82,8 +49,8 @@ modules:
     tags:
     - observability
     command: false
-    summary: Build or refresh the derived sqlite index over exported Claude Code, pi and dsh transcripts
-      in the agent-transcripts cache.
+    summary: Export Claude Code, pi and dsh transcripts into the on-device agent-transcripts cache and
+      build or refresh the derived sqlite index over them.
   - name: transcript-learn
     path: modules/agent-transcripts/skills/transcript-learn/SKILL.md
     harness:
