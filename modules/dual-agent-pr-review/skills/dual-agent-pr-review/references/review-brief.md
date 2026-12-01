@@ -167,6 +167,12 @@ when no changed line in that file relates to it, use 0.
 
 ## Output
 
+On macOS the shell may be bash 3.2: no heredoc inside `$(...)`, no `sed -i` without a suffix.
+
+Before you return, check: every finding names a concrete failure and a `file:line`
+you opened; every external-behaviour claim is tagged CONFIRMED or INFERRED; no blocking
+finding rests on an INFERRED claim; every `posting_line` is a changed line or 0.
+
 Return a single JSON object matching the schema you were given. No prose outside
 it, no markdown fence. Your finding ids must use the prefix **{{ID_PREFIX}}**
 (`{{ID_PREFIX}}1`, `{{ID_PREFIX}}2`, …).

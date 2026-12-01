@@ -141,7 +141,12 @@ Use child agents, up to the number your caller allows (5 when it names none), fo
 
 Run children in the **foreground**, several in one message so they run in parallel; never
 background them. A child sees none of your conversation: give it the path to this file, the
-ids or pages it owns, the run id, its notes path and the standing instructions paths.
+ids or pages it owns, the run id, its notes path and the standing instructions paths. Also
+give it this line: "On macOS the shell may be bash 3.2: no heredoc inside `$(...)`, no `sed -i`
+without a suffix." End the brief with what done means. A sub-id child is done when
+`record-analysis` exited 0 for each id it owns. A page-range child is done when every page
+it owns was read and each note has an ord and a verbatim quote. Merge page-range notes by
+ord: notes on the same ord are one finding.
 
 **A child dispatch may be refused.** Children share the harness's concurrent-agent limit
 with every other agent running now. Do not retry a refused dispatch: do that work yourself
