@@ -104,7 +104,8 @@ out of scope. Use the second list before suggesting any follow-up PR.
 example the service on the other side of an API this PR calls). Without one, both
 briefs tell the reviewers that cross-repo claims are low-confidence, and the
 reconciliation brief forbids CONFIRMing what a reviewer could not read. Before
-`prepare`, skim `gh pr diff <n> --name-only` and the diff: when the PR makes a
+`prepare`, skim `gh pr diff <n> --name-only`, opening only the files whose names
+suggest it, for one question: when the PR makes a
 deployed service read, call or need something new (a bucket, a secret, an IAM
 action, another service's route), pass the checkout that grants it — usually the
 infra repo — as `--context-repo` if one sits beside the PR's repo. Without it, a
@@ -147,15 +148,19 @@ ${CLAUDE_SKILL_DIR}/scripts/dual_review.sh run --only codex <RUN_DIR> round1 fin
 ```
 
 `run` moves the failed attempt to `<round>/attempt-N/` first and leaves the other
-side's result alone. Never rename run files, re-run a side by hand outside the
+side's `ok` result alone; a left-out side with no `ok` result reads `skipped (--only
+<side>)`, and only the side run decides the exit code. Never rename run files, re-run a side by hand outside the
 script, or write a `.status` yourself — the script's evidence gate is the only
 thing standing between a review and a hallucinated one. If you cannot get a side
 to run, follow *When codex cannot run*; do not proceed with one side on your own
 judgment.
 
-While waiting, read the diff yourself. You will need the context to judge the
-disagreements, and reading it now costs nothing. Do not send the user a verdict
-from the side that finished first.
+Do not read the whole diff yourself. Both reviewers read `<RUN_DIR>/diff.patch`
+themselves — every brief gives them its path — and a large diff in your own
+context crowds out the judging. Read `git -C <WORKTREE> diff --stat <MERGE_BASE>
+HEAD` (both values are in `config.env`) for the shape, and open only the hunks a
+finding cites when you judge it. Do not send the user a verdict from the side
+that finished first.
 
 ## Step 4 — build the Venn diagram
 
@@ -202,12 +207,13 @@ which the PR has already fixed — and bot reviewers in particular are confident
 wrong often enough that adjudicating them is real value. It is also how Step 8
 knows which findings an existing thread already covers.
 
-Compose each side's prompt from `${CLAUDE_SKILL_DIR}/references/comment-brief.md`, filling
-`{{SELF_FINDINGS}}` with that agent's own round-1 findings and `{{COMMENTS}}`
-with the rendered comment list. Write them to
-`<RUN_DIR>/comments_round/{claude,codex}.prompt.md`, then:
+Render each side's prompt from `${CLAUDE_SKILL_DIR}/references/comment-brief.md`
+with `render`, filling `SELF_FINDINGS` with that agent's own round-1 findings and
+`COMMENTS` with the rendered comment list (see Step 6 for how), then:
 
 ```bash
+${CLAUDE_SKILL_DIR}/scripts/dual_review.sh render ${CLAUDE_SKILL_DIR}/references/comment-brief.md \
+  <RUN_DIR> --from <values.json> > <RUN_DIR>/comments_round/claude.prompt.md
 ${CLAUDE_SKILL_DIR}/scripts/dual_review.sh run <RUN_DIR> comments_round comment-verdicts
 ```
 
@@ -230,18 +236,31 @@ comment** is worth reporting so the author can stop acting on it.
 
 ## Step 6 — reconciliation rounds
 
-Compose each side's prompt from
-`${CLAUDE_SKILL_DIR}/references/reconciliation-brief.md`, filling every `{{PLACEHOLDER}}`, and write
-them to `<RUN_DIR>/roundN/{claude,codex}.prompt.md`. Then:
+Render each side's prompt from
+`${CLAUDE_SKILL_DIR}/references/reconciliation-brief.md` into
+`<RUN_DIR>/roundN/{claude,codex}.prompt.md`. Never fill a template by hand: a
+diff's JSX `{{ }}` or a missed placeholder breaks the brief silently. Put the
+round's values in a JSON object — `jq` reads findings and dockets from files
+untouched — and `render` fills the run's own facts (`PR_URL`, `PR_HEAD`,
+`PR_HEAD_OID`, `MERGE_BASE`, `RUN_DIR`) from the run dir:
 
 ```bash
+jq -n --rawfile self <self-findings> --rawfile other <other-findings> --rawfile docket <docket> \
+  '{SELF_LABEL: "Reviewer A", OTHER_LABEL: "Reviewer B", ROUND: "2", MAX_ROUNDS: "3",
+    SELF_FINDINGS: $self, OTHER_FINDINGS: $other, DOCKET: $docket, PRIOR_EXCHANGE: ""}' \
+  > <RUN_DIR>/round2/values-claude.json
+${CLAUDE_SKILL_DIR}/scripts/dual_review.sh render ${CLAUDE_SKILL_DIR}/references/reconciliation-brief.md \
+  <RUN_DIR> --from <RUN_DIR>/round2/values-claude.json > <RUN_DIR>/round2/claude.prompt.md
 ${CLAUDE_SKILL_DIR}/scripts/dual_review.sh run <RUN_DIR> round2 verdicts
 ```
 
+`render` replaces only the template's own `{{KEY}}`s and copies every value
+verbatim. It exits non-zero naming any key left without a value; give an empty
+one explicitly (`PRIOR_EXCHANGE: ""`, or `KEY=` on the command line). A failed
+render leaves an empty prompt file behind — re-render before `run`.
+
 Again in the background, again in parallel. A side whose docket is empty gets no
-prompt file; `run` records it as skipped rather than failing. Write the heredoc
-that builds a prompt with a quoted delimiter (`<<'EOF'`) — an unquoted one lets the
-shell expand the backticks in the findings.
+prompt file; `run` records it as skipped rather than failing.
 
 **Round 2 dockets are mandatory.** Each side adjudicates what it did not raise:
 

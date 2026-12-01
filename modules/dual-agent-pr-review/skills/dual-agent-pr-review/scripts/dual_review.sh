@@ -583,13 +583,14 @@ cmd_run() {
   done
   (( ${#sides[@]} )) || die "no prompts in $dir (write claude.prompt.md and/or codex.prompt.md first)"
 
-  # Later rounds are composed by hand from the brief templates, and an unfilled
-  # placeholder is silent: the agent receives the literal {{DOCKET}} and answers
-  # around it. Cheaper to refuse the launch than to debug the verdicts.
+  # A prompt not built with `render` can carry an unfilled placeholder, which is
+  # silent: the agent receives the literal {{DOCKET}} and answers around it.
+  # Cheaper to refuse the launch than to debug the verdicts. One character at
+  # least: a diff's JSX `style={{}}` is not a placeholder.
   # `|| true` is load-bearing: grep exits 1 when it finds nothing, and under
   # `set -euo pipefail` that would abort the run on the happy path.
   local unfilled
-  unfilled=$(for who in "${sides[@]}"; do grep -oh '{{[A-Z_]*}}' "$dir/$who.prompt.md" 2>/dev/null; done | sort -u | tr '\n' ' ' || true)
+  unfilled=$(for who in "${sides[@]}"; do grep -oh '{{[A-Z_][A-Z_]*}}' "$dir/$who.prompt.md" 2>/dev/null; done | sort -u | tr '\n' ' ' || true)
   [[ -z "${unfilled// /}" ]] || die "unfilled placeholders in $dir prompts: $unfilled"
 
   # Both reviewers read untrusted PR content (diff, description, comments) from a
@@ -639,6 +640,13 @@ Every other shell command (ls, cat, grep, find, rg, sed) is denied — read and 
   for who in claude codex; do
     [[ -f "$dir/$who.prompt.md" || -f "$dir/$who.status" ]] || echo "skipped (no prompt — empty docket)" > "$dir/$who.status"
   done
+  # The side --only leaves out keeps an ok result; anything else (never run, or a
+  # failed attempt) would read as "running" or fail this run, so it says skipped.
+  # A failed side left no usable <side>.json, so nothing stale needs moving.
+  if [[ -n "$only" ]]; then
+    who=$([[ $only == claude ]] && echo codex || echo claude)
+    [[ "$(cat "$dir/$who.status" 2>/dev/null)" == ok* ]] || echo "skipped (--only $only)" > "$dir/$who.status"
+  fi
 
   # `|| rc=$?` is load-bearing: this subshell inherits `set -e`, so a bare failing
   # launch would end it before the exit code is written, and every non-zero exit
@@ -710,12 +718,47 @@ Every other shell command (ls, cat, grep, find, rg, sed) is denied — read and 
       echo "failed (exit $(cat "$dir/codex.exit" 2>/dev/null || echo '?')): $cause" > "$dir/codex.status"
     fi
   done
+  # Only the sides started this run decide its exit code.
   local rc=0
-  for who in claude codex; do
+  for who in "${sides[@]}"; do
     case "$(cat "$dir/$who.status" 2>/dev/null)" in ok*|skipped*) ;; *) rc=1 ;; esac
   done
   cmd_status "$run_dir" "$round"
   return $rc
+}
+
+# ── render ───────────────────────────────────────────────────────────────────
+# Fills a later-round brief template. Only the template's own {{KEY}}s are
+# replaced, in one jq pass that never re-scans a value, so a diff's JSX `{{ }}`,
+# `${VAR}` or `&` is copied verbatim. A key with no value fails the render rather
+# than reaching a reviewer as literal text; an empty value (KEY=) counts as filled.
+cmd_render() {
+  local template="${1:?template}" run_dir="${2:?run_dir}"; shift 2
+  [[ -f "$template" ]] || die "render: no such template: $template"
+  # shellcheck disable=SC1091
+  source "$run_dir/config.env"
+  # Values go through a file, not argv: Linux caps one argument at 128 KiB.
+  # Global, not local: the EXIT trap fires after this function has returned.
+  RENDER_VALS=$(mktemp "${TMPDIR:-/tmp}/dual-review-render.XXXXXX")
+  trap 'rm -f "$RENDER_VALS" "$RENDER_VALS.new"' EXIT
+  local vals="$RENDER_VALS"
+  jq --arg rd "$run_dir" --arg mb "$MERGE_BASE" \
+    '{PR_URL: .url, PR_HEAD: .headRefName, PR_HEAD_OID: .headRefOid, MERGE_BASE: $mb, RUN_DIR: $rd}' \
+    "$run_dir/pr.json" > "$vals"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --from) jq -e 'type == "object"' "${2:?--from <file>}" >/dev/null 2>&1 || die "render: --from $2 is not a JSON object"
+              jq -s '.[0] + .[1]' "$vals" "$2" > "$vals.new" && mv "$vals.new" "$vals"; shift 2 ;;
+      *=*)    jq --arg k "${1%%=*}" --arg v "${1#*=}" '. + {($k): $v}' "$vals" > "$vals.new" && mv "$vals.new" "$vals"; shift ;;
+      *) die "render: expected KEY=VALUE or --from <file>, got: $1" ;;
+    esac
+  done
+  local missing
+  missing=$(jq -rn --rawfile t "$template" --slurpfile v "$vals" \
+    '[$t | scan("\\{\\{([A-Z_]+)\\}\\}") | .[0]] | unique - ($v[0] | keys) | map("{{\(.)}}") | join(" ")')
+  [[ -z "$missing" ]] || die "render: unfilled placeholders in $template: $missing"
+  jq -jn --rawfile t "$template" --slurpfile v "$vals" \
+    '$v[0] as $v | $t | gsub("\\{\\{(?<k>[A-Z_]+)\\}\\}"; $v[.k] | tostring)'
 }
 
 cmd_status() {
@@ -769,6 +812,7 @@ case "${1:-}" in
   prepare)   shift; cmd_prepare "$@" ;;
   run)       shift; cmd_run "$@" ;;
   status)    shift; cmd_status "$@" ;;
+  render)    shift; cmd_render "$@" ;;
   anchors)   shift; cmd_anchors "$@" ;;
   cleanup)   shift; cmd_cleanup "$@" ;;
   *) cat >&2 <<'USAGE'
@@ -780,6 +824,7 @@ usage: dual_review.sh <command>
           [--since <prior run_dir>] [--context-repo <path>]...
   run     [--only claude|codex] <run_dir> <round> <findings|verdicts|comment-verdicts>
   status  <run_dir> <round>
+  render  <template> <run_dir> [KEY=VALUE]... [--from <values.json>]
   anchors <run_dir> [<path> <line>]
   cleanup <run_dir>
 USAGE
