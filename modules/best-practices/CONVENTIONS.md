@@ -126,17 +126,13 @@ in the discussion when the agent proposes fixes. The scale is:
 | **low** | Quality-of-life, readability, or hygienic — the project keeps working without fixing it, but it's a real improvement. |
 | **needs-judgment** | Rule may or may not apply depending on context the agent can't determine from the file alone. Surface as a question, not a finding. |
 
-Severity is **not** stored in the rule entry itself. It's assigned by
-audit skills (like `containers-audit`) based on the rule and the
-context. Two reasons:
-
-1. The same rule can be high-severity in production and low-severity
-   in a throwaway dev container — context decides.
-2. Storing severity in the rule entry creates drift between the rule
-   and the audit's severity table.
-
-The audit skill for each domain owns the severity mapping for the
-rules in that domain.
+Severity is **not** stored in the rule entry, and no table maps rules to
+severities. The `best-practices-audit` skill assigns it per finding, for
+the repository being audited, because the same rule can be high-severity
+in production and low-severity in a throwaway dev container — context
+decides. (A per-domain severity table was tried in the retired
+`containers-audit` skill; it drifted, missing 35 newer rules by
+2026-11-30.)
 
 ## Rule file shape
 
@@ -377,7 +373,7 @@ Key details:
   rule set by name from the slash-command menu; Claude still
   auto-activates it from the description. Add `argument-hint:` only
   when the skill takes arguments: dual-mode interactive skills (like
-  `qpkg-best-practices`) and `*-audit` skills (like `containers-audit`).
+  `qpkg-best-practices`) and `best-practices-audit`.
 - **`## Finding rules` belongs in the top 50 lines** (right after the
   intro paragraph). `tools/rules.py render` writes the block between
   its markers — the layout, the lookup and search commands with this

@@ -27,6 +27,18 @@ Should NOT activate:
 - Generic questions about software best practices without reference to this library.
 - Container or Docker questions (those route to containers-best-practices).
 
+## best-practices-audit
+
+Should activate:
+
+- "Audit this repo against best practices"
+- "Run a best-practices audit on the Python and uv setup"
+- "Harden our Dockerfiles and compose files" (whole-repo scan)
+
+Should NOT activate:
+
+- A question about one rule or one file ("What's DOCKER-005?", "Review my Dockerfile") — the domain skill answers it.
+
 ## containers-best-practices
 
 Should activate:

@@ -302,13 +302,9 @@ def render_guide(skill: str, skill_topics: list[Topic]) -> str:
         lines.append(f"   - one tag: `grep -rlE '^tags: .*\\b{tags.most_common(1)[0][0]}\\b' references/`")
     lines.append("   - any text: `grep -rli '<term>' references/`")
     steps = [
-        "To audit a repository, write a checklist from this skill's directory:"
-        " `uv run --script ../../tools/rules.py checklist <out-dir> <skill>...`, naming each `*-best-practices`"
-        " skill that may apply and an `<out-dir>` outside the audited repo. In `00-overview.md`, mark each skill's"
-        " row and each applicability check `applies` or `n/a`. Then give every topic file a final status per rule:"
-        " `pass`, `fix`, `review` (a person must decide) or `n/a`, each with evidence. To split the work, give"
-        " each agent its own topic files. The audit is done only when"
-        " `uv run --script ../../tools/rules.py checklist --verify <out-dir>` exits 0.",
+        "To audit a repository, follow [`best-practices-audit`](../best-practices-audit/SKILL.md): it writes a"
+        " checklist of every rule (`tools/rules.py checklist`), marks each `pass`, `fix`, `review` or `n/a` with"
+        " evidence, and is done only when `rules.py checklist --verify` exits 0.",
     ]
     steps += ["A file with `status: deprecated` is a retired ID that is never reused; follow its `superseded_by`.",
               "Cite rule IDs in what you tell the user."]
