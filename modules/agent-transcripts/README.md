@@ -1,11 +1,11 @@
 # agent-transcripts
 
 Export Claude Code, pi and dsh transcripts into one on-device cache and index them in a
-derived sqlite database. Ten portable skills: `transcript-export-claude`,
-`transcript-export-pi` and `transcript-export-dsh` each do a read-only, incremental export
-of one harness's raw session files (host directories plus dev-container docker volumes for
-claude and dsh) into a cache root outside any git worktree, `transcript-ingest` builds
-the derived sqlite index over everything exported, `transcript-query` reads it to answer
+derived sqlite database. Eight portable skills: `transcript-ingest` does a read-only,
+incremental export of every harness's raw session files (host directories plus
+dev-container docker volumes for claude and dsh) into a cache root outside any git worktree
+and builds the derived sqlite index over them (`transcripts.py refresh` does both),
+`transcript-query` reads it to answer
 questions about tool use, sessions and activity across harnesses, `transcript-sweep`
 scans it for sessions worth a closer look, `transcript-review` judges those sessions one
 at a time, `transcript-analyze` reads one whole session and writes an analysis of it,
@@ -14,8 +14,7 @@ per session,
 `transcript-learn` turns what sessions taught into changes to each repo's agent knowledge,
 and the optional `transcript-decide` labels turns and sessions with a decision model.
 The raw files are
-canonical; the database is rebuildable and safe to delete. The three export skills call the
-one script that ships beside the ingest skill.
+canonical; the database is rebuildable and safe to delete.
 
 Because the index holds the user's whole chat history, `transcript-query` is built around
 aggregates: its helper caps every cell and every result set, so answering a question does not

@@ -1,23 +1,40 @@
 ---
 name: transcript-ingest
-description: Build or refresh the derived sqlite index over exported Claude Code, pi and dsh transcripts in the agent-transcripts cache. Use when the user wants to "index transcripts", "ingest transcripts into sqlite", or "refresh the transcript index". The database is derived and safe to delete; raw files stay canonical. Querying it is the transcript-query skill.
+description: Export Claude Code, pi and dsh transcripts into the on-device agent-transcripts cache and build or refresh the derived sqlite index over them. Use when the user wants to "export claude, pi or dsh transcripts", "collect chat histories", "index transcripts", "ingest transcripts into sqlite", or "refresh the transcript index". Read-only and incremental; never writes into a git repo. The database is derived and safe to delete; raw files stay canonical. Querying it is the transcript-query skill.
 tags: [observability]
 ---
 
 # transcript-ingest
 
-Parses the raw transcripts the three export skills copied into the agent-transcripts cache
-and writes one sqlite database beside them, so later analysis queries a single schema
+Copies Claude Code, pi and dsh session files from every place they live on this machine
+(host directories and dev-container docker volumes) into the agent-transcripts cache, then
+parses them into one sqlite database beside them, so later analysis queries a single schema
 instead of re-parsing three formats.
 
 **The raw files are canonical; the database is derived.** Deleting it loses nothing — a
 rebuild re-reads `raw/`. A parse failure is recorded against the file and does not stop the
 run.
 
+## Refresh: export every harness, then index
+
+```bash
+# Dry-run first: lists each source and the file count it would copy, writes nothing.
+uv run --script ./transcripts.py refresh --dry-run
+
+# Export claude, pi and dsh, then ingest.
+uv run --script ./transcripts.py refresh
+```
+
+This is the step every recipe that says "refresh the index" means. A re-run copies only
+files whose size or integer mtime changed. A harness with no sessions, or a machine without
+docker, gets a warning, not an error. `refresh` exits as `ingest` does (below). Where each
+harness's files come from, the `raw/` layout, the manifest and the single-harness
+`export <harness>` command are in `./references/export.md`.
+
 ## The commands
 
 ```bash
-# Index everything new or changed since the last run.
+# Index everything new or changed since the last run, without exporting.
 uv run --script ./transcripts.py ingest
 
 # Re-parse everything into a fresh database (a parser change does this on its own).
@@ -37,8 +54,7 @@ uv run --script ./transcripts.py coverage
 ```
 
 Options: `--dest DIR` overrides the cache root (default `$AGENT_TRANSCRIPT_DIR`, else an
-`agent-transcripts` directory inside the user's cache directory), matching the export
-skills.
+`agent-transcripts` directory inside the user's cache directory) on every command.
 
 ## One run at a time, and a live index that is never rebuilt in place
 
@@ -156,6 +172,10 @@ noticed rather than indexed twice.
 ## Privacy invariants
 
 - **Transcripts and anything derived from them never enter a git repo** — the database is as
-  sensitive as the raw files. The worktree guard refuses a cache root inside a git worktree.
-- Raw files are read, never rewritten; the exports stay the source of truth.
+  sensitive as the raw files. The worktree guard aborts when the resolved cache root's nearest
+  existing ancestor is inside a git worktree (`git rev-parse --is-inside-work-tree`).
+- **Sources are read-only.** Host files are copied out, never written to or pruned. A docker
+  volume is read by a throwaway `alpine` container with the volume mounted `:ro`, streaming a
+  `tar`; nothing execs into a work container.
+- Raw files in the cache are read, never rewritten; the exports stay the source of truth.
 - Fixtures in this repo are synthetic; real transcript text is never copied into it.

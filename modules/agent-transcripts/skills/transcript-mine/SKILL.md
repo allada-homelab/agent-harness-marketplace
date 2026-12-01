@@ -46,15 +46,11 @@ Echo the settings you resolved before step 1. `corpus.py` is
 ## 1. Refresh the index
 
 ```bash
-uv run --script ../transcript-ingest/transcripts.py export claude
-uv run --script ../transcript-ingest/transcripts.py export pi
-uv run --script ../transcript-ingest/transcripts.py export dsh
-uv run --script ../transcript-ingest/transcripts.py ingest
+uv run --script ../transcript-ingest/transcripts.py refresh
 ```
 
-Each is incremental. An export that finds no sessions for its harness is fine; an ingest
-that exits 75 means another ingest is running: wait for it, then go on. When resuming,
-skip this step: the queue is fixed at plan time.
+It exports every harness, then ingests. An exit of 75 means another ingest is running:
+wait for it, then go on. When resuming, skip this step: the queue is fixed at plan time.
 
 ## 2. Plan or resume
 
