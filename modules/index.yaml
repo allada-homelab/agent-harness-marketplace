@@ -4,7 +4,7 @@
 # `tags` are for client-side exclusion. Regenerate: bin/render-index.py --write
 modules:
 - name: agent-transcripts
-  version: 0.22.0
+  version: 0.22.1
   kinds:
   - skills
   - dsh-plugin
@@ -367,7 +367,7 @@ modules:
     summary: Review a GitHub pull request with parallel reviewers and a confidence scorer, and post one
       comment holding only the high-confidence issues.
 - name: dual-agent-pr-review
-  version: 0.1.21
+  version: 0.1.22
   kinds:
   - skills
   - dsh-plugin

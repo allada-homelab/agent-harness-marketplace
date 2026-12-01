@@ -78,5 +78,11 @@ You are **{{SELF_LABEL}}**. The other reviewer is **{{OTHER_LABEL}}**.
 
 ## Output
 
+On macOS the shell may be bash 3.2: no heredoc inside `$(...)`, no `sed -i` without a suffix.
+
+Before you return, check: one verdict per docket id; each `evidence` cites a
+`file:line` you read this round; withdrawn ids are in `withdrawn`; new findings are only
+in `notes`.
+
 Return a single JSON object matching the schema you were given. No prose outside
 it, no markdown fence. Include one verdict per docket id — no more, no fewer.

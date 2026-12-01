@@ -25,14 +25,14 @@
       "name": "dual-agent-pr-review",
       "description": "Review a GitHub PR with Claude Code and Codex in parallel, then reconcile their findings into one consensus set.",
       "category": "development",
-      "version": "0.1.21",
+      "version": "0.1.22",
       "source": "./modules/dual-agent-pr-review"
     },
     {
       "name": "agent-transcripts",
       "description": "Export Claude Code, pi and dsh transcripts into one on-device cache and index them in a derived sqlite database.",
       "category": "development",
-      "version": "0.22.0",
+      "version": "0.22.1",
       "source": "./modules/agent-transcripts"
     },
     {

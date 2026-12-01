@@ -53,6 +53,12 @@ independently rediscovered, and which ones only a human saw.
 
 ## Output
 
+On macOS the shell may be bash 3.2: no heredoc inside `$(...)`, no `sed -i` without a suffix.
+
+Before you return, check: one assessment per comment id; each `evidence` cites a
+`file:line` you read at the head commit; `overlaps_finding` is set wherever a comment
+matches one of your findings.
+
 Return a single JSON object matching the schema you were given. No prose outside
 it, no markdown fence. One assessment per comment id you were given — no more,
 no fewer.
