@@ -307,6 +307,11 @@ A rule without it applies to every project in the domain. Each topic
 index groups its rules under "Applies to every project" and one
 "When: `<tag>`" heading per tag, so an audit runs the detect commands
 once, then reads the first group plus the groups whose tag matched.
+`tools/rules.py checklist` writes the same grouping as a fill-in audit
+checklist: an overview row per skill and per tag (`applies` / `n/a`),
+then one row per rule (`pass` / `fix` / `review` / `n/a`, each with
+evidence); `rules.py checklist --verify` fails until every row that the
+overview did not mark `n/a` is filled.
 
 Skills with separable repo shapes (`containers-best-practices`,
 `python-best-practices`, `uv-best-practices`, and others) define an
