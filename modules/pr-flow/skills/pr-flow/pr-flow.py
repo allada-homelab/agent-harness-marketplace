@@ -1201,6 +1201,10 @@ def cmd_watch(a):
     return done("watch", verdict, pr.get("url", ""))
 
 
+# A PR states how it was checked, so a reviewer can rerun it and a missing check is visible.
+VERIFIED_BY = re.compile(r"^[ \t>*_-]*Verified by:[*_]*[ \t]*[\w`./]", re.M)
+
+
 def cmd_open(a):
     cwd = Path.cwd()
     ctx = repo_ctx(cwd)
@@ -1225,13 +1229,23 @@ def cmd_open(a):
             raise Fail(f"PR for {ctx.branch} is already merged; run `pr-flow start` for new work")
         pr = {}  # an earlier PR that used this branch name; this work gets its own
     url = pr.get("url")
+    body = ""
+    if not url or pr.get("state") == "CLOSED":
+        try:
+            body = (sys.stdin.read() if a.body_file == "-" else Path(a.body_file).read_text()) if a.body_file else ""
+        except OSError as e:
+            raise Fail(f"--body-file {a.body_file}: {e.strerror}")
+        if not VERIFIED_BY.search(body):
+            raise Fail("the PR body needs a `Verified by:` line naming the command(s) you ran and what they "
+                       "returned (e.g. `Verified by: pytest -q (84 passed)`); write it to a file and pass "
+                       "--body-file <path> (or - for stdin)")
     git("push", "-q", "-u", "origin", ctx.branch, cwd=cwd)
     if not url or pr.get("state") == "CLOSED":
         args = ["pr", "create", "--head", head, "--base", base]
         if a.title:
             args += ["--title", a.title]
         if a.body_file:
-            args += ["--body-file", a.body_file]
+            args += ["--body", body]
         if not (a.title and a.body_file):
             args.append("--fill")
         if a.draft:
