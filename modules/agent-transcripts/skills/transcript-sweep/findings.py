@@ -24,7 +24,7 @@ from pathlib import Path
 FINDINGS_NAME = "findings.db"
 # Bumped whenever a CREATE TABLE here changes: the statements are IF NOT EXISTS, so an
 # existing file would otherwise keep the old shape forever. Stored in PRAGMA user_version.
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 FINDINGS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -132,6 +132,24 @@ CREATE TABLE IF NOT EXISTS lesson_outcomes (
     created_at  TEXT NOT NULL
 );
 
+-- transcript-mine's work queue: one row per session a named run will analyze, newest
+-- activity first (`position`). A row is done once session_analyses has it for `run_id`.
+CREATE TABLE IF NOT EXISTS mine_queue (
+    id             INTEGER PRIMARY KEY,
+    run            TEXT NOT NULL,
+    run_id         INTEGER NOT NULL REFERENCES runs(id),
+    position       INTEGER NOT NULL,
+    harness        TEXT NOT NULL,
+    native_id      TEXT NOT NULL,
+    last_activity  TEXT,
+    project        TEXT,
+    human_turns    INTEGER NOT NULL,
+    subagent_count INTEGER NOT NULL,
+    chars          INTEGER NOT NULL,
+    claimed_at     TEXT,
+    UNIQUE(run, harness, native_id)
+);
+
 CREATE INDEX IF NOT EXISTS sweep_flags_session ON sweep_flags(harness, native_id);
 CREATE INDEX IF NOT EXISTS decision_answers_question ON decision_answers(battery, battery_hash, qid);
 CREATE INDEX IF NOT EXISTS analysis_access_session
@@ -168,7 +186,7 @@ def migrate(conn: sqlite3.Connection, db: Path) -> None:
     0 → 1 drops `review_flags` so the schema below can recreate it with its UNIQUE key.
     That is destructive, so it only runs while the table is empty; a store that already
     holds review findings is the user's data and this exits rather than guess.
-    1 → 2, 2 → 3 and 3 → 4 only add tables, which the IF NOT EXISTS schema creates; nothing to do here.
+    1 → 2 through 4 → 5 only add tables, which the IF NOT EXISTS schema creates; nothing to do here.
     """
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if version >= SCHEMA_VERSION:

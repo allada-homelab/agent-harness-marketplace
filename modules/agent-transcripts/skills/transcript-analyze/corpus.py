@@ -2,7 +2,7 @@
 # /// script
 # requires-python = ">=3.12"
 # ///
-"""Size a set of sessions and plan a fan-out read of them.
+"""Measure sessions, find where to start reading, and queue a transcript-mine run.
 
 `corpus.py sizes` prints how many characters the sessions hold, split into the parts that
 matter for reading them: human turns, assistant prose, system rows, and tool traffic (call
@@ -17,29 +17,11 @@ merge paired with the last thing the human said before it. `review.py read <sess
 `corpus.py thread <term>` follows one PR, ticket or branch across sessions: every main
 session that mentions it, oldest first, with its opening request and its commit and push count.
 
-`corpus.py plan --run <name>` picks sessions to read, renders each with `review.py read --all --mode auto` into
-`<cache>/work/<run>/sessions/`, and packs them into batches of at most `--budget`
-characters, one batch per reader. It writes `<cache>/work/<run>/manifest.json`.
-
-Selection, and why:
-- **Scripted sessions are found by their opening, not by the `injected` flag.** A session
-  whose first human message is a long template shared with at least two other sessions (a
-  headless review round, a scheduled job) is scripted. Such a template counts as "user
-  text", so it would otherwise top any ranking by how much the user typed. Scripted
-  sessions sharing a project and an arc are one run; a run is never split across batches,
-  so one reader sees all its rounds. `--scripted` counts runs, not sessions.
-- **A session's arc is the PR or ticket its human turns name most.** Interactive sessions
-  on the same arc are not independent samples, so only the one with the most typing is
-  picked.
-- **The running session is never picked** (on Claude Code, from `CLAUDE_CODE_SESSION_ID`):
-  it is half written, and the reader would study the study.
-- **Interactive sessions are ranked by what the human typed**, boilerplate stripped by
-  structure. The top of that ranking is where corrections live. A seeded random sample of
-  the rest is the control, because issue yield is far higher in heavy-typing sessions.
-- A session whose render does not fit one batch, even as an outline, is split into parts at
-  human-turn boundaries; each part carries the session header and a `PART k/n` line, and
-  readers judge only their part. A single message too large for any part is listed as
-  oversize, never dropped silently.
+`corpus.py mine-plan --run <name>` queues the transcript-mine run in findings.db: the main
+sessions active in the last `--days`, newest last activity first, leaving out any already
+analyzed unless it was active again after its analysis (or `--re-analyze`). `mine-next`
+claims the next queued sessions and `mine-status` counts them; a session is done when its run
+recorded an analysis.
 """
 
 from __future__ import annotations
@@ -48,17 +30,15 @@ import argparse
 import collections
 import csv
 import io
-import json
-import os
-import random
 import re
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "transcript-review"))
 from review import (  # noqa: E402  review.py also puts transcript-ingest on sys.path
-    GIT_ACTION, arg_field, capped, connect, git_actions, normalize, paginate, read_units,
-    render_table, resolve_dest, resolve_session, whole_text)
+    GIT_ACTION, arg_field, capped, connect, git_actions, load_findings, now_iso, render_table,
+    resolve_dest)
 from signals import SIGNAL_TEXT_MAX, correction_text, human_text  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "transcript-query"))
@@ -74,9 +54,6 @@ def write_private(path: Path, text: str) -> None:
 
 
 BARE_COMMAND = re.compile(r"/\S+$")  # /clear, /model
-TEMPLATE_MIN_CHARS = 500  # a first message this long, shared by 3+ sessions, is a template
-TEMPLATE_MIN_SESSIONS = 3
-ARC_REF = re.compile(r"github\.com/[\w.-]+/[\w.-]+/pull/\d+|\b[A-Z][A-Z0-9]{1,9}-\d{2,}\b")
 
 SIZE_SQL = """
 SELECT s.id, s.native_id, s.kind, s.project_key, s.started_at,
@@ -141,132 +118,6 @@ def first_and_typed(texts: list[str]) -> tuple[str, int]:
     """(opening request, chars the human typed). A bare `/clear` is not what a session was for."""
     first = next((t for t in texts if not BARE_COMMAND.match(t)), "")
     return first, sum(len(t) for t in texts)
-
-
-def arc(texts: list[str]) -> str | None:
-    """The PR URL or ticket id the human named most; the first named wins a tie."""
-    refs = collections.Counter(ref for t in texts for ref in ARC_REF.findall(t))
-    return refs.most_common(1)[0][0] if refs else None
-
-
-def opening(first: str) -> str | None:
-    """The template key of a first message, or None if it cannot be a template."""
-    if len(first) < TEMPLATE_MIN_CHARS or first.startswith("/"):
-        return None  # a human typing a slash command is not a script
-    return re.sub(r"\d+", "#", normalize(first))[:120]
-
-
-def classify(conn, rows):
-    for r in rows:
-        texts = human_texts(conn, r["db_id"], r["harness"])
-        first, r["typed"] = first_and_typed(texts)
-        r["opening"], r["arc"] = opening(first), arc(texts)
-    shared = collections.Counter(r["opening"] for r in rows if r["opening"])
-    for r in rows:
-        r["scripted"] = bool(r["opening"]) and shared[r["opening"]] >= TEMPLATE_MIN_SESSIONS
-        run = f"run:{r['project']}" + (f":{r['arc']}" if r["arc"] else "")
-        r["group"] = run if r["scripted"] else r["session_id"]
-    return rows
-
-
-def pick(rows, top, n_random, n_scripted, min_chars, seed):
-    rng = random.Random(seed)
-    live = [r for r in rows if r["user_chars"] + r["assistant_chars"] >= min_chars]
-    by_arc = {}  # most typing first, so an arc keeps its heaviest session
-    for r in sorted((r for r in live if not r["scripted"]), key=lambda r: -r["typed"]):
-        by_arc.setdefault(r["arc"] or r["session_id"], r)
-    inter = list(by_arc.values())
-    chosen = [dict(r, stratum="top_typing") for r in inter[:top]]
-    rest = inter[top:]
-    chosen += [dict(r, stratum="random") for r in rng.sample(rest, min(n_random, len(rest)))]
-    runs = collections.defaultdict(list)
-    for r in live:
-        if r["scripted"]:
-            runs[r["group"]].append(r)
-    names = sorted(runs)
-    rng.shuffle(names)
-    for name in names[:n_scripted]:
-        chosen += [dict(r, stratum="scripted") for r in runs[name]]
-    return chosen
-
-
-def pack(units, budget):
-    """First-fit decreasing; a unit (one session, or one whole scripted run) is never split."""
-    bins: list[tuple[list, list[int]]] = []  # (sessions, [running size])
-    for size, unit in sorted(((sum(s["chars"] for s in u), u) for u in units), key=lambda x: -x[0]):
-        for sessions, total in bins:
-            if total[0] + size <= budget:
-                sessions.extend(unit)
-                total[0] += size
-                break
-        else:
-            bins.append((list(unit), [size]))
-    return [sessions for sessions, _ in bins]
-
-
-HEADER_ROOM = 10_000  # a part's header and line wrapping, so the part file stays under budget
-
-
-def render_parts(conn, native_id: str, budget: int) -> tuple[str, list[str]]:
-    """(mode, texts): the whole session, or numbered parts of it when it will not fit one
-    reader even as an outline. Each part carries the session header."""
-    session = resolve_session(conn, native_id)
-    mode, shown, units = read_units(conn, session, mode="auto", budget=budget)
-    parts = paginate(shown, budget - HEADER_ROOM) or [shown]
-    if len(parts) == 1:
-        return mode, [whole_text(conn, session, mode, shown, units)]
-    texts = []
-    for k, part in enumerate(parts, 1):
-        banner = (f"PART {k}/{len(parts)} of session {native_id}, ords {part[0].ord}–"
-                  f"{part[-1].ord}. Other readers have the other parts: judge only this one.\n")
-        texts.append(banner + whole_text(conn, session, mode, part, units))
-    return mode, texts
-
-
-def cmd_plan(conn, args) -> int:
-    dest = resolve_dest(args.dest)
-    work = dest / "work" / args.run
-    if work.exists():  # another run's manifest and findings live there; never mix two runs
-        raise SystemExit(f"{work} already exists; pick a new --run")
-    rows = classify(conn, sized(conn, args.since, args.until, "main", args.harness))
-    running = os.environ.get("CLAUDE_CODE_SESSION_ID")
-    exclude = args.exclude + ([running] if running else [])
-    rows = [r for r in rows if not any(r["session_id"].startswith(x) for x in exclude)]
-    n_scripted_all = sum(r["scripted"] for r in rows)
-    chosen = pick(rows, args.top, args.random, args.scripted, args.min_chars, args.seed)
-
-    units = collections.defaultdict(list)
-    oversize = []
-    for r in chosen:
-        native_id = r["session_id"]
-        mode, texts = render_parts(conn, native_id, args.budget)
-        multi = len(texts) > 1
-        for k, text in enumerate(texts, 1):
-            name = f"{native_id}.part{k}" if multi else native_id
-            path = work / "sessions" / f"{name}.txt"
-            write_private(path, text)
-            entry = {"session_id": native_id, "path": str(path), "chars": len(text), "mode": mode,
-                     "stratum": r["stratum"], "group": r["group"], "typed_chars": r["typed"]}
-            if multi:
-                entry["part"] = f"{k}/{len(texts)}"
-            if len(text) > args.budget:  # one message larger than a reader
-                oversize.append(entry)
-            else:  # a part goes to a reader of its own; a scripted run stays together
-                units[name if multi else r["group"]].append(entry)
-    batches = pack(list(units.values()), args.budget)
-    manifest = {"run": args.run, "since": args.since, "until": args.until, "budget": args.budget, "seed": args.seed,
-                "strata": dict(collections.Counter(r["stratum"] for r in chosen)),
-                "batches": batches, "oversize": oversize}
-    write_private(work / "manifest.json", json.dumps(manifest, indent=1))
-
-    print(f"plan: {len(rows)} main sessions since {args.since or 'the start'}, "
-          f"{n_scripted_all} scripted; picked {len(chosen)} {manifest['strata']}")
-    for i, b in enumerate(batches):
-        print(f"  batch {i}: {len(b)} files, {sum(s['chars'] for s in b):,} chars")
-    for o in oversize:
-        print(f"  oversize (read alone): {o['session_id']} {o['chars']:,} chars")
-    print(f"manifest: {work / 'manifest.json'}")
-    return 0
 
 
 INTERRUPT = "[Request interrupted by user"
@@ -351,6 +202,111 @@ def cmd_thread(conn, args) -> int:
     return 0
 
 
+MINE_SQL = """
+SELECT s.id, s.native_id, s.harness, coalesce(s.ended_at, s.started_at) AS activity, s.project_key,
+  sum(m.role = 'assistant'), sum(m.role = 'user'), coalesce(sum(length(m.text)), 0),
+  (SELECT count(*) FROM sessions c WHERE c.parent_native_id = s.native_id AND c.kind != 'main')
+FROM sessions s JOIN messages m ON m.session_id = s.id
+WHERE s.kind = 'main' AND activity < :cutoff AND (:since IS NULL OR activity >= :since)
+GROUP BY s.id
+ORDER BY activity DESC, s.native_id
+"""
+# A queued session is done once its run recorded an analysis of it. One analyzed in another
+# run was queued on purpose (stale, or --re-analyze), so its reader must re-analyze it.
+ANALYZED = ("EXISTS (SELECT 1 FROM session_analyses a WHERE a.run_id {} q.run_id"
+            " AND a.harness = q.harness AND a.native_id = q.native_id)")
+DONE, REDO = ANALYZED.format("="), ANALYZED.format("!=")
+
+
+def stamp(when: datetime) -> str:
+    return when.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def days(value: str) -> str | int:
+    return value if value == "all" else int(value)
+
+
+def cmd_mine_plan(conn, args) -> int:
+    fconn = load_findings().open_findings(resolve_dest(args.dest))
+    if fconn.execute("SELECT 1 FROM mine_queue WHERE run = ?", (args.run,)).fetchone():
+        raise SystemExit(f"run {args.run!r} exists; resume it with `mine-next --run {args.run}`")
+    now = datetime.now(timezone.utc)
+    # A session active this recently is likely still running, the orchestrator's own included.
+    cutoff = stamp(now - timedelta(minutes=args.skip_active_minutes))
+    since = None if args.days == "all" else stamp(now - timedelta(days=args.days))
+    analyzed = {(h, n): at for h, n, at in fconn.execute(
+        "SELECT harness, native_id, max(created_at) FROM session_analyses GROUP BY 1, 2")}
+    queue, skipped, stale, done = [], collections.Counter(), 0, 0
+    for db_id, native_id, harness, activity, project, n_asst, n_user, chars, n_sub in conn.execute(
+            MINE_SQL, {"cutoff": cutoff, "since": since}):
+        seen = None if args.re_analyze else analyzed.get((harness, native_id))
+        if seen and activity[:19] <= seen[:19]:  # stamps differ in their sub-second suffix
+            done += 1
+            continue
+        if not n_asst:  # a lone /login never reached the model: nothing to analyze
+            skipped["no assistant turn"] += 1
+            continue
+        human = len(human_texts(conn, db_id, harness)) if n_user >= args.min_human_turns else 0
+        if human < args.min_human_turns:
+            skipped[f"under {args.min_human_turns} human turns"] += 1
+            continue
+        stale += bool(seen)  # resumed after its analysis, so that analysis is out of date
+        queue.append((harness, native_id, activity, project, human, n_sub, chars))
+    window = "the whole history" if since is None else f"activity since {since}"
+    print(f"mine-plan: {window}; queued {len(queue)} ({stale} re-queued as stale); skipped "
+          + (", ".join(f"{n} {why}" for why, n in skipped.items()) or "none")
+          + f"; sessions active since {cutoff} left out")
+    if done:
+        print(f"{done} sessions in the window were already analyzed and were skipped; "
+              "re-run with --re-analyze to include them.")
+    if not queue:
+        return 0
+    run_id = load_findings().start_run(fconn, "transcript-mine", args.model, vars(args))
+    fconn.executemany(
+        "INSERT INTO mine_queue (run, run_id, position, harness, native_id, last_activity,"
+        " project, human_turns, subagent_count, chars) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [(args.run, run_id, i, *row) for i, row in enumerate(queue)])
+    fconn.commit()
+    print(f"run {args.run}: run id {run_id}")
+    return 0
+
+
+def mine_run(args):
+    """(findings connection, run id) of a planned run."""
+    fconn = load_findings().open_findings(resolve_dest(args.dest))
+    row = fconn.execute("SELECT run_id FROM mine_queue WHERE run = ?", (args.run,)).fetchone()
+    if row is None:
+        raise SystemExit(f"no run {args.run!r}; start one with `mine-plan --run {args.run}`")
+    return fconn, row[0]
+
+
+def cmd_mine_next(args) -> int:
+    fconn, _ = mine_run(args)
+    picked = fconn.execute(
+        f"SELECT q.id, q.native_id, q.project, q.subagent_count, {REDO} FROM mine_queue q"
+        f" WHERE q.run = ? AND NOT {DONE} AND (? OR q.claimed_at IS NULL)"
+        f" ORDER BY q.position LIMIT ?", (args.run, args.reclaim, args.n)).fetchall()
+    fconn.executemany("UPDATE mine_queue SET claimed_at = ? WHERE id = ?",
+                      [(now_iso(), r[0]) for r in picked])
+    fconn.commit()
+    for _id, native_id, project, n_sub, redo in picked:
+        print(f"{native_id}\t{project}\t{n_sub}\t{redo}")
+    return 0
+
+
+def cmd_mine_status(args) -> int:
+    fconn, run_id = mine_run(args)
+    rows = fconn.execute(f"SELECT q.native_id, q.claimed_at IS NOT NULL, {DONE} FROM mine_queue q"
+                         " WHERE q.run = ? ORDER BY q.position", (args.run,)).fetchall()
+    print(f"run {args.run} (run id {run_id}): queued {len(rows)}, "
+          f"claimed {sum(r[1] for r in rows)}, done {sum(r[2] for r in rows)}, "
+          f"unclaimed {sum(not r[1] and not r[2] for r in rows)}")
+    for native_id, claimed, done in rows:
+        if claimed and not done:
+            print(f"claimed, no analysis: {native_id}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -361,18 +317,6 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--until", help="sessions started before it")
     s.add_argument("--harness")
     s.add_argument("--csv", help="also write one row per session to this file (not in a repo)")
-    p = sub.add_parser("plan", help="pick, render and batch sessions for a fan-out read")
-    p.add_argument("--run", required=True, help="work dir name under <cache>/work/")
-    p.add_argument("--since")
-    p.add_argument("--until", help="sessions started before it (for a before/after cohort)")
-    p.add_argument("--harness")
-    p.add_argument("--top", type=int, default=16, help="interactive sessions with the most typing")
-    p.add_argument("--random", type=int, default=12, help="random interactive control sessions")
-    p.add_argument("--scripted", type=int, default=6, help="scripted runs, each read whole")
-    p.add_argument("--min-chars", type=int, default=3000, help="skip sessions with less chat")
-    p.add_argument("--budget", type=int, default=350_000, help="max chars per batch (one reader)")
-    p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--exclude", action="append", default=[], help="session id prefix to skip")
     a = sub.add_parser("anchors", help="corrections, interrupts, claims, pushes and merges")
     a.add_argument("--since")
     a.add_argument("--until")
@@ -383,10 +327,29 @@ def main(argv: list[str] | None = None) -> int:
     t = sub.add_parser("thread", help="every session that mentions a PR, ticket or branch")
     t.add_argument("term", help="a PR number, ticket id, branch name or other phrase")
     t.add_argument("--limit", type=int, default=60)
+    mp = sub.add_parser("mine-plan", help="queue a transcript-mine run, newest activity first")
+    mp.add_argument("--run", required=True, help="the run's name")
+    mp.add_argument("--model", required=True, help="the model the readers run on")
+    mp.add_argument("--days", type=days, default=7,
+                    help="sessions active in the last N days, or `all` (default 7)")
+    mp.add_argument("--min-human-turns", type=int, default=2)
+    mp.add_argument("--re-analyze", action="store_true",
+                    help="queue sessions in the window even if they already have an analysis")
+    mp.add_argument("--skip-active-minutes", type=int, default=60,
+                    help="leave out sessions active this recently (likely still running)")
+    mn = sub.add_parser("mine-next", help="claim the next queued sessions")
+    mn.add_argument("--run", required=True)
+    mn.add_argument("--n", type=int, default=1)
+    mn.add_argument("--reclaim", action="store_true",
+                    help="also offer sessions claimed earlier that have no analysis yet")
+    ms = sub.add_parser("mine-status", help="queued, claimed and done counts")
+    ms.add_argument("--run", required=True)
     args = ap.parse_args(argv)
+    if args.cmd in ("mine-next", "mine-status"):  # these read only findings.db
+        return {"mine-next": cmd_mine_next, "mine-status": cmd_mine_status}[args.cmd](args)
     conn = connect(resolve_dest(args.dest))
-    return {"sizes": cmd_sizes, "plan": cmd_plan, "anchors": cmd_anchors,
-            "thread": cmd_thread}[args.cmd](conn, args)
+    return {"sizes": cmd_sizes, "anchors": cmd_anchors, "thread": cmd_thread,
+            "mine-plan": cmd_mine_plan}[args.cmd](conn, args)
 
 
 if __name__ == "__main__":
