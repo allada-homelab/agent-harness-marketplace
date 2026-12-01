@@ -95,7 +95,7 @@ Note the syntax: `security_opt` is a list of strings. `no-new-privileges`,
 `no-new-privileges=true` and `no-new-privileges:true` are equivalent;
 all three set `NoNewPrivs: 1` in a live check. This file uses the colon
 form as house style. Quote it so YAML doesn't read it as a key:value.
-Reviewers and containers-audit must accept all three spellings.
+Reviewers and best-practices-audit must accept all three spellings.
 
 Cite: [compose reference — security_opt](https://docs.docker.com/reference/compose-file/services/#security_opt),
 [compose reference — cap_drop](https://docs.docker.com/reference/compose-file/services/#cap_drop),

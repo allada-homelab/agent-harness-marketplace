@@ -27,7 +27,7 @@ Rules are [OKF v0.3](https://github.com/open-knowledge-format/open-knowledge-for
    - one applicability tag: `grep -rl '^x-bp-when: dockerfile' references/`
    - one tag: `grep -rlE '^tags: .*\bconfiguration\b' references/`
    - any text: `grep -rli '<term>' references/`
-4. To audit a repository, write a checklist from this skill's directory: `uv run --script ../../tools/rules.py checklist <out-dir> <skill>...`, naming each `*-best-practices` skill that may apply and an `<out-dir>` outside the audited repo. In `00-overview.md`, mark each skill's row and each applicability check `applies` or `n/a`. Then give every topic file a final status per rule: `pass`, `fix`, `review` (a person must decide) or `n/a`, each with evidence. To split the work, give each agent its own topic files. The audit is done only when `uv run --script ../../tools/rules.py checklist --verify <out-dir>` exits 0.
+4. To audit a repository, follow [`best-practices-audit`](../best-practices-audit/SKILL.md): it writes a checklist of every rule (`tools/rules.py checklist`), marks each `pass`, `fix`, `review` or `n/a` with evidence, and is done only when `rules.py checklist --verify` exits 0.
 5. A file with `status: deprecated` is a retired ID that is never reused; follow its `superseded_by`.
 6. Cite rule IDs in what you tell the user.
 <!-- /finding-rules -->
@@ -40,7 +40,7 @@ Activate when any of these are true:
 - The user is editing or generating a `Dockerfile`, `*.dockerfile`, `devcontainer.json`, `compose.yml`, `compose.yaml`, `docker-compose.yml`, `docker-compose.yaml`, or `.dockerignore`.
 - The user asks to scaffold a new repo that will need containers.
 - The user asks about container image hardening, buildx, build checks, GPU compose services, Docker Model Runner, or language container builds (Python/`uv`/`pip`, Go, Node.js/TypeScript/Bun/React/Next.js, Rust, polyglot).
-- The `containers-audit` skill is invoked.
+- The `best-practices-audit` skill is invoked.
 
 ## Coverage
 

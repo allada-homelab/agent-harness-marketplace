@@ -1,10 +1,10 @@
 # best-practices
 
 A library of domain best-practices skills, each carrying a stable, citable
-rule index, plus one interactive audit workflow. The rule skills activate on
-their own when the relevant files or topics are in context; the audit is a
-command: `/best-practices:containers-audit` on Claude Code,
-`/skill:containers-audit` on pi, `/containers-audit` on dsh.
+rule index, plus one audit workflow over all of them. The rule skills activate
+on their own when the relevant files or topics are in context; the audit is a
+command: `/best-practices:best-practices-audit` on Claude Code,
+`/skill:best-practices-audit` on pi, `/best-practices-audit` on dsh.
 
 ## What's inside
 
@@ -21,7 +21,7 @@ command: `/best-practices:containers-audit` on Claude Code,
 | [`qpkg-best-practices`](skills/qpkg-best-practices/) | QNAP QPKG packages — QDK build and metadata, static binaries for x86_64/ARM models, service scripts, install/upgrade/uninstall, QTS integration, signing and patching vendor packages (`QPKG-`) |
 | [`claude-code-best-practices`](skills/claude-code-best-practices/) | Claude Code configuration — CLAUDE.md, rules, skills, subagents, hooks and permissions, output styles, plugins, MCP — and API prompts for current Claude models, plus a review procedure (`CC-`, `PROMPT-`) |
 | [`meta-best-practices`](skills/meta-best-practices/) | Format spec for the library — rule IDs, severity, entry structure, authoring tools |
-| [`containers-audit`](skills/containers-audit/) | Interactive scan of Dockerfile / compose / devcontainer files against the containers rules, with per-finding approval of every fix |
+| [`best-practices-audit`](skills/best-practices-audit/) | Whole-repo audit against every rule skill through a fill-in checklist (pass / fix / review / n/a per rule, split across agents by topic file), then per-finding approval of every fix |
 
 Every rule is its own file, `skills/<skill>/references/<topic>/<ID>--<slug>.md`,
 in [OKF v0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md)
@@ -31,30 +31,19 @@ rules with their one-line summaries, and the generated [`index.md`](index.md)
 at this root lists every topic. Multiple skills can activate together — a
 Dockerfile for a uv-based Python project hits both containers and uv.
 
-To audit a whole repository against one or more rule skills, write a
-checklist and fill it in; each skill's "Finding rules" step 4 tells an agent
-to do this:
+What a `best-practices-audit` run does:
 
-```bash
-tools/rules.py checklist <out-dir> python-best-practices uv-best-practices
-tools/rules.py checklist --verify <out-dir>   # exit 1 until every row is filled
-```
-
-`00-overview.md` has a row per skill and per applicability tag (`applies` /
-`n/a`; an `n/a` exempts the rules behind it), and each topic gets its own
-file with one row per rule (`pass` / `fix` / `review` / `n/a`, plus
-evidence), so several agents can split the work by topic file.
-
-What a `containers-audit` run does:
-
-1. finds every Dockerfile, compose file and `devcontainer.json` under the
-   target path (the argument, else the current directory), plus the
-   `.dockerignore`, `.gitignore` and `.env` files the security rules need;
-2. loads only the rule topics relevant to what it found;
-3. records each violation with a severity (high / medium / low, or
-   needs-judgment when the file alone cannot decide) and prints one report;
-4. walks the findings in severity order, asking before each fix. It never
-   autofixes, never deletes or moves files, and never runs `docker`.
+1. writes a checklist with `tools/rules.py checklist`: `00-overview.md` has
+   a row per skill and per applicability tag (`applies` / `n/a`; an `n/a`
+   exempts the rules behind it), and each topic gets its own file with one
+   row per rule;
+2. marks every rule `pass`, `fix` (with a severity judged for this repo),
+   `review` (a question for the user) or `n/a`, each with evidence —
+   several agents can split the work by topic file;
+3. finishes only when `tools/rules.py checklist --verify` exits 0, then
+   prints one report;
+4. walks the `fix` rows in severity order, asking before each fix. It never
+   autofixes, never deletes or moves files, and never runs builds or `docker`.
 
 ## Install
 
@@ -121,7 +110,9 @@ portable and publishable:
 
 The rule content, rule IDs and numbering, the four-part entry structure,
 the severity scale and mapping table, the audit's steps and approval
-discipline, and the authoring tools are unchanged.
+discipline, and the authoring tools are unchanged. (On 2026-11-30 the
+`containers-audit` skill and its severity table were replaced by
+`best-practices-audit`, which covers every rule skill.)
 
 `claude-code-best-practices` (added in 0.6.0, replacing the 0.5.0
 `skills-best-practices`) was converted from a `reviewing-agent-config`

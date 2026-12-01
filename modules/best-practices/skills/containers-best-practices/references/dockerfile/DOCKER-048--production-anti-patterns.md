@@ -17,7 +17,7 @@ or `uv run` as production PID 1):
 caching and reproducibility, or hands attackers post-exploitation utilities
 inside production containers.
 
-**How.** Flag all three during code review and `containers-audit`, and replace
+**How.** Flag all three during code review and `best-practices-audit`, and replace
 them with multi-stage builds and language-native healthchecks.
 
 **When NOT to apply.** Dedicated interactive `dev` targets (`--target dev`) or

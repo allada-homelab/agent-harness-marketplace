@@ -112,10 +112,11 @@ sits:
   context the file alone can't determine. Surface as a question,
   not a finding.
 
-**Severity is NOT in the rule.** It's owned by the audit command
-for the domain (e.g. the `containers-audit` skill decides severity for
-`DOCKER-*` rules). The same rule can be high-severity in production
-and low-severity in a throwaway dev container — context decides.
+**Severity is NOT in the rule**, and no table maps rules to severities.
+The `best-practices-audit` skill assigns it per finding, for the
+repository being audited: the same rule can be high-severity in
+production and low-severity in a throwaway dev container — context
+decides.
 
 ## Rule file shape
 
@@ -304,7 +305,7 @@ Conventions for `SKILL.md`:
   rule set by name from the slash-command menu; Claude still
   auto-activates it from the description. Add `argument-hint:` only
   when the skill takes arguments: dual-mode interactive skills (like
-  `qpkg-best-practices`) and `*-audit` skills (like `containers-audit`).
+  `qpkg-best-practices`) and `best-practices-audit`.
 - **Put `## Finding rules` in the top 50 lines**, right after the intro
   paragraph. `tools/rules.py render` fills the block between its markers
   (layout, lookup and search commands with this skill's own example ID
