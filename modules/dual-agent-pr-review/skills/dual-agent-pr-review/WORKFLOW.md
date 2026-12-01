@@ -271,6 +271,17 @@ when a REVISE was never answered by the owner, or when the round that would have
 settled it was voided. A disputed id goes to **Unresolved** in Step 7 with both
 positions — never to Non-blocking because you leaned that way.
 
+**Untagged and INFERRED claims never block.** Before you count any finding as
+blocking — resolved, disputed or carried over — read the `evidence` of the
+finding and of the verdicts that confirm it. If its failure rests on a claim
+about external behaviour (a library, framework, API, CLI, another module or
+repository) that is tagged `INFERRED`, or not tagged
+`CONFIRMED (<file:line | command output | doc URL>)` at all, it is not a
+blocking finding, whatever the severity votes say, and it is not Unresolved
+either: list it under Non-blocking as **needs check**, with the claim and what
+would confirm it. It becomes blocking only once someone — a reviewer in a later
+round, or you in Step 7 — reads the source and cites it.
+
 **NOT_WORTH_RAISING** applies only to a non-blocking finding, so it is never a
 severity dispute. The id is **not worth raising** when the owner withdraws it or
 does not answer in round 3, or when the owner's rebuttal names no trigger that
@@ -295,8 +306,8 @@ reviewers both called it non-blocking and you disagree, list it as Unresolved wi
 your reasoning. A behavior that does not match its own docs or contract is a
 behavior bug first, not a documentation nit — judge it by what a user sees. **Verify the mechanism, not just that the line
 exists** — when a claim rests on a tool default, a flag, a dependency group, or a
-config value, run the command or read the file that settles it, and cite it. Say
-"inferred" for anything you could not check. Drop anything that does not survive
+config value, run the command or read the file that settles it, and cite it. Tag
+anything you could not check `INFERRED`; it cannot be blocking (Step 6). Drop anything that does not survive
 your own read, and say you dropped it.
 
 **Verify the fix as well as the defect.** When the recommended fix names a tool
@@ -326,6 +337,8 @@ Then present, in this order and with these headings:
   (e.g. `documentation`) so the reader can tell what kind of issue it is; say
   "fine as a follow-up" on a `fix-later` one. A severity label and a
   recommendation must agree: if you would hold the PR for it, it is blocking.
+  A **needs check** entry (Step 6) names the INFERRED claim and what would
+  confirm it.
 - **Nits** — one line each. They are for you, not the author: Step 8 does not
   post them.
 - **Unresolved** — everything still disputed after the last round, including

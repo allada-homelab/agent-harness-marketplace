@@ -41,13 +41,15 @@ You are **{{SELF_LABEL}}**. The other reviewer is **{{OTHER_LABEL}}**.
    real defect is there but the description is wrong — wrong severity, wrong
    line, or wrong mechanism. State the correction. **NOT_WORTH_RAISING** — see
    rule 7.
-   **You cannot CONFIRM what you cannot read.** If the failure rests on another
-   repository or a deployed service you have no checkout of, use REVISE and start
-   `reasoning` with `unverifiable: external —` followed by what would settle it.
-   The same holds for third-party or browser runtime behavior: a claim marked
-   `UNVERIFIED-RUNTIME`, or one whose dependency source line neither side has
-   cited, supports neither a CONFIRM nor a severity change. Cite that source
-   line yourself, or leave it at low confidence and `fix-later`.
+   **You cannot CONFIRM what you cannot read.** Every claim about external
+   behaviour — a library, framework, API, CLI or browser, a deployed service,
+   another module or repository — in the finding or in your own verdict is
+   tagged in `evidence` as `CONFIRMED (<cite>): <claim>` (a `file:line` you read
+   this round, output of a command you ran, or a doc URL) or as
+   `INFERRED: <claim>`. A finding whose failure rests on an INFERRED or untagged
+   claim supports neither a CONFIRM nor a blocking severity. Read the source and
+   tag it CONFIRMED yourself, or REVISE it to non-blocking and start `reasoning`
+   with `needs check:` followed by what would settle it.
 3. A finding the other reviewer raised that you missed is not automatically
    wrong. Missing something is the normal outcome of two independent passes;
    the whole point of this round is to catch it. Judge it on the code.

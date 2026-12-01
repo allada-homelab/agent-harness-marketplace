@@ -94,7 +94,7 @@
           },
           "evidence": {
             "type": "string",
-            "description": "file:line references plus quoted code that proves the claim. Cite every file you relied on, including ones outside the diff."
+            "description": "file:line references plus quoted code that proves the claim. Cite every file you relied on, including ones outside the diff. Tag every claim about external behaviour (a library, framework, API, CLI, another module or repository) as `CONFIRMED (<file:line | command output | doc URL>): <claim>` or `INFERRED: <claim>`; one resting on an INFERRED or untagged claim cannot be blocking."
           },
           "confidence": {
             "type": "string",

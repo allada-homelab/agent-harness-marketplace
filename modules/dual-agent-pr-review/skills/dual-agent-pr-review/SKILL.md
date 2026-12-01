@@ -54,6 +54,10 @@ authority on the run, and its brief templates and schemas sit beside it under
   yours.
 - **Do not favor the Claude reviewer.** When the two disagree, open the code and
   decide from the code.
+- **An external-behaviour claim blocks only when CONFIRMED.** Reviewers tag every
+  claim about a library, framework, API, CLI or another module
+  `CONFIRMED (<cite>)` or `INFERRED`; a finding resting on an INFERRED or
+  untagged claim is listed as non-blocking "needs check", never as blocking.
 - **No finding reaches the user unverified.** Open the cited `file:line` for every
   survivor yourself. A reviewer's CONFIRM is a hypothesis, not proof.
 - **A reviewer that ran no commands read no code.** The script rejects those rounds.

@@ -34,7 +34,11 @@ independently rediscovered, and which ones only a human saw.
 ## Rules
 
 1. **Open the code for every comment you assess.** An assessment whose
-   `evidence` has no `file:line` citation you actually read is discarded.
+   `evidence` has no `file:line` citation you actually read is discarded. Tag
+   every claim about external behaviour (a library, framework, API, CLI, another
+   module or repository) as `CONFIRMED (<cite>): <claim>` — a `file:line` you
+   read, output of a command you ran, or a doc URL — or `INFERRED: <claim>`; a
+   comment whose concern rests on an INFERRED or untagged claim is not blocking.
 2. Assess the *claim*, not the tone or the author. A blunt comment can be right
    and a polite one wrong. Bot comments (CodeRabbit, Copilot, linters) get
    exactly the same treatment as human ones — they are frequently confidently

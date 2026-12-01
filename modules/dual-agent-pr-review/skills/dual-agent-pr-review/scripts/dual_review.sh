@@ -478,8 +478,8 @@ a follow-up, check whether one of them already does it."
     context_note="Read-only checkouts of related repositories you may read: $(printf '`%s` ' "${context_repos[@]}")
 They are NOT at a revision matched to this PR; say which revision you read when you cite one."
   else
-    context_note="No other repository is available to you. A finding whose failure depends on
-code outside this repository must say so in \`evidence\` and use \`confidence: low\`."
+    context_note="No other repository is available to you. A claim about code outside this
+repository is tagged \`INFERRED:\` in \`evidence\`, which keeps its finding non-blocking."
   fi
 
   cat > "$run_dir/config.env" <<EOF
