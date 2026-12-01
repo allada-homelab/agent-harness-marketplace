@@ -103,5 +103,27 @@ RD=$(new_run 10); CLAUDE_PROMPT_OUT="$RD/sent.md" CODEX_MODE=ok "$BASH" "$SCRIPT
 check "claude's prompt opens with the tools it may use" "**Tools in this run:** Read, Grep and Glob, and Bash only for \`git diff\`" "$(head -1 "$RD/sent.md" 2>/dev/null)"
 check "the round's own prompt follows the tools note" "review" "$(tail -1 "$RD/sent.md" 2>/dev/null)"
 
+RD=$(new_run 13); "$BASH" "$SCRIPT" run --only claude "$RD" round1 findings >/dev/null 2>&1; rc=$?
+check "--only claude on a fresh round records codex as skipped, not running" "skipped (--only claude)" "$(status "$RD" codex)"
+check "status prints the skipped side as skipped" "codex: skipped (--only claude)" "$("$BASH" "$SCRIPT" status "$RD" round1 2>&1)"
+[[ $rc -eq 0 ]] && pass "--only claude exits on claude alone" || fail "--only claude exits on claude alone" "rc=$rc"
+
+RD=$(new_run 14); CODEX_MODE=credits "$BASH" "$SCRIPT" run "$RD" round1 findings >/dev/null 2>&1
+"$BASH" "$SCRIPT" run --only claude "$RD" round1 findings >/dev/null 2>&1; rc=$?
+check "--only claude replaces codex's stale failure with skipped" "skipped (--only claude)" "$(status "$RD" codex)"
+[[ $rc -eq 0 ]] && pass "a stale failure on the skipped side does not fail the run" || fail "a stale failure on the skipped side does not fail the run" "rc=$rc"
+
+RD=$(new_run 15); CODEX_MODE=ok "$BASH" "$SCRIPT" run --only codex "$RD" round1 findings >/dev/null 2>&1
+CLAUDE_MODE=fail "$BASH" "$SCRIPT" run --only claude "$RD" round1 findings >/dev/null 2>&1; rc=$?
+check "--only claude keeps codex's ok result" "ok" "$(status "$RD" codex)"
+[[ $rc -ne 0 ]] && pass "the side run this round still fails the run" || fail "the side run this round still fails the run" "rc=$rc"
+
+RD=$(new_run 11); echo 'diff: <div style={{}} />' | tee "$RD/round1/claude.prompt.md" > "$RD/round1/codex.prompt.md"
+CODEX_MODE=ok "$BASH" "$SCRIPT" run "$RD" round1 findings >/dev/null 2>&1; rc=$?
+[[ $rc -eq 0 ]] && pass "a diff's JSX {{}} is not an unfilled placeholder" || fail "a diff's JSX {{}} is not an unfilled placeholder" "rc=$rc"
+RD=$(new_run 12); echo 'docket: {{DOCKET}}' > "$RD/round1/claude.prompt.md"
+out=$(CODEX_MODE=ok "$BASH" "$SCRIPT" run "$RD" round1 findings 2>&1)
+check "an unfilled placeholder still refuses the launch" "unfilled placeholders" "$out"
+
 echo "Results: $PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]
