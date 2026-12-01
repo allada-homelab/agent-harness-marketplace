@@ -1261,6 +1261,11 @@ def cmd_watch(a):
                 teardown(ctx, ctx.branch, already_merged=True)
             except Fail as e:
                 warn(f"teardown after merge failed: {e}")
+            # The caller's shell still sits in the removed worktree; its next command fails with a
+            # getcwd error that reads like a pr-flow failure even though the merge succeeded.
+            if not cwd.exists():
+                warn(f"merged; the worktree this ran from ({cwd}) was removed, so your shell's cwd is gone — "
+                     f"cd {ctx.main_root} (next time run `pr-flow -C <worktree> watch --merge` from outside it)")
     return done("watch", verdict, pr.get("url", ""))
 
 
