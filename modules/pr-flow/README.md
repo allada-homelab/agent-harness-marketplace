@@ -14,7 +14,7 @@ Global option: `-C <path>` (before the verb, like `git -C`) runs any verb as if 
 `cd … &&` prefix that a permission allow rule would not match.
 
 - `pr-flow start <slug> [--base <branch>] [--carry [<path>...] | --leave-dirty]`
-- `pr-flow open [--title <title>] --body-file <path|-> [--draft]`
+- `pr-flow open [--title <title>] --body-file <path|-> [--draft] [--simplify-skipped <reason>]`
 - `pr-flow watch [<number|url>] [--merge | --merge-if-only <prefix>... | --draft]`
 - `pr-flow teardown [branch]`
 - `pr-flow gc [--dry-run]`
@@ -51,7 +51,12 @@ so parallel starts in one repo queue instead of failing on git's no-retry locks
 
 `open` refuses, before pushing, a new PR whose body (`--body-file <path>`, or `-` for stdin)
 has no `Verified by:` line naming the command(s) run; reusing an open PR sets no body and
-skips the check. It also refuses detached `HEAD`, protected branches, branches with no commits ahead of their
+skips the check. Before pushing it also refuses a diff whose non-test part (`git diff --numstat
+origin/<base>...HEAD`, minus paths under `tests/`, `test/`, `__tests__/` and `test_*`, `*_test.*`,
+`*.spec.*`, `*.test.*` files) is over 50 added + deleted lines when HEAD's commit carries no
+`Simplified:` trailer (written by `git commit --trailer 'Simplified: <what /simplify cut>'`);
+`--simplify-skipped <reason>` overrides it, prints the reason, and adds `Simplify skipped: <reason>`
+to a new PR's body. It also refuses detached `HEAD`, protected branches, branches with no commits ahead of their
 base, and branches whose PR is already `MERGED` (checked before pushing). From a fork clone
 it owner-qualifies `--head`.
 

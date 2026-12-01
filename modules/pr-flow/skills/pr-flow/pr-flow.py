@@ -1271,6 +1271,20 @@ def cmd_watch(a):
 
 # A PR states how it was checked, so a reviewer can rerun it and a missing check is visible.
 VERIFIED_BY = re.compile(r"^[ \t>*_-]*Verified by:[*_]*[ \t]*[\w`./]", re.M)
+# A non-test diff over SIMPLIFY_LINES needs a /simplify pass first, marked by a `Simplified:` trailer on HEAD.
+SIMPLIFY_LINES = 50
+TEST_PATH = re.compile(r"(^|/)(tests?|__tests__)/|(^|/)test_[^/]*$|_test\.[^/]*$|\.(spec|test)\.[^/]*$")
+
+
+def non_test_diff_lines(base, cwd):
+    """Added + deleted lines vs origin/<base>, outside test paths (binary files count 0)."""
+    n = 0
+    for line in git("-c", "core.quotePath=false", "diff", "--numstat", "--no-renames", f"origin/{base}...HEAD",
+                    cwd=cwd).splitlines():
+        added, deleted, path = line.split("\t", 2)
+        if added != "-" and not TEST_PATH.search(path):
+            n += int(added) + int(deleted)
+    return n
 
 
 def cmd_open(a):
@@ -1284,6 +1298,13 @@ def cmd_open(a):
     if git("rev-list", "--count", f"origin/{base}..HEAD", cwd=cwd) == "0":
         raise Fail(f"{ctx.branch} has no commits ahead of origin/{base}; did the commit fail "
                    "(e.g. a pre-commit hook)? Commit, then open again")
+    if not a.simplify_skipped:
+        lines = non_test_diff_lines(base, cwd)
+        if lines > SIMPLIFY_LINES and not git("log", "-1", "--format=%(trailers:key=Simplified,valueonly)", cwd=cwd):
+            raise Fail(f"the non-test diff vs origin/{base} is {lines} lines (> {SIMPLIFY_LINES}) and HEAD has no "
+                       "`Simplified:` trailer; run /simplify, apply what it finds, then commit with "
+                       "`git commit --trailer 'Simplified: <what it cut>'` (or `git commit --amend --no-edit "
+                       "--trailer ...`), or pass --simplify-skipped \"<reason>\"")
     try:
         fork_owner = gh("repo", "view", "--json", "isFork,owner", "--jq", 'if .isFork then .owner.login else "" end', cwd=cwd)
     except Fail as e:
@@ -1307,6 +1328,10 @@ def cmd_open(a):
             raise Fail("the PR body needs a `Verified by:` line naming the command(s) you ran and what they "
                        "returned (e.g. `Verified by: pytest -q (84 passed)`); write it to a file and pass "
                        "--body-file <path> (or - for stdin)")
+        if a.simplify_skipped:
+            body = body.rstrip("\n") + f"\n\nSimplify skipped: {a.simplify_skipped}\n"
+    if a.simplify_skipped:
+        print(f"simplify skipped: {a.simplify_skipped}")
     git("push", "-q", "-u", "origin", ctx.branch, cwd=cwd)
     if not url or pr.get("state") == "CLOSED":
         args = ["pr", "create", "--head", head, "--base", base]
@@ -1382,6 +1407,9 @@ def main(argv=None):
     o.add_argument("--title")
     o.add_argument("--body-file")
     o.add_argument("--draft", action="store_true")
+    o.add_argument("--simplify-skipped", metavar="REASON",
+                   help=f"open a non-test diff over {SIMPLIFY_LINES} lines whose HEAD has no `Simplified:` trailer; "
+                        "the reason goes into a new PR's body")
     o.set_defaults(fn=cmd_open)
     w = sub.add_parser("watch", help="poll the PR until a terminal verdict")
     w.add_argument("pr", nargs="?", help="PR number or URL (default: the checked-out branch's PR)")

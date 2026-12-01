@@ -37,10 +37,19 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
    worktree creation or setup fails after stashing, `start` restores the carried
    work to main before failing.
 3. **Work and commit** in the worktree. Stage only files you changed.
-4. **Open** — `pr-flow open [--title <title>] --body-file <path|-> [--draft]`.
+4. **Open** — `pr-flow open [--title <title>] --body-file <path|-> [--draft]
+   [--simplify-skipped "<reason>"]`.
    A new PR's body must carry a `Verified by:` line naming the command(s) you
    ran and what they returned (`Verified by: pytest -q (84 passed)`); `open`
-   refuses, before pushing, a body without one. Checks for commits ahead of
+   refuses, before pushing, a body without one. It also refuses when the
+   non-test diff against `origin/<base>` is over 50 added + deleted lines and
+   HEAD's commit has no `Simplified:` trailer. Test paths are any under a
+   `tests/`, `test/` or `__tests__/` directory, plus `test_*`, `*_test.*`,
+   `*.spec.*` and `*.test.*` files. Run /simplify, apply what it finds, then mark
+   HEAD with `git commit --trailer 'Simplified: <what it cut>'` (or `git commit
+   --amend --no-edit --trailer 'Simplified: <what it cut>'`). A later commit
+   needs the trailer again. To open anyway, pass `--simplify-skipped "<reason>"`;
+   a new PR's body gets a `Simplify skipped: <reason>` line. Checks for commits ahead of
    base and refuses an already-merged PR before pushing; creates the PR against the recorded base (or reuses an open one, or
    opens a fresh one if closed) and prints the URL. In a fork clone it
    owner-qualifies the head. Repeat the URL in every message that mentions the

@@ -199,3 +199,65 @@ def test_open_creates_a_pr_when_the_branch_name_was_merged_before(repo):
                                                "pr_head": "0" * 40})
     assert r.returncode == 0, r.stderr
     assert r.stdout.strip().splitlines()[-1] == "pr-flow: open ok https://github.com/o/r/pull/7"
+
+
+def big_worktree(repo, slug, path="big.py", lines=51, trailer=None):
+    """A worktree whose one commit adds `lines` lines at `path`, optionally with a `Simplified:` trailer."""
+    root, _ = repo
+    assert run("start", slug, cwd=root).returncode == 0
+    wt = root / ".claude" / "worktrees" / f"feat-{slug}"
+    (wt / path).parent.mkdir(parents=True, exist_ok=True)
+    (wt / path).write_text("".join(f"x{i}\n" for i in range(lines)))
+    git("add", path, cwd=wt)
+    git("commit", "-q", "-m", "big", *(["--trailer", f"Simplified: {trailer}"] if trailer else []), cwd=wt)
+    return wt
+
+
+def test_open_refuses_a_big_non_test_diff_without_simplified_trailer_before_pushing(repo):
+    root, origin = repo
+    wt = big_worktree(repo, "big")
+    r = run("open", *body(wt), cwd=wt, replay={"pr_url": ""})
+    assert r.returncode == 2
+    assert "51 lines" in r.stderr and "Simplified:" in r.stderr and "--simplify-skipped" in r.stderr
+    assert not git("ls-remote", "--heads", str(origin), "feat/big", cwd=root)
+
+
+def test_open_allows_a_diff_at_the_threshold(repo):
+    wt = big_worktree(repo, "fifty", lines=50)
+    assert run("open", *body(wt), cwd=wt, replay={"pr_url": ""}).returncode == 0
+
+
+@pytest.mark.parametrize("path", ["tests/a.py", "pkg/test/a.py", "src/__tests__/a.js", "test_a.py", "a_test.go",
+                                  "a.spec.ts", "a.test.mjs"])
+def test_open_does_not_count_test_files(repo, path):
+    wt = big_worktree(repo, "tests", path=path)
+    r = run("open", *body(wt), cwd=wt, replay={"pr_url": ""})
+    assert r.returncode == 0, r.stderr
+
+
+def test_open_accepts_a_big_diff_whose_head_has_a_simplified_trailer(repo):
+    wt = big_worktree(repo, "simplified", trailer="cut the unused helper")
+    r = run("open", *body(wt), cwd=wt, replay={"pr_url": ""})
+    assert r.returncode == 0, r.stderr
+
+
+def test_open_needs_the_trailer_on_head_not_an_earlier_commit(repo):
+    wt = big_worktree(repo, "stale", trailer="cut x")
+    (wt / "more.py").write_text("y\n")
+    git("add", "more.py", cwd=wt)
+    git("commit", "-q", "-m", "more", cwd=wt)
+    assert run("open", *body(wt), cwd=wt, replay={"pr_url": ""}).returncode == 2
+
+
+def test_open_simplify_skipped_puts_the_reason_in_the_new_pr_body(repo):
+    wt = big_worktree(repo, "skipped")
+    r = run("open", "--simplify-skipped", "generated fixtures", *body(wt), cwd=wt, replay={"pr_url": ""})
+    assert r.returncode == 0, r.stderr
+    assert "simplify skipped: generated fixtures" in r.stdout
+    create = next(c for c in gh_calls(wt) if c[:2] == ["pr", "create"])
+    assert create[create.index("--body") + 1].endswith("\n\nSimplify skipped: generated fixtures\n")
+
+
+def test_open_simplify_skipped_with_an_empty_reason_still_refuses(repo):
+    wt = big_worktree(repo, "empty")
+    assert run("open", "--simplify-skipped", "", *body(wt), cwd=wt, replay={"pr_url": ""}).returncode == 2
