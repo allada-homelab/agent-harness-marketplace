@@ -14,13 +14,14 @@ Global option: `-C <path>` (before the verb, like `git -C`) runs any verb as if 
 `cd … &&` prefix that a permission allow rule would not match.
 
 - `pr-flow start <slug> [--base <branch>] [--carry [<path>...] | --leave-dirty]`
-- `pr-flow open [--title <title>] [--body-file <path>] [--draft]`
-- `pr-flow watch [--merge | --merge-if-only <prefix>...]`
+- `pr-flow open [--title <title>] --body-file <path|-> [--draft]`
+- `pr-flow watch [<number|url>] [--merge | --merge-if-only <prefix>... | --draft]`
 - `pr-flow teardown [branch]`
 - `pr-flow gc [--dry-run]`
 
 Exit codes: `0` green/merged/ok · `10` checks-failed · `11` conflict · `12` review ·
-`13` closed · `14` timeout · `15` attempts-exhausted · `2` refusal.
+`13` closed · `14` timeout · `15` attempts-exhausted · `16` ci-green-awaiting-review ·
+`2` refusal.
 
 Every non-refusal verdict prints `pr-flow: <verb> <verdict> [<url-or-path>]` as its final
 stdout line; refusals print `pr-flow: <reason>` to stderr and exit 2.
@@ -33,6 +34,8 @@ so parallel starts in one repo queue instead of failing on git's no-retry locks
 
 - Refuses protected branch names, a local branch that already exists without a worktree, or
   a worktree path collision with another branch.
+- Untracked Finder `.DS_Store` files never count as uncommitted work (here and in
+  `teardown`'s dirty-worktree check), and `--carry` leaves them on main.
 - Refuses on a dirty main checkout by default — pass `--carry` to move all uncommitted
   changes into the new worktree, `--carry <path>...` for specific paths, or `--leave-dirty`
   to branch anyway and leave them untouched on main. If creating or seeding the worktree
@@ -46,23 +49,41 @@ so parallel starts in one repo queue instead of failing on git's no-retry locks
 
 ## Open, watching & merging
 
-`open` refuses detached `HEAD`, protected branches, branches with no commits ahead of their
+`open` refuses, before pushing, a new PR whose body (`--body-file <path>`, or `-` for stdin)
+has no `Verified by:` line naming the command(s) run; reusing an open PR sets no body and
+skips the check. It also refuses detached `HEAD`, protected branches, branches with no commits ahead of their
 base, and branches whose PR is already `MERGED` (checked before pushing). From a fork clone
 it owner-qualifies `--head`.
 
-`watch` polls until a terminal verdict:
+`watch` polls until a terminal verdict, for the checked-out branch's PR or the one named by
+number or URL (`pr-flow watch 42`):
+
+- **Green means all done**: only the newest run of each workflow job counts (an older run
+  that was cancelled, failed and re-run, or triggered twice says nothing about the head); a
+  check the base branch requires (classic protection or a ruleset) is pending until it
+  reports; `mergeStateStatus: DIRTY` is a conflict; `UNKNOWN` mergeability is re-polled at
+  most ten times (capped at `--no-checks-poll`) and then ends `timeout`, never green.
+- **Human gates**: once every automated check passed, a pending `ownership`, `UI Review` or
+  `UI Tests` (Chromatic) status, or a required review on a `BLOCKED` PR, ends
+  `ci-green-awaiting-review` (16) instead of waiting out the timeout. `--merge` does not
+  merge it.
+- **Drafts**: `--draft` watches a draft PR's CI and reports failures as usual, but a green
+  ends `ci-green-awaiting-review`, so it never merges (it excludes `--merge`). Without it a
+  draft ends `review` once CI finishes.
 
 - **Stale-head protection**: every poll queries `git ls-remote origin refs/heads/<branch>`
   and refuses to classify a snapshot whose `headRefOid` lags the pushed commit (bounded by
   `--no-checks-grace`, after which it classifies unverified and `--merge` refuses).
 - **Empty `statusCheckRollup`**: once `--no-runs-confirm` (default 20s) has elapsed, `watch`
   queries `actions/runs?head_sha=` for a `CLEAN` PR — zero runs means no CI applies (verified
-  green, `--merge` allowed), unless the repo has an unfiltered `pull_request` /
-  `pull_request_target` workflow, in which case it waits out `--no-checks-grace` (default
-  300s) and treats the result as unverified. Empty-rollup and stale-head sleeps are capped at
+  green, `--merge` allowed) only when the base requires no check and no workflow runs on this
+  head: a `pull_request`, `pull_request_target` or `push` trigger whose `branches`/`paths`
+  filters (and their `-ignore` forms) admit the branch and the files the PR changes. Otherwise
+  zero runs means the run has not registered yet, so it waits out `--no-checks-grace`
+  (default 300s) and treats the result as unverified. Empty-rollup and stale-head sleeps are capped at
   `--no-checks-poll` (default 15s).
-- **Review verdict**: reports pending `ownership` gates, draft PRs, unresolved review threads
-  and `CHANGES_REQUESTED`, and `mergeStateStatus: BLOCKED` by branch protection.
+- **Review verdict**: reports draft PRs, unresolved review threads and `CHANGES_REQUESTED`,
+  and `mergeStateStatus: BLOCKED` by branch protection when no required review explains it.
 - **Merging**: `--merge` binds to the green commit (`gh pr merge --match-head-commit`),
   chooses the repo's allowed method (merge commit, else rebase, else squash), and tolerates
   post-merge read-after-write lag (five reads, two seconds apart). `--merge-if-only <prefix>`
@@ -90,7 +111,9 @@ as after GitHub's Update branch (with no `OPEN` PR for that branch).
 `hooks/protected-branch.py` runs on both hook events:
 
 - **`PreToolUse` (Bash)**: blocks (exit 2) mutating `git` commands targeting a repo's main
-  checkout on a protected branch (`fetch`, `pull --ff-only`, and read-only commands are
+  checkout on a protected branch. The target is the repo the command names (`git -C`,
+  `--work-tree`, a preceding `cd`/`pushd`), the session cwd only when it names none; a
+  target it cannot resolve (`cd $VAR`, `--git-dir`, `GIT_DIR=`) fails open (`fetch`, `pull --ff-only`, and read-only commands are
   allowed; a repo can opt out via `git config pr-flow.allowMainCheckout true`), bare
   `git worktree add` anywhere, and shared-stack `git stash` commands (`list`, `show`,
   `create`, and `apply <sha>` are allowed).

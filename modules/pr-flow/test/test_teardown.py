@@ -602,3 +602,11 @@ def test_teardown_fetches_a_merged_pr_head_it_does_not_have_locally(repo, tmp_pa
             replay={"prs_by_head": {"feat/remote": [{"state": "MERGED", "headRefOid": pr_head}]}})
     assert r.returncode == 0, r.stderr
     assert not wt.exists()
+
+
+def test_teardown_does_not_count_a_ds_store_as_a_dirty_worktree(repo):
+    root, wt = merged_branch(repo)
+    (wt / ".DS_Store").write_bytes(b"\0")
+    r = run("teardown", "feat/w", cwd=root)
+    assert r.returncode == 0, r.stderr
+    assert not wt.exists()

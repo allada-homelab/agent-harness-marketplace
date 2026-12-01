@@ -12,7 +12,7 @@ The main checkout of every repo stays on its default branch. Work that changes
 files happens on a branch in a worktree, goes up as a PR, and the PR is watched
 until green. `pr-flow` is on `PATH` in Claude Code, pi, and dsh. Every
 non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
-[<url-or-path>]` (including non-zero verdicts 10–15); a refusal exits 2 with
+[<url-or-path>]` (including non-zero verdicts 10–16); a refusal exits 2 with
 `pr-flow: <reason>` on stderr. Act on the verdict.
 
 ## Procedure
@@ -37,9 +37,11 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
    worktree creation or setup fails after stashing, `start` restores the carried
    work to main before failing.
 3. **Work and commit** in the worktree. Stage only files you changed.
-4. **Open** — `pr-flow open [--title <title>] [--body-file <path>] [--draft]`.
-   Checks for commits ahead of base and refuses an already-merged PR before
-   pushing; creates the PR against the recorded base (or reuses an open one, or
+4. **Open** — `pr-flow open [--title <title>] --body-file <path|-> [--draft]`.
+   A new PR's body must carry a `Verified by:` line naming the command(s) you
+   ran and what they returned (`Verified by: pytest -q (84 passed)`); `open`
+   refuses, before pushing, a body without one. Checks for commits ahead of
+   base and refuses an already-merged PR before pushing; creates the PR against the recorded base (or reuses an open one, or
    opens a fresh one if closed) and prints the URL. In a fork clone it
    owner-qualifies the head. Repeat the URL in every message that mentions the
    PR.
@@ -47,7 +49,10 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
    alone is not a result, and `watch` confirms the PR head matches the commit
    you pushed. Run `watch` from outside the worktree (using `-C <worktree>`),
    because a merge tears the worktree down and a shell whose cwd was deleted
-   ends with a `getcwd` error. Verdicts:
+   ends with a `getcwd` error. `pr-flow watch <number|url>` watches a PR by
+   number or URL instead of the checked-out branch's. A draft PR is watched
+   with `pr-flow watch --draft`: CI is reported, but it never ends `green`
+   and never merges. Verdicts:
    - `green` (0): report the URL; stop unless merge was authorized. A
      behind-the-base hint means sync as for `conflict` if branch protection
      requires up-to-date branches.
@@ -61,12 +66,20 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
      otherwise.
    - `review` (12): unresolved review threads, changes requested, draft PR, or
      branch-protection block. Address threads (bots included) or the blocking
-     condition, push, reply, watch again. If only the `ownership` check is
-     pending, report that it needs an owner's approval.
+     condition, push, reply, watch again.
+   - `ci-green-awaiting-review` (16): every automated check passed and only a
+     person's step is left — a required review, an approval check
+     (`ownership`, Chromatic's `UI Review`/`UI Tests`), or a draft under
+     `--draft`. Not a fix and not merge-ready: report what it waits on and stop.
    - `closed` (13): stop and report.
-   - `timeout` (14): nothing finished within the hour; watch again.
+   - `timeout` (14): nothing finished within the hour, or GitHub kept the
+     head's mergeability `UNKNOWN`; watch again.
    - `attempts-exhausted` (15): five fix rounds used and the next verdict is
      still fix-class. Stop and report what is still red — the user decides.
+   `green` needs every check finished: the newest run of each check counts (a
+   cancelled or failed run that a newer run replaced does not), a check the
+   base branch requires counts as pending until it reports, and a draft, a
+   conflict (`DIRTY`) or `UNKNOWN` mergeability is never green.
    `--merge` binds to the exact green commit (`--match-head-commit`) and refuses
    (exit 2) if the head moved. A `green` reached only because a wait timed out
    (no check ever reported) still exits 0 with `watch green`, but `--merge` does

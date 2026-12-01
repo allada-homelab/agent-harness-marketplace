@@ -1,9 +1,18 @@
 import json
+
+import pytest
 from pr_flow_testlib import git, run
 
 
 def gh_calls(root):
     return [json.loads(l) for l in (root / ".gh-log").read_text().splitlines()]
+
+
+def body(wt, text="Why.\n\nVerified by: pytest -q (12 passed)\n"):
+    """`--body-file` args for a PR body; by default one that states its verification."""
+    p = wt.parent / f"{wt.name}-body.md"
+    p.write_text(text)
+    return ["--body-file", str(p)]
 
 
 def test_open_pushes_and_creates_pr(repo):
@@ -13,7 +22,7 @@ def test_open_pushes_and_creates_pr(repo):
     (wt / "a.txt").write_text("a\n")
     git("add", "a.txt", cwd=wt)
     git("commit", "-q", "-m", "a", cwd=wt)
-    r = run("open", cwd=wt, replay={"pr_url": ""})
+    r = run("open", *body(wt), cwd=wt, replay={"pr_url": ""})
     assert r.returncode == 0, r.stderr
     assert r.stdout.strip().splitlines()[-1] == "pr-flow: open ok https://github.com/o/r/pull/7"
     assert git("rev-parse", "feat/widget", cwd=origin)  # pushed
@@ -58,7 +67,7 @@ def test_open_creates_new_pr_when_existing_is_closed(repo):
     (wt / "a.txt").write_text("a\n")
     git("add", "a.txt", cwd=wt)
     git("commit", "-q", "-m", "a", cwd=wt)
-    r = run("open", cwd=wt, replay={"pr_url": "https://github.com/o/r/pull/3", "pr_state": "CLOSED"})
+    r = run("open", *body(wt), cwd=wt, replay={"pr_url": "https://github.com/o/r/pull/3", "pr_state": "CLOSED"})
     assert r.returncode == 0, r.stderr
     assert r.stdout.strip().splitlines()[-1] == "pr-flow: open ok https://github.com/o/r/pull/7"
     assert any(c[:2] == ["pr", "create"] for c in gh_calls(wt))
@@ -73,7 +82,7 @@ def test_open_uses_recorded_base(repo):
     (wt / "a.txt").write_text("a\n")
     git("add", "a.txt", cwd=wt)
     git("commit", "-q", "-m", "a", cwd=wt)
-    r = run("open", cwd=wt, replay={"pr_url": ""})
+    r = run("open", *body(wt), cwd=wt, replay={"pr_url": ""})
     assert r.returncode == 0, r.stderr
     create = next(c for c in gh_calls(wt) if c[:2] == ["pr", "create"])
     assert "--base" in create and create[create.index("--base") + 1] == "dev"
@@ -99,32 +108,46 @@ def test_open_from_a_fork_qualifies_head_with_owner(repo):
     (wt / "a.txt").write_text("a\n")
     git("add", "a.txt", cwd=wt)
     git("commit", "-q", "-m", "a", cwd=wt)
-    r = run("open", cwd=wt, replay={"pr_url": "", "fork_owner": "me"})
+    r = run("open", *body(wt), cwd=wt, replay={"pr_url": "", "fork_owner": "me"})
     assert r.returncode == 0, r.stderr
     create = next(c for c in gh_calls(wt) if c[:2] == ["pr", "create"])
     assert create[create.index("--head") + 1] == "me:feat/fk"
 
 
-def test_open_title_without_body_file_passes_fill_and_never_prompts(repo, tmp_path):
-    root, _ = repo
-    assert run("start", "titled", cwd=root).returncode == 0
-    wt = root / ".claude" / "worktrees" / "feat-titled"
-    (wt / "a.txt").write_text("a\n")
-    git("add", "a.txt", cwd=wt)
-    git("commit", "-q", "-m", "a", cwd=wt)
-    r = run("open", "--title", "My Title", "--draft", cwd=wt, replay={"pr_url": ""})
+def test_open_without_title_passes_fill_and_never_prompts(repo):
+    wt = committed_worktree(repo, "titled")
+    r = run("open", "--draft", *body(wt), cwd=wt, replay={"pr_url": ""})
     assert r.returncode == 0, r.stderr
     create = next(c for c in gh_calls(wt) if c[:2] == ["pr", "create"])
-    assert "--title" in create and create[create.index("--title") + 1] == "My Title"
-    assert "--fill" in create
-    assert "--draft" in create
+    assert "--fill" in create and "--draft" in create
+    assert "Verified by: pytest -q" in create[create.index("--body") + 1]
 
-    body = tmp_path / "body.md"
-    body.write_text("Body text\n")
-    r2 = run("open", "--title", "My Title", "--body-file", str(body), cwd=wt, replay={"pr_url": ""})
-    assert r2.returncode == 0, r2.stderr
-    create2 = [c for c in gh_calls(wt) if c[:2] == ["pr", "create"]][-1]
-    assert "--title" in create2 and "--body-file" in create2 and "--fill" not in create2
+
+def test_open_with_title_and_body_does_not_fill(repo):
+    wt = committed_worktree(repo, "titled")
+    r = run("open", "--title", "My Title", *body(wt), cwd=wt, replay={"pr_url": ""})
+    assert r.returncode == 0, r.stderr
+    create = next(c for c in gh_calls(wt) if c[:2] == ["pr", "create"])
+    assert create[create.index("--title") + 1] == "My Title" and "--fill" not in create
+
+
+@pytest.mark.parametrize("args", [[], ["--body-file", "BODY"]])
+def test_open_refuses_a_new_pr_whose_body_states_no_verification_before_pushing(repo, args):
+    root, origin = repo
+    wt = committed_worktree(repo, "unverified")
+    args = [body(wt, "Just a change.\n")[1] if a == "BODY" else a for a in args]
+    r = run("open", "--title", "t", *args, cwd=wt, replay={"pr_url": ""})
+    assert r.returncode == 2
+    assert "Verified by:" in r.stderr
+    assert not git("ls-remote", "--heads", str(origin), "feat/unverified", cwd=root)
+
+
+def test_open_reads_a_verified_body_from_stdin(repo):
+    wt = committed_worktree(repo, "stdin")
+    r = run("open", "--title", "t", "--body-file", "-", cwd=wt, replay={"pr_url": ""}, input="Verified by: make test\n")
+    assert r.returncode == 0, r.stderr
+    create = next(c for c in gh_calls(wt) if c[:2] == ["pr", "create"])
+    assert create[create.index("--body") + 1] == "Verified by: make test\n"
 
 
 def test_open_refuses_merged_pr_before_pushing(repo):
@@ -172,7 +195,7 @@ def test_open_from_a_fork_finds_its_open_pr_by_owner_qualified_head(repo):
 
 def test_open_creates_a_pr_when_the_branch_name_was_merged_before(repo):
     wt = committed_worktree(repo, "again")
-    r = run("open", cwd=wt, replay={"pr_url": "https://github.com/o/r/pull/3", "pr_state": "MERGED",
-                                    "pr_head": "0" * 40})
+    r = run("open", *body(wt), cwd=wt, replay={"pr_url": "https://github.com/o/r/pull/3", "pr_state": "MERGED",
+                                               "pr_head": "0" * 40})
     assert r.returncode == 0, r.stderr
     assert r.stdout.strip().splitlines()[-1] == "pr-flow: open ok https://github.com/o/r/pull/7"

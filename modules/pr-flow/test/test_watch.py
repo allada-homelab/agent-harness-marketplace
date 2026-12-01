@@ -33,6 +33,19 @@ def last(r):
     return r.stdout.strip().splitlines()[-1]
 
 
+def gh_calls(wt):
+    return [json.loads(l) for l in (wt / ".gh-log").read_text().splitlines()]
+
+
+def commit(wt, path):
+    """Commit a change to `path` in the worktree (unpushed) and return its sha."""
+    (wt / path).parent.mkdir(parents=True, exist_ok=True)
+    (wt / path).write_text("x\n")
+    git("add", path, cwd=wt)
+    git("commit", "-q", "-m", path, cwd=wt)
+    return git("rev-parse", "HEAD", cwd=wt)
+
+
 def test_green(repo):
     _, wt = opened(repo)
     r = run("watch", cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS")])]})
@@ -105,18 +118,31 @@ def test_cancelled_run_whose_rerun_is_not_in_the_rollup_yet_keeps_polling(repo):
     assert last(r) == "pr-flow: watch green https://github.com/o/r/pull/7"
 
 
+def status(context, state="PENDING"):
+    return {"__typename": "StatusContext", "context": context, "state": state, "targetUrl": "https://x"}
+
+
 @pytest.mark.parametrize(("context", "rc", "verdict"), [
-    ("ownership", 12, "review"),  # only the approval gate is left: hand back instead of waiting
-    ("ext", 14, "timeout"),       # any other pending check is CI still running
+    ("ownership", 16, "ci-green-awaiting-review"),  # only an approval gate is left: hand back, don't wait
+    ("UI Review", 16, "ci-green-awaiting-review"),  # Chromatic: pending until someone accepts the changes
+    ("ext", 14, "timeout"),                         # any other pending check is CI still running
 ])
-def test_pending_ownership_check_returns_review_once_ci_is_green(repo, context, rc, verdict):
+def test_pending_human_gate_returns_awaiting_review_once_ci_is_green(repo, context, rc, verdict):
     _, wt = opened(repo)
-    gate = {"__typename": "StatusContext", "context": context, "state": "PENDING", "targetUrl": "https://x"}
-    view = pr(checks=[check("SUCCESS"), gate], review="REVIEW_REQUIRED", mergeStateStatus="BLOCKED")
+    view = pr(checks=[check("SUCCESS"), status(context)])
     r = run("watch", "--timeout", "0", cwd=wt, replay={"pr_view": [view]})
     assert r.returncode == rc, r.stderr
     assert last(r) == f"pr-flow: watch {verdict} https://github.com/o/r/pull/7"
-    assert ("waiting on the ownership check" in r.stdout) is (context == "ownership")
+    assert (f"waiting on {context}" in r.stdout) is (rc == 16)
+
+
+def test_required_review_on_green_ci_is_awaiting_review_and_never_merges(repo):
+    _, wt = opened(repo)
+    view = pr(checks=[check("SUCCESS")], review="REVIEW_REQUIRED", mergeStateStatus="BLOCKED")
+    r = run("watch", "--merge", cwd=wt, replay={"pr_view": [view]})
+    assert r.returncode == 16, r.stderr
+    assert "waiting on required review" in r.stdout
+    assert not any(c[:2] == ["pr", "merge"] for c in gh_calls(wt))
 
 
 def test_conflict(repo):
@@ -447,7 +473,7 @@ def test_paths_filtered_pr_workflow_still_allows_the_no_ci_green(repo):
     wf.mkdir(parents=True)
     (wf / "ci.yaml").write_text("on:\n  pull_request:\n    paths:\n      - 'src/**'\njobs: {}\n")
     r = run("watch", "--merge", "--no-runs-confirm", "0", cwd=wt,
-            replay={"pr_view": [pr(checks=[])], "workflow_runs": 0})
+            replay={"pr_view": [pr(checks=[], head=commit(wt, "docs/a.md"))], "workflow_runs": 0})
     assert r.returncode == 0, r.stderr
     assert "no CI applies" in r.stdout
     assert last(r).startswith("pr-flow: watch merged")
@@ -510,7 +536,7 @@ def test_unfiltered_pr_workflow_parsing_edge_cases(repo, yaml_body, expect_unfil
     wf.mkdir(parents=True)
     (wf / "ci.yml").write_text(yaml_body)
     r = run("watch", "--merge", "--no-runs-confirm", "0", "--no-checks-grace", "0", cwd=wt,
-            replay={"pr_view": [pr(checks=[])], "workflow_runs": 0})
+            replay={"pr_view": [pr(checks=[], head=commit(wt, "docs/a.md"))], "workflow_runs": 0})
     assert r.returncode == 0, r.stderr
     if expect_unfiltered:
         assert "refusing --merge" in r.stdout
@@ -653,3 +679,118 @@ def test_head_still_stale_past_the_grace_window_backs_off_again(repo):
     assert r.returncode == 0, r.stderr
     waits = [line.split("next poll in ")[1].rstrip("s") for line in r.stderr.splitlines() if "next poll in" in line]
     assert waits == ["60", "90"]
+
+
+def test_dirty_merge_state_is_a_conflict_even_before_mergeable_catches_up(repo):
+    _, wt = opened(repo)
+    r = run("watch", cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS")], mergeStateStatus="DIRTY")]})
+    assert r.returncode == 11, r.stderr
+
+
+def test_unknown_mergeability_is_repolled_a_bounded_number_of_times_and_never_merges(repo):
+    _, wt = opened(repo)
+    r = run("watch", "--merge", "--interval", "0", cwd=wt,
+            replay={"pr_view": [pr(checks=[check("SUCCESS")], mergeable="UNKNOWN", mergeStateStatus="UNKNOWN")]})
+    assert r.returncode == 14, r.stderr
+    assert "mergeability UNKNOWN after 10 polls" in r.stdout
+    assert sum(1 for c in gh_calls(wt) if c[:2] == ["pr", "view"]) == 10
+    assert not any(c[:2] == ["pr", "merge"] for c in gh_calls(wt))
+
+
+def test_a_required_check_not_reported_yet_is_not_green(repo):
+    _, wt = opened(repo)
+    r = run("watch", "--merge", "--timeout", "0", cwd=wt,
+            replay={"pr_view": [pr(checks=[check("SUCCESS")])], "ruleset_checks": ["build"]})
+    assert r.returncode == 14, r.stderr
+    assert not any(c[:2] == ["pr", "merge"] for c in gh_calls(wt))
+
+
+def test_a_required_check_counts_once_it_reports(repo):
+    _, wt = opened(repo)
+    r = run("watch", cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS")])], "required_checks": ["ci"]})
+    assert r.returncode == 0, r.stderr
+
+
+def test_zero_runs_is_not_no_ci_when_the_base_requires_a_check(repo):
+    _, wt = opened(repo)
+    r = run("watch", "--merge", "--timeout", "0", "--no-runs-confirm", "0", "--no-checks-grace", "0", cwd=wt,
+            replay={"pr_view": [pr(checks=[])], "workflow_runs": 0, "required_checks": ["build"]})
+    assert r.returncode == 14, r.stderr
+    assert "no CI applies" not in r.stdout
+    assert not any(c[:2] == ["pr", "merge"] for c in gh_calls(wt))
+
+
+def test_zero_runs_is_not_no_ci_when_required_checks_are_unreadable(repo):
+    _, wt = opened(repo)
+    r = run("watch", "--merge", "--no-runs-confirm", "0", "--no-checks-grace", "0", cwd=wt,
+            replay={"pr_view": [pr(checks=[])], "workflow_runs": 0, "required_fail": True})
+    assert "no CI applies" not in r.stdout and "refusing --merge" in r.stdout
+
+
+@pytest.mark.parametrize("yaml_body", [
+    "on: push\njobs: {}\n",                                                  # push CI posts checks on the head too
+    "on:\n  pull_request:\n    paths:\n      - '**/*.md'\njobs: {}\n",       # a paths filter the change matches
+    "on:\n  push:\n    branches: ['feat/**']\njobs: {}\n",                  # a push filter the branch matches
+])
+def test_zero_runs_is_not_no_ci_when_a_workflow_runs_on_this_head(repo, yaml_body):
+    # A run that has not registered yet looks exactly like no CI; a merge once landed 36s after a push.
+    _, wt = opened(repo)
+    wf = wt / ".github" / "workflows"
+    wf.mkdir(parents=True)
+    (wf / "ci.yml").write_text(yaml_body)
+    r = run("watch", "--merge", "--no-runs-confirm", "0", "--no-checks-grace", "0", cwd=wt,
+            replay={"pr_view": [pr(checks=[], head=commit(wt, "README.md"))], "workflow_runs": 0})
+    assert r.returncode == 0, r.stderr
+    assert "no CI applies" not in r.stdout and "refusing --merge" in r.stdout
+
+
+@pytest.mark.parametrize("older, newer", [
+    ("https://github.com/o/r/actions/runs/123/job/1", "https://github.com/o/r/actions/runs/124/job/9"),  # new run
+    ("https://github.com/o/r/actions/runs/123/job/1", "https://github.com/o/r/actions/runs/123/job/2"),  # re-run job
+])
+def test_a_failed_run_superseded_by_a_newer_run_is_not_a_failure(repo, older, newer):
+    _, wt = opened(repo)
+    checks = [{**check("FAILURE", url=older), "workflowName": "wf"}, {**check("SUCCESS", url=newer), "workflowName": "wf"}]
+    r = run("watch", cwd=wt, replay={"pr_view": [pr(checks=checks)]})
+    assert r.returncode == 0, r.stderr
+    assert last(r) == "pr-flow: watch green https://github.com/o/r/pull/7"
+
+
+def test_draft_mode_reports_green_ci_as_awaiting_review_and_never_green(repo):
+    _, wt = opened(repo)
+    r = run("watch", "--draft", cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS")], isDraft=True,
+                                                                mergeStateStatus="DRAFT")]})
+    assert r.returncode == 16, r.stderr
+    assert "the draft to be marked ready for review" in r.stdout
+    assert last(r) == "pr-flow: watch ci-green-awaiting-review https://github.com/o/r/pull/7"
+
+
+def test_draft_mode_still_reports_failed_ci(repo):
+    _, wt = opened(repo)
+    r = run("watch", "--draft", cwd=wt, replay={"pr_view": [pr(checks=[check("FAILURE")], isDraft=True)]})
+    assert r.returncode == 10, r.stderr
+
+
+def test_draft_mode_cannot_be_combined_with_merge(repo):
+    _, wt = opened(repo)
+    assert run("watch", "--draft", "--merge", cwd=wt).returncode == 2
+
+
+@pytest.mark.parametrize("ref", ["7", "https://github.com/o/r/pull/7"])
+def test_watch_takes_a_pr_number_or_url_from_the_main_checkout(repo, ref):
+    root, wt = opened(repo)
+    r = run("watch", ref, cwd=root, replay={"pr_view": [{**pr(checks=[check("SUCCESS")]), "headRefName": "feat/w"}]})
+    assert r.returncode == 0, r.stderr
+    assert last(r) == "pr-flow: watch green https://github.com/o/r/pull/7"
+    assert [c for c in gh_calls(root) if c[:2] == ["pr", "view"]][0][2] == ref
+    assert (root / ".git" / "pr-flow" / "feat%2Fw.json").exists()  # state keyed by the PR's branch
+
+
+def test_watch_by_number_tears_down_the_prs_worktree_after_merge(repo):
+    root, wt = opened(repo)
+    head = git("rev-parse", "HEAD", cwd=wt)
+    r = run("watch", "7", "--merge", cwd=root,
+            replay={"pr_view": [{**pr(checks=[check("SUCCESS")], head=head), "headRefName": "feat/w"}]})
+    assert r.returncode == 0, r.stderr
+    assert last(r).startswith("pr-flow: watch merged")
+    assert not wt.exists()

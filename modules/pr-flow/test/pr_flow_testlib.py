@@ -25,7 +25,7 @@ def popen(*args, cwd):
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
 
-def run(*args, cwd, env=None, replay=None):
+def run(*args, cwd, env=None, replay=None, input=None):
     """Run pr-flow.py with a fake gh. `replay` is a dict of canned responses for fake_gh.py."""
     e = _base_env()
     if replay is not None:
@@ -35,4 +35,5 @@ def run(*args, cwd, env=None, replay=None):
         e["FAKE_GH_LOG"] = str(cwd / ".gh-log")
     if env:
         e.update(env)
-    return subprocess.run([sys.executable, str(SCRIPT), *args], cwd=cwd, env=e, text=True, capture_output=True)
+    return subprocess.run([sys.executable, str(SCRIPT), *args], cwd=cwd, env=e, text=True, capture_output=True,
+                          input=input)
