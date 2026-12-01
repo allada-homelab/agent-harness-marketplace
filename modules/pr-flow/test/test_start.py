@@ -413,3 +413,23 @@ def test_start_carry_moves_a_symlink_not_its_target(repo):
     assert r.returncode == 0, r.stderr
     wt = root / ".claude" / "worktrees" / "feat-ln"
     assert (wt / "link").is_symlink() and not (root / "link").exists()
+
+
+def test_start_does_not_count_finder_ds_store_files_as_dirty(repo):
+    root, _ = repo
+    (root / ".DS_Store").write_bytes(b"\0")
+    (root / "photos").mkdir()
+    (root / "photos" / ".DS_Store").write_bytes(b"\0")  # an untracked dir holding only Finder junk
+    r = run("start", "widget", cwd=root)
+    assert r.returncode == 0, r.stderr
+    assert "left on main" not in r.stderr
+
+
+def test_start_carry_leaves_ds_store_files_on_main(repo):
+    root, _ = repo
+    (root / ".DS_Store").write_bytes(b"\0")
+    (root / "README.md").write_text("edited\n")
+    assert run("start", "widget", "--carry", cwd=root).returncode == 0
+    wt = root / ".claude" / "worktrees" / "feat-widget"
+    assert (wt / "README.md").read_text() == "edited\n"
+    assert (root / ".DS_Store").exists() and not (wt / ".DS_Store").exists()

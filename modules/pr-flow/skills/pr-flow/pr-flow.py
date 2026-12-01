@@ -164,6 +164,9 @@ def ensure_worktree_dirs(root):
 
 
 WORKTREES_REL = Path(".claude") / "worktrees"
+# Finder litters every directory it opens with .DS_Store; it is never work, so it never makes a
+# checkout dirty (nor gets carried by start).
+NOT_WORK = ":(exclude,glob)**/.DS_Store"
 
 
 def worktreeinclude_matches(root):
@@ -303,7 +306,7 @@ def cmd_start(a):
         # meant to be copied to the new worktree, not moved out of root (stash would remove the
         # only copy of an untracked one, e.g. .env, until `stash apply` lands it in the worktree
         # instead; and a .worktreeinclude-only diff must not trip the "main is dirty" refusal).
-        excludes = [f":(exclude){p.as_posix()}" for p in include]
+        excludes = [f":(exclude){p.as_posix()}" for p in include] + [NOT_WORK]
         tag = None
         if a.leave_dirty and a.carry is not None:
             raise Fail("--leave-dirty and --carry are mutually exclusive")
@@ -973,7 +976,7 @@ def teardown(ctx, branch, dry_run=False, already_merged=False):
     root = ctx.main_root
     wt = worktree_for_branch(root, branch)
     if wt is not None and wt.is_dir():
-        dirty = git("status", "--porcelain", cwd=wt)
+        dirty = git("status", "--porcelain", "--", ".", NOT_WORK, cwd=wt)
         if dirty:
             raise Fail(f"worktree {wt} is dirty; commit or discard first:\n{dirty}")
     if not already_merged:
