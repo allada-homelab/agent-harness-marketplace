@@ -301,3 +301,36 @@ def test_hint_handles_session_id_with_slashes(repo, tmp_path):
     hint = fire(tmp_path, root / "README.md", session="org/user/session-1")
     assert hint and "pr-flow start" in hint
     assert fire(tmp_path, root / "README.md", session="org/user/session-1") is None
+
+
+@pytest.fixture
+def two_repos(repo, tmp_path):
+    """The session's cwd: repo A's main checkout. The work: a worktree of another repo, B."""
+    a_root, _ = repo
+    b_root = tmp_path / "b"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(b_root)], check=True)
+    git("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init",
+        cwd=b_root)
+    b_wt = tmp_path / "b-wt"
+    git("worktree", "add", "-q", "-b", "feat/b", str(b_wt), cwd=b_root)
+    return a_root, b_wt
+
+
+@pytest.mark.parametrize("command", [
+    "git -C {b} commit -m x",
+    "cd {b} && git commit -m x",
+    "pushd {b} && git commit -m x",
+    "git --work-tree={b} commit -m x",
+    "git --work-tree {b} commit -m x",
+    "GIT_DIR={b}/.git git commit -m x",
+])
+def test_guard_resolves_the_repo_a_command_names_not_the_session_cwd(two_repos, command):
+    a_root, b_wt = two_repos
+    assert guard(a_root, command.format(b=b_wt))[0] == 0
+
+
+def test_guard_still_blocks_a_plain_commit_in_the_cwd_main_checkout(two_repos):
+    a_root, b_wt = two_repos
+    assert guard(a_root, "git commit -m x")[0] == 2
+    assert guard(b_wt, f"git -C {a_root} commit -m x")[0] == 2
+    assert guard(b_wt, f"pushd {a_root} && git commit -m x")[0] == 2

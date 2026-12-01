@@ -28,6 +28,7 @@ EDIT_TOOLS = {"Edit", "Write", "NotebookEdit"}
 MUTATING = {"commit", "checkout", "switch", "reset", "clean", "rebase", "merge", "cherry-pick", "revert",
             "restore", "am", "pull", "stash"}
 GIT_VAL_FLAGS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"}
+GIT_REPO_ENV = {"GIT_DIR", "GIT_WORK_TREE"}
 ENV_ASSIGN = re.compile(r"^[A-Za-z_]\w*=")
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
 WORD_SPLIT = re.compile(r"[\s;&|()]+")
@@ -267,7 +268,12 @@ def _iter_git_commands(cmd, initial_cwd):
             tokens = tokens[1:]
         if not tokens:
             continue
-        if tokens[0] == "cd":
+        # `GIT_DIR=… git commit` names its repo in the environment: not resolved, so fail open.
+        repo_env = any(t.split("=", 1)[0] in GIT_REPO_ENV for t in item[:len(item) - len(tokens)])
+        if tokens[0] == "popd":
+            current_cwd = None
+            continue
+        if tokens[0] in ("cd", "pushd"):
             args = tokens[1:]
             if args and args[0] == "--":
                 args = args[1:]
@@ -289,7 +295,7 @@ def _iter_git_commands(cmd, initial_cwd):
             continue
         if tokens[0] != "git":
             continue
-        target = current_cwd
+        target = None if repo_env else current_cwd
         i = 1
         while i < len(tokens) and tokens[i].startswith("-"):
             tok = tokens[i]
@@ -305,6 +311,11 @@ def _iter_git_commands(cmd, initial_cwd):
             elif tok.startswith("-C") and len(tok) > 2:
                 target = resolve(target, tok[2:])
                 i += 1
+            elif tok.split("=", 1)[0] in ("--work-tree", "--git-dir"):
+                # The repo is the work tree it names; a bare --git-dir is not resolved, so fail open.
+                val = tok.split("=", 1)[1] if "=" in tok else (tokens[i + 1] if i + 1 < len(tokens) else "")
+                target = resolve(target, val) if tok.startswith("--work-tree") else None
+                i += 1 if "=" in tok else 2
             elif tok == "-c":
                 i += 2
             elif tok.startswith("-c") and len(tok) > 2:
