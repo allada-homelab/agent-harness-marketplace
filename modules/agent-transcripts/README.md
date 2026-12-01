@@ -1,7 +1,7 @@
 # agent-transcripts
 
 Export Claude Code, pi and dsh transcripts into one on-device cache and index them in a
-derived sqlite database. Eleven portable skills: `transcript-export-claude`,
+derived sqlite database. Ten portable skills: `transcript-export-claude`,
 `transcript-export-pi` and `transcript-export-dsh` each do a read-only, incremental export
 of one harness's raw session files (host directories plus dev-container docker volumes for
 claude and dsh) into a cache root outside any git worktree, `transcript-ingest` builds
@@ -9,8 +9,8 @@ the derived sqlite index over everything exported, `transcript-query` reads it t
 questions about tool use, sessions and activity across harnesses, `transcript-sweep`
 scans it for sessions worth a closer look, `transcript-review` judges those sessions one
 at a time, `transcript-analyze` reads one whole session and writes an analysis of it,
-`transcript-mine` runs analyze's fan-out read over the last N days in one command,
-`transcript-deep` analyzes every session in depth, newest first, one reader per session,
+`transcript-mine` runs that analysis over every recent session, newest first, one reader
+per session,
 `transcript-learn` turns what sessions taught into changes to each repo's agent knowledge,
 and the optional `transcript-decide` labels turns and sessions with a decision model.
 The raw files are
@@ -72,43 +72,38 @@ ended the way it did, and what to change. Tool results are 53–75% of a session
 characters, so `read` hides them, showing each as its size, except a short result, a failed
 result's first 160 characters and a subagent's report. It caps call arguments at 200 characters and
 splits the rest into pages of about 30,000 characters, preferring to break at a user turn.
-`expand` shows any hidden text on demand. `record-analysis` refuses an analysis unless the
-run logged a read of every page and every cited quote occurs in its message. `themes`
-groups recorded analyses by outcome, problem category and label, and recommendation
-target. Its commands live in `transcript-review`'s script, which they share code with. A
-session longer than four pages is split across child agents.
+`expand` shows any hidden text on demand. A session longer than four pages, and the
+session's subagent transcripts, are split across child agents. The analysis records each
+issue with a severity, each optimization and each recommendation with where its fix goes.
+`record-analysis` refuses an analysis unless the run logged a read of every page and every
+cited quote occurs in its message; `findings.db` is the only output. A session that already
+has an analysis is not read again unless `--re-analyze` is given: `analyzed` says when and in
+which run it was analyzed. `render` prints one
+recorded analysis as a report, with a line for each of its subagent transcripts, and
+`themes` groups a run's analyses by outcome, problem category and label, and recommendation
+target. Its commands live in `transcript-review`'s script, which they share code with.
 
-The same skill reads weeks of sessions through a fan-out. `corpus.py sizes` splits each
-session's characters into human turns, assistant prose, system rows and tool traffic.
-`corpus.py plan` picks three strata (the sessions where the human typed most, a seeded
-random control, and whole scripted runs found by their shared template opening), renders
-each with `review.py read --all`, and packs them into reader-sized batches in the cache's
-work dir. That view re-creates one session as a single file: every human turn, assistant prose, one line per
-tool call, results hidden behind short hints, system rows by kind (a skill body as one
-line, a compaction as a marked boundary with what the agent was doing, a background
-subagent's report shown and linked to its session), and, for sessions too large to read
-whole, an outline that folds scripted loops. `review.py expand` shows the full text behind
-any line, including a tool call's arguments. `corpus.py anchors` lists the moments to start
-a deep read from (corrections, interrupts, "tests pass" claims, and each push or merge with
-the human turn before it), `corpus.py thread <PR|ticket|branch>` follows one piece of work
-across sessions, and `review.py read --around <ord>` opens one moment in context. The skill ships the reader and synthesis
-briefs the fan-out uses, and a table of which setup answers which question.
-`/transcript-mine 7` runs the whole fan-out over the last seven days with these defaults:
-refresh the index, plan, read, synthesize, verify, and report, asking before
-`transcript-learn` lands anything.
+`corpus.py` finds where to start a read across sessions. `sizes` splits each session's
+characters into human turns, assistant prose, system rows and tool traffic, `anchors` lists
+the moments to start a deep read from (corrections, interrupts, "tests pass" claims, and
+each push or merge with the human turn before it), `thread <PR|ticket|branch>` follows one
+piece of work across sessions, and `review.py read --around <ord>` opens one moment in
+context.
 
-## The deep run
+## The mining run
 
-`transcript-deep` reads the whole history, not a sample: one reader agent per main session,
-newest last activity first, up to `--fanout` (default 10) at once. Each reader runs
-`transcript-analyze`'s page loop on its session, may hand the session's subagent transcripts
-and long page ranges to up to `--sub-fanout` (default 5) children, records its analysis
-under one run id and writes a markdown file per transcript into the run's work dir.
-`corpus.py deep-plan` writes the queue once (sessions with at least two human turns and one
-assistant message, leaving out any active in the last hour), `deep-next` claims the next
-sessions, and `deep-status` counts what is done, where done means the session's markdown file
-exists, so a stopped run resumes where it left off. `review.py themes --run-id` rolls the run
-up at the end.
+`transcript-mine` runs the analysis over a window of history: the last seven days by
+default (`/transcript-mine 14`, or `all`), one reader agent per main session, newest last
+activity first, up to `--fanout` (default 10) at once, each with up to `--sub-fanout`
+(default 5) children. `corpus.py mine-plan` queues the run once in `findings.db` (sessions
+with at least two human turns and one assistant message, none active in the last hour, and
+none already analyzed in any run unless it was active again after its analysis or
+`--re-analyze` is given),
+`mine-next` claims the next sessions, and `mine-status` counts what is done, where done
+means the run recorded an analysis of the session, so a stopped run resumes where it left
+off. At the end `themes` rolls the run up and one synthesizer clusters the recorded
+analyses into recurring problems with fixes, asking before `transcript-learn` lands
+anything.
 
 ## The learning pass
 

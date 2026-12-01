@@ -281,7 +281,7 @@ Each was confirmed against a real index; get one wrong and a count or a judgment
 - **Scripted sessions can be half of a window.** Headless review rounds and scheduled jobs
   open with a long template, which counts as user text, so they top any "most user text"
   ranking (121 of 245 recent main sessions in one index, seen 2026-11-16). Tell them apart
-  by a shared long opening, as `corpus.py plan` does.
+  by a shared long opening, not by the `injected` flag.
 
 ## Full-text search
 

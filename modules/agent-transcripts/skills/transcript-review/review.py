@@ -1129,8 +1129,9 @@ OUTCOMES = ("completed", "partial", "abandoned", "failed", "unclear")
 TARGETS = ("doctrine", "skill", "tool", "harness", "prompt")
 OTHER = "other"
 GOAL_MAX, SUMMARY_MAX, NOTE_MAX, LABEL_MAX = 300, 1500, 500, 60
-EVIDENCE_LISTS = ("turning_points", "went_well", "went_badly")
+EVIDENCE_LISTS = ("turning_points", "went_well", "went_badly", "optimizations")
 ANALYSIS_KEYS = ("goal", "outcome", "summary", *EVIDENCE_LISTS, "root_causes", "recommendations")
+SEVERITIES = ("high", "medium", "low")
 
 
 def capped(text: str, limit: int, total: int | None = None) -> str:
@@ -1185,6 +1186,15 @@ def arg_field(arguments: str | None, key: str) -> str:
         return json.loads(arguments or "{}").get(key) or ""
     except (ValueError, AttributeError):
         return arguments or ""
+
+
+def subagents(conn, native_id: str) -> list[tuple[str, str, int]]:
+    """(native id, started_at, message count) of each subagent transcript of a session."""
+    return conn.execute(
+        "SELECT c.native_id, c.started_at, count(m.id) FROM sessions c"
+        " LEFT JOIN messages m ON m.session_id = c.id"
+        " WHERE c.parent_native_id = ? AND c.kind != 'main'"
+        " GROUP BY c.id ORDER BY c.started_at, c.native_id", (native_id,)).fetchall()
 
 
 def subagent_links(conn, native_id: str) -> dict[str, tuple[str, str]]:
@@ -1503,7 +1513,7 @@ def session_header(session, detail: str) -> list[str]:
 
 
 def whole_text(conn, session, mode, shown: list[Unit], units: list[Unit]) -> str:
-    """The whole session as one wrapped text — what a fan-out reader gets."""
+    """The whole session as one wrapped text, for `--all` and `--around`."""
     header = [*session_header(session, f"mode={mode}"), *session_facts(conn, session, units),
               f"`review.py expand {session[2]} <ord>` shows the full text behind any [ord]", ""]
     return wrap("\n".join(header + [u.text for u in shown])) + "\n"
@@ -1537,6 +1547,10 @@ def cmd_read(args) -> int:
         print("\n".join(header) + "\n")
         print(render_table(["page", "ords", "messages", "chars"], rows) if rows
               else "no messages")
+        subs = subagents(conn, native_id)
+        if subs:
+            print("\nsubagent transcripts:\n" + render_table(["subagent", "started", "messages"],
+                                                             [list(r) for r in subs]))
         return 0
     if not 1 <= args.page <= max(len(pages), 1) or not pages:
         print(f"no page {args.page}; this session has {len(pages)} page(s)", file=sys.stderr)
@@ -1656,7 +1670,10 @@ def validate_analysis(analysis, conn, session_id: int, harness: str) -> dict:
                                   " run `review.py rubric`")
                 if not isinstance(label, str) or not label.strip() or len(label) > LABEL_MAX:
                     raise Invalid(f"{where}: needs a label of 1-{LABEL_MAX} characters")
-                clean.update(category=category, label=label.strip().lower())
+                if item.get("severity") not in SEVERITIES:
+                    raise Invalid(f"{where}: severity must be one of {'/'.join(SEVERITIES)}")
+                clean.update(category=category, label=label.strip().lower(),
+                             severity=item["severity"])
             out[key].append(clean)
     causes = analysis["root_causes"]
     if not isinstance(causes, list) or not all(
@@ -1671,10 +1688,14 @@ def validate_analysis(analysis, conn, session_id: int, harness: str) -> dict:
         where = f"recommendations[{i}]"
         if not isinstance(rec, dict) or rec.get("target") not in TARGETS:
             raise Invalid(f"{where}: target must be one of {'/'.join(TARGETS)}")
-        text = rec.get("text")
+        text, fix = rec.get("text"), rec.get("fix")
         if not isinstance(text, str) or not text.strip() or len(text) > NOTE_MAX:
             raise Invalid(f"{where}: needs a text of 1-{NOTE_MAX} characters")
-        out["recommendations"].append({"target": rec["target"], "text": text.strip()})
+        if not isinstance(fix, str) or not fix.strip() or len(fix) > QUOTE_MAX:
+            raise Invalid(f"{where}: needs a fix of 1-{QUOTE_MAX} characters naming where the"
+                          " change goes")
+        out["recommendations"].append(
+            {"target": rec["target"], "text": text.strip(), "fix": fix.strip()})
     return out
 
 
@@ -1837,12 +1858,17 @@ EXAMPLE_ANALYSIS = {
     "went_badly": [
         {"ord": 88, "quote": "npm ERR! peer dep missing",
          "note": "same install rerun unchanged after this error",
-         "category": "repeat_failing_approach", "label": "reinstall-loop"},
+         "category": "repeat_failing_approach", "label": "reinstall-loop", "severity": "medium"},
+    ],
+    "optimizations": [
+        {"ord": 90, "quote": "npm install --force",
+         "note": "a third full install; reading package-lock.json first would have saved two"},
     ],
     "root_causes": ["Treated a deterministic dependency error as transient."],
     "recommendations": [
         {"target": "doctrine",
-         "text": "After the same error twice, read the input that produced it before retrying."},
+         "text": "After the same error twice, read the input that produced it before retrying.",
+         "fix": "the user's standing instructions, Debugging section"},
     ],
 }
 
@@ -1851,11 +1877,93 @@ def cmd_analysis_shape(args) -> int:
     print("analysis JSON — every key required, lists may be empty:\n")
     print(json.dumps(EXAMPLE_ANALYSIS, indent=2))
     print(f"\noutcome: {' | '.join(OUTCOMES)}")
-    print(f"recommendations[].target: {' | '.join(TARGETS)}")
+    print(f"recommendations[].target: {' | '.join(TARGETS)}; fix: where the change goes "
+          "(an instructions-file section, a skill, a hook, a repo doc, a tool)")
+    print(f"went_badly[].severity: {' | '.join(SEVERITIES)}")
     print(f"went_badly[].category: a rubric category (`review.py rubric`) or {OTHER!r}; "
           f"label: a short kebab-case name for the problem, at most {LABEL_MAX} characters")
     print(f"every ord + quote: the quote at most {QUOTE_MAX} characters, copied verbatim from "
           "that message; a note of 1-500 characters")
+    return 0
+
+
+def latest_analysis(fconn, harness: str, native_id: str, run_id: int | None):
+    """(run_id, created_at, body) of the newest analysis of a session, in one run if given."""
+    row = fconn.execute(
+        "SELECT run_id, created_at, body FROM session_analyses WHERE harness = ? AND native_id = ?"
+        " AND (? IS NULL OR run_id = ?) ORDER BY id DESC LIMIT 1",
+        (harness, native_id, run_id, run_id)).fetchone()
+    return row and (row[0], row[1], json.loads(row[2]))
+
+
+def cmd_analyzed(args) -> int:
+    """transcript-analyze's first step: stop early when the session already has an analysis."""
+    dest = resolve_dest(args.dest)
+    session = resolve_session(connect(dest), args.session)
+    found = latest_analysis(load_findings().open_findings(dest), session[1], session[2], None)
+    if not found:
+        print(f"not analyzed: {session[2]}")
+        return 0
+    print(f"Session {session[2]} was already analyzed (run {found[0]}, {found[1]}). View it: "
+          f"review.py render {session[2]} --run-id {found[0]}. To analyze it again, re-run "
+          "with --re-analyze.")
+    return 0
+
+
+def cell(text) -> str:
+    return " ".join(str(text).split()).replace("|", "\\|")
+
+
+def cited(item: dict) -> str:
+    return f"[{item['ord']}] {cell(item['note'])}: “{cell(item['quote'])}”"
+
+
+def cmd_render(args) -> int:
+    """A recorded analysis as the readable report; records older than `severity`,
+    `optimizations` and `fix` render with those parts marked as not recorded."""
+    dest = resolve_dest(args.dest)
+    fconn = load_findings().open_findings(dest, readonly=True)
+    conn = connect(dest)
+    session = resolve_session(conn, args.session)
+    harness, native_id = session[1], session[2]
+    found = latest_analysis(fconn, harness, native_id, args.run_id)
+    if not found:
+        print(f"no recorded analysis of {harness}/{native_id}"
+              + (f" in run {args.run_id}" if args.run_id else ""), file=sys.stderr)
+        return 2
+    run_id, created_at, a = found
+    last = conn.execute("SELECT coalesce(ended_at, started_at) FROM sessions WHERE id = ?",
+                        (session[0],)).fetchone()[0]
+    bad = a["went_badly"]
+    out = [f"# {native_id}",
+           f"- **Last activity:** {last} · **Project:** {session[4]} · **Model:** {session[7]}"
+           f" · **Outcome:** {a['outcome']} · **Run:** {run_id} ({created_at})",
+           f"- **Goal:** {a['goal']}", f"- **Summary:** {a['summary']}", "",
+           "## Issues & errors", "| # | Sev | Category / label | Ord | What happened |",
+           "|---|---|---|---|---|"]
+    out += [f"| {i} | {b.get('severity', '-')} | {b['category']} / {b['label']} | {b['ord']} | "
+            f"{cell(b['note'])}: “{cell(b['quote'])}” |" for i, b in enumerate(bad, 1)]
+    sections = [
+        ("Avoidable mistakes / user corrections",
+         [cited(b) for b in bad if b["category"] == "user_correction"]),
+        ("Turning points", [cited(t) for t in a["turning_points"]]),
+        ("Root causes", [cell(c) for c in a["root_causes"]]),
+        ("Optimization opportunities",
+         [cited(o) for o in a["optimizations"]] if "optimizations" in a else ["not recorded"]),
+        ("What went well", [cited(w) for w in a["went_well"]]),
+        ("Proposed fixes", [f"{r['target']} → {r.get('fix', 'fix not recorded')}: {cell(r['text'])}"
+                            for r in a["recommendations"]]),
+    ]
+    for title, lines in sections:
+        out += ["", f"## {title}", *(f"- {line}" for line in lines or ["none"])]
+    subs = subagents(conn, native_id)
+    if subs:
+        out += ["", "## Subagent transcripts"]
+        for sub_id, _started, _n in subs:
+            sub = latest_analysis(fconn, harness, sub_id, run_id)
+            out.append(f"- {sub_id}: " + (f"{sub[2]['outcome']}, {len(sub[2]['went_badly'])}"
+                       f" issues — {cell(sub[2]['goal'])}" if sub else "not analyzed in this run"))
+    print("\n".join(out))
     return 0
 
 
@@ -2202,7 +2310,7 @@ def main(argv: list[str] | None = None) -> int:
     pick.add_argument("--around", type=int, metavar="ORD",
                       help="only the messages within --window ords of this one")
     pick.add_argument("--all", action="store_true",
-                      help="the whole session at once, long lines wrapped (for a fan-out reader)")
+                      help="the whole session at once, long lines wrapped")
     rd.add_argument("--mode", choices=("full", "outline", "auto"), default="full",
                     help="outline: one block per human turn, scripted loops folded; auto: "
                          "outline only when the full render exceeds --budget")
@@ -2243,6 +2351,15 @@ def main(argv: list[str] | None = None) -> int:
 
     sh = sub.add_parser("analysis-shape", help="print the analysis JSON shape")
     sh.set_defaults(func=cmd_analysis_shape)
+
+    an = sub.add_parser("analyzed", help="whether a session already has a recorded analysis")
+    an.add_argument("session", help="native id or numeric id")
+    an.set_defaults(func=cmd_analyzed)
+
+    rn = sub.add_parser("render", help="a recorded analysis as a markdown report")
+    rn.add_argument("session", help="native id or numeric id")
+    rn.add_argument("--run-id", type=int, help="this run's analysis (default: the latest)")
+    rn.set_defaults(func=cmd_render)
 
     lq = sub.add_parser("learn-queue", help="sessions likely to hold a lesson, with their repo")
     lq.add_argument("--limit", type=int, default=20)
