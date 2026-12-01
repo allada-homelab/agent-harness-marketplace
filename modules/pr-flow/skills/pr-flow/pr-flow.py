@@ -26,7 +26,7 @@ DEVC = os.environ.get("PR_FLOW_DEVC", "devc")
 DEVC_DOWN_TIMEOUT = float(os.environ.get("PR_FLOW_DEVC_TIMEOUT", "300"))
 PROTECTED = {"main", "master", "dev", "develop", "production", "release"}
 EXIT = {"ok": 0, "green": 0, "merged": 0, "checks-failed": 10, "conflict": 11, "review": 12,
-        "closed": 13, "timeout": 14, "attempts-exhausted": 15}
+        "closed": 13, "timeout": 14, "attempts-exhausted": 15, "ci-green-awaiting-review": 16}
 MAX_ATTEMPTS = 5
 FIX_CLASS = {"checks-failed", "conflict", "review"}
 
@@ -428,7 +428,8 @@ def tip_in_pr_head(root, branch, pr):
     return rc == 0
 
 
-FIELDS = "state,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup,url,headRefOid,number,isDraft"
+FIELDS = ("state,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup,url,headRefOid,number,isDraft,"
+          "headRefName,baseRefName")
 BAD = {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"}
 OK = {"SUCCESS", "SKIPPED", "NEUTRAL"}
 SLEEP_SCALE = float(os.environ.get("PR_FLOW_SLEEP", "1"))
@@ -444,8 +445,9 @@ def pr_owner_repo(pr):
     return (m.group(1), m.group(2)) if m else (None, None)
 
 
-def poll(cwd):
-    return json.loads(gh("pr", "view", "--json", FIELDS, cwd=cwd))
+def poll(cwd, ref=None):
+    """The PR for `ref` (a number or URL), or for the checked-out branch when None."""
+    return json.loads(gh("pr", "view", *([ref] if ref else []), "--json", FIELDS, cwd=cwd))
 
 
 def pushed_head(cwd, branch):
@@ -515,129 +517,147 @@ def _strip_yaml_comment(line):
     return line
 
 
-def _inline_pr_unfiltered(val):
-    """Check inline `on:` value (scalar, `[...]`, or `{...}`) for an unfiltered PR trigger."""
-    val = val.strip()
-    if not val:
-        return False
+CI_EVENTS = ("pull_request", "pull_request_target", "push")
+
+
+def _indent(line):
+    return len(line) - len(line.lstrip(" \t"))
+
+
+def _mapping(lines):
+    """[(key, inline value, nested lines)] for the YAML mapping (or `- item` list) in `lines`."""
+    rows = [l for l in lines if l.strip()]
+    out = []
+    for l in rows:
+        if _indent(l) > _indent(rows[0]) and out:
+            out[-1][2].append(l)
+        elif _indent(l) == _indent(rows[0]):
+            s = l.strip()
+            if s.startswith("-"):
+                out.append((s[1:].strip().strip("'\""), "", []))
+            else:
+                k, _, v = s.partition(":")
+                out.append((k.strip().strip("'\""), v.strip(), []))
+    return out
+
+
+def _yaml_list(val, nested):
     if val.startswith("["):
-        return bool(re.search(r"\bpull_request(_target)?\b", val))
-    if val.startswith("{"):
-        for m in re.finditer(r"""['"]?(pull_request(?:_target)?)['"]?\s*:""", val):
-            rest = val[m.end():].lstrip()
-            if rest.startswith("{"):
-                depth = 0
-                end = len(rest)
-                for idx, ch in enumerate(rest):
-                    if ch == "{":
-                        depth += 1
-                    elif ch == "}":
-                        depth -= 1
-                        if depth == 0:
-                            end = idx + 1
-                            break
-                sub = rest[:end]
-                if not re.search(r"""['"]?paths(?:-ignore)?['"]?\s*:""", sub):
-                    return True
-            else:
-                return True
-        return False
-    return val.strip("'\"") in ("pull_request", "pull_request_target")
+        return [x.strip().strip("'\"") for x in val.strip("[]").split(",") if x.strip()]
+    if val:
+        return [val.strip("'\"")]
+    return [k for k, _, _ in _mapping(nested)]
 
 
-def _block_pr_unfiltered(block_lines):
-    """Check indented lines under `on:` for an unfiltered `pull_request`/`pull_request_target`."""
-    non_empty = [l for l in block_lines if l.strip()]
-    if not non_empty:
-        return False
-    child_indent = len(non_empty[0]) - len(non_empty[0].lstrip(" \t"))
-    i = 0
-    while i < len(block_lines):
-        line = block_lines[i]
-        if not line.strip():
-            i += 1
-            continue
-        indent = len(line) - len(line.lstrip(" \t"))
-        if indent != child_indent:
-            i += 1
-            continue
-        stripped = line[indent:].strip()
-        if stripped.startswith("-"):
-            item = stripped[1:].strip().strip("'\"")
-            if item in ("pull_request", "pull_request_target"):
-                return True
-            i += 1
-            continue
-        m = re.match(r"""^['"]?(pull_request(?:_target)?)['"]?\s*:(.*)$""", stripped)
-        if m:
-            inline_val = m.group(2).strip()
-            j = i + 1
-            sub_lines = []
-            while j < len(block_lines):
-                nxt = block_lines[j]
-                if nxt.strip():
-                    nxt_indent = len(nxt) - len(nxt.lstrip(" \t"))
-                    if nxt_indent <= child_indent:
-                        break
-                    sub_lines.append(nxt)
-                j += 1
-            if inline_val.startswith("{"):
-                has_paths = bool(re.search(r"""['"]?paths(?:-ignore)?['"]?\s*:""", inline_val))
-            else:
-                has_paths = any(re.match(r"""^\s*['"]?paths(?:-ignore)?['"]?\s*:""", sl) for sl in sub_lines)
-            if not has_paths:
-                return True
-            i = j
-            continue
-        i += 1
-    return False
+def workflow_events(text):
+    """{event: {filter: [patterns]}} for each CI_EVENTS trigger in a workflow's top-level `on:`.
 
-
-def unfiltered_pr_workflow(cwd):
-    """The first workflow file that runs on EVERY pull request, or None.
-
-    For such a repo zero runs on a head only means GitHub has not dispatched the run yet,
-    which can take minutes; it never means "no CI applies". Line-based on purpose (stdlib
-    only): a workflow counts when its top-level `on:` names `pull_request` or
-    `pull_request_target` and no `paths`/`paths-ignore` filter appears inside that trigger's
-    own block.
-    """
-    try:
-        root = Path(git("rev-parse", "--show-toplevel", cwd=cwd))
-    except (Fail, subprocess.TimeoutExpired):
-        return None
-    for f in sorted((root / ".github" / "workflows").glob("*.y*ml")):
-        try:
-            raw_lines = f.read_text().splitlines()
-        except OSError:
-            continue
-        lines = [_strip_yaml_comment(l) for l in raw_lines]
-        inline_val = None
-        block = None
-        for line in lines:
-            if block is None:
-                m = re.match(r"""^['"]?(on|true)['"]?\s*:(.*)$""", line)
-                if m:
-                    inline_val = m.group(2).strip()
-                    block = []
-            elif line.strip() and not line.startswith((" ", "\t")):
-                break
-            else:
-                block.append(line)
+    Line-based on purpose (stdlib only). A form it does not read (an inline `{...}` mapping)
+    counts as the event with no filters, erring towards "CI runs"."""
+    val, block = None, None
+    for line in (_strip_yaml_comment(l) for l in text.splitlines()):
         if block is None:
-            continue
-        if inline_val:
-            if _inline_pr_unfiltered(inline_val):
-                return f.name
-        elif _block_pr_unfiltered(block):
+            m = re.match(r"""^['"]?(on|true)['"]?\s*:(.*)$""", line)
+            if m:
+                val, block = m.group(2).strip(), []
+        elif line.strip() and not line.startswith((" ", "\t")):
+            break
+        else:
+            block.append(line)
+    if val is None or block is None:
+        return {}
+    if val.startswith("{"):
+        return {e: {} for e in CI_EVENTS if re.search(rf"\b{e}\b", val)}
+    if val:
+        return {e: {} for e in _yaml_list(val, []) if e in CI_EVENTS}
+    return {key: {} if v.startswith("{") else {f: _yaml_list(fv, fn) for f, fv, fn in _mapping(nested)}
+            for key, v, nested in _mapping(block) if key in CI_EVENTS}
+
+
+def _filter_re(pat):
+    """GitHub's filter syntax: `*` stays inside a path segment, `**` crosses them, and `?`, `+`
+    and `[...]` act as in a regex."""
+    out, i = "", 0
+    while i < len(pat):
+        if pat.startswith("**/", i):
+            out, i = out + "(?:.*/)?", i + 3
+        elif pat.startswith("**", i):
+            out, i = out + ".*", i + 2
+        elif pat[i] == "*":
+            out, i = out + "[^/]*", i + 1
+        else:
+            out, i = out + (pat[i] if pat[i] in "?+[]" else re.escape(pat[i])), i + 1
+    return out
+
+
+def _matches(patterns, value):
+    """The last pattern that matches decides; a `!` pattern excludes."""
+    hit = False
+    for p in patterns:
+        if re.fullmatch(_filter_re(p.removeprefix("!")), value):
+            hit = not p.startswith("!")
+    return hit
+
+
+def _event_runs(event, filters, changed, branch, base):
+    keys = filters.keys()
+    if event == "push" and {"tags", "tags-ignore"} & keys and not {"branches", "branches-ignore"} & keys:
+        return False  # a tags-only push trigger never fires on a branch push
+    ref = branch if event == "push" else base
+    if "branches" in keys and not _matches(filters["branches"], ref):
+        return False
+    if "branches-ignore" in keys and _matches(filters["branches-ignore"], ref):
+        return False
+    if changed is None:
+        return True
+    if "paths" in keys and not any(_matches(filters["paths"], p) for p in changed):
+        return False
+    return not ("paths-ignore" in keys and all(_matches(filters["paths-ignore"], p) for p in changed))
+
+
+def ci_workflow(ctx, cwd, head, base):
+    """The first workflow file that runs on this head, or None.
+
+    A workflow runs when a pull_request, pull_request_target or push trigger admits the branch and
+    the files the PR changes. Only None makes zero Actions runs mean "no CI applies"; with a
+    workflow that runs, zero runs only means GitHub has not registered it yet (seen minutes late).
+    """
+    root = Path(git("rev-parse", "--show-toplevel", cwd=cwd))
+    files = sorted((root / ".github" / "workflows").glob("*.y*ml"))
+    changed = changed_paths(ctx, cwd, head) if files else None
+    for f in files:
+        try:
+            events = workflow_events(f.read_text())
+        except OSError:
+            return f.name
+        if any(_event_runs(e, flt, changed, ctx.branch, base) for e, flt in events.items()):
             return f.name
     return None
 
 
-RUN_ID = re.compile(r"/actions/runs/(\d+)")
-# A check that waits on an owner's approval, not on CI (teamlumos' ownership action posts it).
-# It stays pending until someone approves, so watching for it to finish only runs out the timeout.
-REVIEW_GATE = "ownership"
+def required_checks(cwd, base, owner=None, repo=None):
+    """Check names branch protection or a ruleset requires on `base`; None when gh cannot say."""
+    target = f"{owner}/{repo}" if owner and repo else "{owner}/{repo}"
+    try:
+        out = gh("api", f"repos/{target}/branches/{base}", "--jq",
+                 ".protection.required_status_checks.contexts // [] | .[]", cwd=cwd)
+        out += "\n" + gh("api", f"repos/{target}/rules/branches/{base}", "--jq",
+                         '.[] | select(.type == "required_status_checks") '
+                         '| .parameters.required_status_checks[].context', cwd=cwd)
+    except (Fail, subprocess.TimeoutExpired) as e:
+        warn(f"could not read the checks {base} requires ({e}); zero Actions runs will not count as no CI")
+        return None
+    return {n for n in out.splitlines() if n}
+
+
+RUN_ID = re.compile(r"/actions/runs/(\d+)(?:/job/(\d+))?")
+# Checks that wait on a person, not on CI: an ownership action's owner approval, and Chromatic's
+# commit statuses, which stay PENDING after its build passes until someone accepts the changes.
+# Watching for them to finish only runs out the timeout.
+HUMAN_GATES = {"ownership", "UI Review", "UI Tests"}
+AWAITING = "ci-green-awaiting-review"
+# Polls of a CI-complete head whose mergeability GitHub still reports UNKNOWN before giving up.
+MAX_UNKNOWN_POLLS = 10
 
 
 def check_outcome(c):
@@ -653,20 +673,24 @@ def run_id(c):
     return int(m.group(1)) if m else 0
 
 
-def live_checks(pr):
-    """statusCheckRollup minus each CANCELLED run that a later run of the same workflow job replaced.
+def _run_job(c):
+    m = RUN_ID.search(c.get("detailsUrl") or "")
+    return (int(m.group(1)), int(m.group(2) or 0)) if m else (0, 0)
 
-    A concurrency group that cancels a duplicate trigger leaves both runs in the rollup for the
-    same head; only the newer one says anything about the commit.
+
+def live_checks(pr):
+    """statusCheckRollup keeping only the newest run of each workflow job.
+
+    A concurrency group that cancels a duplicate trigger, a second trigger on the same head, or
+    a re-run of failed jobs (same run, new job id) leaves the older entries in the rollup; only
+    the newest says anything about the commit, whatever the older ones concluded.
     """
     checks = pr.get("statusCheckRollup") or []
     newest = {}
     for c in checks:
         key = (c.get("workflowName"), check_name(c))
-        newest[key] = max(newest.get(key, 0), run_id(c))
-    return [c for c in checks
-            if not (check_outcome(c) == "CANCELLED"
-                    and run_id(c) < newest[(c.get("workflowName"), check_name(c))])]
+        newest[key] = max(newest.get(key, (0, 0)), _run_job(c))
+    return [c for c in checks if _run_job(c) == newest[(c.get("workflowName"), check_name(c))]]
 
 
 def newest_runs(cwd, sha, owner=None, repo=None):
@@ -725,8 +749,19 @@ def unresolved_threads(cwd, number, owner=None, repo=None):
     return unresolved_n, outdated_n
 
 
-def classify(pr, unresolved, runs):
-    """Terminal verdict for a PR snapshot, or None to keep polling."""
+def human_gated(pr):
+    """Why the PR waits on a person once CI is done: pending approval checks, a required review."""
+    gates = [check_name(c) for c in live_checks(pr) if check_name(c) in HUMAN_GATES and check_outcome(c) not in OK]
+    if pr.get("mergeStateStatus") == "BLOCKED" and pr.get("reviewDecision") == "REVIEW_REQUIRED":
+        gates.append("required review")
+    return gates
+
+
+def classify(pr, unresolved, runs, required=None, draft_mode=False):
+    """Terminal verdict for a PR snapshot, or None to keep polling.
+
+    `required`: check names branch protection requires (None when unknown); one not reported
+    yet is CI still to come, not a pass."""
     if pr.get("state") == "MERGED":
         return "merged"
     if pr.get("state") == "CLOSED":
@@ -737,19 +772,22 @@ def classify(pr, unresolved, runs):
     rerunning = [c for c in cancelled if newest.get(c.get("workflowName"), 0) > run_id(c)]
     if any(check_outcome(c) in BAD and c not in rerunning for c in checks):
         return "checks-failed"
-    if pr.get("mergeable") == "CONFLICTING":
+    if pr.get("mergeable") == "CONFLICTING" or pr.get("mergeStateStatus") == "DIRTY":
         return "conflict"
-    waiting = [c for c in checks if check_outcome(c) not in OK]
-    if any(check_name(c) != REVIEW_GATE for c in waiting) or pr.get("mergeable") == "UNKNOWN":
+    if any(check_outcome(c) not in OK and check_name(c) not in HUMAN_GATES for c in checks):
         return None
-    if waiting:
-        return "review"
-    if pr.get("isDraft"):
+    if required and required - {check_name(c) for c in checks}:
+        return None
+    if "UNKNOWN" in (pr.get("mergeable"), pr.get("mergeStateStatus")):
+        return "mergeable-unknown"
+    if pr.get("isDraft") and not draft_mode:
         return "review"
     if pr.get("reviewDecision") == "CHANGES_REQUESTED":
         return "review"
     if unresolved() > 0:
         return "review"
+    if human_gated(pr):
+        return AWAITING
     # mergeStateStatus BEHIND is left green here: every merge method lands the change on the
     # current base, so a head that's merely behind needs no action before merging.
     if pr.get("mergeStateStatus") == "BLOCKED":
@@ -865,7 +903,7 @@ def do_merge(ctx, cwd, pr):
     last_state = None
     for _ in range(5):
         try:
-            after = poll(cwd)
+            after = poll(cwd, pr.get("url"))
         except (Fail, subprocess.TimeoutExpired) as e:
             warn(f"post-merge read failed ({e}); retrying")
         else:
@@ -879,22 +917,27 @@ def do_merge(ctx, cwd, pr):
     return "merged"
 
 
-def paths_outside(ctx, cwd, head, prefixes):
-    """Paths the PR changes at `head` that no prefix covers — None when git cannot list them.
-
-    A prefix covers itself (an exact file) and everything under it as a directory. Diffed
-    against the exact commit watch saw green, not the PR's current file list, so a push after
-    that poll cannot sneak a file outside the prefixes past the check."""
+def changed_paths(ctx, cwd, head):
+    """Paths the PR changes at `head`, diffed against its base; None when git cannot list them."""
     base = branch_base(ctx.main_root, ctx.branch)
     try:
         fetch_tracking(base, cwd)
         if subprocess.run([GIT, "cat-file", "-e", f"{head}^{{commit}}"], cwd=cwd,
                           capture_output=True, timeout=30).returncode != 0:
             fetch_tracking(ctx.branch, cwd)
-        changed = git("-c", "core.quotePath=false", "diff", "--name-only", f"origin/{base}...{head}",
-                      cwd=cwd).splitlines()
+        return git("-c", "core.quotePath=false", "diff", "--name-only", f"origin/{base}...{head}",
+                   cwd=cwd).splitlines()
     except (Fail, subprocess.TimeoutExpired):
         return None
+
+
+def paths_outside(ctx, cwd, head, prefixes):
+    """Paths the PR changes at `head` that no prefix covers — None when git cannot list them.
+
+    A prefix covers itself (an exact file) and everything under it as a directory. Diffed
+    against the exact commit watch saw green, not the PR's current file list, so a push after
+    that poll cannot sneak a file outside the prefixes past the check."""
+    changed = changed_paths(ctx, cwd, head)
     if not changed:
         return None
     roots = [prefix.strip("/") for prefix in prefixes]
@@ -1041,10 +1084,10 @@ def cmd_watch(a):
     no_checks_since = None
     stale_since = None
     grace_expired = False
-    pr_workflow = unfiltered_pr_workflow(cwd)
+    required, required_read, unknown_polls = None, False, 0
     while True:
         try:
-            pr = poll(cwd)
+            pr = poll(cwd, a.pr)
         except (Fail, subprocess.TimeoutExpired) as e:
             consecutive_fails += 1
             warn(f"poll failed ({consecutive_fails} consecutive): {e}")
@@ -1054,6 +1097,11 @@ def cmd_watch(a):
         else:
             consecutive_fails = 0
             owner, repo = pr_owner_repo(pr)
+            if a.pr:
+                ctx.branch = pr.get("headRefName") or ctx.branch
+            base = pr.get("baseRefName") or branch_base(ctx.main_root, ctx.branch)
+            if not required_read and pr.get("state") == "OPEN":
+                required, required_read = required_checks(cwd, base, owner, repo), True
             if pr.get("headRefOid") != last_head:
                 interval, last_head = a.interval, pr.get("headRefOid")
                 no_checks_since = None
@@ -1087,8 +1135,17 @@ def cmd_watch(a):
 
             try:
                 verdict = None if stale else classify(
-                    pr, unresolved, lambda: newest_runs(cwd, pr.get("headRefOid") or "", owner=owner, repo=repo))
+                    pr, unresolved, lambda: newest_runs(cwd, pr.get("headRefOid") or "", owner=owner, repo=repo),
+                    required, a.draft)
             except _Retry:
+                verdict = None
+
+            unknown_polls = unknown_polls + 1 if verdict == "mergeable-unknown" else 0
+            if unknown_polls >= MAX_UNKNOWN_POLLS:
+                print(f"GitHub still reports this head's mergeability UNKNOWN after {unknown_polls} polls; "
+                      "not calling it green")
+                verdict = "timeout"
+            elif unknown_polls:
                 verdict = None
 
             if verdict == "green-no-checks":
@@ -1097,9 +1154,10 @@ def cmd_watch(a):
                 # registering its check runs. The two are told apart by asking GitHub for
                 # workflow runs on this head: zero runs on a head GitHub already calls
                 # mergeable, held for --no-runs-confirm, is a verified "no CI applies" green
-                # that --merge may act on — unless a workflow runs on every PR, where zero runs
-                # only means GitHub has not dispatched it yet (seen 10 min late). Anything less
-                # certain polls through the grace window (reset whenever the head moves) and
+                # that --merge may act on — but only when the base requires no check and no
+                # workflow's triggers admit this head: otherwise zero runs only means GitHub has
+                # not dispatched it yet (seen 10 min late, and a merge 36s after a push). Anything
+                # less certain polls through the grace window (reset whenever the head moves) and
                 # comes out unverified, which --merge refuses.
                 now = time.time()
                 if no_checks_since is None:
@@ -1107,7 +1165,8 @@ def cmd_watch(a):
                 elapsed = now - no_checks_since
                 runs = None
                 if (not grace_expired and elapsed >= a.no_runs_confirm
-                        and pr.get("mergeStateStatus") == "CLEAN" and pr_workflow is None):
+                        and pr.get("mergeStateStatus") == "CLEAN" and required == set()
+                        and ci_workflow(ctx, cwd, pr.get("headRefOid") or "", base) is None):
                     runs = workflow_runs_for(cwd, pr.get("headRefOid") or "", owner=owner, repo=repo)
                 if runs == 0 and elapsed >= a.no_runs_confirm:
                     print(f"no workflow run exists for this head after {elapsed:.0f}s and GitHub reports it "
@@ -1127,8 +1186,8 @@ def cmd_watch(a):
         if time.time() >= deadline:
             verdict = "timeout"
             break
-        if no_checks_since is not None or (stale_since is not None and not grace_expired):
-            # An empty rollup or lagging PR head resolves within seconds either way; backing off
+        if no_checks_since is not None or unknown_polls or (stale_since is not None and not grace_expired):
+            # An empty rollup, UNKNOWN mergeability or lagging PR head resolves within seconds either way; backing off
             # toward --interval-max here is what turned a ready PR into a multi-minute wait. A head
             # still stale past the grace window is not about to catch up, so it backs off again.
             interval = min(interval, a.no_checks_poll)
@@ -1136,6 +1195,8 @@ def cmd_watch(a):
         time.sleep(min(interval, max(0.0, deadline - time.time())) * SLEEP_SCALE)
         interval = min(interval * 1.5, a.interval_max)
 
+    if verdict == "green" and a.draft:
+        verdict = AWAITING  # --draft watches CI only; it never reports a PR merge-ready
     st = load_state(ctx, ctx.branch, pr.get("number"))
     if verdict in FIX_CLASS:
         st["attempts"] += 1
@@ -1143,10 +1204,8 @@ def cmd_watch(a):
         if verdict == "checks-failed":
             print_failed_logs(pr, cwd)
         elif verdict == "review":
-            if any(check_name(c) == REVIEW_GATE and check_outcome(c) not in OK for c in live_checks(pr)):
-                print(f"CI is green; waiting on the {REVIEW_GATE} check, which needs an owner's approval")
-            elif pr.get("isDraft"):
-                print("PR is a draft; mark it ready for review")
+            if pr.get("isDraft"):
+                print("PR is a draft; mark it ready for review, or watch its CI with `pr-flow watch --draft`")
             else:
                 reasons = []
                 if threads["n"] > 0 or pr.get("reviewDecision") == "CHANGES_REQUESTED":
@@ -1165,6 +1224,10 @@ def cmd_watch(a):
         if st["attempts"] > MAX_ATTEMPTS:
             print(f"{st['attempts'] - 1} fix rounds used on this PR and this {_ordinal(st['attempts'])} verdict is still {verdict}")
             verdict = "attempts-exhausted"
+    elif verdict == AWAITING:
+        waits = human_gated(pr) + (["the draft to be marked ready for review"] if pr.get("isDraft") else [])
+        print(f"CI is green; waiting on {', '.join(waits) or 'nothing CI-side (--draft never reports merge-ready)'}"
+              " — a person's step, not a fix: report it and stop")
     elif verdict in ("green", "merged"):
         st["attempts"] = 0
         save_state(ctx, ctx.branch, st)
@@ -1186,7 +1249,7 @@ def cmd_watch(a):
                       "not merging — it needs the user's approval")
             else:
                 verdict = do_merge(ctx, cwd, pr)
-    if verdict == "merged" and not ctx.is_main:
+    if verdict == "merged" and (not ctx.is_main or worktree_for_branch(ctx.main_root, ctx.branch)):
         # Ruling 1: a PR merged by someone else may not yet be an ancestor of the base in
         # this worktree — teardown failing here must never turn a merged verdict into exit 2.
         os.chdir(ctx.main_root)  # never end as a process whose cwd was just removed
@@ -1316,12 +1379,15 @@ def main(argv=None):
     o.add_argument("--draft", action="store_true")
     o.set_defaults(fn=cmd_open)
     w = sub.add_parser("watch", help="poll the PR until a terminal verdict")
+    w.add_argument("pr", nargs="?", help="PR number or URL (default: the checked-out branch's PR)")
     m = w.add_mutually_exclusive_group()
     m.add_argument("--merge", action="store_true", help="merge when green, by a method the repo allows (merge commit, else rebase, "
                         "else squash); only when the user said so")
     m.add_argument("--merge-if-only", metavar="PREFIX", action="append",
                    help="merge when green only if every changed path is PREFIX or under it (e.g. .wiki/); "
                         "repeat for several; for a class of PR the user standing-approved")
+    m.add_argument("--draft", action="store_true",
+                   help="watch a draft PR's CI; reports ci-green-awaiting-review, never green, so it never merges")
     w.add_argument("--timeout", type=float, default=3600)
     w.add_argument("--interval", type=float, default=60)
     w.add_argument("--interval-max", type=float, default=300)

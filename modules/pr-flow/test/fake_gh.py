@@ -53,6 +53,12 @@ elif argv[:2] == ["repo", "view"]:
                           "rebaseMergeAllowed": "rebase" in allowed}))
     else:
         print("o r")
+elif argv[0] == "api" and "/branches/" in argv[1]:
+    # required_checks / ruleset_checks: check names branch protection / a ruleset requires (post --jq).
+    if replay.get("required_fail"):
+        print("boom", file=sys.stderr)
+        sys.exit(1)
+    print("\n".join(replay.get("ruleset_checks" if "/rules/" in argv[1] else "required_checks", [])))
 elif argv[0] == "api" and "/actions/runs" in argv[1]:
     if replay.get("runs_fail"):
         print("boom", file=sys.stderr)
