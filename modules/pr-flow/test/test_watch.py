@@ -232,6 +232,14 @@ def test_closed_and_merged(repo):
     assert r.returncode == 0 and last(r).startswith("pr-flow: watch merged")
 
 
+def test_merged_from_inside_the_worktree_says_the_callers_cwd_is_gone(repo):
+    root, wt = opened(repo)
+    head = git("rev-parse", "HEAD", cwd=wt)
+    r = run("watch", cwd=wt, replay={"pr_view": [pr(state="MERGED", head=head)]})
+    assert r.returncode == 0 and not wt.exists()
+    assert f"cd {root}" in r.stderr
+
+
 def test_timeout(repo):
     _, wt = opened(repo)
     r = run("watch", "--timeout", "0", cwd=wt, replay={"pr_view": [pr(checks=[check("", "IN_PROGRESS")])]})
