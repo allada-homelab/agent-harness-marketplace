@@ -24,7 +24,9 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
    <branch>` builds off a non-default branch and is remembered for
    `open`/`watch`/`teardown`). It prints the worktree path under
    `.claude/worktrees/` (use that printed path, never a guessed one) and
-   maintains the `.agents/worktrees` symlink.
+   maintains the `.agents/worktrees` symlink. To keep working on an existing
+   PR's branch, run `pr-flow start --pr <number>`: the worktree starts at the
+   PR head, and `open`/`watch` reuse that PR.
    From here every file operation and command uses that literal absolute path —
    `pr-flow -C <path> <verb>` and `git -C <path>` (never through a shell
    variable, because harnesses reset cwd between calls and guards cannot expand
@@ -33,7 +35,9 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
    permission allow rules match and the verdict exit code is preserved.
    A dirty main checkout makes `start` refuse by default — rerun with `--carry`
    to move all uncommitted edits into the worktree, `--carry <path>...` for
-   specific paths, or `--leave-dirty` to leave them untouched on main. If
+   specific paths, or `--leave-dirty` to leave them untouched on main.
+   Conflicted paths travel with their conflict markers, to resolve in the
+   worktree. If
    worktree creation or setup fails after stashing, `start` restores the carried
    work to main before failing.
 3. **Work and commit** in the worktree. Stage only files you changed.
@@ -56,9 +60,9 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
    PR.
 5. **Watch** — `pr-flow watch`, after every push, before reporting it: a push
    alone is not a result, and `watch` confirms the PR head matches the commit
-   you pushed. Run `watch` from outside the worktree (using `-C <worktree>`),
-   because a merge tears the worktree down and a shell whose cwd was deleted
-   ends with a `getcwd` error. `pr-flow watch <number|url>` watches a PR by
+   you pushed. Run `watch` from outside the worktree (using `-C <worktree>`):
+   a merge tears the worktree down, except when your shell's cwd is inside
+   it — then it is kept and the teardown command is printed. `pr-flow watch <number|url>` watches a PR by
    number or URL instead of the checked-out branch's. A draft PR is watched
    with `pr-flow watch --draft`: CI is reported, but it never ends `green`
    and never merges. Verdicts:
@@ -98,9 +102,11 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
    a standing approval on specific paths (e.g. wiki-only PRs), use repeatable
    `pr-flow watch --merge-if-only <prefix>` (matches an exact file or directory
    prefix); any changed file outside those prefixes leaves the PR `green` and
-   unmerged.
+   unmerged. Either flag marks a draft ready first (`--merge-if-only` only
+   when every path is covered). Put a wiki capture in its own PR: `open`
+   warns when a PR changes `.wiki/` beside other files.
 7. **Teardown & GC** — `pr-flow teardown [branch]` (from outside the worktree;
-   name `<branch>` from main) removes the worktree and deletes the branch
+   name `<branch>` or the start slug from main) removes the worktree and deletes the branch
    locally **and on origin** once merged (ancestor of `origin/<base>` or a
    `MERGED` PR whose head matches the local branch). If `devc` is on `PATH`,
    teardown best-effort runs `devc down` first (translating to the host path via

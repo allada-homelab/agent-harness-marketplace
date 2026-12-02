@@ -79,8 +79,12 @@ class Ctx:
 
 
 def repo_ctx(cwd):
-    out = git("rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "--abbrev-ref", "HEAD",
-              cwd=cwd).splitlines()
+    try:
+        out = git("rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "--abbrev-ref", "HEAD",
+                  cwd=cwd).splitlines()
+    except Fail as e:
+        raise Fail(f"{e}\n{cwd} is not in a git checkout; run pr-flow from the repo, or pass "
+                   "-C <repo or worktree path> (e.g. pr-flow -C <worktree> watch)")
     git_dir, common, branch = Path(out[0]), Path(out[1]), out[2]
     return Ctx(main_root=common.parent, common_dir=common, is_main=(git_dir == common), branch=branch)
 
@@ -114,6 +118,17 @@ def worktrees(root):
                 out.append((path, branch))
             path, branch = None, None
     return out
+
+
+def has_branch(root, branch):
+    return subprocess.run([GIT, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], cwd=root,
+                          capture_output=True, timeout=30).returncode == 0
+
+
+def worktree_commands(root, verb):
+    """`pr-flow -C <worktree> <verb>` for each worktree, so a refusal on main names the exact command."""
+    cmds = [f"pr-flow -C {p} {verb}" for p, b in worktrees(root) if b and p.resolve() != root.resolve()]
+    return "\n".join(cmds) or "(no worktree yet: pr-flow start <slug>)"
 
 
 def worktree_for_branch(root, branch):
@@ -282,10 +297,22 @@ def cmd_start(a):
     with open(ctx.common_dir / "pr-flow-start.lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         root = ctx.main_root
-        base = a.base or default_base(root)
-        if a.slug in PROTECTED:
-            raise Fail(f"{a.slug} is a protected branch name")
-        branch = a.slug if "/" in a.slug else f"feat/{a.slug}"
+        if a.pr:
+            if a.slug or a.base:
+                raise Fail("--pr takes the branch and base from the PR; drop the slug and --base")
+            info = json.loads(gh("pr", "view", a.pr, "--json", "headRefName,baseRefName,state,isCrossRepository",
+                                 cwd=root))
+            if info["state"] != "OPEN" or info["isCrossRepository"]:
+                raise Fail(f"PR {a.pr} is {info['state'].lower()} (from a fork: {info['isCrossRepository']}); "
+                           "only an open PR whose branch is on origin can be adopted")
+            branch, base = info["headRefName"], info["baseRefName"]
+        elif not a.slug:
+            raise Fail("name a slug (pr-flow start <slug>), or adopt an open PR's branch with pr-flow start --pr <number>")
+        else:
+            base = a.base or default_base(root)
+            if a.slug in PROTECTED:
+                raise Fail(f"{a.slug} is a protected branch name")
+            branch = a.slug if "/" in a.slug else f"feat/{a.slug}"
         if branch in PROTECTED:
             raise Fail(f"{branch} is a protected branch name")
         real = ensure_worktree_dirs(root)
@@ -295,8 +322,9 @@ def cmd_start(a):
             print(existing)
             return done("start", "ok", existing)
         fetch_tracking(base, root)
-        if subprocess.run([GIT, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], cwd=root,
-                          capture_output=True, timeout=30).returncode == 0:
+        if a.pr:
+            fetch_tracking(branch, root)
+        if has_branch(root, branch):
             raise Fail(f"branch {branch} already exists locally but has no worktree; delete it or pick another slug")
         wt = real / branch.replace("/", "-")
         if wt.exists() or any(p.resolve() == wt.resolve() for p, _ in worktrees(root)):
@@ -322,6 +350,10 @@ def cmd_start(a):
                                "ALL of them into the new worktree, --carry <path>... for specific ones, "
                                "or --leave-dirty to leave them all on main")
                 stash_tag = f"pr-flow start {branch} {secrets.token_hex(4)}"
+                # git stash refuses an index with unmerged entries (e.g. a conflicted `pull --autostash`);
+                # staging them keeps their conflict markers in the files, to resolve in the worktree.
+                unmerged = git("-c", "core.quotePath=false", "diff", "--name-only", "--diff-filter=U",
+                               cwd=root).splitlines()
                 if a.carry:
                     root_r = root.resolve()
                     carry_rels = [_resolve_carry_path(p, cwd, root_r) for p in a.carry]
@@ -333,11 +365,20 @@ def cmd_start(a):
                     for raw_p, rel_s in zip(a.carry, carry_args):
                         if not git("status", "--porcelain", "--", rel_s, cwd=root):
                             raise Fail(f"--carry {raw_p}: no uncommitted changes for that path (typo?)")
-                    git("stash", "push", "-q", "-u", "-m", stash_tag, "--", *carry_args, cwd=root)
-                    carried_n = len(carry_args)
+                    left = [u for u in unmerged
+                            if not any(c in (".", u) or u.startswith(c + "/") for c in carry_args)]
+                    if left:
+                        again = f"--pr {a.pr}" if a.pr else a.slug
+                        raise Fail(f"git stash cannot run while these paths are unmerged: {' '.join(left)}; carry "
+                                   f"them too: pr-flow start {again} --carry {' '.join(carry_args + left)}")
+                    pathspec, carried_n = carry_args, len(carry_args)
                 else:
-                    git("stash", "push", "-q", "-u", "-m", stash_tag, "--", ".", *excludes, cwd=root)
-                    carried_n = len(dirty.splitlines())
+                    pathspec, carried_n = [".", *excludes], len(dirty.splitlines())
+                if unmerged:
+                    git("add", "--", *unmerged, cwd=root)
+                    warn(f"staged {len(unmerged)} conflicted path(s) with their conflict markers so they can be "
+                         "carried; resolve the markers in the worktree")
+                git("stash", "push", "-q", "-u", "-m", stash_tag, "--", *pathspec, cwd=root)
                 # The exclude pathspec can leave nothing to stash (e.g. the only dirty content was
                 # a .worktreeinclude match) — `git stash push` then no-ops ("No local changes to
                 # save") without creating an entry. Look it up now, immediately after the push, so
@@ -352,7 +393,8 @@ def cmd_start(a):
             warn("--carry ignored: run start from the main checkout")
         wt_created = False
         try:
-            git("worktree", "add", "-q", "-b", branch, wt, f"origin/{base}", cwd=root)
+            # An adopted PR continues from its head; new work starts from the base.
+            git("worktree", "add", "-q", "-b", branch, wt, f"origin/{branch if a.pr else base}", cwd=root)
             wt_created = True
             git("config", f"branch.{branch}.pr-flow-base", base, cwd=root)
             copy_worktreeinclude(root, wt, include)
@@ -641,9 +683,14 @@ def required_checks(cwd, base, owner=None, repo=None):
     try:
         out = gh("api", f"repos/{target}/branches/{base}", "--jq",
                  ".protection.required_status_checks.contexts // [] | .[]", cwd=cwd)
-        out += "\n" + gh("api", f"repos/{target}/rules/branches/{base}", "--jq",
-                         '.[] | select(.type == "required_status_checks") '
-                         '| .parameters.required_status_checks[].context', cwd=cwd)
+        try:
+            out += "\n" + gh("api", f"repos/{target}/rules/branches/{base}", "--jq",
+                             '.[] | select(.type == "required_status_checks") '
+                             '| .parameters.required_status_checks[].context', cwd=cwd)
+        except Fail as e:
+            # GitHub's 403 for a private repo on the Free plan, which cannot have rulesets at all.
+            if "Upgrade to GitHub Pro" not in str(e):
+                raise
     except (Fail, subprocess.TimeoutExpired) as e:
         warn(f"could not read the checks {base} requires ({e}); zero Actions runs will not count as no CI")
         return None
@@ -1077,6 +1124,9 @@ def _ordinal(n):
 def cmd_watch(a):
     cwd = Path.cwd()
     ctx = repo_ctx(cwd)
+    if not a.pr and (ctx.branch in PROTECTED or ctx.branch == "HEAD"):
+        raise Fail(f"{ctx.branch} has no PR to watch; name the PR (pr-flow watch <number>) or watch a worktree's:\n"
+                   + worktree_commands(ctx.main_root, "watch"))
     deadline = time.time() + a.timeout
     interval, last_head, pr, verdict = a.interval, None, {}, None
     threads = {"n": 0, "outdated": 0}
@@ -1133,8 +1183,15 @@ def cmd_watch(a):
                     raise _Retry from e
                 return threads["n"]
 
+            # A merge the user authorized covers leaving draft; without this the watch ends on "PR is
+            # a draft" and needs a second round. Re-polled before classifying, as GitHub updates it.
+            readied = bool(pr.get("isDraft") and pr.get("state") == "OPEN" and (a.merge or (
+                a.merge_if_only and paths_outside(ctx, cwd, pr.get("headRefOid"), a.merge_if_only) == [])))
+            if readied:
+                gh("pr", "ready", pr.get("url") or str(pr["number"]), cwd=cwd)
+                print(f"marked draft PR {pr.get('url', '')} ready for review: its merge is authorized")
             try:
-                verdict = None if stale else classify(
+                verdict = None if stale or readied else classify(
                     pr, unresolved, lambda: newest_runs(cwd, pr.get("headRefOid") or "", owner=owner, repo=repo),
                     required, a.draft)
             except _Retry:
@@ -1205,7 +1262,8 @@ def cmd_watch(a):
             print_failed_logs(pr, cwd)
         elif verdict == "review":
             if pr.get("isDraft"):
-                print("PR is a draft; mark it ready for review, or watch its CI with `pr-flow watch --draft`")
+                print(f"PR is a draft; mark it ready with `gh pr ready {pr.get('url', '')}`, or watch its CI with "
+                      "`pr-flow watch --draft`")
             else:
                 reasons = []
                 if threads["n"] > 0 or pr.get("reviewDecision") == "CHANGES_REQUESTED":
@@ -1253,19 +1311,20 @@ def cmd_watch(a):
         # Ruling 1: a PR merged by someone else may not yet be an ancestor of the base in
         # this worktree — teardown failing here must never turn a merged verdict into exit 2.
         os.chdir(ctx.main_root)  # never end as a process whose cwd was just removed
+        wt = worktree_for_branch(ctx.main_root, ctx.branch)
         if not tip_in_pr_head(ctx.main_root, ctx.branch, pr):
             warn(f"{ctx.branch} has local commits the merged PR does not hold; keeping the worktree — "
                  "move them to a new branch with `pr-flow start`, then `pr-flow teardown`")
+        elif wt is not None and a.caller_cwd and a.caller_cwd.is_relative_to(wt.resolve()):
+            # Removing it would leave the caller's shell in a deleted directory, so its next command
+            # fails with a getcwd error that reads like a failed merge.
+            warn(f"merged; kept the worktree because your shell is inside it ({wt}). Tear it down with: "
+                 f"cd {ctx.main_root}, then pr-flow teardown {ctx.branch}")
         else:
             try:
                 teardown(ctx, ctx.branch, already_merged=True)
             except Fail as e:
                 warn(f"teardown after merge failed: {e}")
-            # The caller's shell still sits in the removed worktree; its next command fails with a
-            # getcwd error that reads like a pr-flow failure even though the merge succeeded.
-            if not cwd.exists():
-                warn(f"merged; the worktree this ran from ({cwd}) was removed, so your shell's cwd is gone — "
-                     f"cd {ctx.main_root} (next time run `pr-flow -C <worktree> watch --merge` from outside it)")
     return done("watch", verdict, pr.get("url", ""))
 
 
@@ -1293,7 +1352,8 @@ def cmd_open(a):
     if ctx.branch == "HEAD":
         raise Fail("HEAD is detached; switch to a branch or run `pr-flow start <slug>` first")
     if ctx.branch in PROTECTED:
-        raise Fail(f"refusing to open a PR from protected branch {ctx.branch}; run `pr-flow start <slug>` first")
+        raise Fail(f"refusing to open a PR from protected branch {ctx.branch}; open a worktree's:\n"
+                   + worktree_commands(ctx.main_root, "open --body-file <path>"))
     base = branch_base(ctx.main_root, ctx.branch)
     if git("rev-list", "--count", f"origin/{base}..HEAD", cwd=cwd) == "0":
         raise Fail(f"{ctx.branch} has no commits ahead of origin/{base}; did the commit fail "
@@ -1305,6 +1365,11 @@ def cmd_open(a):
                        "`Simplified:` trailer; run /simplify, apply what it finds, then commit with "
                        "`git commit --trailer 'Simplified: <what it cut>'` (or `git commit --amend --no-edit "
                        "--trailer ...`), or pass --simplify-skipped \"<reason>\"")
+    changed = git("-c", "core.quotePath=false", "diff", "--name-only", f"origin/{base}...HEAD", cwd=cwd).splitlines()
+    wiki = [p for p in changed if p.startswith(".wiki/")]
+    if wiki and len(wiki) < len(changed):
+        warn(f"this PR changes {len(wiki)} .wiki/ file(s) beside other work; a wiki capture belongs in its own PR "
+             "(pr-flow start <slug>, then watch --merge-if-only .wiki/) so it does not wait on this one's review")
     try:
         fork_owner = gh("repo", "view", "--json", "isFork,owner", "--jq", 'if .isFork then .owner.login else "" end', cwd=cwd)
     except Fail as e:
@@ -1352,6 +1417,9 @@ def cmd_teardown(a):
     cwd = Path.cwd()
     ctx = repo_ctx(cwd)
     branch = a.branch or ctx.branch
+    # The slug given to `start` names feat/<slug>; accept it here the same way.
+    if "/" not in branch and not has_branch(ctx.main_root, branch) and has_branch(ctx.main_root, f"feat/{branch}"):
+        branch = f"feat/{branch}"
     if branch == "HEAD":
         raise Fail("HEAD is detached; name the branch: pr-flow teardown <branch>")
     if not ctx.is_main:
@@ -1394,8 +1462,10 @@ def main(argv=None):
     p.add_argument("-C", dest="chdir", metavar="PATH", help="run as if started in PATH (e.g. the worktree)")
     sub = p.add_subparsers(dest="verb", required=True)
     s = sub.add_parser("start", help="create branch + worktree off the base branch")
-    s.add_argument("slug")
+    s.add_argument("slug", nargs="?")
     s.add_argument("--base")
+    s.add_argument("--pr", metavar="N", help="adopt open PR N's branch (number or URL): the worktree starts at its "
+                                            "head and open/watch reuse the PR")
     s.add_argument("--carry", nargs="*", default=None,
                     help="move uncommitted main-checkout changes into the worktree: bare for "
                          "all of them, or one or more paths for specific ones")
@@ -1439,6 +1509,11 @@ def main(argv=None):
     g.add_argument("--dry-run", action="store_true")
     g.set_defaults(fn=cmd_gc)
     a = p.parse_args(argv)
+    try:
+        # The calling shell's cwd, before -C: watch must not remove a worktree the shell sits in.
+        a.caller_cwd = Path.cwd().resolve()
+    except OSError:
+        a.caller_cwd = None
     try:
         if a.chdir:
             try:

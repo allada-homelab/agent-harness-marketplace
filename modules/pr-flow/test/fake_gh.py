@@ -31,6 +31,10 @@ if argv[:2] == ["pr", "view"]:
                                                        text=True).stdout.strip()
         print(json.dumps({"url": url, "state": replay.get("pr_state", "OPEN"), "headRefOid": head}))
         sys.exit(0)
+    if "--json" in argv and "headRefName,baseRefName,state,isCrossRepository" in argv:
+        # pr_info: what `start --pr` reads about the PR it adopts.
+        print(json.dumps(replay["pr_info"]))
+        sys.exit(0)
     if not views:
         sys.exit(1)
     cur = views[0] if len(views) == 1 else views.pop(0)
@@ -57,6 +61,10 @@ elif argv[0] == "api" and "/branches/" in argv[1]:
     # required_checks / ruleset_checks: check names branch protection / a ruleset requires (post --jq).
     if replay.get("required_fail"):
         print("boom", file=sys.stderr)
+        sys.exit(1)
+    if replay.get("rules_plan_403") and "/rules/" in argv[1]:
+        print("gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)",
+              file=sys.stderr)
         sys.exit(1)
     print("\n".join(replay.get("ruleset_checks" if "/rules/" in argv[1] else "required_checks", [])))
 elif argv[0] == "api" and "/actions/runs" in argv[1]:
@@ -104,6 +112,9 @@ elif argv[:2] == ["pr", "merge"]:
         lag_opens = [dict(views[-1], state="OPEN")] * int(replay.get("merge_lag", 0))
         replay["pr_view"] = lag_fails + lag_opens + [merged]
         save()
+elif argv[:2] == ["pr", "ready"]:
+    replay["pr_view"] = [dict(v, isDraft=False) for v in replay.get("pr_view") or []]
+    save()
 elif argv[:2] == ["pr", "list"] and "--base" in argv:
     print("\n".join(replay.get("stacked", {}).get(argv[argv.index("--base") + 1], [])))
 elif argv[:2] == ["pr", "list"]:
