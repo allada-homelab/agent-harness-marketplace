@@ -13,7 +13,8 @@ root: <absolute path of the checkout to write in>
 mode: create | update <id> | re-verify <id>
 type: <gotcha|decision|runbook|convention|architecture|reference>
 claim: <the one-sentence description>
-why: <reason and evidence>
+why: <reason and evidence; each claim tagged "observed:" or "inferred:">
+version: <third-party tool version the brief observed it on; optional>
 anchor: <path> :: <symbol>   (or: none: <reason>)
 ```
 
@@ -34,6 +35,15 @@ a `root`, every `python3 <okf> <verb>` below means `python3 <okf> --root <root> 
 every `.wiki/` path means `<root>/.wiki/`; without one, the root is the git toplevel of your
 working directory. Run `python3 <okf> <verb>` for every step it covers; never hand-write
 `generated`, `verified`, timestamps or `.wiki/index.md`.
+
+## Observed vs inferred
+
+Write only what the brief marks `observed:` as fact. An `inferred:` claim (an untested guess at a
+cause) never goes into a gotcha's "What fails" or "Why": drop it, or state it as an open
+question in the body ("cause unconfirmed"), and say so in the receipt line's reason if that
+leaves nothing to write. An untagged claim counts as inferred. A gotcha about a third-party tool
+or service records the `version:` it was seen on, in the body and as a source `resource`; if
+the brief gives none, write "version not recorded".
 
 ## Limits
 

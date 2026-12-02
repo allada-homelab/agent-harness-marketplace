@@ -32,12 +32,16 @@ root: <absolute path of the checkout the change lives in — your task's worktre
 mode: create | update <id> | re-verify <id>
 type: gotcha
 claim: <one sentence, the description to write>
-why: <the reason, the evidence you saw: commits, files, error text>
+why: <the evidence you saw, each claim tagged "observed:" (a command, log, commit or file you read this session) or "inferred:" (a guess at a cause)>
+version: <for a third-party tool's gotcha: the version you observed it on>
 anchor: <path> :: <symbol>   (or: none: <reason>)
 ```
 
 One scribe brief may carry several concepts in sequence: `okf:` and `root:` once, then a
 `mode`/`type`/`claim`/`why`/`anchor` block per concept, each written before the next.
+
+Tag honestly: the scribe keeps an inferred cause out of a gotcha, so write one only after
+you confirmed it (reproduce it, read the source), or leave the cause out.
 
 `root` is not optional when you work in a worktree: without it the scribe writes into the
 `.wiki/` of whatever checkout its own working directory is in, which can be the shared main
