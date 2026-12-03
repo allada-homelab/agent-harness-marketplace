@@ -242,6 +242,15 @@ def test_the_nudge_can_be_switched_off(repo):
     assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
 
 
+def test_a_turn_ending_on_a_decision_menu_is_not_re_woken(repo):
+    committed_wiki(repo, "a")
+    start(repo)
+    (repo / "src/app.py").write_text("changed\n")
+    assert stop(repo, last_assistant_message="Done.\n\n## 🔀 Decisions\n1. Merge now?") is None
+    assert stop(repo, last_assistant_message="Done.\n\n**⚡ Quick answers**\n- A or B?") is None
+    assert stop(repo)["reason"].startswith(okf.NUDGE)  # deferred to the next stop, not dropped
+
+
 def test_the_nudge_leaves_re_verification_to_the_next_sessions_digest(repo):
     committed_wiki(repo, "a")
     run(repo, "stamp", "a", "--by", "okf-wiki/haiku", "--verified")

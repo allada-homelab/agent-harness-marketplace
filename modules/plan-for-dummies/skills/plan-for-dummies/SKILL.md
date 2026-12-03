@@ -74,6 +74,7 @@ One or two sentences: what's true when done that isn't now.
 
 ## Steps
 1. <one line>
+   For: <the real caller that needs it>. Checked first: <built-in or prior art, reused or why it can't be>.   ← any step that adds code, a field or an option
 2. <one line>
    Checkpoint: `<command>` → `<expected>`
 3. <riskier step: what to change; literal code only if it's an interface>
