@@ -2033,6 +2033,9 @@ WIKI_COMMIT = ("okf-wiki: .wiki/ has uncommitted concept changes while the work 
 WIKI_MISSING = ("okf-wiki: WIKI MISSING — git tracks .wiki/ but this working tree has no .wiki/ "
                 "directory, so the digest and capture nudges are off. Restore it "
                 "(git checkout -- .wiki) or commit its removal.")
+# A turn ending on a handoff-packet decision menu waits on the user: a block re-wakes the agent,
+# which then answers its own menu. Same pattern as the fleet's verify-claims Stop hook.
+DECISION_MENU_RE = re.compile(r"🔀\W{0,4}Decisions\b|⚡\W{0,4}Quick answers\b")
 
 
 def _event_repo(ev: dict) -> Path | None:
@@ -2210,6 +2213,8 @@ def hook_stop(ev: dict) -> str | None:
             now, dirty = _tree_state(root)
     if os.environ.get("OKF_WIKI_NUDGE", "").strip().lower() == "off":
         return None
+    if DECISION_MENU_RE.search(str(ev.get("last_assistant_message") or "")):
+        return None  # state untouched, so the nudge comes at the next stop, after the user's reply
     sf = _session_file(root, ev)
     cutoff = time.time() - STATE_TTL_DAYS * 86400
     for old in state_dir(root).glob("session-*.json"):

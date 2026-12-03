@@ -456,7 +456,7 @@ modules:
       out the commit before a fix, re-implement it with pi-run from the issue alone, and grade the result
       against the merged change as ground truth (MATCH / PARTIAL / MISS).
 - name: okf-wiki
-  version: 0.3.0
+  version: 0.3.1
   kinds:
   - skills
   - dsh-plugin
@@ -530,7 +530,7 @@ modules:
       in it, the six concept types and their templates, the frontmatter and Verify-anchor rules, the okf.py
       script that does every deterministic step, and the receipt lines.
 - name: plan-for-dummies
-  version: 0.3.1
+  version: 0.3.2
   kinds:
   - skills
   - dsh-plugin

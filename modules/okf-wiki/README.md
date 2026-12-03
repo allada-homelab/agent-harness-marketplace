@@ -31,7 +31,10 @@ codes: 0 ok · 1 findings · 2 refusal · 3 near-duplicate (`new`).
 
 Parallel work (ingest explorers, heal and capture scribes, reflect auditors) runs at most
 `--fanout N`, else `OKF_WIKI_FANOUT`, else 4 subagents at once; pi's bridge caps it at 4.
-`OKF_WIKI_NUDGE=off` silences the Stop hook's nudges on a machine; the digest stays on.
+`OKF_WIKI_NUDGE=off` silences the Stop hook's nudges on a machine; the digest stays on. A turn
+whose last message carries a decision menu (🔀 Decisions / ⚡ Quick answers) is never nudged, so
+only the user's reply continues it; the nudge waits for the next stop. Claude Code only: the pi
+and dsh Stop events do not carry the last message.
 
 ## Model tiers on pi and dsh
 
