@@ -2021,9 +2021,12 @@ NUDGE = ("okf-wiki: before you finish, did this work teach something durable and
          "grepping the code will not reveal)? If yes, use the okf-wiki capture skill, which "
          "briefs the scribe in the background, and print its receipt. If not, finish normally; "
          "no reply about the wiki is needed. Do not re-verify ⚠ concepts now; tend heals them "
-         "in bulk. This is the only nudge on this branch this session.")
+         "in bulk. One more reminder follows only if you push this branch without capturing.")
 
 
+RENUDGE = ("okf-wiki: this branch is pushed and no .wiki/ change followed the earlier capture nudge. "
+           "If you deferred a capture (\"when the PR lands\"), brief the scribe now, before your "
+           "final report; otherwise finish normally with no reply about the wiki.")
 WIKI_COMMIT = ("okf-wiki: .wiki/ has uncommitted concept changes while the work itself is "
                "committed. Once the scribes' receipts are in, commit .wiki/ on this branch so the "
                "knowledge ships with the work that taught it.")
@@ -2231,11 +2234,21 @@ def hook_stop(ev: dict) -> str | None:
         st["dirty_nudged"] = work  # a pins-only diff must not silence the next real edit
     # One capture nudge per branch per session: committing, merging or further edits on a branch
     # already nudged are the same work, and every forced turn after the first was a no-op.
-    branch = git(root, "rev-parse", "--abbrev-ref", "HEAD", check=False).strip() if work else ""
+    nudge_heads = st.get("nudge_head", {})
+    branch = git(root, "rev-parse", "--abbrev-ref", "HEAD", check=False).strip() if work or nudge_heads else ""
     reason: str | None = None
     if work and branch not in st.get("nudged", []):
         reason = NUDGE
         st["nudged"] = [*st.get("nudged", []), branch]
+        st["nudge_head"] = {**nudge_heads, branch: now["head"]}
+    elif (branch in nudge_heads and branch not in st.get("renudged", [])
+          and git(root, "rev-parse", "-q", "--verify", "@{u}", check=False).strip() == now["head"]
+          and now["wiki_fp"] == st.get("wiki_fp")
+          and not git(root, "diff", "--name-only", nudge_heads[branch], "HEAD", "--", BUNDLE, check=False).strip()):
+        # Pushed, and the nudge was not followed by a capture: the final report is next, which is
+        # where a deferred capture ("when the PR lands") used to get dropped.
+        reason = RENUDGE
+        st["renudged"] = [*st.get("renudged", []), branch]
     elif (now["wiki_fp"] and not now["fp"] and now["wiki_fp"] != st.get("wiki_fp")
           and now["wiki_fp"] != st.get("wiki_nudged")):
         if concepts is None:

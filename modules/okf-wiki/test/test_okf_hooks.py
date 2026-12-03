@@ -3,6 +3,7 @@ import os
 import shutil
 import statistics
 import subprocess
+import sys
 import time
 
 from okf_testlib import GOOD_BODY, GOOD_META, concept, git, hook, okf, run
@@ -365,3 +366,77 @@ def test_resume_and_compact_do_not_count_toward_reflect(repo):
     for src in ("resume", "compact") * 3:
         assert "reflect due" not in first(src)
     assert "reflect due" in first("startup")
+
+
+HINT = os.path.join(os.path.dirname(__file__), "..", "skills", "wiki", "edit-hint.py")
+
+
+def hint(repo, event):
+    return subprocess.run([sys.executable, HINT], input=json.dumps(event), capture_output=True, text=True,
+                          cwd=repo)
+
+
+def pre_edit(repo, path, sid="s1"):
+    r = hint(repo, {"session_id": sid, "cwd": str(repo), "tool_input": {"file_path": str(repo / path)}})
+    assert r.returncode == 0 and r.stderr == "", r.stderr
+    return json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"] if r.stdout.strip() else None
+
+
+def test_pre_edit_surfaces_concepts_naming_the_path_once_per_session(repo):
+    concept(repo, "pnpm-peer-trap")
+    text = pre_edit(repo, "src/app.py")
+    assert "src/app.py" in text and "- pnpm-peer-trap:" in text
+    assert pre_edit(repo, "src/app.py") is None                 # once per path per session
+    assert "pnpm-peer-trap" in pre_edit(repo, "src/app.py", sid="s2")
+    assert pre_edit(repo, "src/other.py") is None               # no concept names it
+    assert pre_edit(repo, ".wiki/pnpm-peer-trap.md") is None
+
+
+def test_pre_edit_is_silent_without_a_bundle_or_session(repo, tmp_path):
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    git(plain, "init", "-q")
+    (plain / "a.py").write_text("x\n")
+    for r in (hint(plain, {"session_id": "s", "cwd": str(plain), "tool_input": {"file_path": str(plain / "a.py")}}),
+              hint(repo, {"cwd": str(repo), "tool_input": {"file_path": str(repo / "src/app.py")}})):
+        assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
+    concept(repo, "a")
+    assert pre_edit(repo, "src/app.py", sid="") is None         # an empty id is no id
+
+
+def test_pre_edit_ignores_deprecated_concepts(repo):
+    concept(repo, "old", meta=GOOD_META + "status: deprecated\n")
+    assert pre_edit(repo, "src/app.py") is None
+
+
+def pushed_branch(repo, tmp_path):
+    remote = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+    git(repo, "remote", "add", "origin", str(remote))
+    git(repo, "push", "-q", "-u", "origin", "main")
+
+
+def test_a_pushed_branch_without_a_capture_gets_one_more_reminder(repo, tmp_path):
+    committed_wiki(repo, "a")
+    pushed_branch(repo, tmp_path)
+    start(repo)
+    (repo / "src/app.py").write_text("def resolve_peers():\n    return 9\n")
+    assert stop(repo)["reason"] == okf.NUDGE
+    git(repo, "commit", "-qam", "fix")
+    assert stop(repo) is None                                    # committed, not pushed yet
+    git(repo, "push", "-q")
+    assert stop(repo)["reason"] == okf.RENUDGE
+    assert stop(repo) is None                                    # once per branch
+
+
+def test_a_capture_after_the_nudge_silences_the_push_reminder(repo, tmp_path):
+    committed_wiki(repo, "a")
+    pushed_branch(repo, tmp_path)
+    start(repo)
+    (repo / "src/app.py").write_text("def resolve_peers():\n    return 9\n")
+    assert stop(repo)["reason"] == okf.NUDGE
+    concept(repo, "b")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "fix and capture")
+    git(repo, "push", "-q")
+    assert stop(repo) is None

@@ -8,10 +8,12 @@ learns in the background on cheap models.
 - **Read:** a SessionStart hook injects a compact digest (fresh concepts with their
   claim-style descriptions first, stale ones marked ⚠). The `recall` skill answers deeper
   questions inline: it greps `.wiki/index.md`, reads the hits and cites `concept:<id>`.
+- **Edit:** a PreToolUse hint (`skills/wiki/edit-hint.py`, a standalone script, about 30 ms) lists the
+  concepts that name a path the first time the session edits it.
 - **Write:** the injected rule and a Stop-hook nudge (at most once per branch per session,
   when the session's own commits or edits change more than `.wiki/` or version pins — not
   for a pull or a merge of the default branch) prompt the agent to `capture` durable
-  findings; concepts the work made stale wait for the next digest's ⚠. A cheap `scribe`
+  findings, with one more reminder when the nudged branch is pushed without a capture; concepts the work made stale wait for the next digest's ⚠. A cheap `scribe`
   agent writes them and the agent prints a receipt (`wiki: +gotcha/<id>`). When the user
   standing-approves wiki-only PRs, a background `lander` agent watches each one with
   `pr-flow -C <worktree> watch --merge-if-only .wiki/` and merges it when green.
