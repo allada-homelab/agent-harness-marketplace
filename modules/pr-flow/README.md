@@ -13,10 +13,10 @@ Global option: `-C <path>` (before the verb, like `git -C`) runs any verb as if 
 `<path>`, so an agent can run `pr-flow -C <worktree> watch --merge` bare without a
 `cd … &&` prefix that a permission allow rule would not match.
 
-- `pr-flow start <slug> [--base <branch>] [--carry [<path>...] | --leave-dirty]`
+- `pr-flow start (<slug> [--base <branch>] | --pr <number|url>) [--carry [<path>...] | --leave-dirty]`
 - `pr-flow open [--title <title>] --body-file <path|-> [--draft] [--simplify-skipped <reason>]`
 - `pr-flow watch [<number|url>] [--merge | --merge-if-only <prefix>... | --draft]`
-- `pr-flow teardown [branch]`
+- `pr-flow teardown [branch | slug]`
 - `pr-flow gc [--dry-run]`
 
 Exit codes: `0` green/merged/ok · `10` checks-failed · `11` conflict · `12` review ·
@@ -40,6 +40,11 @@ so parallel starts in one repo queue instead of failing on git's no-retry locks
   changes into the new worktree, `--carry <path>...` for specific paths, or `--leave-dirty`
   to branch anyway and leave them untouched on main. If creating or seeding the worktree
   fails after stashing, `start` restores the carried work to main before failing.
+  Conflicted (unmerged) paths, which `git stash` refuses, are staged with their conflict
+  markers and carried for resolution in the worktree; `--carry <path>...` that leaves one
+  out is refused with the command that carries it too.
+- `--pr <n>` adopts an open, same-repo PR's branch: the worktree starts at `origin/<head>`
+  and records the PR's base, so `open` and `watch` reuse the PR.
 - Copies gitignored files matched by `.worktreeinclude` (refusing paths outside the repo or
   virtualenvs with `pyvenv.cfg`, preserving symlinks inside matched directories).
 - Records `--base` in `branch.<name>.pr-flow-base` so `open`, `watch`, and `teardown` stay
@@ -57,24 +62,27 @@ origin/<base>...HEAD`, minus paths under `tests/`, `test/`, `__tests__/` and `te
 `Simplified:` trailer (written by `git commit --trailer 'Simplified: <what /simplify cut>'`);
 `--simplify-skipped <reason>` overrides it, prints the reason, and adds `Simplify skipped: <reason>`
 to a new PR's body. It also refuses detached `HEAD`, protected branches, branches with no commits ahead of their
-base, and branches whose PR is already `MERGED` (checked before pushing). From a fork clone
-it owner-qualifies `--head`.
+base, and branches whose PR is already `MERGED` (checked before pushing); run on main, it names
+`pr-flow -C <worktree> open` for each worktree. It warns when the PR changes `.wiki/` beside
+other files (a wiki capture goes in its own PR). From a fork clone it owner-qualifies `--head`.
 
 `watch` polls until a terminal verdict, for the checked-out branch's PR or the one named by
-number or URL (`pr-flow watch 42`):
+number or URL (`pr-flow watch 42`). On main without a PR named, it refuses and names
+`pr-flow -C <worktree> watch` for each worktree.
 
 - **Green means all done**: only the newest run of each workflow job counts (an older run
   that was cancelled, failed and re-run, or triggered twice says nothing about the head); a
   check the base branch requires (classic protection or a ruleset) is pending until it
-  reports; `mergeStateStatus: DIRTY` is a conflict; `UNKNOWN` mergeability is re-polled at
+  reports (a private repo on GitHub Free answers the rulesets endpoint 403 and has none); `mergeStateStatus: DIRTY` is a conflict; `UNKNOWN` mergeability is re-polled at
   most ten times (capped at `--no-checks-poll`) and then ends `timeout`, never green.
 - **Human gates**: once every automated check passed, a pending `ownership`, `UI Review` or
   `UI Tests` (Chromatic) status, or a required review on a `BLOCKED` PR, ends
   `ci-green-awaiting-review` (16) instead of waiting out the timeout. `--merge` does not
   merge it.
 - **Drafts**: `--draft` watches a draft PR's CI and reports failures as usual, but a green
-  ends `ci-green-awaiting-review`, so it never merges (it excludes `--merge`). Without it a
-  draft ends `review` once CI finishes.
+  ends `ci-green-awaiting-review`, so it never merges (it excludes `--merge`). Under `--merge`,
+  or `--merge-if-only` when every changed path is covered, a draft is marked ready
+  (`gh pr ready`) and re-polled; otherwise a draft ends `review` once CI finishes.
 
 - **Stale-head protection**: every poll queries `git ls-remote origin refs/heads/<branch>`
   and refuses to classify a snapshot whose `headRefOid` lags the pushed commit (bounded by
@@ -93,7 +101,9 @@ number or URL (`pr-flow watch 42`):
   chooses the repo's allowed method (merge commit, else rebase, else squash), and tolerates
   post-merge read-after-write lag (five reads, two seconds apart). `--merge-if-only <prefix>`
   (repeatable) merges only when `git diff origin/<base>...<green head>` lists nothing outside
-  the given exact files or directories.
+  the given exact files or directories. After a merge the worktree is torn down, unless the
+  calling shell's cwd is inside it: then it is kept and the `pr-flow teardown <branch>` to run
+  from the main checkout is printed.
 - **Sync hints**: conflict and behind-base hints tell the agent to rebase +
   `push --force-with-lease` on rebase-only repos or stacked branches, and merge otherwise.
 
@@ -102,7 +112,8 @@ number or URL (`pr-flow watch 42`):
 `teardown` and `gc` remove the worktree and delete the branch locally **and on origin**, only
 after verifying it is merged — either an ancestor of `origin/<base>` or a `MERGED` PR on
 GitHub whose head holds the local branch tip: `headRefOid` is the tip or a descendant of it,
-as after GitHub's Update branch (with no `OPEN` PR for that branch).
+as after GitHub's Update branch (with no `OPEN` PR for that branch). `teardown <slug>` resolves
+to `feat/<slug>` when no branch is named exactly `<slug>`, as `start` does.
 
 - `gc --dry-run` reports which worktrees would be swept without removing anything or invoking
   `devc`.

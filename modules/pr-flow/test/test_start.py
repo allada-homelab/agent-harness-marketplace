@@ -433,3 +433,54 @@ def test_start_carry_leaves_ds_store_files_on_main(repo):
     wt = root / ".claude" / "worktrees" / "feat-widget"
     assert (wt / "README.md").read_text() == "edited\n"
     assert (root / ".DS_Store").exists() and not (wt / ".DS_Store").exists()
+
+
+def conflicted(root, path="README.md"):
+    """Leave `path` unmerged in main's index with conflict markers, as a conflicted `pull --autostash` does."""
+    blobs = [git("hash-object", "-w", "--stdin", cwd=root, input=f"{side}\n") for side in ("base", "ours", "theirs")]
+    git("update-index", "--force-remove", path, cwd=root)
+    git("update-index", "--index-info", cwd=root,
+        input="".join(f"100644 {b} {stage}\t{path}\n" for stage, b in enumerate(blobs, 1)))
+    (root / path).write_text("<<<<<<< ours\nours\n=======\ntheirs\n>>>>>>> theirs\n")
+
+
+def test_start_carry_moves_conflicted_paths_with_their_markers(repo):
+    root, _ = repo
+    conflicted(root)
+    r = run("start", "cf", "--carry", cwd=root)
+    assert r.returncode == 0, r.stderr
+    assert "<<<<<<< ours" in (root / ".claude" / "worktrees" / "feat-cf" / "README.md").read_text()
+    assert git("status", "--porcelain", cwd=root) == ""
+
+
+def test_start_carry_path_names_the_command_that_also_carries_a_conflicted_path(repo):
+    root, _ = repo
+    conflicted(root)
+    (root / "new.txt").write_text("new\n")
+    r = run("start", "cf", "--carry", "new.txt", cwd=root)
+    assert r.returncode == 2
+    assert "pr-flow start cf --carry new.txt README.md" in r.stderr
+
+
+def test_start_pr_adopts_an_open_prs_branch_at_its_head(repo):
+    root, _ = repo
+    git("switch", "-q", "-c", "fix/x", cwd=root)
+    (root / "x.txt").write_text("x\n")
+    git("add", "x.txt", cwd=root)
+    git("commit", "-q", "-m", "x", cwd=root)
+    git("push", "-q", "origin", "fix/x", cwd=root)
+    head = git("rev-parse", "HEAD", cwd=root)
+    git("switch", "-q", "main", cwd=root)
+    git("branch", "-q", "-D", "fix/x", cwd=root)
+    info = {"headRefName": "fix/x", "baseRefName": "main", "state": "OPEN", "isCrossRepository": False}
+    r = run("start", "--pr", "5", cwd=root, replay={"pr_info": info})
+    assert r.returncode == 0, r.stderr
+    assert git("rev-parse", "HEAD", cwd=root / ".claude" / "worktrees" / "fix-x") == head
+
+
+def test_start_pr_refuses_a_fork_pr(repo):
+    root, _ = repo
+    info = {"headRefName": "x", "baseRefName": "main", "state": "OPEN", "isCrossRepository": True}
+    r = run("start", "--pr", "5", cwd=root, replay={"pr_info": info})
+    assert r.returncode == 2
+    assert "from a fork: True" in r.stderr

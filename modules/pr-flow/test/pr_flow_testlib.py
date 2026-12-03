@@ -8,8 +8,9 @@ SCRIPT = Path(__file__).resolve().parents[1] / "skills" / "pr-flow" / "pr-flow.p
 FAKE_GH = Path(__file__).resolve().parent / "fake_gh.py"
 
 
-def git(*args, cwd):
-    return subprocess.run(["git", *args], cwd=cwd, check=True, text=True, capture_output=True).stdout.strip()
+def git(*args, cwd, input=None):
+    return subprocess.run(["git", *args], cwd=cwd, check=True, text=True, capture_output=True,
+                          input=input).stdout.strip()
 
 
 def _base_env():

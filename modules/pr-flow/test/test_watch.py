@@ -232,14 +232,6 @@ def test_closed_and_merged(repo):
     assert r.returncode == 0 and last(r).startswith("pr-flow: watch merged")
 
 
-def test_merged_from_inside_the_worktree_says_the_callers_cwd_is_gone(repo):
-    root, wt = opened(repo)
-    head = git("rev-parse", "HEAD", cwd=wt)
-    r = run("watch", cwd=wt, replay={"pr_view": [pr(state="MERGED", head=head)]})
-    assert r.returncode == 0 and not wt.exists()
-    assert f"cd {root}" in r.stderr
-
-
 def test_timeout(repo):
     _, wt = opened(repo)
     r = run("watch", "--timeout", "0", cwd=wt, replay={"pr_view": [pr(checks=[check("", "IN_PROGRESS")])]})
@@ -446,8 +438,8 @@ def test_no_workflow_runs_and_clean_is_verified_green_and_merges(repo):
     # Docs-only PR under paths-filtered workflows: GitHub never schedules a run, the rollup
     # stays empty forever, and the PR is CLEAN within seconds. That is a verified green, not a
     # grace-window guess, so --merge must proceed.
-    _, wt = opened(repo)
-    r = run("watch", "--merge", "--no-runs-confirm", "0", cwd=wt,
+    root, wt = opened(repo)
+    r = run("-C", str(wt), "watch", "--merge", "--no-runs-confirm", "0", cwd=root,
             replay={"pr_view": [pr(checks=[], head=git("rev-parse", "HEAD", cwd=wt))], "workflow_runs": 0})
     assert r.returncode == 0, r.stderr
     assert "no CI applies" in r.stdout
@@ -802,3 +794,65 @@ def test_watch_by_number_tears_down_the_prs_worktree_after_merge(repo):
     assert r.returncode == 0, r.stderr
     assert last(r).startswith("pr-flow: watch merged")
     assert not wt.exists()
+
+
+def test_merge_from_outside_with_dash_c_tears_the_worktree_down(repo):
+    root, wt = opened(repo)
+    r = run("-C", str(wt), "watch", "--merge", cwd=root,
+            replay={"pr_view": [pr(checks=[check("SUCCESS")], head=git("rev-parse", "HEAD", cwd=wt))]})
+    assert r.returncode == 0, r.stderr
+    assert not wt.exists()
+
+
+def test_merged_while_the_callers_shell_is_in_the_worktree_keeps_it_and_names_the_teardown(repo):
+    root, wt = opened(repo)
+    (wt / "sub").mkdir()
+    r = run("-C", str(wt), "watch", cwd=wt / "sub",
+            replay={"pr_view": [pr(state="MERGED", head=git("rev-parse", "HEAD", cwd=wt))]})
+    assert r.returncode == 0 and last(r).startswith("pr-flow: watch merged")
+    assert wt.exists()
+    assert f"cd {root}, then pr-flow teardown feat/w" in r.stderr
+
+
+def test_merge_marks_a_draft_ready_then_merges(repo):
+    root, wt = opened(repo)
+    head = git("rev-parse", "HEAD", cwd=wt)
+    r = run("-C", str(wt), "watch", "--merge", cwd=root,
+            replay={"pr_view": [pr(checks=[check("SUCCESS")], head=head, isDraft=True)]})
+    assert r.returncode == 0, r.stderr
+    assert ["pr", "ready", "https://github.com/o/r/pull/7"] in gh_calls(root)
+    assert last(r).startswith("pr-flow: watch merged")
+
+
+def test_merge_if_only_leaves_a_draft_with_paths_outside_the_prefix_as_draft(repo):
+    root, wt = opened(repo)
+    head = commit(wt, "code.py")
+    git("push", "-q", "-u", "origin", "feat/w", cwd=wt)
+    r = run("-C", str(wt), "watch", "--merge-if-only", ".wiki/", cwd=root,
+            replay={"pr_view": [pr(checks=[check("SUCCESS")], head=head, isDraft=True)]})
+    assert r.returncode == 12, r.stderr
+    assert not any(c[:2] == ["pr", "ready"] for c in gh_calls(root))
+    assert "gh pr ready https://github.com/o/r/pull/7" in r.stdout
+
+
+def test_rulesets_the_plan_cannot_have_count_as_no_required_checks(repo):
+    # A private repo on GitHub Free answers the rulesets endpoint with a 403; it has no rulesets.
+    _, wt = opened(repo)
+    r = run("watch", "--merge", "--no-runs-confirm", "0", cwd=wt,
+            replay={"pr_view": [pr(checks=[], head=git("rev-parse", "HEAD", cwd=wt))], "workflow_runs": 0,
+                    "rules_plan_403": True})
+    assert "could not read the checks" not in r.stderr
+    assert "no CI applies" in r.stdout
+
+
+def test_watch_on_main_without_a_pr_names_the_worktree_commands(repo):
+    root, wt = opened(repo)
+    r = run("watch", cwd=root)
+    assert r.returncode == 2
+    assert f"pr-flow -C {wt} watch" in r.stderr
+
+
+def test_outside_a_git_checkout_the_refusal_names_dash_c(repo, tmp_path):
+    r = run("watch", cwd=tmp_path)
+    assert r.returncode == 2
+    assert "pass -C <repo or worktree path>" in r.stderr and "Traceback" not in r.stderr

@@ -261,3 +261,17 @@ def test_open_simplify_skipped_puts_the_reason_in_the_new_pr_body(repo):
 def test_open_simplify_skipped_with_an_empty_reason_still_refuses(repo):
     wt = big_worktree(repo, "empty")
     assert run("open", "--simplify-skipped", "", *body(wt), cwd=wt, replay={"pr_url": ""}).returncode == 2
+
+
+def test_open_warns_when_a_task_pr_also_changes_the_wiki(repo):
+    root, _ = repo
+    assert run("start", "mix", cwd=root).returncode == 0
+    wt = root / ".claude" / "worktrees" / "feat-mix"
+    (wt / ".wiki").mkdir()
+    (wt / ".wiki" / "a.md").write_text("a\n")
+    (wt / "code.py").write_text("x\n")
+    git("add", ".", cwd=wt)
+    git("commit", "-q", "-m", "mix", cwd=wt)
+    r = run("open", *body(wt), cwd=wt, replay={"pr_url": ""})
+    assert r.returncode == 0, r.stderr
+    assert "1 .wiki/ file(s) beside other work" in r.stderr

@@ -253,7 +253,7 @@ def test_watch_merge_merges_then_tears_down(repo):
     git("merge", "-q", "--no-ff", "-m", "merge", "origin/feat/m", cwd=root)
     git("push", "-q", "origin", "main", cwd=root)
     head = git("rev-parse", "HEAD", cwd=wt)
-    r = run("watch", "--merge", cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS")], head=head)]})
+    r = run("-C", str(wt), "watch", "--merge", cwd=root, replay={"pr_view": [pr(checks=[check("SUCCESS")], head=head)]})
     assert r.returncode == 0, r.stderr
     assert last(r).startswith("pr-flow: watch merged")
     assert not wt.exists()
@@ -349,7 +349,8 @@ def test_watch_merge_tolerates_post_merge_read_lag(repo):
     git("merge", "-q", "--no-ff", "-m", "merge", "origin/feat/lag", cwd=root)
     git("push", "-q", "origin", "main", cwd=root)
     head = git("rev-parse", "HEAD", cwd=wt)
-    r = run("watch", "--merge", cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS")], head=head)], "merge_lag": 3})
+    r = run("-C", str(wt), "watch", "--merge", cwd=root,
+            replay={"pr_view": [pr(checks=[check("SUCCESS")], head=head)], "merge_lag": 3})
     assert r.returncode == 0, r.stderr
     assert last(r).startswith("pr-flow: watch merged")
     assert not wt.exists()
@@ -528,7 +529,7 @@ def test_watch_merge_recovers_from_transient_post_merge_poll_errors(repo):
     git("commit", "-q", "-m", "l", cwd=wt)
     git("push", "-q", "-u", "origin", "feat/lagerr", cwd=wt)
     head = git("rev-parse", "HEAD", cwd=wt)
-    r = run("watch", "--merge", cwd=wt,
+    r = run("-C", str(wt), "watch", "--merge", cwd=root,
             replay={"pr_view": [pr(checks=[check("SUCCESS")], head=head)], "merge_lag_fail": 2})
     assert r.returncode == 0, r.stderr
     assert "post-merge read failed" in r.stderr
@@ -608,5 +609,12 @@ def test_teardown_does_not_count_a_ds_store_as_a_dirty_worktree(repo):
     root, wt = merged_branch(repo)
     (wt / ".DS_Store").write_bytes(b"\0")
     r = run("teardown", "feat/w", cwd=root)
+    assert r.returncode == 0, r.stderr
+    assert not wt.exists()
+
+
+def test_teardown_takes_the_slug_start_was_given(repo):
+    root, wt = merged_branch(repo)
+    r = run("teardown", "w", cwd=root)
     assert r.returncode == 0, r.stderr
     assert not wt.exists()
