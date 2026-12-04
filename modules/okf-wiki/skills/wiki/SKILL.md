@@ -6,6 +6,9 @@ user-invocable: false
 
 # okf-wiki: the contract
 
+Not running as Claude (pi, dsh or another open-weights model)? Also read `./open-models.md` now and
+follow it; where it is stricter than this file, it wins.
+
 `.wiki/` at the repository root is a small knowledge bundle for agents. Each concept is one
 markdown file with YAML frontmatter. The point is knowledge the code cannot tell you: why a
 thing is the way it is, what breaks and how, how to operate it. A good wiki makes the next
@@ -16,8 +19,10 @@ agent faster and keeps it from repeating a mistake.
 Write a concept only when **all** hold:
 
 1. **Not recoverable by grepping the code.** File maps, signatures and restated docs fail —
-   including a fact already written in the repo's `docs/`, a skill, a README or a comment
-   beside the code the next agent would edit. Fix that text instead of copying it.
+   including a fact already written in the repo's `docs/` (decision logs, tickets, plans,
+   runbooks), a skill, a README, CHANGELOG or a comment or docstring beside the code the next
+   agent would edit. "The doc states the conclusion but not the reason" does not save a
+   concept when any repo file holds the reason. Fix that text instead of copying it.
 2. **Durable.** It will still be true next month, or it records a decision with its reason.
 3. **Actionable.** Its description can change what the next agent does.
 4. **Not already always loaded.** `CLAUDE.md`, `AGENTS.md` and other files a harness injects

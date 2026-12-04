@@ -39,7 +39,7 @@ ACTOR_RE = re.compile(r"^(okf-wiki/[a-z0-9.-]+|human:\S+|process:\S+)$")
 DESC_MAX = 200
 WORDS_MAX = 400
 VERIFIED_KEEP = 5
-FANOUT_DEFAULT, FANOUT_MIN, FANOUT_MAX = 4, 1, 16
+FANOUT_DEFAULT, FANOUT_MIN, FANOUT_MAX = 4, 1, 64
 DIGEST_VERSION = 1
 DIGEST_BUDGET = 8000  # characters, roughly 2k tokens
 DIGEST_DESC_MAX, DIGEST_STALE_MAX = 160, 10
@@ -2077,7 +2077,14 @@ def hook_session_start(ev: dict) -> str | None:
         text = WIKI_MISSING
     else:
         bundle = root / BUNDLE
-        _, concepts = _write_indexes(bundle)
+        # A main checkout with linked worktrees is shared: read its index, never rewrite it.
+        git_dir, common = (git(root, "rev-parse", "--path-format=absolute", flag, check=False).strip()
+                           for flag in ("--git-dir", "--git-common-dir"))
+        worktrees = git(root, "worktree", "list", "--porcelain", check=False).count("worktree ")
+        if git_dir == common and worktrees > 1:
+            concepts = load(bundle)
+        else:
+            _, concepts = _write_indexes(bundle)
         findings = check_bundle(bundle, concepts, check_index=False)
         tree = _tree_state(root)[0]
         try:

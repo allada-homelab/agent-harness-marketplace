@@ -30,6 +30,9 @@ main checkout while linked worktrees are active; dispatch me with a worktree roo
 concept. In a normal single-checkout clone (only one worktree), writing directly in `<root>` is
 expected.
 
+Not running as Claude (pi, dsh or another open-weights model)? Read `open-models.md` beside
+`<okf>` and follow it; where it is stricter than this file, it wins.
+
 Work only inside `<root>/.wiki/`, plus reading the files the brief names. When the brief has
 a `root`, every `python3 <okf> <verb>` below means `python3 <okf> --root <root> <verb>` and
 every `.wiki/` path means `<root>/.wiki/`; without one, the root is the git toplevel of your
@@ -43,7 +46,7 @@ cause) never goes into a gotcha's "What fails" or "Why": drop it, or state it as
 question in the body ("cause unconfirmed"), and say so in the receipt line's reason if that
 leaves nothing to write. An untagged claim counts as inferred. A gotcha about a third-party tool
 or service records the `version:` it was seen on, in the body and as a source `resource`; if
-the brief gives none, write "version not recorded".
+the brief gives none, leave the version out rather than writing a placeholder.
 
 ## Limits
 

@@ -37,7 +37,7 @@ Build independent slices, each small enough for one explorer:
 ## 3. Fan out
 
 `python3 <okf> fanout [--fanout N]` gives the width. Dispatch one `okf-wiki:explorer` per
-slice, at most that many in flight, each with: the slice (the exact command or file list),
+slice, at most that many in flight, each with: `okf: <okf>`, the slice (the exact command or file list),
 and the current concept ids from `.wiki/index.md` so it proposes updates instead of duplicates.
 
 Follow the stall rule in `../wiki/SKILL.md` for explorers and scribes alike.
@@ -56,7 +56,8 @@ create stubs yourself or delete a concept file in a shared checkout.
 Before that commit, have the written concepts verified by fresh agents that did not draft
 them, about ten concepts each. Each one opens every cited source and the files named in the
 concept, checks each claim against them, and checks `docs/`, skills and comments for a
-duplicate. It returns KEEP, FIX or DROP per concept with evidence. Apply the fixes and drops,
+duplicate. It returns KEEP, FIX or DROP per concept with evidence. Not running as Claude?
+Give each verifier the absolute path of `../wiki/open-models.md` and tell it to apply its Rule 7. Apply the fixes and drops,
 then commit. `validate` and passing anchors do not show that a claim is true.
 
 Finish with one summary
