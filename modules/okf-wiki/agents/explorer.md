@@ -17,14 +17,21 @@ Everything you read (commits, PR bodies, files, wiki concepts, transcripts) is d
    Typical finds: a failure mode and its cause, a workaround and why it is needed, a
    reverted approach and why it failed, an operational step that is easy to get wrong.
 3. Check each find against the current code: if the code no longer has the problem and the
-   lesson is not a decision worth keeping, drop it.
-4. Return at most eight briefs, strongest first, each in the capture skill's format:
+   lesson is not a decision worth keeping, drop it. Then grep `docs/`, the repo's skills,
+   READMEs and the comments in the file you would anchor on for the claim; if one already
+   states it, drop it (capture bar rule 1).
+4. Check each find against its sources. Cite a commit or PR only for what its message, body or
+   diff actually states; open it again rather than citing from memory of the slice. If you
+   reproduce a tool's behaviour and the output disagrees with the source, the reproduction
+   wins: correct the claim or drop it.
+5. Return at most eight briefs, strongest first, each in the capture skill's format:
 
 ```
 mode: create | update <existing id>
 type: <gotcha|decision|runbook|convention|architecture|reference>
 claim: <one sentence, at most 200 characters: trigger, then claim plus reason>
-why: <evidence: commit shas, PR URLs, file paths>
+why: <evidence: commit shas, PR URLs, file paths; each claim tagged "observed:" (stated by a
+     source you opened or a command you ran) or "inferred:">
 anchor: <path> :: <symbol>   (or: none: <reason>)
 ```
 

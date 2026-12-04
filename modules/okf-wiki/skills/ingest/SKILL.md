@@ -30,7 +30,9 @@ Build independent slices, each small enough for one explorer:
 - merged PR descriptions, when `gh` works: `gh pr list --state merged --limit 200 --json
   number,title,body,url`, split by 40;
 - `docs/` and runbook files that hold warnings or gotchas, split by directory. Skip
-  `CLAUDE.md`, `AGENTS.md` and other always-loaded files: capture bar rule 4.
+  `CLAUDE.md`, `AGENTS.md` and other always-loaded files: capture bar rule 4. A doc already
+  states what it says, so from docs propose only a cross-cutting fact the doc's own reader
+  would miss, never a restatement (capture bar rule 1).
 
 ## 3. Fan out
 
@@ -49,5 +51,13 @@ of the session digest's budget. Show the user the list (type, id, one-line claim
 yes, dropping any they strike. Hand the survivors to scribes exactly as the capture skill does (one concept per scribe, at most the
 fan-out width in flight), adding the `root:` line to each scribe brief, and follow its
 commit rules: commit in `<root>` only after every receipt, and never
-create stubs yourself or delete a concept file in a shared checkout. Finish with one summary
+create stubs yourself or delete a concept file in a shared checkout.
+
+Before that commit, have the written concepts verified by fresh agents that did not draft
+them, about ten concepts each. Each one opens every cited source and the files named in the
+concept, checks each claim against them, and checks `docs/`, skills and comments for a
+duplicate. It returns KEEP, FIX or DROP per concept with evidence. Apply the fixes and drops,
+then commit. `validate` and passing anchors do not show that a claim is true.
+
+Finish with one summary
 receipt, `wiki: +<n> concepts (ingest)`, followed by the per-concept receipt lines.
