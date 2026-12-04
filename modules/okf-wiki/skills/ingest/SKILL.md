@@ -57,7 +57,8 @@ commit rules: commit in `<root>` only after every receipt, and never
 create stubs yourself or delete a concept file in a shared checkout.
 
 Before that commit, have the written concepts verified by fresh agents that did not draft
-them, about ten concepts each. Each one opens every cited source and the files named in the
+them, about ten concepts each. Dispatch them as `okf-wiki:explorer`: it is read-only but has
+Bash for `git show` and `gh pr view`, which `okf-wiki:auditor` lacks. Each one opens every cited source and the files named in the
 concept, checks each claim against them, and checks `docs/`, skills and comments for a
 duplicate. It returns KEEP, FIX or DROP per concept with evidence. Not running as Claude?
 Give each verifier the absolute path of `../wiki/open-models.md` and tell it to apply its Rule 7. Apply the fixes and drops,
