@@ -1,0 +1,92 @@
+# okf-wiki on open models: the strict rules
+
+Read this when you are not Claude: on pi, on dsh, or on any open-weights model. These rules
+replace judgment calls in the other okf-wiki files with checks you run. Where this file is
+stricter than another okf-wiki file, this file wins. Follow every rule. Do not skip a rule
+because a concept "seems fine".
+
+## Rule 0: when in doubt, DROP
+
+A missing concept costs little. A wrong or duplicate concept costs every future session.
+If any check below fails or you cannot run it, the verdict is DROP. Never land a concept to
+reach a count the user asked for: "up to N" is a ceiling, not a target. In past ingests, most
+candidates failed these checks. If more than half of your candidates pass, run the checks
+again on the ones that passed.
+
+## Rule 1: grep before you propose or write
+
+For every candidate, pick two or three key terms from the claim (a symbol, a config key, an
+error string, a product name) and run, from the repository root:
+
+```
+grep -rn -i -e '<term1>' -e '<term2>' --include='*.md' --include='*.rst' --include='*.txt' . | grep -v '^./.wiki/'
+grep -n -i -e '<term1>' -e '<term2>' <the file you would anchor on>
+```
+
+Read every hit. The candidate is a DROP when any hit states the same fact, even partly and
+even without the reason. These all count as repository text: `docs/` (decision logs, ADRs,
+tickets, plans, runbooks, e2e results), README, CONTRIBUTING, CHANGELOG, HANDOFF and
+checklist files, skills under `.agents/` or `.claude/`, and comments or docstrings in the
+code. "The doc states the conclusion but not the reason" is not an exception when any repo
+file holds the reason. Run the grep for the reason's terms too.
+
+## Rule 2: the candidate must be live and actionable
+
+DROP the candidate when any of these is true:
+
+- It describes a bug that is fixed and covered by a test, and no decision is left to keep.
+- It says that a doc is stale or wrong. Fixing the doc is the right action, so report the stale
+  doc to the user in one line instead of writing a concept.
+- It depends on a number that changes with each release: an image size, a count of repos, a
+  version "at time of writing".
+- Its advice is generic ("re-check comments when X changes") and names no file, key or
+  command.
+- A CI check already fails loudly with a message that says what to do.
+
+## Rule 3: every source must state the claim
+
+For each commit or PR you cite, run `git show <sha>` or `gh pr view <n> --json title,body`
+now. Copy the exact sentence you rely on into your notes. If you cannot copy a sentence that
+states the claim, remove that source. If no source is left, the claim is inferred: tag it
+`inferred:`, and if the concept depends on it, DROP the concept. Never cite a PR from memory
+of a list of PRs.
+
+If you run a command to reproduce a behaviour and its output disagrees with a source, the
+output wins. Write what the output shows, or DROP.
+
+## Rule 4: copy, never retype
+
+Code, config lines, commands and error text in a concept must be copied from the file or the
+command output, for example with `sed -n '<a>,<b>p' <file>`. Do not type them from memory.
+Do not paraphrase a snippet and present it as code.
+
+## Rule 5: write no filler
+
+These phrases are forbidden in a concept: "version not recorded", "cause unconfirmed", "not
+confirmed durable", "at time of writing", "nothing in the repo records this", "may change in
+the future". If the concept needs a hedge to be true, it fails Rule 0: DROP it. A template
+section the evidence does not fill gets "none recorded"; do not invent a rejected
+alternative.
+
+## Rule 6: anchor on the claim's literal
+
+The Verify anchor must be the exact text the claim depends on: the config value, the function
+that does the thing, or a regex with an exact count (`/package-ecosystem: "docker"/ => 0`).
+Never anchor on one common word (`before`, `include_`, `replace`, `dependencies`). If the
+claim is that something is absent, use a `=> 0` regex.
+
+## Rule 7: verification pass (ingest)
+
+When you verify concepts another agent wrote, start each verdict at DROP. Change it to KEEP
+only when you ran Rules 1 to 6 on the concept and each check passed. Return one block per
+concept and nothing else:
+
+```
+<id>: KEEP | FIX | DROP
+grep: <the command from Rule 1> -> <"no hit" or the file:line that states it>
+sources: <each source -> the copied sentence, or "missing">
+anchor: <anchor> -> <"specific" or "vacuous">
+fix: <exact change, only for FIX>
+```
+
+A verdict without the grep line and the sources line is invalid. Redo it.

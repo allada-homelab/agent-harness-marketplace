@@ -23,6 +23,19 @@ def test_session_start_injects_the_digest_and_rebuilds_the_index(repo):
     assert (repo / ".wiki/index.md").exists()
 
 
+
+def test_session_start_leaves_a_shared_main_checkout_untouched(repo, tmp_path):
+    concept(repo, "pnpm-peer-trap")
+    run(repo, "index")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "wiki")
+    (repo / ".wiki/index.md").write_text("stale\n")
+    git(repo, "worktree", "add", "-q", str(tmp_path / "wt"))
+    r = hook(repo, "hook-session-start", {"session_id": "s1", "cwd": str(repo)})
+    assert r.returncode == 0, r.stderr
+    assert "pnpm-peer-trap" in ctx(r)
+    assert (repo / ".wiki/index.md").read_text() == "stale\n"
+
 def test_session_start_is_silent_without_a_bundle_or_in_a_subagent(repo, tmp_path):
     plain = tmp_path / "plain"
     plain.mkdir()
