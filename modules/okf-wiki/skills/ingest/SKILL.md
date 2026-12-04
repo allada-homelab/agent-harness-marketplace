@@ -10,6 +10,9 @@ argument-hint: "[--fanout N] [--max N] [--since <date>] [<existing bundle dir to
 Arguments, if any: $ARGUMENTS (on some harnesses they arrive as text after this skill
 instead). Read `../wiki/SKILL.md` and `../capture/SKILL.md` first. Let `<okf>` be the absolute path of `../wiki/okf.py`.
 
+First run `git status --short` in the repository and keep its output. In your final report,
+call a change "pre-existing" only if it appears in that output; anything else your run made.
+
 ## 1. Migrate existing bundles first
 
 If the arguments name a directory, or the repo has an `llm-wiki/` or other OKF bundle:

@@ -42,6 +42,12 @@ DROP the candidate when any of these is true:
 - Its advice is generic ("re-check comments when X changes") and names no file, key or
   command.
 - A CI check already fails loudly with a message that says what to do.
+- A test already fails when someone breaks the rule (for example, a test asserts the log level
+  or the error text). The test is the guard; a concept adds nothing.
+- It is general knowledge about a language, library or tool (a Gomega, bash, Go or Python
+  rule that its own docs state) and this repo adds no twist. Keep it only when the concept
+  names the repo's file, value or command that makes the rule matter here, and the code
+  near that spot does not already show the pattern.
 
 ## Rule 3: every source must state the claim
 
@@ -51,8 +57,14 @@ states the claim, remove that source. If no source is left, the claim is inferre
 `inferred:`, and if the concept depends on it, DROP the concept. Never cite a PR from memory
 of a list of PRs.
 
+A commit or PR describes the repository as it was then. Check every version, count, path and
+"matches X" claim against the current tree before you write it; drop what is no longer true.
+
 If you run a command to reproduce a behaviour and its output disagrees with a source, the
-output wins. Write what the output shows, or DROP.
+output wins. Write what the output shows, or DROP. Advice you made up yourself ("re-run once
+the pods are back") is `inferred:`; label it so or leave it out.
+
+Write each source `resource` as `commit:<sha>` or a full PR URL, nothing else.
 
 ## Rule 4: copy, never retype
 
