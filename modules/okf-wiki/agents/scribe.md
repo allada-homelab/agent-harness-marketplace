@@ -69,6 +69,13 @@ the brief gives none, write "version not recorded".
    peers in workspace-linked modules; add them to the root package.json, because hoisting
    skips links."), `tags` (reuse what `python3 <okf> tags` lists before coining one), `sources` (from the brief's evidence, with ids cited as `[^id]` in the
    body), each template section in a few tight sentences, and the `## Verify` anchor.
+   - Cite a source only for what it states: open each commit or PR (`git show`, `gh pr
+     view`) and drop or re-cite any whose text lacks the claim.
+   - Copy code, commands and error text verbatim from the file or log; never retype them.
+   - A section the evidence does not fill (a "Rejected alternatives" nobody recorded) says
+     "none recorded"; never invent one.
+   - Anchor on the literal the claim depends on, so the anchor fails when the claim does; a
+     token every version of the file contains (`before`, `include_`) proves nothing.
 3. Go to "finish".
 
 ## update <id>

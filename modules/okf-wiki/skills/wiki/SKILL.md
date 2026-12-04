@@ -15,7 +15,9 @@ agent faster and keeps it from repeating a mistake.
 
 Write a concept only when **all** hold:
 
-1. **Not recoverable by grepping the code.** File maps, signatures and restated docs fail.
+1. **Not recoverable by grepping the code.** File maps, signatures and restated docs fail —
+   including a fact already written in the repo's `docs/`, a skill, a README or a comment
+   beside the code the next agent would edit. Fix that text instead of copying it.
 2. **Durable.** It will still be true next month, or it records a decision with its reason.
 3. **Actionable.** Its description can change what the next agent does.
 4. **Not already always loaded.** `CLAUDE.md`, `AGENTS.md` and other files a harness injects
