@@ -73,7 +73,10 @@ concept, and a `.wiki/` file mid-write is not yet valid. Never commit, revert or
 validate <id>` must pass first. Once every receipt is in, commit `.wiki/` in `<root>`, in the
 commit that carries the change that taught it or on this branch right after, so the knowledge
 ships in the same PR. A capture with no work branch to ride on (the work already merged)
-goes up as its own PR, one per session rather than one per concept — stage the
+goes up as its own PR, one per session rather than one per concept. Title it like the repo's
+recent merged PRs (`gh pr list --state merged --limit 5 --json title`), as an imperative
+lowercase subject such as `docs(wiki): add 3 concepts`: many repos lint PR titles, and a lint
+failure blocks the merge. Either way, stage the
 `.wiki/index.md` that `stamp` (or `index`) regenerates, or the index
 drifts from the concept. When the user's instructions standing-approve wiki-only PRs, do not
 watch it yourself or wait for a per-PR yes: once `pr-flow open` prints the URL, hand it to
