@@ -354,8 +354,8 @@ def block(ev):
                     "virtualenvs, .worktreeinclude, a recorded base) that a bare add skips.")
         if verb == "stash" and not _stash_allowed(rest):
             return ("pr-flow: every worktree and session shares one stash stack, so this can take or drop "
-                    "another session's entry. Set work aside with a WIP commit, or `git stash create` and "
-                    "`git stash apply <sha>`.")
+                    "another session's entry. Set work aside with a WIP commit (`git add -A && git commit "
+                    "-m wip`); `git stash create`/`apply <sha>` do not set the working tree aside.")
         if verb not in MUTATING or (verb == "pull" and "--ff-only" in rest):
             continue
         if verb == "stash" and rest and rest[0] in ("list", "show", "create"):
