@@ -109,6 +109,7 @@ anywhere inside the repository. The last line is always `okf: <verb> <verdict> [
 | `stamp <id> [--by <actor>] [--generated] [--verified] [--human-confirmed]` | after a content change pass both; after a re-check pass `--verified`; `--human-confirmed` is required with `human:<id>`; it refuses while anchors fail. A check older than the last `--generated` no longer counts (OKF v0.3 §5.3), so `--generated` alone leaves the concept UNVERIFIED |
 | `validate [ids]` | conformance; fix every ERROR |
 | `anchor <id>` | evaluate the Verify anchors |
+| `dupcheck [--anchor <path>] <term>...` | read-only: grep the anchor file (with the three lines above each hit), docs, other concepts, tests and CI config for terms a proposed concept would state; run it before proposing or verifying one |
 | `fresh [ids]` | FRESH / TOUCHED / STALE / UNANCHORED / UNVERIFIED from git: TOUCHED means an anchor file changed but the anchors still pass (not ⚠); STALE (⚠) means an anchor failed or its matched text changed |
 | `todo` | one line per current (not deprecated) concept needing work (`ERROR <id>: ...`, STALE, UNVERIFIED, UNANCHORED) then `okf: todo none` or `okf: todo <n> concepts`; exit 0; TOUCHED and WARN are not work |
 | `mv <old> <new>` | rename and rewrite every inbound link |
