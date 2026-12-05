@@ -14,7 +14,7 @@ title: pnpm drops peer deps of linked modules
 description: Linked modules lose peer deps under pnpm; add them to the root package.json because hoisting skips links.
 tags: [pnpm, deps]
 sources:
-  - {id: s1, resource: "commit:e4132f6", title: fix peer deps}
+  - {id: s1, resource: "package.json", title: fix peer deps}
 """
 GOOD_BODY = """
 # pnpm drops peer deps of linked modules

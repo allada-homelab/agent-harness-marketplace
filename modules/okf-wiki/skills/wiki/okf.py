@@ -819,6 +819,37 @@ def _root_fm_text(bundle: Path) -> str:
     return split(text)[0] if text.startswith("---\n") else ""
 
 
+COMMIT_SRC_RE = re.compile(r"commit:([0-9a-f]{7,40})")
+LOOSE_COMMIT_RE = re.compile(r"\bcommit\b[^:]*?\b[0-9a-f]{7,40}\b", re.IGNORECASE)
+
+
+def _check_commit_sources(root: Path, concepts: list[Concept]) -> list[Finding]:
+    """A cited commit must exist: an invented sha passes every other check. A shallow clone
+    lacks old history, so the check is skipped there rather than failing true citations."""
+    if git(root, "rev-parse", "--is-shallow-repository", check=False).strip() != "false":
+        return []
+    findings: list[Finding] = []
+    cited: dict[str, list[str]] = {}
+    for c in concepts:
+        src = c.meta.get("sources") if isinstance(c.meta, dict) else None
+        for s in src if isinstance(src, list) else []:
+            res = str(s.get("resource", "")) if isinstance(s, dict) else ""
+            if m := COMMIT_SRC_RE.fullmatch(res.strip()):
+                cited.setdefault(m.group(1), []).append(c.id)
+            elif LOOSE_COMMIT_RE.search(res) and "://" not in res:
+                findings.append(Finding("warn", c.id, f"source {res!r} cites a commit; write one in this repo as `commit:<sha>`, "
+                                        "one elsewhere as its full URL"))
+    if cited:
+        shas = sorted(cited)
+        cp = subprocess.run(["git", "-C", str(root), "cat-file", "--batch-check=%(objecttype)"],
+                            input="\n".join(shas) + "\n", capture_output=True, text=True, timeout=10, check=False)
+        for sha, line in zip(shas, cp.stdout.splitlines()):
+            if line.strip() != "commit":
+                findings += [Finding("error", cid, f"source commit:{sha} does not exist in this repository")
+                             for cid in cited[sha]]
+    return findings
+
+
 def check_bundle(bundle: Path, concepts: list[Concept], check_index: bool = True) -> list[Finding]:
     findings = [f for c in concepts for f in check_concept(c)]
     try:
@@ -829,6 +860,7 @@ def check_bundle(bundle: Path, concepts: list[Concept], check_index: bool = True
                                         "metadata; name your own keys x-<producer>-<name>"))
     except (FrontmatterError, UnicodeDecodeError) as e:
         findings.append(Finding("error", "index", f"index.md: {e}"))
+    findings += _check_commit_sources(bundle.parent, concepts)
     known = {c.path for c in concepts}
     findings += [Finding("warn", cid, "not a concept (no frontmatter `type`); consumers skip it")
                  for p, cid in _bundle_md(bundle) if p not in known]
@@ -845,7 +877,8 @@ def cmd_validate(args) -> int:
     concepts = load(bundle)
     if args.ids:
         concepts = [find(concepts, i) for i in args.ids]
-    findings = check_bundle(bundle, concepts) if not args.ids else [f for c in concepts for f in check_concept(c)]
+    findings = check_bundle(bundle, concepts) if not args.ids else (
+        [f for c in concepts for f in check_concept(c)] + _check_commit_sources(bundle.parent, concepts))
     for f in findings:
         print(f)
     errors = sum(1 for f in findings if f.level == "error")

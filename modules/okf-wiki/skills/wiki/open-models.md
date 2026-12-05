@@ -23,6 +23,10 @@ grep -rn -i -e '<term1>' -e '<term2>' --include='*.md' --include='*.rst' --inclu
 grep -n -i -e '<term1>' -e '<term2>' <the file you would anchor on>
 ```
 
+Also grep `tests/` and the CI and pre-commit config for the anchor's literal: a hit there means a
+check already enforces the rule (Rule 2). An update to an existing concept is a candidate too:
+run these rules on the text you add, not only on new concepts.
+
 Read every hit. The candidate is a DROP when any hit states the same fact, even partly and
 even without the reason. These all count as repository text: `docs/` (decision logs, ADRs,
 tickets, plans, runbooks, e2e results), README, CONTRIBUTING, CHANGELOG, HANDOFF and
@@ -35,8 +39,12 @@ file holds the reason. Run the grep for the reason's terms too.
 DROP the candidate when any of these is true:
 
 - It describes a bug that is fixed and covered by a test, and no decision is left to keep.
-- It says that a doc is stale or wrong. Fixing the doc is the right action, so report the stale
-  doc to the user in one line instead of writing a concept.
+- It says that a doc is stale or wrong, or that two docs contradict each other or "never
+  reconcile". Fixing the doc is the right action, so report it to the user in one line instead
+  of writing a concept. Before you report it, read the docs' other sections: they often
+  reconcile the two already.
+- It is about another repository's files (a plugin, a submodule, an upstream project) that
+  nobody editing this repository can change.
 - It depends on a number that changes with each release: an image size, a count of repos, a
   version "at time of writing".
 - Its advice is generic ("re-check comments when X changes") and names no file, key or
@@ -57,6 +65,10 @@ states the claim, remove that source. If no source is left, the claim is inferre
 `inferred:`, and if the concept depends on it, DROP the concept. Never cite a PR from memory
 of a list of PRs.
 
+When the claim is that a tool, hook, script or command in this repository does or does not
+do something, run it on a small input and copy the output. A commit message that mentions the
+behaviour can be read backwards; the run cannot. If you cannot run it, DROP.
+
 A commit or PR describes the repository as it was then. Check every version, count, path and
 "matches X" claim against the current tree before you write it; drop what is no longer true.
 
@@ -64,7 +76,9 @@ If you run a command to reproduce a behaviour and its output disagrees with a so
 output wins. Write what the output shows, or DROP. Advice you made up yourself ("re-run once
 the pods are back") is `inferred:`; label it so or leave it out.
 
-Write each source `resource` as `commit:<sha>` or a full PR URL, nothing else.
+Write each source `resource` as `commit:<sha>` for a commit in this repository, or a full
+URL for a PR or for a commit in any other repository (a submodule, an upstream project).
+`okf.py validate` errors on a `commit:<sha>` this repository does not contain.
 
 ## Rule 4: copy, never retype
 
@@ -76,13 +90,16 @@ Do not paraphrase a snippet and present it as code.
 
 These phrases are forbidden in a concept: "version not recorded", "cause unconfirmed", "not
 confirmed durable", "at time of writing", "nothing in the repo records this", "may change in
-the future". If the concept needs a hedge to be true, it fails Rule 0: DROP it. A template
-section the evidence does not fill gets "none recorded"; do not invent a rejected
-alternative.
+the future". If the concept needs a hedge to be true, it fails Rule 0: DROP it.
+
+Write only the sections the concept's type has (`Rejected alternatives` belongs to `decision`
+alone). A decision whose evidence records no alternative gets "none recorded" in that section;
+never invent one, and never add the section to another type.
 
 ## Rule 6: anchor on the claim's literal
 
-The Verify anchor must be the exact text the claim depends on: the config value, the function
+The Verify anchor must sit in the code, config or artifact that does the thing, not in a doc
+that describes it, and must be the exact text the claim depends on: the config value, the function
 that does the thing, or a regex with an exact count (`/package-ecosystem: "docker"/ => 0`).
 Never anchor on one common word (`before`, `include_`, `replace`, `dependencies`). If the
 claim is that something is absent, use a `=> 0` regex.
