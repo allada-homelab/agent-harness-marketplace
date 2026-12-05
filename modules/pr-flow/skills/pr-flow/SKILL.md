@@ -142,7 +142,8 @@ allowed). Only the user opts a repo out with
   after merge.
 - Worktrees share one git stash stack, so mutating `git stash` commands are
   blocked everywhere (`list`, `show`, `create`, and `apply <sha>` are allowed).
-  Use a WIP commit or `git stash create` + `git stash apply <sha>`.
+  Set work aside with a WIP commit (`git add -A && git commit -m wip`); `git
+  stash create`/`apply <sha>` do not set the working tree aside.
 - Use readable slugs, not UUIDs, in branch/directory names (UUID-shaped paths
   trip secret scanners), and never switch the main checkout to another branch to
   test a change.
