@@ -81,7 +81,9 @@ of a list of PRs.
 
 When the claim is that a tool, hook, script or command in this repository does or does not
 do something, run it on a small input and copy the output. A commit message that mentions the
-behaviour can be read backwards; the run cannot. If you cannot run it, DROP.
+behaviour can be read backwards; the run cannot. If you cannot run it, DROP. Put the command and
+its output in the concept's Example: "reproduced in a scratch repo" with no command is a claim
+nobody can re-run, so a reviewer must treat it as `inferred:`.
 
 A commit or PR describes the repository as it was then. Check every version, count, path and
 "matches X" claim against the current tree before you write it; drop what is no longer true.

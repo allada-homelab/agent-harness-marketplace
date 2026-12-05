@@ -2110,11 +2110,15 @@ def hook_session_start(ev: dict) -> str | None:
         text = WIKI_MISSING
     else:
         bundle = root / BUNDLE
-        # A main checkout with linked worktrees is shared: read its index, never rewrite it.
+        # A main checkout is shared: rewrite its index only on the Stop hook's terms (uncommitted
+        # .wiki/ edits or no index) and never with linked worktrees, so a format bump in a newer
+        # okf.py never dirties a clean main.
         git_dir, common = (git(root, "rev-parse", "--path-format=absolute", flag, check=False).strip()
                            for flag in ("--git-dir", "--git-common-dir"))
         worktrees = git(root, "worktree", "list", "--porcelain", check=False).count("worktree ")
-        if git_dir == common and worktrees > 1:
+        needs_index = (not (bundle / "index.md").exists()
+                       or bool(git(root, "status", "--porcelain", "--", BUNDLE, check=False).strip()))
+        if git_dir == common and (worktrees > 1 or not needs_index):
             concepts = load(bundle)
         else:
             _, concepts = _write_indexes(bundle)
