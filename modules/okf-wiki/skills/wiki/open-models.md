@@ -16,7 +16,8 @@ again on the ones that passed.
 ## Rule 1: grep before you propose or write
 
 For every candidate, pick two or three key terms from the claim (a symbol, a config key, an
-error string, a product name) and run, from the repository root:
+error string, a product name) and one plain-words phrase a person would write for the same idea
+("edit manually", "bytes per token", "runs nightly"). Run, from the repository root:
 
 ```
 grep -rn -i -e '<term1>' -e '<term2>' --include='*.md' --include='*.rst' --include='*.txt' . | grep -v '^./.wiki/'
@@ -26,6 +27,11 @@ grep -n -i -e '<term1>' -e '<term2>' <the file you would anchor on>
 Also grep `tests/` and the CI and pre-commit config for the anchor's literal: a hit there means a
 check already enforces the rule (Rule 2). An update to an existing concept is a candidate too:
 run these rules on the text you add, not only on new concepts.
+
+Then read the anchor file itself from the top: its header comment, the docstring or comment
+above the symbol, and the keys around it. In past ingests most surviving duplicates were stated
+there: a "NEVER edit manually" header, a "~4 bytes per token" comment, a workflow's `on:` block
+that already shows it runs nightly. If reading that file shows the claim, it is greppable: DROP.
 
 Read every hit. The candidate is a DROP when any hit states the same fact, even partly and
 even without the reason. These all count as repository text: `docs/` (decision logs, ADRs,
@@ -52,10 +58,17 @@ DROP the candidate when any of these is true:
 - A CI check already fails loudly with a message that says what to do.
 - A test already fails when someone breaks the rule (for example, a test asserts the log level
   or the error text). The test is the guard; a concept adds nothing.
+- It is a policy you inferred from a few commits ("we always raise the floor"), and no doc or
+  commit message states the policy. Run `git log --oneline --grep '<term>'` for a commit that
+  did the opposite; one counterexample is a DROP.
+- It records a one-time event (a past merge conflict, a migration already done) and no rule is
+  left that a future change could break.
 - It is general knowledge about a language, library or tool (a Gomega, bash, Go or Python
   rule that its own docs state) and this repo adds no twist. Keep it only when the concept
   names the repo's file, value or command that makes the rule matter here, and the code
-  near that spot does not already show the pattern.
+  near that spot does not already show the pattern. Test: would the claim's sentence be true
+  in every repository that uses the tool ("Docker named volumes are created root-owned",
+  "`copier update --data` sets an answer")? Then it is general knowledge: DROP.
 
 ## Rule 3: every source must state the claim
 
@@ -94,7 +107,9 @@ the future". If the concept needs a hedge to be true, it fails Rule 0: DROP it.
 
 Write only the sections the concept's type has (`Rejected alternatives` belongs to `decision`
 alone). A decision whose evidence records no alternative gets "none recorded" in that section;
-never invent one, and never add the section to another type.
+never invent one, and never add the section to another type. The same holds for every sentence
+in Why, Symptom and Example: a consequence ("the first start fails", "it would double-start")
+that no source states and no command you ran showed is invented. Label it `inferred:` or cut it.
 
 ## Rule 6: anchor on the claim's literal
 
@@ -112,7 +127,8 @@ concept and nothing else:
 
 ```
 <id>: KEEP | FIX | DROP
-grep: <the command from Rule 1> -> <"no hit" or the file:line that states it>
+grep: <the commands from Rule 1, literal and plain-words> -> <"no hit" or the file:line>
+anchor file: <what its header and the comment above the symbol say> -> <"silent" or "states it">
 sources: <each source -> the copied sentence, or "missing">
 anchor: <anchor> -> <"specific" or "vacuous">
 fix: <exact change, only for FIX>
