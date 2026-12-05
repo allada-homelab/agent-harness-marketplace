@@ -66,7 +66,9 @@ Bash for `git show` and `gh pr view`, which `okf-wiki:auditor` lacks. Each one o
 concept, checks each claim against them, and checks `docs/`, skills and comments for a
 duplicate. It returns KEEP, FIX or DROP per concept with evidence. Not running as Claude?
 Give each verifier the absolute path of `../wiki/open-models.md` and tell it to apply its Rule 7. Apply the fixes and drops,
-then commit. `validate` and passing anchors do not show that a claim is true.
+then commit. Title the PR like the repo's recent merged PRs (`gh pr list --state merged --limit 5
+--json title`), as an imperative lowercase subject such as `docs(wiki): add 3 concepts from
+history`: many repos lint PR titles, and a lint failure blocks the merge. `validate` and passing anchors do not show that a claim is true.
 
 Finish with one summary
 receipt, `wiki: +<n> concepts (ingest)`, followed by the per-concept receipt lines.

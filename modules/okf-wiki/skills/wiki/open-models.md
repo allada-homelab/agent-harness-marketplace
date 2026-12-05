@@ -61,8 +61,9 @@ DROP the candidate when any of these is true:
 - It is a policy you inferred from a few commits ("we always raise the floor"), and no doc or
   commit message states the policy. Run `git log --oneline --grep '<term>'` for a commit that
   did the opposite; one counterexample is a DROP.
-- It records a one-time event (a past merge conflict, a migration already done) and no rule is
-  left that a future change could break.
+- It records a one-time event (a past merge conflict, a migration already done, a failure that a
+  dependency bump fixed and the lockfile now carries) and no rule is left that a future change
+  could break.
 - It is general knowledge about a language, library or tool (a Gomega, bash, Go or Python
   rule that its own docs state) and this repo adds no twist. Keep it only when the concept
   names the repo's file, value or command that makes the rule matter here, and the code
