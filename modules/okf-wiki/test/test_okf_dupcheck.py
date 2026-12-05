@@ -25,6 +25,16 @@ def test_dupcheck_searches_docs_tests_and_ci_but_not_the_index(repo):
 
 def test_dupcheck_reports_clean_and_refuses_a_missing_anchor_file(repo):
     r = run(repo, "dupcheck", "no-such-phrase-anywhere")
-    assert (r.returncode, r.stdout.strip()) == (0, "okf: dupcheck clean")
+    assert (r.returncode, r.stdout.strip().splitlines()) == (
+        0, ["term 'no-such-phrase-anywhere': 0 lines", "okf: dupcheck clean"])
     r = run(repo, "dupcheck", "--anchor", "missing.yml", "x")
     assert r.returncode == 2 and "anchor file missing.yml does not exist" in r.stdout
+
+
+def test_dupcheck_refuses_a_sentence_and_counts_hits_per_term(repo):
+    (repo / "pyproject.toml").write_text('# warnings fail the run\nfilterwarnings = ["error"]\n')
+    r = run(repo, "dupcheck", "wait_for_logs is deprecated upstream")
+    assert r.returncode == 2 and "has 4 words; pass terms of 1-3 words" in r.stdout
+    r = run(repo, "dupcheck", "filterwarnings", "wait_for_logs")
+    assert "pyproject.toml:2:" in r.stdout
+    assert "term 'filterwarnings': 1 lines" in r.stdout and "term 'wait_for_logs': 0 lines" in r.stdout

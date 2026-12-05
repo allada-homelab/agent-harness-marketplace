@@ -24,6 +24,11 @@ root, with the file you would anchor on:
 python3 <okf> dupcheck --anchor <the file you would anchor on> '<term1>' '<term2>' '<plain-words phrase>'
 ```
 
+Each term is 1 to 3 words: a term is matched literally, so a sentence never matches and reads as
+clean (dupcheck refuses one). The anchor is the code or config file that does the thing, never a
+doc (Rule 6). When the last line says `hits`, the result is not clean: read every hit, and a
+`term '<t>': 0 lines` line means that term needs a shorter or different spelling.
+
 It searches the anchor file (printing the three lines above each hit, where the comment
 usually is), every `*.md`, `*.rst` and `*.txt` file including the other concepts, `tests/`,
 `.github/`, `.pre-commit-config.yaml`, `justfile` and `Makefile`. Do not replace it with your
