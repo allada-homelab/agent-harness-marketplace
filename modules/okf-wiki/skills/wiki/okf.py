@@ -1562,13 +1562,18 @@ def cmd_anchor(args) -> int:
 
 
 DUPCHECK_PATHS = (":(glob)**/*.md", ":(glob)**/*.rst", ":(glob)**/*.txt", "tests/", "test/",
-                  ".github/", ".pre-commit-config.yaml", "justfile", "Makefile")
+                  ".github/", ".pre-commit-config.yaml", "justfile", "Makefile", "pyproject.toml")
 DUPCHECK_MAX = 40
+DUPCHECK_TERM_WORDS = 3
 
 
 def cmd_dupcheck(args) -> int:
     """Grep the places a proposed concept is most often already stated, in one call."""
     root, _ = _root_and_bundle(args, need_bundle=False)
+    for t in args.terms:  # -F matches a term literally, so a sentence never matches and reads "clean"
+        if len(t.split()) > DUPCHECK_TERM_WORDS:
+            raise OkfError(f"term {t!r} has {len(t.split())} words; pass terms of 1-{DUPCHECK_TERM_WORDS} "
+                           "words (a symbol, a key, or a short phrase), each as its own argument")
     terms = [x for t in args.terms for x in ("-e", t)]
     base = ["grep", "--untracked", "-n", "-i", "-I", "-F", *terms]
     hits: list[str] = []
@@ -1582,6 +1587,9 @@ def cmd_dupcheck(args) -> int:
         print(line)
     if len(hits) > DUPCHECK_MAX:
         print(f"... {len(hits) - DUPCHECK_MAX} more lines; use more specific terms")
+    matched = [m.group(1).lower() for m in map(re.compile(r"^.+?:\d+:(.*)$").match, hits) if m]
+    for t in args.terms:
+        print(f"term {t!r}: {sum(t.lower() in line for line in matched)} lines")
     status("dupcheck", "hits" if hits else "clean", f"{len(hits)} lines" if hits else "")
     return 0
 

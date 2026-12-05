@@ -37,8 +37,10 @@ claim: <one sentence, at most 200 characters: trigger, then claim plus reason>
 why: <evidence: commit shas, PR URLs, file paths; each claim tagged "observed:" (stated by a
      source you opened or a command you ran) or "inferred:">
 anchor: <path> :: <symbol>   (or: none: <reason>)
-dupcheck: <the exact `python3 <okf> dupcheck --anchor <path> '<term>' '<plain-words phrase>'`
-          you ran> -> <"clean", or the file:line that states it (then drop the brief)>
+dupcheck: <the exact `python3 <okf> dupcheck --anchor <path> '<term>' '<short phrase>'` you
+          ran: the code or config file as --anchor, never a doc; each term 1 to 3 words> ->
+          <"clean" only when the last line says `okf: dupcheck clean`; otherwise the file:line
+          of each hit you read and why it does not state the claim, or drop the brief>
 ```
 
 A brief without a `dupcheck:` line is discarded unread. Finish within the time budget your
