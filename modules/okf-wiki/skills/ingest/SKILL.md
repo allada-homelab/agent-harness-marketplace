@@ -49,7 +49,9 @@ Follow the stall rule in `../wiki/SKILL.md` for explorers and scribes alike.
 ## 4. Land
 
 Explorers return proposed briefs. Discard every brief without a `dupcheck:` line, or whose
-`dupcheck:` names a file that states the claim. Merge duplicates across explorers, apply the capture bar
+`dupcheck:` names a file that states the claim, or whose dupcheck did not cover the anchor
+file. Merge duplicates across explorers: two briefs that cite the same commit for the same fact
+become one concept, never two that restate each other, apply the capture bar
 yourself, and drop anything weak; fewer strong concepts beat many thin ones. Keep at most
 `--max N` (default 15), strongest first: a flood of thin concepts crowds useful concepts out
 of the session digest's budget. Show the user the list (type, id, one-line claim) and land it on a
