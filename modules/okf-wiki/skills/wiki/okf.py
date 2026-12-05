@@ -1561,6 +1561,31 @@ def cmd_anchor(args) -> int:
     return 0
 
 
+DUPCHECK_PATHS = (":(glob)**/*.md", ":(glob)**/*.rst", ":(glob)**/*.txt", "tests/", "test/",
+                  ".github/", ".pre-commit-config.yaml", "justfile", "Makefile")
+DUPCHECK_MAX = 40
+
+
+def cmd_dupcheck(args) -> int:
+    """Grep the places a proposed concept is most often already stated, in one call."""
+    root, _ = _root_and_bundle(args, need_bundle=False)
+    terms = [x for t in args.terms for x in ("-e", t)]
+    base = ["grep", "--untracked", "-n", "-i", "-I", "-F", *terms]
+    hits: list[str] = []
+    if args.anchor:  # -B3: the comment above the matched line is where the fact usually sits
+        if not (root / args.anchor).is_file():
+            raise OkfError(f"anchor file {args.anchor} does not exist")
+        hits += git(root, *base, "-B3", "--", args.anchor, check=False).splitlines()
+    exclude = [f":(exclude){BUNDLE}/index.md"] + ([f":(exclude){args.anchor}"] if args.anchor else [])
+    hits += git(root, *base, "--", *DUPCHECK_PATHS, *exclude, check=False).splitlines()
+    for line in hits[:DUPCHECK_MAX]:
+        print(line)
+    if len(hits) > DUPCHECK_MAX:
+        print(f"... {len(hits) - DUPCHECK_MAX} more lines; use more specific terms")
+    status("dupcheck", "hits" if hits else "clean", f"{len(hits)} lines" if hits else "")
+    return 0
+
+
 def cmd_digest(args) -> int:
     root, bundle = _root_and_bundle(args)
     concepts = load(bundle)
@@ -2347,6 +2372,7 @@ def main(argv: list[str] | None = None) -> int:
     verb("fresh", cmd_fresh, "ids")
     verb("todo", cmd_todo)
     verb("anchor", cmd_anchor, "id")
+    verb("dupcheck", cmd_dupcheck, ("terms", {"nargs": "+"}), __anchor={})
     verb("mv", cmd_mv, "old", "new")
     verb("tags", cmd_tags, ("tags", {"nargs": "*"}), __suggest={"action": "store_true"})
     verb("retag", cmd_retag, "old", ("new", {"nargs": "?"}), __drop={"action": "store_true"})

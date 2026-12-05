@@ -17,21 +17,23 @@ again on the ones that passed.
 
 For every candidate, pick two or three key terms from the claim (a symbol, a config key, an
 error string, a product name) and one plain-words phrase a person would write for the same idea
-("edit manually", "bytes per token", "runs nightly"). Run, from the repository root:
+("edit manually", "bytes per token", "runs nightly"). Run this one command, from the repository
+root, with the file you would anchor on:
 
 ```
-grep -rn -i -e '<term1>' -e '<term2>' --include='*.md' --include='*.rst' --include='*.txt' . | grep -v '^./.wiki/'
-grep -n -i -e '<term1>' -e '<term2>' <the file you would anchor on>
+python3 <okf> dupcheck --anchor <the file you would anchor on> '<term1>' '<term2>' '<plain-words phrase>'
 ```
 
-Also grep `tests/` and the CI and pre-commit config for the anchor's literal: a hit there means a
-check already enforces the rule (Rule 2). An update to an existing concept is a candidate too:
-run these rules on the text you add, not only on new concepts.
+It searches the anchor file (printing the three lines above each hit, where the comment
+usually is), every `*.md`, `*.rst` and `*.txt` file including the other concepts, `tests/`,
+`.github/`, `.pre-commit-config.yaml`, `justfile` and `Makefile`. Do not replace it with your
+own grep: in past ingests explorers grepped the docs and skipped the anchor file, and most
+surviving duplicates were in a comment beside the code there. A hit in `tests/` or CI config
+means a check already enforces the rule (Rule 2). An update to an existing concept is a
+candidate too: run these rules on the text you add, not only on new concepts.
 
-Then read the anchor file itself from the top: its header comment, the docstring or comment
-above the symbol, and the keys around it. In past ingests most surviving duplicates were stated
-there: a "NEVER edit manually" header, a "~4 bytes per token" comment, a workflow's `on:` block
-that already shows it runs nightly. If reading that file shows the claim, it is greppable: DROP.
+Then read the anchor file itself from the top: its header comment and the keys around the
+symbol. A workflow's `on:` block that already shows it runs nightly states the claim too.
 
 Read every hit. The candidate is a DROP when any hit states the same fact, even partly and
 even without the reason. These all count as repository text: `docs/` (decision logs, ADRs,
@@ -85,6 +87,11 @@ behaviour can be read backwards; the run cannot. If you cannot run it, DROP. Put
 its output in the concept's Example: "reproduced in a scratch repo" with no command is a claim
 nobody can re-run, so a reviewer must treat it as `inferred:`.
 
+A PR merged into another branch (a stacked PR) may never have reached the default branch. For
+each PR, `gh pr view <n> --json baseRefName,mergeCommit`; when the base is not the default branch,
+check that the code it describes is in the tree today, and DROP what is not. For a commit,
+`git merge-base --is-ancestor <sha> origin/<default branch>` must succeed.
+
 A commit or PR describes the repository as it was then. Check every version, count, path and
 "matches X" claim against the current tree before you write it; drop what is no longer true.
 
@@ -130,11 +137,10 @@ concept and nothing else:
 
 ```
 <id>: KEEP | FIX | DROP
-grep: <the commands from Rule 1, literal and plain-words> -> <"no hit" or the file:line>
-anchor file: <what its header and the comment above the symbol say> -> <"silent" or "states it">
+dupcheck: <the `okf.py dupcheck --anchor` command from Rule 1> -> <"clean", or the file:line that states it>
 sources: <each source -> the copied sentence, or "missing">
 anchor: <anchor> -> <"specific" or "vacuous">
 fix: <exact change, only for FIX>
 ```
 
-A verdict without the grep line and the sources line is invalid. Redo it.
+A verdict without the dupcheck line and the sources line is invalid. Redo it.
