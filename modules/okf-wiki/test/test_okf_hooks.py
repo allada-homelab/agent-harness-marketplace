@@ -36,6 +36,24 @@ def test_session_start_leaves_a_shared_main_checkout_untouched(repo, tmp_path):
     assert "pnpm-peer-trap" in ctx(r)
     assert (repo / ".wiki/index.md").read_text() == "stale\n"
 
+
+def test_session_start_does_not_rewrite_a_clean_committed_index(repo):
+    concept(repo, "pnpm-peer-trap")
+    run(repo, "index")
+    index = repo / ".wiki/index.md"
+    old = index.read_text().replace("okf_version: ", "okf_version: \"0.1\"  # ", 1)  # an older okf.py wrote it
+    assert old != index.read_text()
+    index.write_text(old)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "wiki")
+    r = hook(repo, "hook-session-start", {"session_id": "s1", "cwd": str(repo)})
+    assert r.returncode == 0, r.stderr
+    assert "pnpm-peer-trap" in ctx(r)
+    assert index.read_text() == old
+    status = subprocess.run(["git", "-C", str(repo), "status", "--porcelain"], capture_output=True, text=True)
+    assert status.stdout == ""
+
+
 def test_session_start_is_silent_without_a_bundle_or_in_a_subagent(repo, tmp_path):
     plain = tmp_path / "plain"
     plain.mkdir()
