@@ -158,7 +158,7 @@ def test_stamp_round_trips_source_titles_with_commas_quotes_and_hashes(repo):
             r = run(repo, "stamp", cid, "--by", "okf-wiki/haiku", "--generated", "--verified")
             assert r.returncode == 0, r.stdout + r.stderr
             meta = {c.id: c for c in okf.load(repo / ".wiki")}[cid].meta
-            assert meta["sources"] == [{"id": "s1", "resource": "commit:e4132f6", "title": want}]
+            assert meta["sources"] == [{"id": "s1", "resource": "package.json", "title": want}]
     r = run(repo, "validate")
     assert r.returncode == 0, r.stdout
 

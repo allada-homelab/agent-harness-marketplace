@@ -183,3 +183,17 @@ def test_stale_index_is_an_error(repo):
     idx = repo / ".wiki" / "index.md"
     idx.write_text(idx.read_text().replace("add them to", "<fill: one-sentence claim>"))
     assert "index: index.md is out of date; run `okf.py index`" in msgs(repo, "error")
+
+
+def test_validate_rejects_a_cited_commit_that_does_not_exist(repo):
+    real = okf.head_commit(repo)[:12]
+    concept(repo, "real", meta=GOOD_META.replace('"package.json"', f'"commit:{real}"'))
+    concept(repo, "invented", meta=GOOD_META.replace('"package.json"', '"commit:0123456789ab"'))
+    concept(repo, "loose", meta=GOOD_META.replace('"package.json"', f'"commit {real} (repo)"'))
+    r = run(repo, "validate")
+    assert r.returncode == 1
+    assert "ERROR invented: source commit:0123456789ab does not exist in this repository" in r.stdout
+    assert "real:" not in r.stdout
+    assert "WARN loose: source" in r.stdout and "write one in this repo as `commit:<sha>`" in r.stdout
+    one = run(repo, "validate", "invented")  # the scribe's per-concept call
+    assert one.returncode == 1 and "commit:0123456789ab does not exist" in one.stdout

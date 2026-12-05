@@ -35,7 +35,12 @@ claim: <one sentence, at most 200 characters: trigger, then claim plus reason>
 why: <evidence: commit shas, PR URLs, file paths; each claim tagged "observed:" (stated by a
      source you opened or a command you ran) or "inferred:">
 anchor: <path> :: <symbol>   (or: none: <reason>)
+dupcheck: <the grep you ran for the claim's key terms over docs, skills, READMEs and the
+          anchor file> -> <"no hit", or the file:line that states it (then drop the brief)>
 ```
+
+A brief without a `dupcheck:` line is discarded unread. Finish within the time budget your
+brief gives (default eight minutes): return the briefs you have rather than running out.
 
 Start each claim with the trigger the next agent will see or search for (the tool, command
 or error text), then the claim and its reason, e.g. "pnpm install warns of unmet peers in
