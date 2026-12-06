@@ -9,6 +9,7 @@ verified:
   - {by: okf-wiki/haiku, at: 2026-10-10T03:19:25Z, commit: 246b99c1bbb2}
   - {by: okf-wiki/deepseek, at: 2026-10-25T07:09:54Z, commit: 2596aa106bc7}
   - {by: okf-wiki/deepseek, at: 2026-11-22T08:04:01Z, commit: 2660987e2dbc}
+  - {by: okf-wiki/deepseek, at: 2026-12-06T17:32:18Z, commit: 4b976bf801a0}
 sources:
   - {id: s1, resource: modules/pr-flow/skills/pr-flow/pr-flow.py, title: teardown runs git push origin --delete}
   - {id: s2, resource: https://github.com/allada-homelab/python-template/pull/88, title: stacked PR closed when its base feat/sha-pin-actions was merged and deleted}
@@ -56,4 +57,4 @@ it) is the only code-side fix.
 
 - `modules/pr-flow/skills/pr-flow/pr-flow.py` :: `"push", "-q", "origin", "--delete", branch`
 - `modules/pr-flow/skills/pr-flow/pr-flow.py` :: `pr-flow-base`
-- `modules/pr-flow/skills/pr-flow/SKILL.md` :: /[Ss]tacked/ => 1
+- `modules/pr-flow/skills/pr-flow/SKILL.md` :: /[Ss]tacked/ => 2
