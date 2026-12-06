@@ -7,6 +7,7 @@ generated: {by: okf-wiki/haiku, at: 2026-10-05T15:44:10Z}
 verified:
   - {by: okf-wiki/haiku, at: 2026-10-05T15:44:10Z, commit: 362cf7244be5}
   - {by: okf-wiki/opus, at: 2026-11-11T13:35:37Z, commit: be1798bb4cf1}
+  - {by: okf-wiki/deepseek, at: 2026-12-06T17:32:18Z, commit: 4b976bf801a0}
 sources:
   - {id: s1, resource: .github/workflows/ci.yml, title: pull_request trigger with no paths filter means all PRs invoke CI}
   - {id: s2, resource: PR https://github.com/allada-homelab/agent-harness-marketplace/pull/81 (2026-10-05), title: watch reported 'no CI applies' green after 35s while pull_request run appeared ~10 min later}
@@ -35,4 +36,4 @@ GitHub dispatches `pull_request` and `push` workflow runs asynchronously, and th
 ## Verify
 
 - `.github/workflows/ci.yml` :: `pull_request`
-- `modules/pr-flow/skills/pr-flow/pr-flow.py` :: `def unfiltered_pr_workflow`
+- `modules/pr-flow/skills/pr-flow/pr-flow.py` :: `def ci_workflow`

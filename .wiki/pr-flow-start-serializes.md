@@ -6,6 +6,7 @@ tags: [pr-flow, worktree]
 generated: {by: okf-wiki/deepseek, at: 2026-11-10T14:08:30Z}
 verified:
   - {by: okf-wiki/deepseek, at: 2026-11-10T14:08:30Z, commit: eab0f90a0c28}
+  - {by: okf-wiki/deepseek, at: 2026-12-06T17:32:18Z, commit: 4b976bf801a0}
 sources:
   - {id: s1, resource: https://github.com/allada-homelab/agent-harness-marketplace/pull/167, title: "pr-flow 0.2.20: serialize start so parallel worktree creation can't fail"}
 ---
