@@ -363,11 +363,11 @@ def _proc_env(pid: int, var: str) -> str | None:
 
 def my_session_id() -> str:
     # Each harness exports its session id to the agent's shell commands under its own name, and
-    # a nested harness inherits the outer one's too. A pi or dsh id wins over a Claude id (pi or
-    # dsh launched from Claude) unless the Claude process itself was started with that same pi
-    # or dsh id: then Claude is the inner session and the pi/dsh id is the inherited one.
+    # a nested harness inherits the outer one's too. A pi, dsh or agy id wins over a Claude id
+    # (launched from Claude) unless the Claude process itself was started with that same outer
+    # id: then Claude is the inner session and the pi/dsh/agy id is the inherited one.
     claude = os.environ.get("CLAUDE_CODE_SESSION_ID")
-    for var in ("PI_SESSION_ID", "DSH_SESSION_ID"):
+    for var in ("PI_SESSION_ID", "DSH_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID"):
         sid = os.environ.get(var)
         if sid:
             pid = claude_pid() if claude else None
@@ -376,12 +376,14 @@ def my_session_id() -> str:
 
 
 def harness_of(sid: str) -> str:
-    """Which harness runs session `sid`. pi and dsh export it to both hooks and shell commands,
-    which tells them apart from an outer Claude whose variables they inherited."""
+    """Which harness runs session `sid`. pi, dsh and agy export it to both hooks and shell
+    commands, which tells them apart from an outer Claude whose variables they inherited."""
     if sid == os.environ.get("PI_SESSION_ID"):
         return "pi"
     if sid == os.environ.get("DSH_SESSION_ID"):
         return "dsh"
+    if sid == os.environ.get("ANTIGRAVITY_CONVERSATION_ID"):
+        return "agy"
     return "claude"
 
 
@@ -392,8 +394,8 @@ def session_pid(sid: str) -> int | None:
     if harness == "pi":
         pid = os.environ.get("PI_PID", "")  # set for hooks only; pi's bash tool does not export it
         return int(pid) if pid.isdigit() else None
-    if harness == "dsh":
-        return None  # one dsh server process hosts many sessions
+    if harness in ("dsh", "agy"):
+        return None  # one dsh or Antigravity server process hosts many sessions
     return claude_pid()
 
 
@@ -1203,7 +1205,7 @@ def cmd_post(args) -> None:
     if not target:
         return
     reg = _claude_reg_for(target)
-    if target["harness"] in ("pi", "dsh"):  # no idle state to read, and nothing can wake it
+    if target["harness"] in ("pi", "dsh", "agy"):  # no idle state to read, and nothing can wake it
         when = "sees this at its next prompt or tool call, or before its current turn ends"
     elif reg.get("status") == "idle":
         when = "is idle: it sees this at its next prompt"
