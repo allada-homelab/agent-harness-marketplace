@@ -54,7 +54,11 @@ class Switchboard(unittest.TestCase):
     def env(self, who, adapters="none", harness="claude", hook=False, inside=None):
         """The env a session's hooks (`hook`) or shell commands get on `harness`; `inside` names the
         Claude session it was launched from, whose variables it inherits."""
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "SWITCHBOARD", "PI_", "DSH_"))}
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith(("CLAUDE", "SWITCHBOARD", "PI_", "DSH_", "ANTIGRAVITY_"))
+        }
         env.update(
             SWITCHBOARD_HOME=str(self.home / "state"),
             SWITCHBOARD_CLAUDE_SESSIONS=str(self.home / "no-registry"),
@@ -66,6 +70,8 @@ class Switchboard(unittest.TestCase):
             env.update(CLAUDE_CODE_SESSION_ID=f"sid-{who}", CLAUDE_PID=str(self.pids[who[0]]))
         elif who and harness == "pi":  # the pi hook-runner adds PI_PID; pi's bash tool does not
             env.update(PI_SESSION_ID=f"sid-{who}", **({"PI_PID": str(self.pids[who[0]])} if hook else {}))
+        elif who and harness == "agy":
+            env.update(ANTIGRAVITY_CONVERSATION_ID=f"sid-{who}")
         elif who:
             env.update(DSH_SESSION_ID=f"sid-{who}")
         return env
@@ -462,9 +468,30 @@ class Switchboard(unittest.TestCase):
         self.assertIn("session=sid-B", self.cli("B", "whoami", harness="pi", inside="A").stdout)
         self.assertIn("session=sid-C", self.cli("C", "whoami", harness="dsh", inside="A").stdout)
 
+    def test_agy_sessions_are_pidless_isolated_and_receive_direct_posts(self):
+        self.hook("A", "session-start")
+        self.hook("C", "session-start", harness="agy", inside="A")
+        self.cli("C", "lease", "box", "acquire", "--purpose", "proof", harness="agy", inside="A")
+        self.hook("C2", "session-start", harness="agy")  # another conversation on the same agy server
+        self.assertIn("box: held by", self.cli("A", "lease", "box", "status").stdout)
+        self.assertIn("session=sid-C", self.cli("C", "whoami", harness="agy", inside="A").stdout)
+        with self.db() as db:
+            rows = dict(db.execute("SELECT id, harness || ':' || coalesce(pid, 'none') FROM sessions").fetchall())
+        self.assertEqual(rows["sid-C"], "agy:none")
+        self.assertEqual(rows["sid-C2"], "agy:none")
+        c_name = self.cli("C", "whoami", harness="agy").stdout.split()[0]
+        out = self.cli("A", "post", "heads-up agy", "--to", c_name).stdout
+        self.assertIn("sees this at its next prompt or tool call, or before its current turn ends", out)
+        delivered = self.hook("C", "prompt", harness="agy", prompt="next turn")
+        self.assertIn("heads-up agy", delivered)
+
     @unittest.skipUnless(os.path.isdir("/proc/self"), "reads /proc/<pid>/environ")
     def test_claude_launched_from_dsh_or_pi_uses_its_own_session_id(self):
-        for harness, var in (("dsh", "DSH_SESSION_ID"), ("pi", "PI_SESSION_ID")):
+        for harness, var in (
+            ("dsh", "DSH_SESSION_ID"),
+            ("pi", "PI_SESSION_ID"),
+            ("agy", "ANTIGRAVITY_CONVERSATION_ID"),
+        ):
             with self.subTest(harness=harness):
                 # The Claude process was itself started inside the outer session, so it has that id.
                 claude = subprocess.Popen(["sleep", "600"], env={**os.environ, var: "sid-outer"})
@@ -651,9 +678,17 @@ class InProcess(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        env = {"SWITCHBOARD_HOME": self.tmp.name, "SWITCHBOARD_ADAPTERS": "none",
-               "SWITCHBOARD_CLAUDE_SESSIONS": self.tmp.name + "/none"}
-        patcher = mock.patch.dict(os.environ, env)
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith(("CLAUDE", "SWITCHBOARD", "PI_", "DSH_", "ANTIGRAVITY_"))
+        }
+        env.update(
+            SWITCHBOARD_HOME=self.tmp.name,
+            SWITCHBOARD_ADAPTERS="none",
+            SWITCHBOARD_CLAUDE_SESSIONS=self.tmp.name + "/none",
+        )
+        patcher = mock.patch.dict(os.environ, env, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
         self.addCleanup(self.tmp.cleanup)

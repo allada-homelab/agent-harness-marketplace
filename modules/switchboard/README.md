@@ -42,21 +42,22 @@ session's next prompt or tool call (or its Stop hook).
 ## Design notes
 
 - **Identity.** Each session is keyed by the id its harness exports to shell commands:
-  `PI_SESSION_ID`, `DSH_SESSION_ID` or `CLAUDE_CODE_SESSION_ID`. When a nested session
-  inherits the outer one's variable, the inner harness wins: a pi or dsh session launched from
-  Claude uses its own id, and so does a Claude session launched from pi or dsh (told apart by
-  the Claude process having been started with that pi or dsh id; Linux only, elsewhere the
-  pi or dsh id wins). Hooks read
-  `session_id` from their stdin, which is the same id; the pi and dsh hook runners also export
-  their variable to handlers, which is how a hook tells which harness it serves. On Claude the
-  SessionStart hook also exports `SWITCHBOARD_SESSION_ID` through `CLAUDE_ENV_FILE` as a fallback.
-  A hook payload with `agent_id` (a subagent) never creates a session row.
+  `PI_SESSION_ID`, `DSH_SESSION_ID`, `ANTIGRAVITY_CONVERSATION_ID` or `CLAUDE_CODE_SESSION_ID`.
+  When a nested session inherits the outer one's variable, the inner harness wins: a pi, dsh or
+  agy session launched from Claude uses its own id, and so does a Claude session launched from
+  pi, dsh or agy (told apart by the Claude process having been started with that outer id; Linux
+  only, elsewhere the outer id wins). Hooks read `session_id` from their stdin, which is the same
+  id; the pi, dsh and agy hook runners also export their variable to handlers, which is how a
+  hook tells which harness it serves. On Claude the SessionStart hook also exports
+  `SWITCHBOARD_SESSION_ID` through `CLAUDE_ENV_FILE` as a fallback. A hook payload with
+  `agent_id` (a subagent) never creates a session row.
 - **Liveness.** Liveness is the harness pid (Claude: `CLAUDE_PID`, else the nearest `claude`
   ancestor; pi: `PI_PID`, set by its hook runner), not a heartbeat, so a crashed holder's lease frees itself without a TTL wait. There
   is no SessionEnd hook (the repo's hook contract has none): an exited process is detected by its
   pid, and `/clear` (pi: `/new`, `/resume`, `/fork`), which keeps the process, by SessionStart seeing a
-  new session id in it. A dsh session has no pid of its own (one server hosts many sessions), so it
-  counts as live for 12h after it was last seen, like a terminal, and never replaces another.
+  new session id in it. A dsh or agy session has no pid of its own (one server hosts many
+  sessions), so it counts as live for 12h after it was last seen, like a terminal, and never
+  replaces another.
 - **Display names.** These come from Claude Code's own registry, `~/.claude/sessions/<pid>.json`,
   so `who` shows the name `SendMessage` takes. That file is internal and undocumented: it is read
   only for display, and every field is optional.
