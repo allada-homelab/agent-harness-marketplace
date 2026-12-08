@@ -59,8 +59,8 @@ Model and reasoning effort are per-agent and independently settable:
 |---|---|---|
 | `--claude-model` | `claude-opus-5-5` | `opus`, `sonnet`, `fable`, or a full model id |
 | `--claude-effort` | `medium` | `low`, `medium`, `high`, `xhigh`, `max` |
-| `--codex-model` | `gpt-6.2-sol` | any model your codex auth allows |
-| `--codex-effort` | `medium` | `low`, `medium`, `high`, `xhigh`, `max`, `ultra` |
+| `--codex-model` | `gpt-6.1-terra` | any model your codex auth allows |
+| `--codex-effort` | `high` | `low`, `medium`, `high`, `xhigh`, `max`, `ultra` |
 | `--timeout` | `2400` | seconds, per agent per round |
 
 If the user names models or effort ("run codex at xhigh", "use sonnet for the
