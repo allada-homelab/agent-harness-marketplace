@@ -484,7 +484,7 @@ def main(argv: list[str] | None = None) -> int:
     store = run_id = None
     if not args.no_db:
         store = findings.open_findings(dest)
-        run_id = findings.start_run(store, "transcript-sweep", None, cli_args)
+        run_id = findings.start_run(store, "transcript-sweep", None, None, cli_args)
 
     summary = Summary()
     records = sweep(conn, args.since, args.harness, args.session,

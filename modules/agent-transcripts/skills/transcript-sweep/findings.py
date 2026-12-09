@@ -24,13 +24,14 @@ from pathlib import Path
 FINDINGS_NAME = "findings.db"
 # Bumped whenever a CREATE TABLE here changes: the statements are IF NOT EXISTS, so an
 # existing file would otherwise keep the old shape forever. Stored in PRAGMA user_version.
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 FINDINGS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
     id          INTEGER PRIMARY KEY,
     skill       TEXT NOT NULL,
     model       TEXT,
+    agent       TEXT,
     started_at  TEXT NOT NULL,
     args        TEXT
 );
@@ -187,17 +188,15 @@ def migrate(conn: sqlite3.Connection, db: Path) -> None:
     That is destructive, so it only runs while the table is empty; a store that already
     holds review findings is the user's data and this exits rather than guess.
     1 → 2 through 4 → 5 only add tables, which the IF NOT EXISTS schema creates; nothing to do here.
+    5 → 6 adds `runs.agent`; older runs keep it NULL (not recorded).
     """
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if version >= SCHEMA_VERSION:
         return
-    if version >= 1:
-        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-        return
     existing = conn.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'review_flags'"
     ).fetchone()
-    if existing:
+    if version == 0 and existing:
         rows = conn.execute("SELECT count(*) FROM review_flags").fetchone()[0]
         if rows:
             print(
@@ -210,16 +209,25 @@ def migrate(conn: sqlite3.Connection, db: Path) -> None:
             conn.close()
             raise SystemExit(2)
         conn.execute("DROP TABLE review_flags")
+    runs = {row[1] for row in conn.execute("PRAGMA table_info(runs)")}
+    if runs and "agent" not in runs:
+        conn.execute("ALTER TABLE runs ADD COLUMN agent TEXT")
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
-def start_run(conn: sqlite3.Connection, skill: str, model: str | None, args) -> int:
-    """Record one invocation and return its id; `args` is JSON-encoded unless already a string."""
+def start_run(
+    conn: sqlite3.Connection, skill: str, model: str | None, agent: str | None, args
+) -> int:
+    """Record one invocation and return its id; `args` is JSON-encoded unless already a string.
+
+    `agent` is the harness the analyzing agent ran in (claude, codex, hermes, agy, pi, dsh);
+    None for a scripted run with no agent behind it.
+    """
     if args is not None and not isinstance(args, str):
         args = json.dumps(args, ensure_ascii=False)
     cur = conn.execute(
-        "INSERT INTO runs (skill, model, started_at, args) VALUES (?, ?, ?, ?)",
-        (skill, model, datetime.now(timezone.utc).isoformat(timespec="seconds"), args),
+        "INSERT INTO runs (skill, model, agent, started_at, args) VALUES (?, ?, ?, ?, ?)",
+        (skill, model, agent, datetime.now(timezone.utc).isoformat(timespec="seconds"), args),
     )
     conn.commit()
     return int(cur.lastrowid)

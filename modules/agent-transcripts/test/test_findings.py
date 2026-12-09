@@ -58,8 +58,8 @@ def test_open_findings_creates_the_directory(tmp_path):
 
 def test_start_run_records_the_invocation(tmp_path):
     conn = fi.open_findings(tmp_path)
-    run_id = fi.start_run(conn, "transcript-sweep", None, ["--harness", "pi"])
-    other = fi.start_run(conn, "transcript-review", "haiku", "raw string")
+    run_id = fi.start_run(conn, "transcript-sweep", None, None, ["--harness", "pi"])
+    other = fi.start_run(conn, "transcript-review", "haiku", None, "raw string")
 
     rows = conn.execute("SELECT id, skill, model, started_at, args FROM runs ORDER BY id").fetchall()
     conn.close()
@@ -74,12 +74,12 @@ def test_start_run_records_the_invocation(tmp_path):
 
 def test_replace_sweep_flags_replaces_rather_than_duplicates(tmp_path):
     conn = fi.open_findings(tmp_path)
-    run_id = fi.start_run(conn, "transcript-sweep", None, [])
+    run_id = fi.start_run(conn, "transcript-sweep", None, None, [])
 
     assert fi.replace_sweep_flags(conn, run_id, "pi", "abc", [flag("tool_error", 3)]) == 1
     conn.commit()
 
-    second = fi.start_run(conn, "transcript-sweep", None, [])
+    second = fi.start_run(conn, "transcript-sweep", None, None, [])
     fi.replace_sweep_flags(
         conn, run_id, "pi", "other", [flag("tool_error", 9)]
     )  # a sibling session is untouched
@@ -105,7 +105,7 @@ def test_replace_sweep_flags_replaces_rather_than_duplicates(tmp_path):
 
 def test_same_native_id_on_two_harnesses_is_two_sessions(tmp_path):
     conn = fi.open_findings(tmp_path)
-    run_id = fi.start_run(conn, "transcript-sweep", None, [])
+    run_id = fi.start_run(conn, "transcript-sweep", None, None, [])
     fi.replace_sweep_flags(conn, run_id, "pi", "abc", [flag("tool_error")])
     fi.replace_sweep_flags(conn, run_id, "dsh", "abc", [flag("tool_error")])
     conn.commit()
@@ -116,7 +116,7 @@ def test_same_native_id_on_two_harnesses_is_two_sessions(tmp_path):
 
 def test_one_kind_per_session_is_unique(tmp_path):
     conn = fi.open_findings(tmp_path)
-    run_id = fi.start_run(conn, "transcript-sweep", None, [])
+    run_id = fi.start_run(conn, "transcript-sweep", None, None, [])
     with pytest.raises(sqlite3.IntegrityError):
         fi.replace_sweep_flags(
             conn, run_id, "pi", "abc", [flag("tool_error", 1), flag("tool_error", 2)]
@@ -155,7 +155,7 @@ def legacy_store(tmp_path, review_rows=0):
 
 def test_review_flags_are_unique_per_run_session_and_category(tmp_path):
     conn = fi.open_findings(tmp_path)
-    run_id = fi.start_run(conn, "transcript-review", "small", [])
+    run_id = fi.start_run(conn, "transcript-review", "small", None, [])
     insert = (
         "INSERT INTO review_flags (run_id, harness, native_id, category, present, confidence,"
         " created_at) VALUES (?, 'pi', 'abc', 'tool_misuse', ?, 'low', 'now')"
@@ -221,6 +221,28 @@ def test_a_version_1_store_with_review_findings_upgrades_without_losing_them(tmp
     conn.close()
 
 
+def test_start_run_records_the_analyzing_agent(tmp_path):
+    conn = fi.open_findings(tmp_path)
+    run_id = fi.start_run(conn, "transcript-analyze", "m", "hermes", [])
+
+    assert conn.execute("SELECT agent FROM runs WHERE id = ?", (run_id,)).fetchone() == ("hermes",)
+    conn.close()
+
+
+def test_a_version_5_store_gains_runs_agent_and_keeps_its_runs(tmp_path):
+    conn = sqlite3.connect(tmp_path / "findings.db")
+    conn.executescript(fi.FINDINGS_SCHEMA.replace("    agent       TEXT,\n", ""))
+    conn.execute("INSERT INTO runs (id, skill, model, started_at) VALUES (1, 'transcript-analyze', 'm', 'then')")
+    conn.execute("PRAGMA user_version = 5")
+    conn.commit()
+    conn.close()
+
+    conn = fi.open_findings(tmp_path)
+    assert conn.execute("SELECT id, model, agent FROM runs").fetchall() == [(1, "m", None)]
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == fi.SCHEMA_VERSION
+    conn.close()
+
+
 def test_readonly_open_of_a_missing_store_is_a_clear_error(tmp_path):
     with pytest.raises(SystemExit) as e:
         fi.open_findings(tmp_path, readonly=True)
@@ -230,7 +252,7 @@ def test_readonly_open_of_a_missing_store_is_a_clear_error(tmp_path):
 
 def test_readonly_open_cannot_write(tmp_path):
     conn = fi.open_findings(tmp_path)
-    run_id = fi.start_run(conn, "transcript-sweep", None, [])
+    run_id = fi.start_run(conn, "transcript-sweep", None, None, [])
     fi.replace_sweep_flags(conn, run_id, "pi", "abc", [flag("tool_error", 4)])
     conn.commit()
     conn.close()

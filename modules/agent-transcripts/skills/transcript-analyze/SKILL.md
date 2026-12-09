@@ -36,7 +36,8 @@ The index must exist (the `transcript-ingest` skill builds it). Use the run id y
 given, or start one and keep its id for every session in this batch:
 
 ```bash
-review.py record-analysis --new-run --model <the model you are>
+review.py record-analysis --new-run --model <the model you are> \
+  --agent <the harness you run in: claude, codex, hermes, agy, pi or dsh>
 ```
 
 Keep notes in a file outside any git repository, such as

@@ -55,6 +55,7 @@ wait for it, then go on. When resuming, skip this step: the queue is fixed at pl
 ## 2. Plan or resume
 
 - **New run:** `corpus.py mine-plan --run RUN --days DAYS --model <the readers' model>
+  --agent <the readers' harness: claude, codex, hermes, agy, pi or dsh>
   --min-human-turns K [--re-analyze]`. It refuses a run name already used. It queues each
   main session in the window with at least K human turns and one assistant message, newest
   last activity first, applies the skip rule above, leaves out sessions active in the last
