@@ -292,7 +292,7 @@ def cmd_run(args) -> int:
     if not pending:
         return 0
 
-    run_id = review.load_findings().start_run(fconn, SKILL, MODEL, {"battery": args.battery, "url": url})
+    run_id = review.load_findings().start_run(fconn, SKILL, MODEL, None, {"battery": args.battery, "url": url})
     batches: list[list] = [[]]
     for p in pending:
         if batches[-1] and (len(batches[-1]) == STATES_PER_REQUEST

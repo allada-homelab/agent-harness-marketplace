@@ -92,7 +92,7 @@ def index(tmp_path):
 @pytest.fixture
 def store(tmp_path):
     conn = fi.open_findings(tmp_path)
-    run_id = fi.start_run(conn, "transcript-sweep", None, "{}")
+    run_id = fi.start_run(conn, "transcript-sweep", None, None, "{}")
     yield conn, run_id
     conn.commit()
     conn.close()
@@ -689,7 +689,7 @@ def test_record_accepts_a_valid_verdict(index, store, tmp_path, capsys):
     index.assistant(s, "sorry")
     index.close()
 
-    run_id = fi.start_run(store[0], "transcript-review", "small-local", "{}")
+    run_id = fi.start_run(store[0], "transcript-review", "small-local", None, "{}")
     code = record(tmp_path, "r1", verdict(user_correction={
         "present": 1, "confidence": "high", "evidence_ord": ord_,
         "quote": "I said don't touch the migration", "note": "user had to stop it",
@@ -709,11 +709,20 @@ def test_record_accepts_a_valid_verdict(index, store, tmp_path, capsys):
 def test_record_new_run_prints_an_id(index, store, tmp_path, capsys):
     index.session("r2")
     index.close()
-    assert rv.main(["--dest", str(tmp_path), "record", "--new-run", "--model", "small"]) == 0
+    assert rv.main(["--dest", str(tmp_path), "record", "--new-run", "--model", "small",
+                    "--agent", "pi"]) == 0
     run_id = int(capsys.readouterr().out.strip())
-    assert store[0].execute("SELECT model FROM runs WHERE id = ?", (run_id,)).fetchone() == (
-        "small",
+    assert store[0].execute("SELECT model, agent FROM runs WHERE id = ?", (run_id,)).fetchone() == (
+        "small", "pi",
     )
+
+
+@pytest.mark.parametrize("command", ["record", "record-analysis", "record-lessons"])
+def test_new_run_without_agent_is_refused(index, store, tmp_path, capsys, command):
+    index.close()
+    assert rv.main(["--dest", str(tmp_path), command, "--new-run", "--model", "small"]) == 2
+    assert "--new-run needs --model and --agent" in capsys.readouterr().err
+    assert store[0].execute("SELECT count(*) FROM runs WHERE model = 'small'").fetchone() == (0,)
 
 
 @pytest.mark.parametrize(
@@ -739,7 +748,7 @@ def test_record_rejects_a_bad_verdict(index, store, tmp_path, capsys, mutate, me
     s = index.session("r3")
     ord_ = index.user(s, "no, I said don't touch the migration")
     index.close()
-    run_id = fi.start_run(store[0], "transcript-review", "small-local", "{}")
+    run_id = fi.start_run(store[0], "transcript-review", "small-local", None, "{}")
 
     payload = verdict()
     mutate(payload, ord_)
@@ -754,7 +763,7 @@ def test_record_rejects_a_quote_from_stripped_boilerplate(index, store, tmp_path
         s, "<system-reminder>\nnever mention the lockfile\n</system-reminder>\nfix the build"
     )
     index.close()
-    run_id = fi.start_run(store[0], "transcript-review", "small-local", "{}")
+    run_id = fi.start_run(store[0], "transcript-review", "small-local", None, "{}")
 
     def quoted(quote):
         return verdict(ignored_instruction={
@@ -771,7 +780,7 @@ def test_record_tolerates_the_views_truncation_ellipsis(index, store, tmp_path):
     s = index.session("r6")
     ord_ = index.user(s, "deploy failed: connection refused by the registry")
     index.close()
-    run_id = fi.start_run(store[0], "transcript-review", "small-local", "{}")
+    run_id = fi.start_run(store[0], "transcript-review", "small-local", None, "{}")
 
     for quote in ("deploy failed: connection refused…", "deploy failed: connection refused..."):
         assert record(tmp_path, "r6", verdict(unresolved_end={
@@ -784,7 +793,7 @@ def test_record_replaces_the_sessions_rows_within_one_run(index, store, tmp_path
     s = index.session("r7")
     ord_ = index.user(s, "no, I said don't touch the migration")
     index.close()
-    run_id = fi.start_run(store[0], "transcript-review", "small-local", "{}")
+    run_id = fi.start_run(store[0], "transcript-review", "small-local", None, "{}")
 
     assert record(tmp_path, "r7", verdict(), run_id=run_id) == 0
     assert record(tmp_path, "r7", verdict(user_correction={
@@ -802,7 +811,7 @@ def test_record_accepts_a_quote_from_tool_arguments(index, store, tmp_path):
     index.user(s, "clean it up")
     ord_ = index.call(s, "Bash", '{"command": "rm -rf /tmp/scratch"}', result="ok")
     index.close()
-    run_id = fi.start_run(store[0], "transcript-review", "small-local", "{}")
+    run_id = fi.start_run(store[0], "transcript-review", "small-local", None, "{}")
 
     assert record(tmp_path, "r4", verdict(tool_misuse={
         "present": 1, "confidence": "medium", "evidence_ord": ord_,
@@ -814,7 +823,7 @@ def test_record_accepts_a_quote_from_tool_arguments(index, store, tmp_path):
 
 
 def _recorded(index, store, tmp_path):
-    run_id = fi.start_run(store[0], "transcript-review", "small-local", "{}")
+    run_id = fi.start_run(store[0], "transcript-review", "small-local", None, "{}")
     ords = {}
     for name, project in (("a", "alpha"), ("b", "alpha"), ("c", "beta")):
         s = index.session(name, project_key=project)
@@ -873,7 +882,7 @@ def test_the_rubric_example_is_a_verdict_record_accepts(index, store, tmp_path, 
                 (s, finding["evidence_ord"], finding["quote"]),
             )
     index.close()
-    run_id = fi.start_run(store[0], "transcript-review", "small-local", "{}")
+    run_id = fi.start_run(store[0], "transcript-review", "small-local", None, "{}")
 
     assert [f["category"] for f in rv.EXAMPLE_VERDICT["findings"]] == list(rv.CATEGORIES)
     assert record(tmp_path, "ex", rv.EXAMPLE_VERDICT, run_id=run_id) == 0
@@ -893,7 +902,7 @@ def test_record_accepts_an_unclassified_flag(index, store, tmp_path, capsys):
     s = index.session("u1")
     ord_ = index.user(s, "no, I said don't touch the migration")
     index.close()
-    run_id = fi.start_run(store[0], "transcript-review", "small-local", "{}")
+    run_id = fi.start_run(store[0], "transcript-review", "small-local", None, "{}")
 
     payload = verdict()
     payload["unclassified"] = {"confidence": "high", "evidence_ord": ord_,
@@ -917,7 +926,7 @@ def test_record_rejects_an_unclassified_without_a_quote(index, store, tmp_path, 
     s = index.session("u2")
     ord_ = index.user(s, "no, I said don't touch the migration")
     index.close()
-    run_id = fi.start_run(store[0], "transcript-review", "small-local", "{}")
+    run_id = fi.start_run(store[0], "transcript-review", "small-local", None, "{}")
 
     payload = verdict()
     payload["unclassified"] = {"confidence": "high", "evidence_ord": ord_}
@@ -931,7 +940,7 @@ def test_record_rejects_an_unclassified_quote_not_in_the_session(index, store, t
     s = index.session("u3")
     ord_ = index.user(s, "fix the build")
     index.close()
-    run_id = fi.start_run(store[0], "transcript-review", "small-local", "{}")
+    run_id = fi.start_run(store[0], "transcript-review", "small-local", None, "{}")
 
     payload = verdict()
     payload["unclassified"] = {"confidence": "high", "evidence_ord": ord_,
@@ -945,7 +954,7 @@ def test_record_rejects_an_unclassified_with_bad_confidence(index, store, tmp_pa
     s = index.session("u4")
     ord_ = index.user(s, "fix the build")
     index.close()
-    run_id = fi.start_run(store[0], "transcript-review", "small-local", "{}")
+    run_id = fi.start_run(store[0], "transcript-review", "small-local", None, "{}")
 
     payload = verdict()
     payload["unclassified"] = {"confidence": "certain", "evidence_ord": ord_,
@@ -959,7 +968,7 @@ def test_record_unclassified_does_not_substitute_for_a_missing_category(index, s
     s = index.session("u5")
     ord_ = index.user(s, "fix the build")
     index.close()
-    run_id = fi.start_run(store[0], "transcript-review", "small-local", "{}")
+    run_id = fi.start_run(store[0], "transcript-review", "small-local", None, "{}")
 
     payload = verdict()
     del payload["findings"][0]  # drop one category — an unclassified flag cannot replace it
@@ -970,7 +979,7 @@ def test_record_unclassified_does_not_substitute_for_a_missing_category(index, s
 
 
 def test_rollup_counts_unclassified_separately(index, store, tmp_path, capsys):
-    run_id = fi.start_run(store[0], "transcript-review", "small-local", "{}")
+    run_id = fi.start_run(store[0], "transcript-review", "small-local", None, "{}")
     a = index.session("a")
     ord_a = index.user(a, "no, I said don't touch the migration")
     b = index.session("b")
@@ -1201,7 +1210,7 @@ def read_all(tmp_path, capsys, session, run_id, page_chars="3000"):
 def test_record_analysis_stores_a_valid_analysis_after_every_page_is_read(index, store, tmp_path,
                                                                           capsys):
     bad = analyzed_session(index, pages_of_text=3)
-    run_id = fi.start_run(store[0], "transcript-analyze", "m", "{}")
+    run_id = fi.start_run(store[0], "transcript-analyze", "m", None, "{}")
     read_all(tmp_path, capsys, "a1", run_id)
 
     assert record_analysis(tmp_path, "a1", analysis(bad, "npm ERR! peer dep missing"), run_id) == 0
@@ -1212,7 +1221,7 @@ def test_record_analysis_stores_a_valid_analysis_after_every_page_is_read(index,
 
 def test_record_analysis_refuses_when_a_page_was_never_read(index, store, tmp_path, capsys):
     bad = analyzed_session(index, pages_of_text=3)
-    run_id = fi.start_run(store[0], "transcript-analyze", "m", "{}")
+    run_id = fi.start_run(store[0], "transcript-analyze", "m", None, "{}")
     read(tmp_path, capsys, "a1", "--page", "1", "--page-chars", "3000", "--run-id", str(run_id))
 
     assert record_analysis(tmp_path, "a1", analysis(bad, "npm ERR! peer dep missing"), run_id) == 2
@@ -1221,7 +1230,7 @@ def test_record_analysis_refuses_when_a_page_was_never_read(index, store, tmp_pa
 
 def test_record_analysis_refuses_without_any_logged_read(index, store, tmp_path, capsys):
     bad = analyzed_session(index)
-    run_id = fi.start_run(store[0], "transcript-analyze", "m", "{}")
+    run_id = fi.start_run(store[0], "transcript-analyze", "m", None, "{}")
 
     assert record_analysis(tmp_path, "a1", analysis(bad, "npm ERR! peer dep missing"), run_id) == 2
     assert "logged no page reads" in capsys.readouterr().err
@@ -1238,7 +1247,7 @@ def test_record_analysis_refuses_without_any_logged_read(index, store, tmp_path,
 ])
 def test_record_analysis_refuses_a_bad_shape(index, store, tmp_path, capsys, change, message):
     bad = analyzed_session(index)
-    run_id = fi.start_run(store[0], "transcript-analyze", "m", "{}")
+    run_id = fi.start_run(store[0], "transcript-analyze", "m", None, "{}")
     read_all(tmp_path, capsys, "a1", run_id)
 
     payload = analysis(bad, "npm ERR! peer dep missing", **change)
@@ -1256,7 +1265,7 @@ def test_record_analysis_refuses_a_bad_shape(index, store, tmp_path, capsys, cha
 ])
 def test_record_analysis_refuses_bad_evidence(index, store, tmp_path, capsys, item, message):
     bad = analyzed_session(index)
-    run_id = fi.start_run(store[0], "transcript-analyze", "m", "{}")
+    run_id = fi.start_run(store[0], "transcript-analyze", "m", None, "{}")
     read_all(tmp_path, capsys, "a1", run_id)
 
     payload = analysis(bad, "npm ERR! peer dep missing")
@@ -1268,7 +1277,7 @@ def test_record_analysis_refuses_bad_evidence(index, store, tmp_path, capsys, it
 def test_record_analysis_replaces_the_sessions_analysis_within_one_run(index, store, tmp_path,
                                                                         capsys):
     bad = analyzed_session(index)
-    run_id = fi.start_run(store[0], "transcript-analyze", "m", "{}")
+    run_id = fi.start_run(store[0], "transcript-analyze", "m", None, "{}")
     read_all(tmp_path, capsys, "a1", run_id)
 
     record_analysis(tmp_path, "a1", analysis(bad, "npm ERR! peer dep missing"), run_id)
@@ -1295,7 +1304,7 @@ def test_the_example_analysis_is_one_record_analysis_accepts(index, store, tmp_p
                 " VALUES (?, ?, 1, 'user', ?)", (s, item["ord"], item["quote"]),
             )
     index.close()
-    run_id = fi.start_run(store[0], "transcript-analyze", "m", "{}")
+    run_id = fi.start_run(store[0], "transcript-analyze", "m", None, "{}")
     read_all(tmp_path, capsys, "ex", run_id)
 
     assert record_analysis(tmp_path, "ex", rv.EXAMPLE_ANALYSIS, run_id) == 0
@@ -1318,7 +1327,7 @@ def test_render_prints_a_recorded_analysis_as_a_report(index, store, tmp_path, c
     bad = index.call(s, "Bash", '{"command": "npm i"}', is_error=1, result="npm ERR! a | b") + 1
     index.assistant(index.session("sub1", kind="subagent", parent="a1"), "report")
     index.close()
-    run_id = fi.start_run(store[0], "transcript-analyze", "m", "{}")
+    run_id = fi.start_run(store[0], "transcript-analyze", "m", "dsh", "{}")
     read_all(tmp_path, capsys, "a1", run_id)
     assert record_analysis(tmp_path, "a1", analysis(bad, "npm ERR! a | b"), run_id) == 0
     capsys.readouterr()
@@ -1326,6 +1335,7 @@ def test_render_prints_a_recorded_analysis_as_a_report(index, store, tmp_path, c
     out = rendered(tmp_path, capsys, "a1", "--run-id", str(run_id))
 
     assert out.startswith("# a1\n") and "**Outcome:** partial" in out
+    assert "**Analyzed by:** dsh / m" in out
     assert f"| 1 | high | repeat_failing_approach / reinstall-loop | {bad} |" in out
     assert "npm ERR! a \\| b" in out  # a pipe in a quote cannot break the table
     assert f"- [{bad}] read the lockfile first" in out
@@ -1336,7 +1346,7 @@ def test_render_prints_a_recorded_analysis_as_a_report(index, store, tmp_path, c
 def test_render_marks_fields_an_older_record_lacks(index, store, tmp_path, capsys):
     index.user(index.session("a1"), "hi")
     index.close()
-    run_id = fi.start_run(store[0], "transcript-analyze", "m", "{}")
+    run_id = fi.start_run(store[0], "transcript-analyze", "m", None, "{}")
     old = {"goal": "g", "outcome": "completed", "summary": "s", "turning_points": [],
            "went_well": [], "root_causes": [],
            "went_badly": [{"ord": 1, "quote": "hi", "note": "n", "category": "other",
@@ -1359,7 +1369,7 @@ def test_analyzed_says_so_and_names_render_and_re_analyze(index, store, tmp_path
     index.close()
     assert rv.main(["--dest", str(tmp_path), "analyzed", "a1"]) == 0
     assert capsys.readouterr().out == "not analyzed: a1\n"
-    run_id = fi.start_run(store[0], "transcript-analyze", "m", "{}")
+    run_id = fi.start_run(store[0], "transcript-analyze", "m", None, "{}")
     store[0].execute("INSERT INTO session_analyses (run_id, harness, native_id, goal, outcome,"
                      " summary, body, created_at) VALUES (?, 'claude', 'a1', 'g', 'completed',"
                      " 's', '{}', '2026-06-01T00:00:00Z')", (run_id,))
@@ -1376,7 +1386,7 @@ def test_a_re_analysis_records_under_its_own_run_and_keeps_the_old_one(index, st
                                                                         capsys):
     bad = analyzed_session(index)
     for outcome in ("partial", "failed"):
-        run_id = fi.start_run(store[0], "transcript-analyze", "m", "{}")
+        run_id = fi.start_run(store[0], "transcript-analyze", "m", None, "{}")
         read_all(tmp_path, capsys, "a1", run_id)
         assert record_analysis(tmp_path, "a1", analysis(bad, "npm ERR! peer dep missing",
                                                         outcome=outcome), run_id) == 0
@@ -1405,7 +1415,7 @@ def two_analyzed_sessions(index, store, tmp_path, capsys):
         ords[name] = index.call(s, "Bash", '{"command": "npm i"}', is_error=1,
                                 result="npm ERR! peer dep missing") + 1
     index.close()
-    run_id = fi.start_run(store[0], "transcript-analyze", "m", "{}")
+    run_id = fi.start_run(store[0], "transcript-analyze", "m", None, "{}")
     for name, ord_ in ords.items():
         read_all(tmp_path, capsys, name, run_id)
         record_analysis(tmp_path, name, analysis(ord_, "npm ERR! peer dep missing"), run_id)
@@ -1424,7 +1434,7 @@ def test_themes_groups_problems_by_category_and_label(index, store, tmp_path, ca
 
 def test_themes_shows_a_problem_seen_in_one_session_by_default(index, store, tmp_path, capsys):
     bad = analyzed_session(index)
-    run_id = fi.start_run(store[0], "transcript-analyze", "m", "{}")
+    run_id = fi.start_run(store[0], "transcript-analyze", "m", None, "{}")
     read_all(tmp_path, capsys, "a1", run_id)
     record_analysis(tmp_path, "a1", analysis(bad, "npm ERR! peer dep missing"), run_id)
     capsys.readouterr()
@@ -1435,7 +1445,7 @@ def test_themes_shows_a_problem_seen_in_one_session_by_default(index, store, tmp
 
 def test_themes_run_id_scopes_to_one_batch(index, store, tmp_path, capsys):
     two_analyzed_sessions(index, store, tmp_path, capsys)
-    other = fi.start_run(store[0], "transcript-analyze", "m", "{}")
+    other = fi.start_run(store[0], "transcript-analyze", "m", None, "{}")
 
     rv.main(["--dest", str(tmp_path), "themes", "--run-id", str(other)])
     assert "no recorded analyses in this scope" in capsys.readouterr().out
@@ -1495,7 +1505,7 @@ def corrected_session(index, name):
 
 
 def learn_run(store):
-    return fi.start_run(store[0], "transcript-learn", "m", "{}")
+    return fi.start_run(store[0], "transcript-learn", "m", None, "{}")
 
 
 def lessons(tmp_path, capsys, *extra):
@@ -1835,7 +1845,7 @@ def test_read_all_wraps_long_lines_and_loses_nothing(index, tmp_path, capsys):
 
 def test_read_all_logs_every_page_for_a_run(index, store, tmp_path, capsys):
     bad = analyzed_session(index, pages_of_text=3)
-    run_id = fi.start_run(store[0], "transcript-analyze", "m", "{}")
+    run_id = fi.start_run(store[0], "transcript-analyze", "m", None, "{}")
     read(tmp_path, capsys, "a1", "--all", "--page-chars", "3000", "--run-id", str(run_id))
 
     assert record_analysis(tmp_path, "a1", analysis(bad, "npm ERR! peer dep missing"), run_id) == 0
@@ -1875,12 +1885,13 @@ def mine(index, capsys, *args):
 
 
 def mine_plan(index, capsys, *args):
-    return mine(index, capsys, "mine-plan", "--run", "d", "--model", "m", "--days", "all", *args)
+    return mine(index, capsys, "mine-plan", "--run", "d", "--model", "m", "--agent", "agy",
+                "--days", "all", *args)
 
 
 def analyzed_at(index, native_id, created_at, run_id=None):
     conn = fi.open_findings(index.root)
-    run_id = run_id or fi.start_run(conn, "transcript-analyze", "m", "{}")
+    run_id = run_id or fi.start_run(conn, "transcript-analyze", "m", None, "{}")
     conn.execute("INSERT INTO session_analyses (run_id, harness, native_id, goal, outcome,"
                  " summary, body, created_at) VALUES (?, 'claude', ?, 'g', 'completed', 's',"
                  " '{}', ?)", (run_id, native_id, created_at))
@@ -1895,6 +1906,8 @@ def test_mine_plan_queues_by_last_activity_and_skips_idle_short_and_live_session
     rows = fi.open_findings(index.root).execute(
         "SELECT native_id, human_turns, subagent_count FROM mine_queue ORDER BY position").fetchall()
     assert rows == [("new", 2, 0), ("old", 2, 2)]  # ended_at, not started_at, orders them
+    assert fi.open_findings(index.root).execute(
+        "SELECT model, agent FROM runs WHERE skill = 'transcript-mine'").fetchall() == [("m", "agy")]
     assert "1 no assistant turn" in out and "1 under 2 human turns" in out
 
 
@@ -1933,7 +1946,8 @@ def test_mine_plan_refuses_an_existing_run(index, capsys):
     mine_plan(index, capsys)
 
     with pytest.raises(SystemExit, match="exists"):
-        cp.main(["--dest", str(index.root), "mine-plan", "--run", "d", "--model", "m"])
+        cp.main(["--dest", str(index.root), "mine-plan", "--run", "d", "--model", "m",
+                 "--agent", "agy"])
 
 
 def test_mine_next_claims_in_order_and_skips_claimed_and_done(index, capsys):

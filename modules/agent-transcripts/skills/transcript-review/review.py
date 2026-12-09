@@ -35,6 +35,7 @@ from signals import (  # noqa: E402  sibling, shared with ingest
 
 DEFAULT_DEST_NAME = "agent-transcripts"
 SKILL = "transcript-review"
+AGENT_HELP = "the harness the analyzing agent runs in: claude, codex, hermes, agy, pi, dsh"
 QUOTE_MAX = 200
 CONFIDENCES = ("low", "medium", "high")
 # A session's final report is what an unverified_claim is judged against, and a subagent
@@ -844,15 +845,15 @@ def cmd_record(args) -> int:
 
     run_id = args.run_id
     if args.new_run:
-        if not args.model:
-            print("--new-run needs --model", file=sys.stderr)
+        if not (args.model and args.agent):
+            print("--new-run needs --model and --agent", file=sys.stderr)
             return 2
-        run_id = findings.start_run(fconn, SKILL, args.model, json.dumps(vars(args), default=str))
+        run_id = findings.start_run(fconn, SKILL, args.model, args.agent, json.dumps(vars(args), default=str))
         if not args.session:
             print(run_id)
             return 0
     if run_id is None:
-        print("pass --run-id (or --new-run --model NAME to start one)", file=sys.stderr)
+        print("pass --run-id (or --new-run --model NAME --agent HARNESS to start one)", file=sys.stderr)
         return 2
     if not args.session:
         print("pass a session (native id or numeric id) to record against", file=sys.stderr)
@@ -1466,7 +1467,7 @@ def paginate(units: list[Unit], page_chars: int) -> list[list[Unit]]:
 def check_run(fconn, run_id: int) -> None:
     if fconn.execute("SELECT 1 FROM runs WHERE id = ?", (run_id,)).fetchone() is None:
         raise SystemExit(f"no run {run_id} in findings.db; start one with the recording "
-                         "command's `--new-run --model NAME`")
+                         "command's `--new-run --model NAME --agent HARNESS`")
 
 
 def log_access(dest: Path, run_id: int | None, harness: str, native_id: str, **fields) -> None:
@@ -1728,13 +1729,13 @@ def begin_recording(args, skill: str, validate, noun: str):
     findings = load_findings()
     fconn = findings.open_findings(dest)
     if args.new_run:
-        if not args.model:
-            print("--new-run needs --model", file=sys.stderr)
+        if not (args.model and args.agent):
+            print("--new-run needs --model and --agent", file=sys.stderr)
             return 2
-        print(findings.start_run(fconn, skill, args.model, json.dumps(vars(args), default=str)))
+        print(findings.start_run(fconn, skill, args.model, args.agent, json.dumps(vars(args), default=str)))
         return 0
     if args.run_id is None or not args.session:
-        print("pass a session and --run-id (or --new-run --model NAME to start a run)",
+        print("pass a session and --run-id (or --new-run --model NAME --agent HARNESS to start a run)",
               file=sys.stderr)
         return 2
     check_run(fconn, args.run_id)
@@ -1932,12 +1933,14 @@ def cmd_render(args) -> int:
               + (f" in run {args.run_id}" if args.run_id else ""), file=sys.stderr)
         return 2
     run_id, created_at, a = found
+    agent, model = fconn.execute("SELECT agent, model FROM runs WHERE id = ?", (run_id,)).fetchone()
     last = conn.execute("SELECT coalesce(ended_at, started_at) FROM sessions WHERE id = ?",
                         (session[0],)).fetchone()[0]
     bad = a["went_badly"]
     out = [f"# {native_id}",
            f"- **Last activity:** {last} · **Project:** {session[4]} · **Model:** {session[7]}"
-           f" · **Outcome:** {a['outcome']} · **Run:** {run_id} ({created_at})",
+           f" · **Outcome:** {a['outcome']} · **Run:** {run_id} ({created_at})"
+           f" · **Analyzed by:** {agent or 'not recorded'} / {model or 'not recorded'}",
            f"- **Goal:** {a['goal']}", f"- **Summary:** {a['summary']}", "",
            "## Issues & errors", "| # | Sev | Category / label | Ord | What happened |",
            "|---|---|---|---|---|"]
@@ -2289,6 +2292,7 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--run-id", type=int)
     r.add_argument("--new-run", action="store_true", help="start a run; prints its id")
     r.add_argument("--model", help="the model answering the rubric")
+    r.add_argument("--agent", help=AGENT_HELP)
     r.add_argument("--file", help="verdict JSON (default: stdin)")
     r.set_defaults(func=cmd_record)
 
@@ -2338,6 +2342,7 @@ def main(argv: list[str] | None = None) -> int:
     ra.add_argument("--run-id", type=int)
     ra.add_argument("--new-run", action="store_true", help="start a run; prints its id")
     ra.add_argument("--model", help="the model writing the analyses")
+    ra.add_argument("--agent", help=AGENT_HELP)
     ra.add_argument("--file", help="analysis JSON (default: stdin)")
     ra.set_defaults(func=cmd_record_analysis)
 
@@ -2379,6 +2384,7 @@ def main(argv: list[str] | None = None) -> int:
     rl.add_argument("--run-id", type=int)
     rl.add_argument("--new-run", action="store_true", help="start a run; prints its id")
     rl.add_argument("--model", help="the model mining the lessons")
+    rl.add_argument("--agent", help=AGENT_HELP)
     rl.add_argument("--file", help="lessons JSON (default: stdin)")
     rl.set_defaults(func=cmd_record_lessons)
 

@@ -19,7 +19,8 @@ request. Every command below is `../transcript-review/review.py`.
 - Start one run and keep its id for every session in this batch:
 
   ```bash
-  uv run --script ../transcript-review/review.py record-lessons --new-run --model <the model you are>
+  uv run --script ../transcript-review/review.py record-lessons --new-run --model <the model you are> \
+    --agent <the harness you run in: claude, codex, hermes, agy, pi or dsh>
   ```
 
 - Read the user's own instructions for two things: which repos you may open pull requests

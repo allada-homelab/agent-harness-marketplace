@@ -261,7 +261,7 @@ def cmd_mine_plan(conn, args) -> int:
               "re-run with --re-analyze to include them.")
     if not queue:
         return 0
-    run_id = load_findings().start_run(fconn, "transcript-mine", args.model, vars(args))
+    run_id = load_findings().start_run(fconn, "transcript-mine", args.model, args.agent, vars(args))
     fconn.executemany(
         "INSERT INTO mine_queue (run, run_id, position, harness, native_id, last_activity,"
         " project, human_turns, subagent_count, chars) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -330,6 +330,8 @@ def main(argv: list[str] | None = None) -> int:
     mp = sub.add_parser("mine-plan", help="queue a transcript-mine run, newest activity first")
     mp.add_argument("--run", required=True, help="the run's name")
     mp.add_argument("--model", required=True, help="the model the readers run on")
+    mp.add_argument("--agent", required=True,
+                    help="the harness the readers run in: claude, codex, hermes, agy, pi, dsh")
     mp.add_argument("--days", type=days, default=7,
                     help="sessions active in the last N days, or `all` (default 7)")
     mp.add_argument("--min-human-turns", type=int, default=2)

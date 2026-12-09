@@ -47,7 +47,7 @@ def answers(tmp_path, battery):
 def label(tmp_path, native_id, present, at="now"):
     """One review verdict on user_correction, in a review run of its own."""
     conn = fi.open_findings(tmp_path)
-    run_id = fi.start_run(conn, "transcript-review", None, "{}")
+    run_id = fi.start_run(conn, "transcript-review", None, None, "{}")
     conn.execute("INSERT INTO review_flags (run_id, harness, native_id, category, present,"
                  " confidence, created_at) VALUES (?, 'claude', ?, 'user_correction', ?, 'high', ?)",
                  (run_id, native_id, present, at))
