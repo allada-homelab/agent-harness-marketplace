@@ -13,13 +13,18 @@ timeout 300 bash -c 'until <check>; do sleep 5; done'
 or at the harness's background mechanism (on dsh: `bash` with
 `run_in_background`, then `job_output`).
 
+It also blocks a foreground `until`/`while` loop that sleeps when nothing bounds
+it with `timeout N` (`until grep -q '^rc=' gate.log; do sleep 5; done`): if the
+condition never comes true, the loop holds the turn forever. A `for` loop over a
+fixed count, or the `timeout … bash -c` form above, passes.
+
 Allowed: sleeps under 5s (settle delays), `sleep N &`, calls made with
 `run_in_background` (dsh's hook runner must pass that flag through — see the
-hook contract's `Bash` input shape), and any `sleep` that is not the first command (an
-`until … sleep` loop, `cmd; sleep 2; cmd`).
+hook contract's `Bash` input shape), and any `sleep` that is not the first command
+outside a polling loop (`cmd; sleep 2; cmd`).
 
-**Claude Code blocks this pattern natively**, so enable this module on pi and dsh
-only; on Claude it would only repeat the built-in refusal.
+**Claude Code blocks a leading foreground `sleep` natively** but not an unbounded
+polling loop, so this module is useful on Claude too for the loop check.
 
 ## Install
 

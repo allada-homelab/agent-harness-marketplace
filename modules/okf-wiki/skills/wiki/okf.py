@@ -2358,9 +2358,10 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="okf.py", description="okf-wiki: deterministic operations on <repo>/.wiki/")
     p.add_argument("--root", help="repository root (default: the git toplevel of the cwd)")
     sub = p.add_subparsers(dest="verb", required=True)
+    parsers = {}
 
     def verb(name, fn, *positional, **flags):
-        s = sub.add_parser(name)
+        s = parsers[name] = sub.add_parser(name)
         for a in positional:
             name, kw = (a, {"nargs": "*"} if a == "ids" else {}) if isinstance(a, str) else a
             s.add_argument(name, **kw)
@@ -2389,7 +2390,9 @@ def main(argv: list[str] | None = None) -> int:
     verb("stats", cmd_stats, __days={"type": int, "default": 60}, __mark={"action": "store_true"})
     verb("hook-session-start", lambda _: run_hook(hook_session_start))
     verb("hook-stop", lambda _: run_hook(hook_stop))
-    args = p.parse_args(argv)
+    args, extra = p.parse_known_args(argv)
+    if extra:  # name the verb's own flags, not the top-level usage, so a guessed flag self-corrects
+        parsers[args.verb].error(f"unrecognized arguments: {' '.join(extra)}")
     try:
         return args.fn(args)
     except OkfError as e:

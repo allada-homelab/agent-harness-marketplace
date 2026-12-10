@@ -41,7 +41,9 @@ One scribe brief may carry several concepts in sequence: `okf:` and `root:` once
 `mode`/`type`/`claim`/`why`/`anchor` block per concept, each written before the next.
 
 Tag honestly: the scribe keeps an inferred cause out of a gotcha, so write one only after
-you confirmed it (reproduce it, read the source), or leave the cause out.
+you confirmed it (reproduce it, read the source), or leave the cause out. A number from one
+sample or a short window, and a detail copied from another agent's brief or report, are
+`inferred:` too. When a confirming measurement is already planned, capture after it.
 
 `root` is not optional when you work in a worktree: without it the scribe writes into the
 `.wiki/` of whatever checkout its own working directory is in, which can be the shared main

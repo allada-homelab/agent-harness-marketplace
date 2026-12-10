@@ -342,7 +342,7 @@ modules:
     command: true
     summary: Drive a browser from any harness.
 - name: code-review
-  version: 0.2.3
+  version: 0.2.4
   kinds:
   - skills
   - dsh-plugin
@@ -456,7 +456,7 @@ modules:
       out the commit before a fix, re-implement it with pi-run from the issue alone, and grade the result
       against the merged change as ground truth (MATCH / PARTIAL / MISS).
 - name: okf-wiki
-  version: 0.3.10
+  version: 0.3.11
   kinds:
   - skills
   - dsh-plugin
@@ -663,7 +663,7 @@ modules:
     summary: Review changed code for reuse, simplification, efficiency and altitude (code at the wrong
       layer) cleanups, then apply the fixes.
 - name: sleep-guard
-  version: 0.1.1
+  version: 0.1.2
   kinds:
   - dsh-plugin
   - hooks
