@@ -182,3 +182,10 @@ def test_new_check_also_matches_an_existing_concepts_description(repo):
     assert r.returncode == 3 and "DUPLICATE? cache-ttl" in r.stdout
     assert r.stdout.splitlines()[-1] == "okf: new duplicate cache-ttl"
     assert run(repo, "new", "gotcha", "pnpm-lockfile-drift", "--check").returncode == 0
+
+
+def test_unknown_flag_prints_the_verbs_own_flags(repo):
+    r = run(repo, "stamp", "x", "--verfied")
+    assert r.returncode == 2
+    assert "okf.py stamp: error: unrecognized arguments: --verfied" in r.stderr
+    assert "[--verified]" in r.stderr

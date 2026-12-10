@@ -44,7 +44,9 @@ working directory. Run `python3 <okf> <verb>` for every step it covers; never ha
 Write only what the brief marks `observed:` as fact. An `inferred:` claim (an untested guess at a
 cause) never goes into a gotcha's "What fails" or "Why": drop it, or state it as an open
 question in the body ("cause unconfirmed"), and say so in the receipt line's reason if that
-leaves nothing to write. An untagged claim counts as inferred. A gotcha about a third-party tool
+leaves nothing to write. In every concept type, an inferred claim you keep is its own sentence
+starting `Inferred:` and naming the check that would confirm it; never write it as plain fact.
+An untagged claim counts as inferred. A gotcha about a third-party tool
 or service records the `version:` it was seen on, in the body and as a source `resource`; if
 the brief gives none, leave the version out rather than writing a placeholder.
 
