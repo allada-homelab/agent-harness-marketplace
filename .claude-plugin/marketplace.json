@@ -39,7 +39,7 @@
       "name": "pr-flow",
       "description": "Work off main on every harness: branch + worktree, PR, watch CI until green, merge only when told, tear down after merge.",
       "category": "development",
-      "version": "0.2.34",
+      "version": "0.2.35",
       "source": "./modules/pr-flow"
     },
     {
@@ -116,7 +116,7 @@
       "name": "switchboard",
       "description": "Coordination for concurrent agent sessions (Claude Code, pi, dsh) on one machine: who is doing what, threaded messages between sessions, a todo board, a ledger of shared-state changes, and enforced leases on shared resources.",
       "category": "development",
-      "version": "0.9.0",
+      "version": "0.9.1",
       "source": "./modules/switchboard"
     },
     {
