@@ -13,6 +13,11 @@ defines it; `switchboard who` lists the leases. One rule is enforced: a Bash com
 adapter says starts, stops, resets or migrates its resource is denied until this session holds
 that lease. The rest are yours to keep. Another skill may add rules for a specific resource.
 
+Read `switchboard --help` (and `switchboard <subcommand> --help`) before your first call in a
+session instead of guessing. The subcommands are `who`, `show`, `find`, `whoami`, `doing`, `name`,
+`post`, `reply`, `feed`, `todo`, `ledger`, `stack`, `lease` and `digest`: a message goes out with
+`post` or `reply`; there is no `send`.
+
 **On Hermes** the command is not on PATH and no hook runs. Call it as `./../../bin/switchboard`
 beside this skill, and start every call with `SWITCHBOARD_SESSION_ID=hermes-<id>`: one id you keep
 for the whole session (`$HERMES_SESSION_ID` when the shell has it). Nothing is recorded or

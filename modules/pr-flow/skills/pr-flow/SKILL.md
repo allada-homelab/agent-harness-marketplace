@@ -45,7 +45,11 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
    [--simplify-skipped "<reason>"]`.
    A new PR's body must carry a `Verified by:` line naming the command(s) you
    ran and what they returned (`Verified by: pytest -q (84 passed)`); `open`
-   refuses, before pushing, a body without one. It also refuses when the
+   refuses, before pushing, a body without one. Before `open` or a `gh pr
+   edit` of the body, check each factual claim in the draft file (a number,
+   version, setting, what a command showed) against its source, or run a
+   verifier agent on the draft; drop or mark as inferred any claim you did not
+   confirm. It also refuses when the
    non-test diff against `origin/<base>` is over 50 added + deleted lines and
    HEAD's commit has no `Simplified:` trailer. Test paths are any under a
    `tests/`, `test/` or `__tests__/` directory, plus `test_*`, `*_test.*`,
