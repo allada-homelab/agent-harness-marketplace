@@ -150,6 +150,21 @@ def test_open_reads_a_verified_body_from_stdin(repo):
     assert create[create.index("--body") + 1] == "Verified by: make test\n"
 
 
+def test_open_accepts_a_multiline_verified_by_section(repo):
+    # `Verified by:` on its own line, with the evidence on the following lines, is a
+    # valid way to state verification; the guard must not reject it (it previously only
+    # matched content on the same line as `Verified by:`).
+    wt = committed_worktree(repo, "verified-multiline")
+    body_text = ("Why.\n\n"
+                 "Verified by:\n"
+                 "- pytest -q (12 passed)\n"
+                 "- ansible --check (0 changes)\n")
+    r = run("open", "--title", "t", *body(wt, body_text), cwd=wt, replay={"pr_url": ""})
+    assert r.returncode == 0, r.stderr
+    create = next(c for c in gh_calls(wt) if c[:2] == ["pr", "create"])
+    assert "Verified by:" in create[create.index("--body") + 1]
+
+
 def test_open_refuses_merged_pr_before_pushing(repo):
     root, origin = repo
     assert run("start", "already", cwd=root).returncode == 0
