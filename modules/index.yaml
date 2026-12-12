@@ -367,14 +367,14 @@ modules:
     summary: Review a GitHub pull request with parallel reviewers and a confidence scorer, and post one
       comment holding only the high-confidence issues.
 - name: dual-agent-pr-review
-  version: 0.1.24
+  version: 0.2.0
   kinds:
   - skills
   - dsh-plugin
   harness:
   - claude
-  description: Review a GitHub PR with Claude Code and Codex in parallel, then reconcile their findings
-    into one consensus set.
+  description: Review a GitHub PR with Claude Code and Codex or Antigravity in parallel, then reconcile
+    their findings into one consensus set.
   skills:
   - name: dual-agent-pr-review
     path: modules/dual-agent-pr-review/skills/dual-agent-pr-review/SKILL.md
@@ -382,8 +382,8 @@ modules:
     - claude
     tags: []
     command: true
-    summary: Review a GitHub PR with two independent CLI reviewers (Claude Code and Codex) in parallel,
-      then reconcile their findings into one evidence-backed consensus set.
+    summary: Review a GitHub PR with two independent CLI reviewers (Claude Code and Codex or Antigravity)
+      in parallel, then reconcile their findings into one evidence-backed consensus set.
 - name: edit-lint
   version: 0.1.0
   kinds:
