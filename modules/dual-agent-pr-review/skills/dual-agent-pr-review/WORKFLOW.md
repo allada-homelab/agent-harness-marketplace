@@ -32,7 +32,7 @@ are confident nonsense, and the reconciliation rounds are how you tell which.
   hand-write or edit a `.status` file.
 - **No verdict before both sides have spoken.** Do not present "the PR is clean"
   or "safe to merge" from one reviewer while the other is pending or failed. See
-  *When codex cannot run*.
+  *When the peer cannot run*.
 - **Stay independent of the code under review.** If you wrote commits on this PR
   in this session, say so up front. Do not apply fixes until reconciliation has
   finished, and apply only findings whose outcome is decided.
@@ -45,10 +45,18 @@ are confident nonsense, and the reconciliation rounds are how you tell which.
 ${CLAUDE_SKILL_DIR}/scripts/dual_review.sh preflight
 ```
 
-Preflight checks the tools, gh and codex logins, picks codex's sandbox mode,
-prints the skill version, and makes one tiny codex call — an exhausted or
-logged-out codex account otherwise passes every static check and then fails
-every round. Stop on any failure and report it with the fix preflight names.
+The second reviewer — **the peer** — is Codex or Antigravity (`agy`). It is
+`$DUAL_REVIEW_PEER` when set (the machine's profile sets it), else `codex`; a
+user who names one (`agy:…`, `codex:…`, "review it with agy") overrides that with
+`--peer` on both `preflight` and `prepare`. Run files and `--only` use the peer's
+name (`codex.json` or `agy.json`); its finding ids are `CX-*` (codex) or `AG-*`
+(agy). Below, "the peer" means whichever one this run uses.
+
+Preflight checks the tools and gh login, and for codex its login and sandbox
+mode; it prints the skill version and the peer, and makes one tiny call to the
+peer — an exhausted or logged-out account otherwise passes every static check
+and then fails every round. Stop on any failure and report it with the fix
+preflight names.
 
 From the user's message extract the PR reference and their task wording. Pass
 their wording through verbatim as `--task`; it shapes both reviews identically.
@@ -59,8 +67,9 @@ Model and reasoning effort are per-agent and independently settable:
 |---|---|---|
 | `--claude-model` | `claude-opus-5-5` | `opus`, `sonnet`, `fable`, or a full model id |
 | `--claude-effort` | `medium` | `low`, `medium`, `high`, `xhigh`, `max` |
-| `--codex-model` | `gpt-6.1-terra` | any model your codex auth allows |
-| `--codex-effort` | `high` | `low`, `medium`, `high`, `xhigh`, `max`, `ultra` |
+| `--peer` | `$DUAL_REVIEW_PEER`, else `codex` | `codex`, `agy` |
+| `--peer-model` | codex `gpt-6.1-terra` · agy `gemini-4-neon-high` | any model the peer's auth allows (`agy models` lists agy's) |
+| `--peer-effort` | codex `high` · agy none (Neon's effort is in its model id) | codex `low`…`ultra`; agy `none`…`max` |
 | `--timeout` | `2400` | seconds, per agent per round |
 
 If the user names models or effort ("run codex at xhigh", "use sonnet for the
@@ -139,12 +148,12 @@ and will blow past the foreground timeout. Poll with:
 ${CLAUDE_SKILL_DIR}/scripts/dual_review.sh status <RUN_DIR> round1
 ```
 
-Each agent lands in `<RUN_DIR>/round1/{claude,codex}.json`. A failed codex status
+Each agent lands in `<RUN_DIR>/round1/{claude,<peer>}.json`. A failed peer status
 line names the cause (credits, not logged in, sandbox, timeout, read no code); a
 failed Claude line gives its exit code and points at `claude.log`. If one side fails, fix the cause and re-run **only that side**:
 
 ```bash
-${CLAUDE_SKILL_DIR}/scripts/dual_review.sh run --only codex <RUN_DIR> round1 findings
+${CLAUDE_SKILL_DIR}/scripts/dual_review.sh run --only <peer> <RUN_DIR> round1 findings
 ```
 
 `run` moves the failed attempt to `<round>/attempt-N/` first and leaves the other
@@ -152,7 +161,7 @@ side's `ok` result alone; a left-out side with no `ok` result reads `skipped (--
 <side>)`, and only the side run decides the exit code. Never rename run files, re-run a side by hand outside the
 script, or write a `.status` yourself — the script's evidence gate is the only
 thing standing between a review and a hallucinated one. If you cannot get a side
-to run, follow *When codex cannot run*; do not proceed with one side on your own
+to run, follow *When the peer cannot run*; do not proceed with one side on your own
 judgment.
 
 Do not read the whole diff yourself. Both reviewers read `<RUN_DIR>/diff.patch`
@@ -173,8 +182,8 @@ call site are one finding.
 Write `<RUN_DIR>/venn.md` with three sections:
 
 - **AGREED** — paired. Note any severity mismatch; that is still a dispute.
-- **CLAUDE ONLY** (`CC-*`) — codex did not report it.
-- **CODEX ONLY** (`CX-*`) — Claude Code did not report it.
+- **CLAUDE ONLY** (`CC-*`) — the peer did not report it.
+- **CODEX ONLY** (`CX-*`) or **AGY ONLY** (`AG-*`) — Claude Code did not report it.
 
 On a re-review add a fourth section, **CARRIED OVER**: every finding in
 `prior.md` that was not fixed, rejected, or declined, marked STILL PRESENT (a
@@ -238,7 +247,7 @@ comment** is worth reporting so the author can stop acting on it.
 
 Render each side's prompt from
 `${CLAUDE_SKILL_DIR}/references/reconciliation-brief.md` into
-`<RUN_DIR>/roundN/{claude,codex}.prompt.md`. Never fill a template by hand: a
+`<RUN_DIR>/roundN/{claude,<peer>}.prompt.md`. Never fill a template by hand: a
 diff's JSX `{{ }}` or a missed placeholder breaks the brief silently. Put the
 round's values in a JSON object — `jq` reads findings and dockets from files
 untouched — and `render` fills the run's own facts (`PR_URL`, `PR_HEAD`,
@@ -264,14 +273,14 @@ prompt file; `run` records it as skipped rather than failing.
 
 **Round 2 dockets are mandatory.** Each side adjudicates what it did not raise:
 
-- Claude's docket = every `CX-*` finding with no pair, plus paired findings where
+- Claude's docket = every peer (`CX-*`/`AG-*`) finding with no pair, plus paired findings where
   the two disagreed on severity, plus carried-over findings no one re-reported.
-- Codex's docket = every `CC-*` finding with no pair, plus the same severity
+- The peer's docket = every `CC-*` finding with no pair, plus the same severity
   disputes and carry-overs.
 
 Do not skip round 2 because "there is nothing to dispute": a one-sided finding
 nobody else has adjudicated is unverified, not agreed. If a side cannot run,
-present its docket as **unadjudicated** (see *When codex cannot run*).
+present its docket as **unadjudicated** (see *When the peer cannot run*).
 
 **Round 3 dockets.** Only ids still open. A finding's *owner* now answers:
 
@@ -351,7 +360,7 @@ Then present, in this order and with these headings:
 - **Blocking** — one entry each: `file:line`, the claim, the concrete failure
   scenario, **one** recommended fix (code when it is short; alternatives as a
   sub-bullet, never a menu in place of an answer), and a provenance tag (`both` /
-  `claude only, confirmed` / `codex only, confirmed`).
+  `claude only, confirmed` / `codex only, confirmed` or `agy only, confirmed`).
 - **Non-blocking** — the same shape, terser, each tagged with its `category`
   (e.g. `documentation`) so the reader can tell what kind of issue it is; say
   "fine as a follow-up" on a `fix-later` one. A severity label and a
@@ -489,23 +498,23 @@ user's own PR): run `dual_review.sh cleanup <RUN_DIR>` to remove the review
 worktree — do not ask first. Run artifacts stay under `~/.claude/dual-review/runs/` for audit and
 for the next `--since`.
 
-## When codex cannot run
+## When the peer cannot run
 
 The default is always to finish the dual review. Recommending "just run Claude"
 is never the first option — the user has rejected it every time it was offered.
 
 1. Read the cause from `status` (credits, not logged in, sandbox, timeout). Give
-   the user the one-line fix — refill the workspace, `codex login`, re-run
-   preflight — and stop until it is done. Then `run --only codex` the round.
-2. Never work around a denied launch: no hand-built `codex exec`, no patched copy
+   the user the one-line fix — refill the workspace, `codex login` / `agy login`,
+   re-run preflight — and stop until it is done. Then `run --only <peer>` the round.
+2. Never work around a denied launch: no hand-built `codex exec` or `agy -p`, no patched copy
    of the script, no `--sandbox danger-full-access` you chose yourself. If a
    permission check denies the script, tell the user which command to allow.
    Inside a container the script already picks `danger-full-access` itself.
-3. Only if the user explicitly chooses to go on without codex: label the result
-   **SINGLE-REVIEWER** at the top. Codex's docket becomes **unadjudicated** — you
-   do not adjudicate it yourself, and you may not lower a severity codex gave in
+3. Only if the user explicitly chooses to go on without the peer: label the result
+   **SINGLE-REVIEWER** at the top. The peer's docket becomes **unadjudicated** — you
+   do not adjudicate it yourself, and you may not lower a severity the peer gave in
    an earlier round. A review the user pastes from elsewhere is an external
-   opinion: keep it in `<round>/external.md`, never in `codex.json`.
+   opinion: keep it in `<round>/external.md`, never in `<peer>.json`.
 
 ## Failure modes worth knowing
 
@@ -523,6 +532,13 @@ is never the first option — the user has rejected it every time it was offered
   worktree (reading only the run dir does not count), and flags a verdict round
   with fewer than one worktree command per three items as **low evidence** —
   spot-check those citations before relying on them.
+- **agy runs unsandboxed.** It runs with `--dangerously-skip-permissions` and no
+  `--sandbox` (on Linux that flag did not confine writes outside the workspace),
+  and it keeps the user's own agy MCP servers and its web and browser tools —
+  none of the isolation the claude and codex sides get. Preflight says so. The
+  same evidence gate applies: `run` counts agy's `read_file`, `grep_search`,
+  `list_dir`, `find_by_name` and successful `run_command` steps outside the run
+  dir, from its stream-json log (`agy.stream.jsonl`).
 - **The account, not the sandbox.** In a container codex is logged in per
   container, and a workspace can run out of credits mid-run; both make codex
   answer nothing or fail fast. Preflight's login check and one-line probe catch

@@ -30,15 +30,16 @@ sed -n '/^run_with_timeout() {/,/^}/p' "$REPO_ROOT/$SCRIPT" > "$FN"
     && pass "run_with_timeout is defined in $SCRIPT" \
     || fail "run_with_timeout is missing from $SCRIPT"
 
-# Both launches must go through it — a helper only half-adopted still dies on
+# Every launch must go through it — a helper only half-adopted still dies on
 # the call site that kept the bare builtin.
 if grep -qE '^\s+timeout "\$AGENT_TIMEOUT"' "$REPO_ROOT/$SCRIPT"; then
     fail "a bare 'timeout \$AGENT_TIMEOUT' call site remains" "$(grep -nE '^\s+timeout "\$AGENT_TIMEOUT"' "$REPO_ROOT/$SCRIPT")"
 else
     n=$(grep -cE 'run_with_timeout "\$AGENT_TIMEOUT"' "$REPO_ROOT/$SCRIPT")
-    [[ "$n" == "2" ]] \
-        && pass "both agent launches go through run_with_timeout" \
-        || fail "expected 2 wrapped launches, found $n"
+    l=$(grep -cE '^\s+launch_side "\$dir" ' "$REPO_ROOT/$SCRIPT")
+    [[ "$n" == "1" && "$l" == "3" ]] \
+        && pass "every agent launch (claude, codex, agy) goes through launch_side → run_with_timeout" \
+        || fail "expected 1 wrapped launch in launch_side and 3 launch_side calls, found $n and $l"
 fi
 
 # ── with a real `timeout` on PATH ────────────────────────────────────────────

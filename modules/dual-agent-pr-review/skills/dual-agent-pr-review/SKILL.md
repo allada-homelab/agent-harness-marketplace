@@ -1,7 +1,7 @@
 ---
 name: dual-agent-pr-review
-description: Review a GitHub PR with two independent CLI reviewers (Claude Code and Codex) in parallel, then reconcile their findings into one evidence-backed consensus set.
-argument-hint: "<PR url or number> [— review instructions] [claude:<model>/<effort>] [codex:<model>/<effort>] [no-post]"
+description: Review a GitHub PR with two independent CLI reviewers (Claude Code and Codex or Antigravity) in parallel, then reconcile their findings into one evidence-backed consensus set.
+argument-hint: "<PR url or number> [— review instructions] [claude:<model>/<effort>] [codex:<model>/<effort> | agy:<model>] [no-post]"
 allowed-tools: Read, Grep, Glob, Bash, Write, Edit, WebFetch
 user-invocable: true
 harness: [claude]
@@ -35,9 +35,12 @@ authority on the run, and its brief templates and schemas sit beside it under
   else has a defensible default, this does not.
 - Everything after an em/en dash or `--` is the user's review instruction. Pass it
   through **verbatim** as `--task`; it shapes both reviews identically.
-- `claude:<model>/<effort>` and `codex:<model>/<effort>` set each reviewer
+- The second reviewer (the peer) is Codex or Antigravity (`agy`): `$DUAL_REVIEW_PEER`
+  when set, else codex. `codex:…` or `agy:…` picks that peer (`--peer`).
+- `claude:<model>/<effort>`, `codex:<model>/<effort>` and `agy:<model>` set each reviewer
   independently, e.g. `claude:opus/high codex:gpt-6.1-terra/xhigh`. Either half may be
-  omitted (`codex:/xhigh`). Defaults: `claude-opus-5-5`/`medium` and `gpt-6.1-terra`/`high`.
+  omitted (`codex:/xhigh`). Defaults: `claude-opus-5-5`/`medium`, codex `gpt-6.1-terra`/`high`,
+  agy `gemini-4-neon-high`.
 - If no models or effort are named, use the defaults and say which you used — do not
   ask.
 - "Re-review" (or a PR with an earlier run under `~/.claude/dual-review/runs/`) means
@@ -70,8 +73,8 @@ authority on the run, and its brief templates and schemas sit beside it under
   caller will hit that does not work — the PR's own feature or anything else it
   touches — it is blocking, whatever both reviewers labelled it. Use common sense
   about what a user sees, not which line would change.
-- **Finish the dual review.** When codex fails, give the fix and re-run that side
-  with `run --only codex`; never recommend dropping codex first, never adjudicate its
+- **Finish the dual review.** When the peer fails, give the fix and re-run that side
+  with `run --only <peer>`; never recommend dropping the peer first, never adjudicate its
   side yourself, never hand-edit run files. A single-reviewer result happens only
   when the user chooses it, and is labelled so.
 - **Someone else's PR always gets a pending (draft) review** (Step 8), published

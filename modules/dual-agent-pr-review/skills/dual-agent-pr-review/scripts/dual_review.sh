@@ -1,16 +1,21 @@
 #!/usr/bin/env bash
-# Orchestrates two independent CLI code reviewers (Claude Code + Codex) over one
-# PR snapshot. Deterministic plumbing only — all judgment (pairing findings,
-# deciding consensus) belongs to the calling agent.
+# Orchestrates two independent CLI code reviewers over one PR snapshot: Claude
+# Code and a peer, Codex or Antigravity (agy). Deterministic plumbing only — all
+# judgment (pairing findings, deciding consensus) belongs to the calling agent.
 set -euo pipefail
 
 SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MODULE_VERSION="$(jq -r '.version // "unknown"' "$SKILL_DIR/../../package.json" 2>/dev/null || echo unknown)"
 RUNS_ROOT="${DUAL_REVIEW_RUNS:-$HOME/.claude/dual-review/runs}"
 WORKTREE_ROOT="${DUAL_REVIEW_WORKTREES:-$HOME/.git-worktree}"
+# The peer reviewer. A run dir's config.env overrides this for run and status.
+PEER="${DUAL_REVIEW_PEER:-codex}"
+# Neon's effort is part of the model id, so agy gets no separate effort default.
+CODEX_DEFAULT_MODEL="gpt-6.1-terra" CODEX_DEFAULT_EFFORT="high" AGY_DEFAULT_MODEL="gemini-4-neon-high"
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 info() { echo "  $*" >&2; }
+check_peer() { [[ "$PEER" == codex || "$PEER" == agy ]] || die "peer must be codex or agy, got: $PEER"; }
 
 # `timeout SECONDS cmd...`, portably.
 #
@@ -103,11 +108,18 @@ codex_sandbox_mode() {
   fi
 }
 
+resolve_agy() {
+  if [[ -n "${AGY_BIN:-}" ]]; then echo "$AGY_BIN"; return; fi
+  command -v agy 2>/dev/null || die "agy CLI not found on PATH. Install the Antigravity CLI or set AGY_BIN."
+}
+
 require_tools() {
+  check_peer
   command -v claude >/dev/null 2>&1 || die "claude CLI not found on PATH."
   command -v gh  >/dev/null 2>&1 || die "gh CLI not found on PATH."
   command -v jq  >/dev/null 2>&1 || die "jq not found on PATH."
   gh auth status >/dev/null 2>&1 || die "gh is not authenticated. Run: gh auth login"
+  if [[ $PEER == agy ]]; then resolve_agy >/dev/null; return; fi
   local codex_bin; codex_bin=$(resolve_codex)
   "$codex_bin" login status >/dev/null 2>&1 \
     || die "codex ($codex_bin) is not logged in. Run: $codex_bin login"
@@ -163,34 +175,89 @@ codex_worktree_execs() {
     END { close_batch(); print n + 0 }' "$log"
 }
 
+# agy's stream-json logs every tool step with its parameters and, for shell
+# commands, the exit code; reads that touched only $RUN_DIR do not count.
+agy_worktree_execs() {
+  local stream="$1" run_dir="$2"
+  [[ -f "$stream" ]] || { echo 0; return; }
+  jq -r --arg rd "$run_dir" '
+    select(.event == "step_update") | .step_update
+    | select(.state == "DONE" and .step_type == "tool")
+    | select(.tool_name | IN("read_file", "view_file", "grep_search", "list_dir", "find_by_name", "run_command"))
+    | select(.tool_name != "run_command" or ((.tool_info.output // "") | startswith("Command exited with code 0")))
+    | select(.tool_info.parameters | tostring | contains($rd) | not)
+    | .step_index' "$stream" 2>/dev/null | sort -u | wc -l | tr -d ' '
+}
+
+# agy's stderr carries only its own errors (command output is in the stream),
+# so it is safe to grep; the stream's result event carries the turn's status.
+agy_failure_cause() {
+  local dir="$1"
+  if [[ "$(cat "$dir/agy.exit" 2>/dev/null)" == 124 ]]; then
+    echo "agy timed out after ${AGENT_TIMEOUT:-?}s — raise --timeout or narrow the review"; return
+  fi
+  if grep -qiE 'quota|RESOURCE_EXHAUSTED|rate limit' "$dir/agy.log" 2>/dev/null; then
+    echo "agy account is out of quota (see 'agy usage') — wait or refill, then re-run this round with --only agy"; return
+  fi
+  if grep -qiE 'not logged in|unauthenticated|401|agy login' "$dir/agy.log" 2>/dev/null; then
+    echo "agy is not logged in — run 'agy login', then re-run this round with --only agy"; return
+  fi
+  local status
+  status=$(jq -r 'select(.event == "result") | .result.status' "$dir/agy.stream.jsonl" 2>/dev/null | tail -1)
+  [[ -z "$status" || "$status" == SUCCESS ]] || echo "agy ended its turn with status $status; see agy.log"
+}
+
+peer_worktree_execs() {
+  if [[ $PEER == agy ]]; then agy_worktree_execs "$1/agy.stream.jsonl" "$2"
+  else codex_worktree_execs "$1/codex.log" "$2"; fi
+}
+
 # ── preflight ────────────────────────────────────────────────────────────────
 cmd_preflight() {
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --peer) PEER="$2"; shift 2 ;;
+      *) die "unknown flag: $1" ;;
+    esac
+  done
   require_tools
-  local codex_bin; codex_bin=$(resolve_codex)
   echo "skill  : dual-agent-pr-review $MODULE_VERSION ($SKILL_DIR)"
   echo "claude : $(command -v claude) ($(claude --version 2>/dev/null | head -1))"
-  echo "codex  : $codex_bin ($("$codex_bin" --version 2>/dev/null | head -1)), logged in"
   echo "gh     : authenticated"
   echo "runs   : $RUNS_ROOT"
+  echo "peer   : $PEER"
   # Login status does not prove the account can answer: an exhausted workspace
   # still reports logged in, then fails every round. One tiny call settles it.
+  local peer_bin; peer_bin=$(resolve_"$PEER")
+  echo "$PEER  : $peer_bin ($("$peer_bin" --version 2>/dev/null | head -1))"
   local probe_dir; probe_dir=$(mktemp -d "${TMPDIR:-/tmp}/dual-review-probe.XXXXXX")
-  local probe_rc=0
-  ( cd "$probe_dir" && run_with_timeout 120 "$codex_bin" exec --skip-git-repo-check --ephemeral \
-      --sandbox "$(codex_sandbox_mode)" --ignore-user-config -c approval_policy='"never"' \
-      --output-last-message "$probe_dir/codex.raw.json" \
-      "Reply with the single word OK." </dev/null >"$probe_dir/codex.stdout" 2>"$probe_dir/codex.log" ) \
+  local probe=() out probe_rc=0 answer
+  if [[ $PEER == agy ]]; then
+    probe=("$peer_bin" -p "Reply with the single word OK." --model "$AGY_DEFAULT_MODEL"
+      --dangerously-skip-permissions --disable-slash-commands --output-format stream-json)
+    out=agy.stream.jsonl
+  else
+    probe=("$peer_bin" exec --skip-git-repo-check --ephemeral
+      --sandbox "$(codex_sandbox_mode)" --ignore-user-config -c approval_policy='"never"'
+      --output-last-message "$probe_dir/codex.raw.json" "Reply with the single word OK.")
+    out=codex.stdout
+  fi
+  ( cd "$probe_dir" && run_with_timeout 120 "${probe[@]}" </dev/null >"$probe_dir/$out" 2>"$probe_dir/$PEER.log" ) \
     || probe_rc=$?
-  echo "$probe_rc" > "$probe_dir/codex.exit"
-  if [[ $probe_rc -ne 0 ]] || ! grep -qi 'ok' "$probe_dir/codex.raw.json" 2>/dev/null; then
-    local cause; cause=$(AGENT_TIMEOUT=120 codex_failure_cause "$probe_dir")
-    [[ -n "$cause" ]] || cause="cause unknown; its log follows: $(tail -5 "$probe_dir/codex.log" 2>/dev/null)"
+  echo "$probe_rc" > "$probe_dir/$PEER.exit"
+  if [[ $PEER == agy ]]; then
+    answer=$(jq -r 'select(.event == "result") | .result.response' "$probe_dir/$out" 2>/dev/null || true)
+  else answer=$(cat "$probe_dir/codex.raw.json" 2>/dev/null || true); fi
+  if [[ $probe_rc -ne 0 ]] || ! grep -qi ok <<<"$answer"; then
+    local cause; cause=$(AGENT_TIMEOUT=120 "${PEER}_failure_cause" "$probe_dir")
+    [[ -n "$cause" ]] || cause="cause unknown; its log follows: $(tail -5 "$probe_dir/$PEER.log" 2>/dev/null)"
     rm -rf "$probe_dir"
-    die "codex could not answer a one-line probe (exit $probe_rc): $cause"
+    die "$PEER could not answer a one-line probe (exit $probe_rc): $cause"
   fi
   rm -rf "$probe_dir"
-  echo "codex probe : answered"
-  if [[ "$(uname -s)" != Linux ]]; then echo "codex sandbox : seatbelt (macOS, read-only)"
+  echo "$PEER probe : answered"
+  if [[ $PEER == agy ]]; then echo "agy sandbox : NONE — agy runs with --dangerously-skip-permissions and no --sandbox, so the PR's checkout runs with your credentials, network and agy's user MCP servers"
+  elif [[ "$(uname -s)" != Linux ]]; then echo "codex sandbox : seatbelt (macOS, read-only)"
   elif [[ "$(codex_sandbox_mode)" == read-only ]]; then echo "codex sandbox : bubblewrap (read-only probe passed)"
   else echo "codex sandbox : NONE — bubblewrap cannot start in this container, so codex runs danger-full-access; the container is the only boundary (its credentials and network are reachable from the PR's checkout)"; fi
 }
@@ -339,7 +406,7 @@ write_prior() {
 # a detached worktree at the PR head so file reads land on the right revision.
 cmd_prepare() {
   local pr="" task="" claude_model="claude-opus-5-5" claude_effort="medium"
-  local codex_model="gpt-6.1-terra" codex_effort="high" timeout_s=2400
+  local peer_model="" peer_effort timeout_s=2400  # peer_effort unset = the peer's default
   local since="" context_repos=()
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -347,8 +414,9 @@ cmd_prepare() {
       --task)          task="$2"; shift 2 ;;
       --claude-model)  claude_model="$2"; shift 2 ;;
       --claude-effort) claude_effort="$2"; shift 2 ;;
-      --codex-model)   codex_model="$2"; shift 2 ;;
-      --codex-effort)  codex_effort="$2"; shift 2 ;;
+      --peer)          PEER="$2"; shift 2 ;;
+      --peer-model)    peer_model="$2"; shift 2 ;;
+      --peer-effort)   peer_effort="$2"; shift 2 ;;
       --timeout)       timeout_s="$2"; shift 2 ;;
       --since)         since="$2"; shift 2 ;;
       --context-repo)  [[ -d "$2" ]] || die "--context-repo: no such directory: $2"
@@ -358,6 +426,14 @@ cmd_prepare() {
   done
   [[ -n "$pr" ]] || die "--pr is required (URL or number)"
   [[ -n "$task" ]] || task="Do a thorough review. Surface any issues or bugs as blocking or non-blocking."
+  check_peer
+  if [[ $PEER == agy ]]; then
+    [[ -n "$peer_model" ]] || peer_model="$AGY_DEFAULT_MODEL"
+    peer_effort="${peer_effort-}"
+  else
+    [[ -n "$peer_model" ]] || peer_model="$CODEX_DEFAULT_MODEL"
+    peer_effort="${peer_effort-$CODEX_DEFAULT_EFFORT}"
+  fi
   if [[ -n "$since" ]]; then
     [[ -f "$since/config.env" && -f "$since/pr.json" ]] || die "--since: $since is not a dual-review run dir"
   fi
@@ -498,8 +574,9 @@ COMMENTS_TOTAL=$n_comments
 COMMENTS_LIVE=$n_live
 CLAUDE_MODEL=$claude_model
 CLAUDE_EFFORT=$claude_effort
-CODEX_MODEL=$codex_model
-CODEX_EFFORT=$codex_effort
+PEER=$PEER
+PEER_MODEL=$peer_model
+PEER_EFFORT=$peer_effort
 AGENT_TIMEOUT=$timeout_s
 SKILL_VERSION=$MODULE_VERSION
 PRIOR_RUN=$since
@@ -540,13 +617,28 @@ against merge base \`$merge_base\`."
   brief=${brief//"{{CONTEXT_NOTE}}"/$context_note}
   brief=${brief//"{{TASK}}"/$task}
   printf '%s' "${brief//"{{ID_PREFIX}}"/CC-}" > "$run_dir/round1/claude.prompt.md"
-  printf '%s' "${brief//"{{ID_PREFIX}}"/CX-}" > "$run_dir/round1/codex.prompt.md"
+  local peer_prefix; peer_prefix=$([[ $PEER == agy ]] && echo AG- || echo CX-)
+  printf '%s' "${brief//"{{ID_PREFIX}}"/$peer_prefix}" > "$run_dir/round1/$PEER.prompt.md"
 
   info "base=$base_ref  merge-base=$merge_base  stacked=$([[ "$base_ref" != "$default_branch" ]] && echo yes || echo no)"
   info "existing comments: $n_comments total, $n_live unresolved and current"
   [[ -z "$since" ]] || info "re-review of $since (prior head $prior_head) — see prior.md"
   info "skill version: $MODULE_VERSION"
   echo "$run_dir"
+}
+
+# Starts one reviewer in the background in the PR worktree; the caller collects
+# $!. `|| rc=$?` is load-bearing: the subshell inherits `set -e`, so a bare
+# failing launch would end it before the exit code is written, and every
+# non-zero exit (credits, auth, timeout's 124) would surface as "exit ?".
+launch_side() {
+  local dir="$1" who="$2" out="$3"; shift 3
+  (
+    cd "$WORKTREE" || exit 1
+    rc=0
+    run_with_timeout "$AGENT_TIMEOUT" "$@" </dev/null >"$out" 2>"$dir/$who.log" || rc=$?
+    echo "$rc" > "$dir/$who.exit"
+  ) &
 }
 
 # ── run ──────────────────────────────────────────────────────────────────────
@@ -566,22 +658,23 @@ cmd_run() {
       *) args+=("$1"); shift ;;
     esac
   done
-  [[ -z "$only" || "$only" == claude || "$only" == codex ]] || die "--only takes claude or codex"
   local run_dir="${args[0]:?run_dir}" round="${args[1]:?round name}" schema="${args[2]:?schema name}"
   # shellcheck disable=SC1091
   source "$run_dir/config.env"
+  check_peer
+  [[ -z "$only" || "$only" == claude || "$only" == "$PEER" ]] || die "--only takes claude or $PEER"
   local dir="$run_dir/$round"
   local schema_file="$SKILL_DIR/schemas/${schema}.json"
   [[ -f "$schema_file" ]] || die "no such schema: $schema_file"
 
   local sides=() who
-  for who in claude codex; do
+  for who in claude "$PEER"; do
     [[ -z "$only" || "$only" == "$who" ]] || continue
     if [[ -f "$dir/$who.prompt.md" ]]; then sides+=("$who")
     elif [[ -n "$only" ]]; then die "--only $who: no $dir/$who.prompt.md"
     fi
   done
-  (( ${#sides[@]} )) || die "no prompts in $dir (write claude.prompt.md and/or codex.prompt.md first)"
+  (( ${#sides[@]} )) || die "no prompts in $dir (write claude.prompt.md and/or $PEER.prompt.md first)"
 
   # A prompt not built with `render` can carry an unfilled placeholder, which is
   # silent: the agent receives the literal {{DOCKET}} and answers around it.
@@ -594,17 +687,21 @@ cmd_run() {
   [[ -z "${unfilled// /}" ]] || die "unfilled placeholders in $dir prompts: $unfilled"
 
   # Both reviewers read untrusted PR content (diff, description, comments) from a
-  # worktree whose .claude/ and .codex/ the PR author controls, so each runs on an
-  # allow-list with no network, no inherited user config, and no MCP or skills.
-  local codex_bin; codex_bin=$(resolve_codex)
-  # --ignore-user-config drops user MCP servers and project trust entries (so the
-  # PR's own .codex/ layers stay untrusted); --ignore-rules drops execpolicy rules
-  # that could run commands outside the sandbox; apps traffic bypasses the sandbox.
-  local codex_sandbox; codex_sandbox=$(codex_sandbox_mode)
-  local codex_iso=(--sandbox "$codex_sandbox" --add-dir "$RUN_DIR"
-    --ignore-user-config --ignore-rules
-    -c approval_policy='"never"' -c features.apps=false
-    -c web_search='"disabled"' -c shell_environment_policy.inherit='"core"')
+  # worktree whose .claude/ and .codex/ the PR author controls, so claude and
+  # codex each run on an allow-list with no network, no inherited user config,
+  # and no MCP or skills. agy has no such flags.
+  local peer_bin codex_iso=()
+  peer_bin=$(resolve_"$PEER")
+  if [[ $PEER == codex ]]; then
+    # --ignore-user-config drops user MCP servers and project trust entries (so the
+    # PR's own .codex/ layers stay untrusted); --ignore-rules drops execpolicy rules
+    # that could run commands outside the sandbox; apps traffic bypasses the sandbox.
+    local codex_sandbox; codex_sandbox=$(codex_sandbox_mode)
+    codex_iso=(--sandbox "$codex_sandbox" --add-dir "$RUN_DIR"
+      --ignore-user-config --ignore-rules
+      -c approval_policy='"never"' -c features.apps=false
+      -c web_search='"disabled"' -c shell_environment_policy.inherit='"core"')
+  fi
   # --setting-sources "" keeps the PR's .claude/settings.json and the user's allow
   # rules out; --tools removes Skill/WebFetch/Agent outright; dontAsk denies any
   # Bash outside the read-only built-ins and this allow-list (curl, gh, rm…).
@@ -637,54 +734,55 @@ Every other shell command (ls, cat, grep, find, rg, sed) is denied — read and 
     fi
   done
   # A side with no prompt that has never run is an empty docket, not a failure.
-  for who in claude codex; do
+  for who in claude "$PEER"; do
     [[ -f "$dir/$who.prompt.md" || -f "$dir/$who.status" ]] || echo "skipped (no prompt — empty docket)" > "$dir/$who.status"
   done
   # The side --only leaves out keeps an ok result; anything else (never run, or a
   # failed attempt) would read as "running" or fail this run, so it says skipped.
   # A failed side left no usable <side>.json, so nothing stale needs moving.
   if [[ -n "$only" ]]; then
-    who=$([[ $only == claude ]] && echo codex || echo claude)
+    who=$([[ $only == claude ]] && echo "$PEER" || echo claude)
     [[ "$(cat "$dir/$who.status" 2>/dev/null)" == ok* ]] || echo "skipped (--only $only)" > "$dir/$who.status"
   fi
 
-  # `|| rc=$?` is load-bearing: this subshell inherits `set -e`, so a bare failing
-  # launch would end it before the exit code is written, and every non-zero exit
-  # (credits, auth, timeout's 124) would surface as "exit ?".
   local pids=()
   if [[ " ${sides[*]} " == *" claude "* ]]; then
-    (
-      cd "$WORKTREE" || exit 1
-      rc=0
-      run_with_timeout "$AGENT_TIMEOUT" claude -p "$claude_tools_note"$'\n\n'"$(cat "$dir/claude.prompt.md")" \
-        --model "$CLAUDE_MODEL" --effort "$CLAUDE_EFFORT" \
-        --output-format json --json-schema "$(cat "$schema_file")" \
-        "${claude_iso[@]}" ${context_dirs[@]+"${context_dirs[@]}"} \
-        </dev/null >"$dir/claude.raw.json" 2>"$dir/claude.log" || rc=$?
-      echo "$rc" > "$dir/claude.exit"
-    ) &
+    launch_side "$dir" claude "$dir/claude.raw.json" \
+      claude -p "$claude_tools_note"$'\n\n'"$(cat "$dir/claude.prompt.md")" \
+      --model "$CLAUDE_MODEL" --effort "$CLAUDE_EFFORT" \
+      --output-format json --json-schema "$(cat "$schema_file")" \
+      "${claude_iso[@]}" ${context_dirs[@]+"${context_dirs[@]}"}
     pids+=($!)
   fi
   if [[ " ${sides[*]} " == *" codex "* ]]; then
-    (
-      cd "$WORKTREE" || exit 1
-      rc=0
-      run_with_timeout "$AGENT_TIMEOUT" "$codex_bin" exec "$(cat "$dir/codex.prompt.md")" \
-        --model "$CODEX_MODEL" -c model_reasoning_effort="$CODEX_EFFORT" \
-        "${codex_iso[@]}" \
-        --output-schema "$schema_file" \
-        --output-last-message "$dir/codex.raw.json" \
-        </dev/null >"$dir/codex.stdout" 2>"$dir/codex.log" || rc=$?
-      echo "$rc" > "$dir/codex.exit"
-    ) &
+    launch_side "$dir" codex "$dir/codex.stdout" \
+      "$peer_bin" exec "$(cat "$dir/codex.prompt.md")" \
+      --model "$PEER_MODEL" -c model_reasoning_effort="$PEER_EFFORT" \
+      "${codex_iso[@]}" \
+      --output-schema "$schema_file" \
+      --output-last-message "$dir/codex.raw.json"
+    pids+=($!)
+  fi
+  # No --sandbox: on Linux it did not confine writes outside the workspace
+  # (seen 2026-12-12, agy 1.5.29), and headless print mode cannot answer prompts.
+  if [[ " ${sides[*]} " == *" agy "* ]]; then
+    launch_side "$dir" agy "$dir/agy.stream.jsonl" \
+      "$peer_bin" -p "$(cat "$dir/agy.prompt.md")" \
+      --model "$PEER_MODEL" ${PEER_EFFORT:+--effort "$PEER_EFFORT"} \
+      --dangerously-skip-permissions --disable-slash-commands \
+      --add-dir "$RUN_DIR" ${context_dirs[@]+"${context_dirs[@]}"} \
+      --output-format stream-json --json-schema "$schema_file"
     pids+=($!)
   fi
   local pid; for pid in "${pids[@]}"; do wait "$pid" || true; done
 
-  # claude wraps the answer in a result envelope; codex writes the bare message.
+  # claude wraps the answer in a result envelope; codex writes the bare message;
+  # agy's last stream event carries it, only when the turn succeeded.
   [[ " ${sides[*]} " != *" claude "* ]] || jq -e '.structured_output // (.result | fromjson)' "$dir/claude.raw.json" \
      > "$dir/claude.json" 2>/dev/null || true
   [[ " ${sides[*]} " != *" codex "* ]] || jq -e . "$dir/codex.raw.json" > "$dir/codex.json" 2>/dev/null || true
+  [[ " ${sides[*]} " != *" agy "* ]] || jq -se 'map(select(.event == "result")) | last | .result
+      | select(.status == "SUCCESS") | .structured_output' "$dir/agy.stream.jsonl" > "$dir/agy.json" 2>/dev/null || true
 
   for who in "${sides[@]}"; do
     local valid=0
@@ -695,27 +793,27 @@ Every other shell command (ls, cat, grep, find, rg, sed) is denied — read and 
       continue
     fi
     # A reviewer that never ran a command in the worktree never read the code, and
-    # codex answers anyway when its sandbox cannot start or its account is dead.
+    # the peer answers anyway when its sandbox cannot start or its account is dead.
     # Gate on evidence of reads rather than on one known error string.
     # The cause is looked for only once the round has failed: codex.log carries
     # command output, so a PR whose code mentions "401" or "bubblewrap" would
     # otherwise void a good review.
     local execs cause
-    execs=$(codex_worktree_execs "$dir/codex.log" "$RUN_DIR")
+    execs=$(peer_worktree_execs "$dir" "$RUN_DIR")
     if [[ $valid == 1 && $execs -gt 0 ]]; then
       local items floor
-      items=$(jq '(.findings // .verdicts // .assessments // []) | length' "$dir/codex.json")
+      items=$(jq '(.findings // .verdicts // .assessments // []) | length' "$dir/$who.json")
       floor=$(( (items + 2) / 3 ))
       if [[ $schema != findings && $execs -lt $floor ]]; then
-        echo "ok (low evidence: $execs worktree command(s) for $items item(s) — spot-check its citations)" > "$dir/codex.status"
-      else echo "ok" > "$dir/codex.status"; fi
+        echo "ok (low evidence: $execs worktree command(s) for $items item(s) — spot-check its citations)" > "$dir/$who.status"
+      else echo "ok" > "$dir/$who.status"; fi
     else
-      rm -f "$dir/codex.json"
-      cause=$(codex_failure_cause "$dir")
-      [[ -n "$cause" ]] || if [[ $execs -eq 0 && -f "$dir/codex.log" ]]; then
-        cause="codex ran no successful shell command in the PR worktree — it read no code, so its findings are unfounded"
-      else cause="no valid JSON answer; see codex.log"; fi
-      echo "failed (exit $(cat "$dir/codex.exit" 2>/dev/null || echo '?')): $cause" > "$dir/codex.status"
+      rm -f "$dir/$who.json"
+      cause=$("${PEER}_failure_cause" "$dir")
+      [[ -n "$cause" ]] || if [[ $execs -eq 0 && -f "$dir/$who.log" ]]; then
+        cause="$who ran no successful read in the PR worktree — it read no code, so its findings are unfounded"
+      else cause="no valid JSON answer; see $who.log"; fi
+      echo "failed (exit $(cat "$dir/$who.exit" 2>/dev/null || echo '?')): $cause" > "$dir/$who.status"
     fi
   done
   # Only the sides started this run decide its exit code.
@@ -764,7 +862,9 @@ cmd_render() {
 cmd_status() {
   local run_dir="${1:?run_dir}" round="${2:?round}"
   local dir="$run_dir/$round"
-  for who in claude codex; do
+  # shellcheck disable=SC1091
+  source "$run_dir/config.env"
+  for who in claude "$PEER"; do
     if [[ -f "$dir/$who.status" ]]; then
       local n; n=$(jq -r '(.findings // .verdicts // .assessments // []) | length' "$dir/$who.json" 2>/dev/null || echo 0)
       echo "$who: $(cat "$dir/$who.status") — $n item(s) — $dir/$who.json"
@@ -817,12 +917,14 @@ case "${1:-}" in
   cleanup)   shift; cmd_cleanup "$@" ;;
   *) cat >&2 <<'USAGE'
 usage: dual_review.sh <command>
-  preflight
+  preflight [--peer codex|agy]
   prepare --pr <url|number> --task <text>
           [--claude-model claude-opus-5-5] [--claude-effort medium]
-          [--codex-model gpt-6.1-terra] [--codex-effort high] [--timeout 2400]
+          [--peer codex|agy]   (default: $DUAL_REVIEW_PEER, else codex)
+          [--peer-model <model>] [--peer-effort <effort>] [--timeout 2400]
+            codex: gpt-6.1-terra / high · agy: gemini-4-neon-high / none
           [--since <prior run_dir>] [--context-repo <path>]...
-  run     [--only claude|codex] <run_dir> <round> <findings|verdicts|comment-verdicts>
+  run     [--only claude|<peer>] <run_dir> <round> <findings|verdicts|comment-verdicts>
   status  <run_dir> <round>
   render  <template> <run_dir> [KEY=VALUE]... [--from <values.json>]
   anchors <run_dir> [<path> <line>]

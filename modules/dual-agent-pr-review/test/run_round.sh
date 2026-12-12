@@ -52,7 +52,7 @@ export PATH="$BIN:$PATH" CODEX_BIN="$BIN/codex"
 new_run() {
   local rd="$SANDBOX/run$1"
   mkdir -p "$rd/round1" "$SANDBOX/wt"
-  printf 'RUN_DIR=%s\nWORKTREE=%s\nCLAUDE_MODEL=m\nCLAUDE_EFFORT=high\nCODEX_MODEL=m\nCODEX_EFFORT=high\nAGENT_TIMEOUT=60\n' \
+  printf 'RUN_DIR=%s\nWORKTREE=%s\nCLAUDE_MODEL=m\nCLAUDE_EFFORT=high\nPEER=codex\nPEER_MODEL=m\nPEER_EFFORT=high\nAGENT_TIMEOUT=60\n' \
     "$rd" "$SANDBOX/wt" > "$rd/config.env"
   echo "review" > "$rd/round1/claude.prompt.md"
   echo "review" > "$rd/round1/codex.prompt.md"
@@ -124,6 +124,55 @@ CODEX_MODE=ok "$BASH" "$SCRIPT" run "$RD" round1 findings >/dev/null 2>&1; rc=$?
 RD=$(new_run 12); echo 'docket: {{DOCKET}}' > "$RD/round1/claude.prompt.md"
 out=$(CODEX_MODE=ok "$BASH" "$SCRIPT" run "$RD" round1 findings 2>&1)
 check "an unfilled placeholder still refuses the launch" "unfilled placeholders" "$out"
+
+echo "── dual_review.sh run: agy as the peer ──"
+# The agy stub prints stream-json like agy 1.5.29: step_update events per tool
+# step, then one result event. AGY_MODE picks the behaviour.
+cat > "$BIN/agy" <<'STUB'
+#!/usr/bin/env bash
+[[ -z "${AGY_ARGS_OUT:-}" ]] || printf '%s\n' "$@" > "$AGY_ARGS_OUT"
+step() { printf '{"event":"step_update","step_update":{"step_index":%d,"state":"DONE","step_type":"tool","tool_name":"%s","tool_info":{"name":"%s","parameters":%s,"output":"%s"}}}\n' "$@"; }
+result() { printf '{"event":"result","result":{"status":"%s","structured_output":{"summary":"s","findings":[]}}}\n' "$1"; }
+case "${AGY_MODE:-ok}" in
+  ok)     step 1 read_file read_file '{"Path":"/wt/src/app.py"}' "9 lines"
+          step 2 run_command run_command '{"CommandLine":"git log -1"}' 'Command exited with code 0.'
+          result SUCCESS ;;
+  rundir) step 1 read_file read_file "{\"Path\":\"$RUN_DIR_UNDER_TEST/diff.patch\"}" "9 lines"
+          step 2 run_command run_command '{"CommandLine":"cat src/app.py"}' 'Command exited with code 1.'
+          result SUCCESS ;;
+  quota)  echo "Error: RESOURCE_EXHAUSTED: quota exceeded" >&2; exit 1 ;;
+  status) step 1 read_file read_file '{"Path":"/wt/src/app.py"}' "9 lines"; result ERROR ;;
+esac
+STUB
+chmod +x "$BIN/agy"
+new_agy_run() {
+  local rd; rd=$(new_run "$1")
+  sed -i 's/^PEER=codex$/PEER=agy/' "$rd/config.env"
+  mv "$rd/round1/codex.prompt.md" "$rd/round1/agy.prompt.md"
+  echo "$rd"
+}
+
+RD=$(new_agy_run 20); AGY_ARGS_OUT="$RD/args" AGY_MODE=ok "$BASH" "$SCRIPT" run "$RD" round1 findings >/dev/null 2>&1; rc=$?
+check "agy reading the worktree → agy ok" "ok" "$(status "$RD" agy)"
+[[ $rc -eq 0 ]] && pass "claude + agy ok → run exits 0" || fail "claude + agy ok → run exits 0" "rc=$rc"
+check "agy's answer is taken from the result event" '"findings": []' "$(cat "$RD/round1/agy.json" 2>/dev/null)"
+grep -qx -- --dangerously-skip-permissions "$RD/args" && ! grep -qx -- --sandbox "$RD/args" \
+  && pass "agy runs with --dangerously-skip-permissions and no --sandbox" || fail "agy launch flags" "$(tr '\n' ' ' < "$RD/args")"
+[[ ! -e "$RD/round1/codex.status" ]] && pass "an agy run never touches the codex side" || fail "an agy run never touches the codex side"
+
+RD=$(new_agy_run 21); RUN_DIR_UNDER_TEST="$RD" AGY_MODE=rundir "$BASH" "$SCRIPT" run "$RD" round1 findings >/dev/null 2>&1
+check "agy reading only the run dir (and a failed command) fails the evidence gate" "read no code" "$(status "$RD" agy)"
+
+RD=$(new_agy_run 22); AGY_MODE=quota "$BASH" "$SCRIPT" run "$RD" round1 findings >/dev/null 2>&1
+check "agy out of quota is named as the cause" "out of quota" "$(status "$RD" agy)"
+
+RD=$(new_agy_run 23); AGY_MODE=status "$BASH" "$SCRIPT" run "$RD" round1 findings >/dev/null 2>&1
+check "a non-SUCCESS agy turn is a failure" "status ERROR" "$(status "$RD" agy)"
+AGY_MODE=ok "$BASH" "$SCRIPT" run --only agy "$RD" round1 findings >/dev/null 2>&1
+check "--only agy re-runs agy" "ok" "$(status "$RD" agy)"
+check "status names the agy side" "agy: ok" "$("$BASH" "$SCRIPT" status "$RD" round1 2>&1)"
+out=$("$BASH" "$SCRIPT" run --only codex "$RD" round1 findings 2>&1)
+check "--only codex is refused on an agy run" "--only takes claude or agy" "$out"
 
 echo "Results: $PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]
