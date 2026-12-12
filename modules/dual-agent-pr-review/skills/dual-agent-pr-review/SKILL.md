@@ -40,7 +40,7 @@ authority on the run, and its brief templates and schemas sit beside it under
 - `claude:<model>/<effort>`, `codex:<model>/<effort>` and `agy:<model>` set each reviewer
   independently, e.g. `claude:opus/high codex:gpt-6.1-terra/xhigh`. Either half may be
   omitted (`codex:/xhigh`). Defaults: `claude-opus-5-5`/`medium`, codex `gpt-6.1-terra`/`high`,
-  agy `gemini-4-neon-high`.
+  agy `gemini-4-neon-medium`.
 - If no models or effort are named, use the defaults and say which you used — do not
   ask.
 - "Re-review" (or a PR with an earlier run under `~/.claude/dual-review/runs/`) means

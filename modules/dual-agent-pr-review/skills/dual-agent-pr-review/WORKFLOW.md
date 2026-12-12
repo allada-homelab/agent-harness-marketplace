@@ -68,7 +68,7 @@ Model and reasoning effort are per-agent and independently settable:
 | `--claude-model` | `claude-opus-5-5` | `opus`, `sonnet`, `fable`, or a full model id |
 | `--claude-effort` | `medium` | `low`, `medium`, `high`, `xhigh`, `max` |
 | `--peer` | `$DUAL_REVIEW_PEER`, else `codex` | `codex`, `agy` |
-| `--peer-model` | codex `gpt-6.1-terra` · agy `gemini-4-neon-high` | any model the peer's auth allows (`agy models` lists agy's) |
+| `--peer-model` | codex `gpt-6.1-terra` · agy `gemini-4-neon-medium` | any model the peer's auth allows (`agy models` lists agy's) |
 | `--peer-effort` | codex `high` · agy none (Neon's effort is in its model id) | codex `low`…`ultra`; agy `none`…`max` |
 | `--timeout` | `2400` | seconds, per agent per round |
 

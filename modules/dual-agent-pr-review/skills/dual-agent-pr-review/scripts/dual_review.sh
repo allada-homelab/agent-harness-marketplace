@@ -11,7 +11,7 @@ WORKTREE_ROOT="${DUAL_REVIEW_WORKTREES:-$HOME/.git-worktree}"
 # The peer reviewer. A run dir's config.env overrides this for run and status.
 PEER="${DUAL_REVIEW_PEER:-codex}"
 # Neon's effort is part of the model id, so agy gets no separate effort default.
-CODEX_DEFAULT_MODEL="gpt-6.1-terra" CODEX_DEFAULT_EFFORT="high" AGY_DEFAULT_MODEL="gemini-4-neon-high"
+CODEX_DEFAULT_MODEL="gpt-6.1-terra" CODEX_DEFAULT_EFFORT="high" AGY_DEFAULT_MODEL="gemini-4-neon-medium"
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 info() { echo "  $*" >&2; }
@@ -922,7 +922,7 @@ usage: dual_review.sh <command>
           [--claude-model claude-opus-5-5] [--claude-effort medium]
           [--peer codex|agy]   (default: $DUAL_REVIEW_PEER, else codex)
           [--peer-model <model>] [--peer-effort <effort>] [--timeout 2400]
-            codex: gpt-6.1-terra / high · agy: gemini-4-neon-high / none
+            codex: gpt-6.1-terra / high · agy: gemini-4-neon-medium / none
           [--since <prior run_dir>] [--context-repo <path>]...
   run     [--only claude|<peer>] <run_dir> <round> <findings|verdicts|comment-verdicts>
   status  <run_dir> <round>
