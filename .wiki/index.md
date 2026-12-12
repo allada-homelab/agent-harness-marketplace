@@ -34,7 +34,7 @@ okf_version: "0.3"
 * [SKILL.md description with ': ' breaks render-index.py YAML parse](./skill-description-colon-breaks-render-index.md) - render-index.py dies 'mapping values are not allowed here' on a SKILL.md description with an unquoted ': '; Claude loads it, PyYAML rejects it, so write `>-` or quote it.
 * [Test index built from SCHEMA fails migration with duplicate column](./test-index-user-version-zero-replays-migrations.md) - sqlite3 'duplicate column name: norm_key' in a test calling tr.build_fts or annotate: a SCHEMA-built index has user_version 0, so open_db replays MIGRATIONS; set the pragma.
 * [Transcript ingest FTS triggers dominate insert cost](./transcripts-fts-triggers-dominate-ingest.md) - transcripts.py ingest slowed to hours: per-row FTS5 triggers on messages cost ~100x the insert; v6 drops them and builds FTS in one pass — never reintroduce triggers, run `fts` when dirty.
-* [Untrusted worktree agent CLIs need more than a permission mode](./untrusted-worktree-agent-cli-isolation.md) - A permission mode alone does not isolate an agent CLI run on untrusted PR content; claude -p and codex exec each need extra isolation flags.
+* [Untrusted worktree agent CLIs need more than a permission mode](./untrusted-worktree-agent-cli-isolation.md) - A permission mode alone does not isolate an agent CLI run on untrusted PR content; claude -p and codex exec need extra flags, and agy runs unisolated by decision.
 
 # Decision
 
