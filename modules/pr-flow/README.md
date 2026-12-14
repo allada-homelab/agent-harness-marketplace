@@ -121,6 +121,10 @@ to `feat/<slug>` when no branch is named exactly `<slug>`, as `start` does.
   process-group timeout) before removing the worktree. Inside a dev container that exports
   `LOCAL_WORKSPACE_FOLDER`, `pr-flow` translates the worktree path to its host path so `devc`
   matches the container's host-path label.
+- Then it stops each process tree whose top process names the worktree path and has parent
+  pid 1 (a dev server or watcher whose shell is gone), TERM then KILL after 5 s, naming each on
+  stderr. It cannot see one started by a relative path from inside the worktree, or one left by
+  a worktree removed without `pr-flow`.
 
 ## Hooks
 

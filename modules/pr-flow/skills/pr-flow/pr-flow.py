@@ -1060,6 +1060,60 @@ def devc_down(wt):
         warn(f"devc down {wt} failed (rc {p.returncode}): {err.strip()}; continuing")
 
 
+def stop_worktree_procs(wt):
+    # A dev server or watcher started from the worktree and detached from its shell (parent pid
+    # 1) outlives the worktree, holding its ports, with nothing left to find it by. Stop each such
+    # tree. A process with a live parent (an editor, a terminal) belongs to someone; a macOS .app
+    # opened on the worktree has parent pid 1 too, so it is spared by name.
+    try:
+        out = subprocess.run(["ps", "-axww", "-o", "pid=,ppid=,command="],
+                             capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return
+    procs, children = {}, {}
+    for line in out.splitlines():
+        f = line.split(None, 2)
+        if len(f) == 3:
+            pid, ppid = int(f[0]), int(f[1])
+            procs[pid] = (ppid, f[2])
+            children.setdefault(ppid, []).append(pid)
+    # git and ps may spell the path differently (/var vs /private/var on macOS).
+    here = re.compile("|".join(re.escape(n) for n in {str(wt), os.path.realpath(wt)}) + r"(?![\w.-])")
+    tops = [pid for pid, (ppid, cmd) in procs.items() if ppid == 1 and pid != os.getpid()
+            and here.search(cmd) and ".app/Contents/" not in cmd]
+    if not tops:
+        return
+    tree = []
+    for pid in tops:
+        warn(f"stopping {pid} (still running from {wt}): {procs[pid][1][:120]}")
+        stack = [pid]
+        while stack:
+            p = stack.pop()
+            tree.append(p)
+            stack += children.get(p, [])
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        for pid in tree:
+            try:
+                os.kill(pid, sig)
+            except (ProcessLookupError, PermissionError):
+                pass
+        deadline = time.monotonic() + 5
+        while (tree := [p for p in tree if alive(p)]) and time.monotonic() < deadline:
+            time.sleep(0.2)
+        if not tree:
+            return
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
 def teardown(ctx, branch, dry_run=False, already_merged=False):
     if branch in PROTECTED:
         raise Fail(f"{branch} is protected; outside the worktree, name the branch: pr-flow teardown <branch>")
@@ -1096,6 +1150,7 @@ def teardown(ctx, branch, dry_run=False, already_merged=False):
         return
     if wt is not None:
         devc_down(host_path(wt, root))
+        stop_worktree_procs(wt)
         git("worktree", "remove", "--force", wt, cwd=root)
     git("branch", "-D", branch, cwd=root)
     try:
