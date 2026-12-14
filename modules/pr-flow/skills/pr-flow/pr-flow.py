@@ -1329,7 +1329,7 @@ def cmd_watch(a):
 
 
 # A PR states how it was checked, so a reviewer can rerun it and a missing check is visible.
-VERIFIED_BY = re.compile(r"^[ \t>*_-]*Verified by:[*_]*[ \t]*[\w`./]", re.M)
+VERIFIED_BY = re.compile(r"^[ \t>*_-]*Verified by:[*_]*[ \t]*(?:[\w`./]|(?=\n\s*\S))", re.M)
 # A non-test diff over SIMPLIFY_LINES needs a /simplify pass first, marked by a `Simplified:` trailer on HEAD.
 SIMPLIFY_LINES = 50
 TEST_PATH = re.compile(r"(^|/)(tests?|__tests__)/|(^|/)test_[^/]*$|_test\.[^/]*$|\.(spec|test)\.[^/]*$")
