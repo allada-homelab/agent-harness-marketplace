@@ -1,6 +1,7 @@
 import json
 import os
 import shutil
+import subprocess
 import time
 
 import pytest
@@ -33,6 +34,41 @@ def test_teardown_removes_worktree_branch_and_state(repo):
     assert "feat/w" not in git("branch", "--list", cwd=root)
     assert not (root / ".git" / "pr-flow" / "feat%2Fw.json").exists()
     assert last(r) == "pr-flow: teardown ok feat/w"
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def test_teardown_stops_detached_processes_running_from_the_worktree(repo):
+    root, wt = merged_branch(repo)
+    spawn = 'exec -a "$1/.direnv/bin/inv" sleep 300'
+    detached = int(subprocess.run(["bash", "-c", spawn + ' >/dev/null 2>&1 & echo $!', "_", str(wt)],
+                                  capture_output=True, text=True, check=True).stdout)
+    owned = subprocess.Popen(["bash", "-c", spawn, "_", str(wt)])
+    try:
+        deadline = time.monotonic() + 5
+        while (ppid := subprocess.run(["ps", "-o", "ppid=", "-p", str(detached)], capture_output=True,
+                                      text=True).stdout.strip()) != "1" and time.monotonic() < deadline:
+            time.sleep(0.05)
+        if ppid != "1":
+            pytest.skip("orphans are not reparented to pid 1 on this host")
+        r = run("teardown", "feat/w", cwd=root)
+        assert r.returncode == 0, r.stderr
+        assert not alive(detached)
+        assert f"stopping {detached}" in r.stderr
+        assert owned.poll() is None
+    finally:
+        for pid in (detached, owned.pid):
+            try:
+                os.kill(pid, 9)
+            except ProcessLookupError:
+                pass
+        owned.wait()
 
 
 def test_teardown_checks_the_default_branch_when_the_recorded_base_is_gone(repo):

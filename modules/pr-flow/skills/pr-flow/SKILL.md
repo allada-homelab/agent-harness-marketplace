@@ -114,7 +114,9 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
    locally **and on origin** once merged (ancestor of `origin/<base>` or a
    `MERGED` PR whose head matches the local branch). If `devc` is on `PATH`,
    teardown best-effort runs `devc down` first (translating to the host path via
-   `LOCAL_WORKSPACE_FOLDER` inside dev containers). `pr-flow gc` sweeps all
+   `LOCAL_WORKSPACE_FOLDER` inside dev containers), then stops each process still running
+   from the worktree that its launching shell left behind (parent pid 1), so a background
+   dev server or watcher does not outlive it. `pr-flow gc` sweeps all
    merged worktrees (`pr-flow gc --dry-run` previews without changing anything).
 
 ## Editing on main anyway
