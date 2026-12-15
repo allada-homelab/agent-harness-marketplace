@@ -64,15 +64,20 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
    PR.
    **Images and video in a PR body or comment:** `open` has no attach option;
    after it, run `gh pr edit <n> --body-file <file> --attach <image>
-   --attach <video.webm>` (or `gh pr comment <n> --attach …`). `gh` uploads each
-   file as a `user-attachments` asset and rewrites a body reference to it, such
-   as an image link to the attached path, relative to the body file's
-   folder; an attached file the body does not reference is appended. Without a
-   body flag the current body is kept and the files are appended. `#alt text`
-   after a path sets an image's alt text; a video renders as a player and takes
-   none (`.webm` confirmed). Never push an image branch or commit media to hold
-   them. To check an upload, look for `<img>`/`<video>` with
-   `private-user-images` URLs in
+   --attach <video.webm>` (or `gh pr comment <n> --attach …`; `gh` 2.107.0).
+   `gh` uploads each file as a `user-attachments` asset. An image link in the
+   body file to an attached path, relative to the body file's folder, is
+   rewritten to the asset URL. Every other attached file is appended to the end
+   of the body, and that includes a video named on a bare line: a line holding
+   only the video's relative path is not rewritten. So for a video, attach it, read the body back, move
+   the appended URL to its place and run `gh pr edit --body-file` again. A
+   `user-attachments` URL renders as a video player only alone in its own
+   paragraph, with a blank line above and below; directly under a label line
+   it renders as a plain link. Without a body flag the current body is kept and
+   the files are appended. `#alt text` after a path sets an image's alt text; a
+   video takes none. A ~5 MB `.webm` plays. Never push an image branch or
+   commit media to hold them. To check an upload, count the `<img`/`<video`
+   tags with `private-user-images` URLs in
    `gh api -H "Accept: application/vnd.github.html+json" repos/<owner>/<repo>/pulls/<n> -q .body_html`;
    a token request to the `user-attachments` URL gets a sign-in page.
 5. **Watch** — `pr-flow watch`, after every push, before reporting it: a push
