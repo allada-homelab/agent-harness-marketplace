@@ -40,8 +40,9 @@ class _Retry(Exception):
     catches this and treats it as 'keep polling' rather than a terminal verdict."""
 
 
-def sh(*args, cwd=None, check=True, timeout=600):
-    p = subprocess.run([str(a) for a in args], cwd=cwd, text=True, capture_output=True, timeout=timeout)
+def sh(*args, cwd=None, check=True, timeout=600, input=None):
+    p = subprocess.run([str(a) for a in args], cwd=cwd, text=True, capture_output=True, timeout=timeout,
+                       input=input)
     if check and p.returncode:
         raise Fail(f"{' '.join(map(str, args))} failed (rc {p.returncode}): {p.stderr.strip() or p.stdout.strip()}")
     return p.stdout.rstrip("\r\n")
@@ -935,7 +936,7 @@ def sync_hint(ctx, cwd, base):
     return f"git fetch origin && git merge origin/{base}, push"
 
 
-def do_merge(ctx, cwd, pr):
+def do_merge(ctx, cwd, pr, deadline):
     method = merge_method(cwd)
     try:
         gh("pr", "merge", str(pr["number"]), f"--{method}", "--match-head-commit", pr["headRefOid"], cwd=cwd)
@@ -959,9 +960,47 @@ def do_merge(ctx, cwd, pr):
                 break
         time.sleep(2 * SLEEP_SCALE)
     else:
-        raise Fail(f"merge requested but PR state is still {last_state or 'unknown'} after 5 reads; not tearing down")
+        # A PR GitHub holds in a merge queue (or for auto-merge) stays OPEN until the queue's
+        # own CI passes; wait on it for what is left of watch's --timeout.
+        queued = None
+        while True:
+            last_state, q = merge_queue_state(cwd, pr)
+            if last_state == "MERGED":
+                break
+            if q in (None, "UNMERGEABLE"):
+                raise Fail(f"merge requested but PR state is still {last_state or 'unknown'} after 5 reads"
+                           f"{' and the merge queue calls it UNMERGEABLE' if q else ''}; not tearing down")
+            if time.time() >= deadline:
+                print(f"PR is still waiting in the merge queue ({q}) at the watch timeout; not tearing down — "
+                      "watch again to keep waiting")
+                return "timeout"
+            if q != queued:
+                print(f"PR is in the merge queue ({q}); waiting for it to merge")
+                queued = q
+            time.sleep(15 * SLEEP_SCALE)
     print(f"merged {pr.get('url', '')}")
     return "merged"
+
+
+MERGE_QUEUE_Q = ("query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n)"
+                 "{state,isInMergeQueue,mergeQueueEntry{state},autoMergeRequest{enabledAt}}}}")
+
+
+def merge_queue_state(cwd, pr):
+    """(PR state, why GitHub holds it): its merge-queue entry state (QUEUED, AWAITING_CHECKS,
+    MERGEABLE, UNMERGEABLE, LOCKED), AUTO_MERGE when auto-merge is armed instead, or None when
+    GitHub holds it for neither (or gh cannot say)."""
+    owner, repo = pr_owner_repo(pr)
+    try:
+        out = json.loads(gh("api", "graphql", "-f", f"query={MERGE_QUEUE_Q}", "-F", f"o={owner}", "-F", f"r={repo}",
+                            "-F", f"n={pr['number']}", cwd=cwd))
+        node = out["data"]["repository"]["pullRequest"]
+    except (Fail, subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as e:
+        warn(f"could not read the merge queue state ({e})")
+        return None, None
+    if node.get("isInMergeQueue"):
+        return node.get("state"), (node.get("mergeQueueEntry") or {}).get("state") or "QUEUED"
+    return node.get("state"), "AUTO_MERGE" if node.get("autoMergeRequest") else None
 
 
 def changed_paths(ctx, cwd, head):
@@ -1017,6 +1056,38 @@ def pr_merged_on_github(root, branch):
     if any(pr.get("state") == "OPEN" for pr in prs):
         return False
     return any(pr.get("state") == "MERGED" and tip_in_pr_head(root, branch, pr) for pr in prs)
+
+
+def only_clean_local_merges(root, branch):
+    """True when `branch` was never pushed and every commit on it that origin lacks is a clean
+    two-parent merge, so deleting it loses nothing: e.g. a PR branch with the base merged in
+    locally for an e2e run. Origin's commits are its branch heads and PR heads (merged PRs'
+    included) that this clone has; a hand-resolved conflict or any other commit refuses."""
+    try:
+        heads = [l.split("\t") for l in git("ls-remote", "origin", "refs/heads/*", "refs/pull/*/head", cwd=root,
+                                             timeout=120).splitlines()]
+    except (Fail, subprocess.TimeoutExpired) as e:
+        warn(f"could not list origin's refs ({e}); not checking {branch} for local-only work")
+        return False
+    if any(ref == f"refs/heads/{branch}" for _, ref in heads):
+        return False  # teardown would delete origin's copy too
+    # Only origin's heads that are the branch's own commits or a local ref's tip can hold them. Set
+    # arithmetic, not an object lookup per sha: git rescans its packs for each one it lacks, which
+    # takes most of a minute on a repo with tens of thousands of PRs.
+    local = set(git("rev-list", branch, cwd=root).split()) | set(git("for-each-ref", "--format=%(objectname)",
+                                                                     cwd=root).split())
+    have = {sha for sha, _ in heads} & local
+    # %T %P: the commit's tree, then its parents.
+    rows = [r.split() for r in git("log", "--format=%T %P", branch, "--stdin", cwd=root,
+                                   input="--not\n" + "\n".join(have) + "\n").splitlines()]
+    if any(len(r) != 3 for r in rows):
+        return False
+    for tree, *parents in rows:
+        p = subprocess.run([GIT, "merge-tree", "--write-tree", *parents], cwd=root, text=True,
+                           capture_output=True, timeout=120)
+        if p.returncode or p.stdout.split()[0] != tree:
+            return False
+    return True
 
 
 def host_path(wt, root):
@@ -1119,6 +1190,14 @@ def teardown(ctx, branch, dry_run=False, already_merged=False):
         raise Fail(f"{branch} is protected; outside the worktree, name the branch: pr-flow teardown <branch>")
     root = ctx.main_root
     wt = worktree_for_branch(root, branch)
+    if wt is None and not has_branch(root, branch):
+        # `watch --merge` tears down on merge, so a teardown after it finds nothing; with no
+        # local branch there is nothing to prove merged, and nothing here to delete.
+        if pushed_head(root, branch):
+            raise Fail(f"no local branch {branch}, but origin still has it; nothing here proves it merged, "
+                       "so it is left alone")
+        warn(f"no local branch or worktree for {branch}, nor on origin; already torn down")
+        return
     if wt is not None and wt.is_dir():
         dirty = git("status", "--porcelain", "--", ".", NOT_WORK, cwd=wt)
         if dirty:
@@ -1142,7 +1221,7 @@ def teardown(ctx, branch, dry_run=False, already_merged=False):
         ).returncode == 0
         # A squash or rebase merge lands the change as new commits, so the branch head is never an
         # ancestor of the base; GitHub's own merged state is the proof then.
-        if not merged and not pr_merged_on_github(root, branch):
+        if not merged and not pr_merged_on_github(root, branch) and not only_clean_local_merges(root, branch):
             raise Fail(f"branch {branch} is not merged into origin/{base} and GitHub has no merged PR for it; "
                        "refusing to delete it")
     if dry_run:
@@ -1361,7 +1440,7 @@ def cmd_watch(a):
                 print(f"PR changes {len(outside)} path(s) outside {allowed} (e.g. {outside[0]}); "
                       "not merging — it needs the user's approval")
             else:
-                verdict = do_merge(ctx, cwd, pr)
+                verdict = do_merge(ctx, cwd, pr, deadline)
     if verdict == "merged" and (not ctx.is_main or worktree_for_branch(ctx.main_root, ctx.branch)):
         # Ruling 1: a PR merged by someone else may not yet be an ancestor of the base in
         # this worktree — teardown failing here must never turn a merged verdict into exit 2.

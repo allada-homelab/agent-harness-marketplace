@@ -98,7 +98,8 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
    base branch requires counts as pending until it reports, and a draft, a
    conflict (`DIRTY`) or `UNKNOWN` mergeability is never green.
    `--merge` binds to the exact green commit (`--match-head-commit`) and refuses
-   (exit 2) if the head moved. A `green` reached only because a wait timed out
+   (exit 2) if the head moved. A PR GitHub holds in a merge queue (or for
+   auto-merge) after the merge call is waited on within `--timeout`. A `green` reached only because a wait timed out
    (no check ever reported) still exits 0 with `watch green`, but `--merge` does
    not merge it and says so: merge by hand once there is evidence CI ran.
 6. **Merge only when told.** Use `pr-flow watch --merge` only when the user
@@ -112,7 +113,9 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
 7. **Teardown & GC** — `pr-flow teardown [branch]` (from outside the worktree;
    name `<branch>` or the start slug from main) removes the worktree and deletes the branch
    locally **and on origin** once merged (ancestor of `origin/<base>` or a
-   `MERGED` PR whose head matches the local branch). If `devc` is on `PATH`,
+   `MERGED` PR whose head matches the local branch). A never-pushed branch whose
+   only commits origin lacks are clean local merges (an e2e branch with the base
+   merged in) is removed too. If `devc` is on `PATH`,
    teardown best-effort runs `devc down` first (translating to the host path via
    `LOCAL_WORKSPACE_FOLDER` inside dev containers), then stops each process still running
    from the worktree that its launching shell left behind (parent pid 1), so a background

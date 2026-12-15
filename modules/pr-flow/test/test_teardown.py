@@ -392,6 +392,88 @@ def test_watch_merge_tolerates_post_merge_read_lag(repo):
     assert not wt.exists()
 
 
+def queued(entry=None, auto=False):
+    return {"state": "OPEN", "isInMergeQueue": bool(entry), "mergeQueueEntry": entry and {"state": entry},
+            "autoMergeRequest": {"enabledAt": "t"} if auto else None}
+
+
+@pytest.mark.parametrize("queue, timeout, rc, out", [
+    ([queued("AWAITING_CHECKS"), queued("MERGEABLE"), {"state": "MERGED"}], "3600", 0,
+     "in the merge queue (AWAITING_CHECKS)"),
+    ([queued(auto=True), {"state": "MERGED"}], "3600", 0, "in the merge queue (AUTO_MERGE)"),
+    ([queued("QUEUED")], "0", 14, "still waiting in the merge queue"),
+    ([queued("UNMERGEABLE")], "3600", 2, "UNMERGEABLE"),
+    ([queued()], "3600", 2, "after 5 reads"),
+])
+def test_watch_merge_waits_while_the_pr_is_in_a_merge_queue(repo, queue, timeout, rc, out):
+    root, wt = merged_branch(repo, "mq")
+    head = git("rev-parse", "HEAD", cwd=wt)
+    r = run("-C", str(wt), "watch", "--merge", "--timeout", timeout, cwd=root,
+            replay={"pr_view": [pr(checks=[check("SUCCESS")], head=head)], "merge_lag": 8, "merge_queue": queue})
+    assert r.returncode == rc, r.stderr
+    assert out in r.stdout + r.stderr
+    assert wt.exists() == (rc != 0)
+
+
+@pytest.mark.parametrize("on_origin, rc", [(False, 0), (True, 2)])
+def test_teardown_of_a_branch_already_torn_down_is_ok(repo, on_origin, rc):
+    # `watch --merge` tore it down on merge; a teardown after it must not call the PR unmerged,
+    # but a branch origin still has is not proven merged by anything local.
+    root, _ = merged_branch(repo)
+    assert run("teardown", "feat/w", cwd=root).returncode == 0
+    if on_origin:
+        git("push", "-q", "origin", "HEAD:refs/heads/feat/w", cwd=root)
+    r = run("teardown", "feat/w", cwd=root, replay={})
+    assert r.returncode == rc, r.stderr
+    assert ("already torn down" in r.stderr) == (rc == 0)
+
+
+def unpushed_e2e_branch(repo, conflict=False):
+    """A PR branch with main merged in locally for an e2e run, never pushed: its only commit
+    origin lacks is that merge, hand-resolved when `conflict`."""
+    root, _ = repo
+    pushed_pr_branch(repo, "pr", ["f.txt"])
+    (root / ("f.txt" if conflict else "m.txt")).write_text("main\n")
+    git("add", "-A", cwd=root)
+    git("commit", "-q", "-m", "main moves on", cwd=root)
+    git("push", "-q", "origin", "main", cwd=root)
+    assert run("start", "e2e", cwd=root).returncode == 0
+    wt = root / ".claude" / "worktrees" / "feat-e2e"
+    git("reset", "-q", "--hard", "origin/feat/pr", cwd=wt)
+    subprocess.run(["git", "merge", "-q", "--no-edit", "origin/main"], cwd=wt, capture_output=True)
+    if conflict:
+        (wt / "f.txt").write_text("resolved by hand\n")
+        git("add", "f.txt", cwd=wt)
+        git("commit", "-q", "--no-edit", cwd=wt)
+    return root, wt
+
+
+@pytest.mark.parametrize("conflict, local_commit, rc", [
+    (False, False, 0),  # a clean local merge of two pushed heads holds nothing new
+    (True, False, 2),   # a hand-resolved conflict exists nowhere else
+    (False, True, 2),   # nor does a commit made on top
+])
+def test_teardown_of_an_unpushed_branch_needs_every_commit_on_origin(repo, conflict, local_commit, rc):
+    root, wt = unpushed_e2e_branch(repo, conflict)
+    if local_commit:
+        (wt / "local.txt").write_text("x\n")
+        git("add", "local.txt", cwd=wt)
+        git("commit", "-q", "-m", "local only", cwd=wt)
+    r = run("teardown", "feat/e2e", cwd=root, replay={})
+    assert r.returncode == rc, r.stderr
+    assert wt.exists() == bool(rc)
+    if rc:
+        assert "not merged" in r.stderr
+
+
+def test_teardown_never_counts_a_pushed_unmerged_branch_as_held_by_origin(repo):
+    # Its commits are on origin only as the branch itself, which teardown would delete.
+    root, _ = repo
+    wt, _ = pushed_pr_branch(repo, "pushed", ["p.txt"])
+    r = run("teardown", "feat/pushed", cwd=root, replay={})
+    assert r.returncode == 2 and wt.exists()
+
+
 def squash_merged_branch(repo, name="sq"):
     """Start, commit, push; then land the change on origin/main as a NEW commit (what GitHub's
     squash and rebase merges do) so the branch head is never an ancestor of the base."""

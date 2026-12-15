@@ -78,6 +78,12 @@ elif argv[0] == "api" and "/actions/runs" in argv[1]:
     else:
         # runs: the head's runs as [{"id": …, "name": <workflow name>}].
         print(json.dumps(replay.get("runs", [])))
+elif argv[:2] == ["api", "graphql"] and any("isInMergeQueue" in a for a in argv):
+    # merge_queue: successive answers (state, isInMergeQueue, mergeQueueEntry, autoMergeRequest); the last repeats.
+    answers = replay.get("merge_queue") or [{"state": "OPEN"}]
+    cur = answers[0] if len(answers) == 1 else answers.pop(0)
+    save()
+    print(json.dumps({"data": {"repository": {"pullRequest": cur}}}))
 elif argv[:2] == ["api", "graphql"]:
     gql_resps = replay.get("graphql_responses")
     if gql_resps:
