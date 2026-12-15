@@ -405,7 +405,10 @@ on the user's behalf to leave out more than that.
 Offer the findings as a fix list instead, blocking first; if they say fix,
 apply only decided findings, commit and push them, then re-run this workflow with
 `--since` before calling the PR done — `prepare` reviews the PR's pushed head, and
-fixes made by the judge introduce defects of their own.
+fixes made by the judge introduce defects of their own. Since a fix is reviewed only after it
+is on the PR, check it before the push: run the tests that cover each changed line and find
+every caller of a changed route, function or contract. When a check or the re-review shows a
+pushed fix broke something, revert that commit and push the revert first, then diagnose.
 
 **Anyone else's PR** — draft one review:
 
