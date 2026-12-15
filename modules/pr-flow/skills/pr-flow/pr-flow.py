@@ -1547,8 +1547,8 @@ def main(argv=None):
     m.add_argument("--draft", action="store_true",
                    help="watch a draft PR's CI; reports ci-green-awaiting-review, never green, so it never merges")
     w.add_argument("--timeout", type=float, default=3600)
-    w.add_argument("--interval", type=float, default=60)
-    w.add_argument("--interval-max", type=float, default=300)
+    w.add_argument("--interval", type=float, default=15)
+    w.add_argument("--interval-max", type=float, default=60)
     w.add_argument("--no-checks-grace", type=float, default=300,
                     help="seconds to keep polling an empty statusCheckRollup before treating it as green")
     w.add_argument("--no-runs-confirm", type=float, default=20,
