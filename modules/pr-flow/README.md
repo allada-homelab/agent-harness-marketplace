@@ -99,7 +99,10 @@ number or URL (`pr-flow watch 42`). On main without a PR named, it refuses and n
   and `mergeStateStatus: BLOCKED` by branch protection when no required review explains it.
 - **Merging**: `--merge` binds to the green commit (`gh pr merge --match-head-commit`),
   chooses the repo's allowed method (merge commit, else rebase, else squash), and tolerates
-  post-merge read-after-write lag (five reads, two seconds apart). `--merge-if-only <prefix>`
+  post-merge read-after-write lag (five reads, two seconds apart). A PR still `OPEN` after those
+  that GitHub holds in a merge queue (`isInMergeQueue`) or for auto-merge (`autoMergeRequest`) is
+  waited on every 15s for what is left of `--timeout`; `UNMERGEABLE` in the queue fails, and running
+  out of time exits `timeout` with the worktree kept. `--merge-if-only <prefix>`
   (repeatable) merges only when `git diff origin/<base>...<green head>` lists nothing outside
   the given exact files or directories. After a merge the worktree is torn down, unless the
   calling shell's cwd is inside it: then it is kept and the `pr-flow teardown <branch>` to run
@@ -113,7 +116,12 @@ number or URL (`pr-flow watch 42`). On main without a PR named, it refuses and n
 after verifying it is merged — either an ancestor of `origin/<base>` or a `MERGED` PR on
 GitHub whose head holds the local branch tip: `headRefOid` is the tip or a descendant of it,
 as after GitHub's Update branch (with no `OPEN` PR for that branch). `teardown <slug>` resolves
-to `feat/<slug>` when no branch is named exactly `<slug>`, as `start` does.
+to `feat/<slug>` when no branch is named exactly `<slug>`, as `start` does. A branch never
+pushed (e.g. a PR branch with the base merged in locally for an e2e run) is also removed when
+every commit on it that origin's branch and PR heads lack is a clean two-parent merge, so no
+work is lost; a hand-resolved conflict or any other local commit still refuses. A branch with no
+worktree, no local branch and no branch on origin left (already torn down by `watch --merge`)
+reports `teardown ok`.
 
 - `gc --dry-run` reports which worktrees would be swept without removing anything or invoking
   `devc`.
