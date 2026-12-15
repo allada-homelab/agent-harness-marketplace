@@ -150,7 +150,12 @@ ${CLAUDE_SKILL_DIR}/scripts/dual_review.sh status <RUN_DIR> round1
 
 Each agent lands in `<RUN_DIR>/round1/{claude,<peer>}.json`. A failed peer status
 line names the cause (credits, not logged in, sandbox, timeout, read no code); a
-failed Claude line gives its exit code and points at `claude.log`. If one side fails, fix the cause and re-run **only that side**:
+failed Claude line gives its exit code and points at `claude.log`. A peer out of
+credits or quota is not a failure: `run` archives that attempt and re-runs the
+peer slot in the same round as Claude `claude-sonnet-5-5`/`high`, under the peer's
+file names and ids, denied this round's Claude files; its status reads `ok — peer:
+claude-sonnet-5-5/high (fallback: <peer> out of credits)`. Each later round tries
+the peer again first. If one side fails, fix the cause and re-run **only that side**:
 
 ```bash
 ${CLAUDE_SKILL_DIR}/scripts/dual_review.sh run --only <peer> <RUN_DIR> round1 findings
@@ -353,7 +358,9 @@ the evidence goes to the user as Unresolved, per the severity rule above.
 Write `<RUN_DIR>/final.md` — the ledger a later re-review reads. One line per id:
 id · `file:line` · severity · action · disposition (blocking / non-blocking / nit /
 unresolved / not-worth-raising / author-deferred / withdrawn / rejected /
-dropped-by-judge) · provenance. Step 8 appends what was posted.
+dropped-by-judge) · provenance. Step 8 appends what was posted. When any round's
+peer status names the fallback, the ledger's first line says which rounds ran the
+peer as `claude-sonnet-5-5/high (fallback: <peer> out of credits)`.
 
 Then present, in this order and with these headings:
 
@@ -388,7 +395,9 @@ Then present, in this order and with these headings:
 
 Lead the summary with what only came out of the cross-examination — the findings
 one agent missed and the confident findings that died. That is what this workflow
-bought over a single review. Put the full PR URL in the summary and in every
+bought over a single review. If the peer ran as the Sonnet fallback, say so in
+the summary's first line: both reviewers were Claude models, so their agreement is
+weaker evidence than a cross-family pair's. Put the full PR URL in the summary and in every
 later message about it. Then go to Step 8.
 
 ## Step 8 — post
@@ -506,7 +515,9 @@ for the next `--since`.
 The default is always to finish the dual review. Recommending "just run Claude"
 is never the first option — the user has rejected it every time it was offered.
 
-1. Read the cause from `status` (credits, not logged in, sandbox, timeout). Give
+1. Out of credits or quota is handled by the Sonnet fallback above; you get here
+   for it only when the fallback also failed (its status says so — read
+   `<peer>.log`). Otherwise read the cause from `status` (not logged in, sandbox, timeout). Give
    the user the one-line fix — refill the workspace, `codex login` / `agy login`,
    re-run preflight — and stop until it is done. Then `run --only <peer>` the round.
 2. Never work around a denied launch: no hand-built `codex exec` or `agy -p`, no patched copy
@@ -545,7 +556,8 @@ is never the first option — the user has rejected it every time it was offered
 - **The account, not the sandbox.** In a container codex is logged in per
   container, and a workspace can run out of credits mid-run; both make codex
   answer nothing or fail fast. Preflight's login check and one-line probe catch
-  them up front; mid-run, `status` names them.
+  a logged-out account up front and report an exhausted one without failing;
+  mid-run, `status` names either, and an exhausted one runs the Sonnet fallback.
 - **Stacked PRs.** `prepare` detects them and warns both reviewers, but findings
   still arrive that belong to the parent branch. When a finding cites a line the
   diff does not touch, check it against `git diff <merge_base> <head>` before
