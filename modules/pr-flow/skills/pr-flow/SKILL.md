@@ -80,6 +80,14 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
    tags with `private-user-images` URLs in
    `gh api -H "Accept: application/vnd.github.html+json" repos/<owner>/<repo>/pulls/<n> -q .body_html`;
    a token request to the `user-attachments` URL gets a sign-in page.
+   **Other PRs and tickets in a PR body:** every mention of another PR, an
+   issue or a ticket is a hyperlink. Write a PR as its full URL or as
+   `[#<n>](<pr-url>)`: a bare `#<n>` autolinks only inside the same repo, while
+   `<owner>/<repo>#<n>` autolinks across repos. Write a ticket (Linear, Jira,
+   …) as a markdown link to its URL. Exception: when the repo's PR template or
+   tracker integration needs a bare key on a magic-word line (Linear's
+   `Fixes TEAM-123`, which Linear Release misses once it is linked), keep that
+   line bare as the template says and add a separate link line right under it.
 5. **Watch** — `pr-flow watch`, after every push, before reporting it: a push
    alone is not a result, and `watch` confirms the PR head matches the commit
    you pushed. Run `watch` from outside the worktree (using `-C <worktree>`):
