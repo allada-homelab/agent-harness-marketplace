@@ -3,7 +3,8 @@
 State is one SQLite file under $SWITCHBOARD_HOME (default ~/.switchboard). Commands:
 
   who [--all] | show SESSION | find TERM | whoami | doing TEXT | name NEW
-  post TEXT [--to NAME] [--topic T] [--wait DUR] | reply ID TEXT | feed [-n N] [--all] [--id N]
+  post TEXT [--to NAME] [--topic T] [--wait DUR] | reply ID TEXT | inbox [--wait DUR]
+  feed [-n N] [--all] [--id N]
   todo add|ls|take|set|done|drop ...
   ledger add TEXT [--rollback R] [--resource RES] | ledger ls [-n N] [--resource RES] [-v]
   stack|lease RES  status|join|leave|wait|acquire|renew|release|kick ...
@@ -836,7 +837,8 @@ def digest_text(db, row: sqlite3.Row, probe: bool) -> str:
         quiet = f" (+{len(others) - len(active)} quiet for over {IDLE_HIDE_SECS // 3600}h)" if len(active) < len(others) else ""
         lines.append(f"{len(active)} other active session(s){quiet}:")
         for s in active[:8]:
-            lines.append(f"- {display_name(s)} ({place_of(db, s)}, {ago(s['last_seen'])}): {status_of(db, s)}")
+            hold = f", holds {holders[s['id']]}" if s["id"] in holders else ""
+            lines.append(f"- {display_name(s)} ({place_of(db, s)}, {ago(s['last_seen'])}{hold}): {status_of(db, s)}")
     for adapter in load_adapters():
         if probe and _adapter_applies(adapter, row["cwd"] or os.getcwd()):
             lines += lease_report(db, adapter.RESOURCE, row["id"])
@@ -1149,6 +1151,10 @@ def cmd_find(args) -> None:
     live_sessions(db)
     term = " ".join(args.term)
     pattern = f"%{_like_escape(term)}%"
+    # A live lease is a claim: who holds TERM now comes before who touched it.
+    for lease in db.execute("SELECT * FROM leases WHERE resource LIKE ? ESCAPE '\\' ORDER BY resource", (pattern,)):
+        if holder_live(db, lease):
+            print(lease_lines(db, lease["resource"])[0])
     hits: dict[str, list] = {}
     for label, sql in FIND_SOURCES:
         for sid, ts, text in db.execute(sql, (pattern,)):
@@ -1223,6 +1229,22 @@ def cmd_post(args) -> None:
             raise SystemExit(3)
         time.sleep(REPLY_POLL_SECS)
     print(fmt_post(reply, POST_MAX_CHARS, me_id=row["id"]))
+
+
+def cmd_inbox(args) -> None:
+    """Print this session's unread posts. With --wait, first block until one addressed to it arrives."""
+    db = connect()
+    row = me(db)
+    if args.wait is not None:
+        deadline = now() + args.wait * 60
+        while not any(p["to_session"] == row["id"] for p in unread(db, row)):
+            if now() > deadline:
+                print(f"no post to you after {args.wait}m")
+                raise SystemExit(3)
+            time.sleep(REPLY_POLL_SECS)
+            # Re-read without me(): a background waiter must not keep the session looking active.
+            row = db.execute("SELECT * FROM sessions WHERE id = ?", (row["id"],)).fetchone()
+    print(deliver(db, row) or "no new posts")
 
 
 def cmd_reply(args) -> None:
@@ -1507,6 +1529,9 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--topic")
     s.add_argument("--wait", type=minutes, help="with --to: block until it replies (90, 10m); exit 3 at the timeout")
     s.set_defaults(fn=cmd_post)
+    s = sub.add_parser("inbox", help="your unread posts; --wait blocks until one addressed to you arrives")
+    s.add_argument("--wait", type=minutes, help="block until a post to you arrives (30, 30m); exit 3 at the timeout")
+    s.set_defaults(fn=cmd_inbox)
     s = sub.add_parser("reply", help="answer a post; it goes to that post's author only")
     s.add_argument("id", type=int)
     s.add_argument("text", nargs="+")

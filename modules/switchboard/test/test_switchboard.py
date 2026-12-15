@@ -135,12 +135,31 @@ class Switchboard(unittest.TestCase):
         self.cli("B", "lease", "box", "kick", "--note", "user asked")
         self.assertIn(f"you no longer hold box: {b_name} kicked you (user asked)", self.hook("A", "prompt", prompt="?"))
 
+    def test_inbox_waits_for_a_post_to_this_session(self):
+        for s in "AB":
+            self.hook(s, "session-start")
+        a_name = self.cli("A", "whoami").stdout.split()[0]
+        self.assertEqual(self.cli("A", "inbox").stdout.strip(), "no new posts")
+        timed_out = self.cli("A", "inbox", "--wait", "0", ok=False)
+        self.assertEqual(timed_out.returncode, 3, timed_out.stdout + timed_out.stderr)
+        waiting = subprocess.Popen([sys.executable, str(BIN), "inbox", "--wait", "1"],
+                                   stdout=subprocess.PIPE, text=True, env=self.env("A"), cwd=self.cwd)
+        self.cli("B", "post", "dev is green again")
+        self.cli("B", "post", "I am taking AI-7", "--to", a_name)
+        out, _ = waiting.communicate(timeout=30)
+        self.assertEqual(waiting.returncode, 0, out)
+        self.assertIn("I am taking AI-7", out)
+        self.assertIn("dev is green again", out)
+        self.assertEqual(self.cli("A", "inbox").stdout.strip(), "no new posts", "printed posts count as read")
+
     def test_registry_and_digest(self):
         self.hook("A", "session-start", source="startup")
         self.cli("A", "doing", "fixing", "AI-1")
+        self.cli("A", "lease", "ticket:AI-1", "acquire", "--purpose", "factory: build")
         digest = self.hook("B", "session-start", source="startup")
         self.assertIn("1 other active session", digest)
         self.assertIn("fixing AI-1", digest)
+        self.assertIn("holds ticket:AI-1", digest)
         who = self.cli("B", "who").stdout
         self.assertIn("work-sid-", who)
         self.assertIn("(you)", who)
@@ -280,10 +299,13 @@ class Switchboard(unittest.TestCase):
         self.assertIn("doing: AI-3217: stream reads", self.cli("B", "who").stdout)
         self.cli("B", "todo", "add", "rebase", "it", "--owner", a_name)
         self.assertIn(f"rebase it @{a_name}", self.cli("B", "todo", "ls").stdout)
+        self.cli("A", "lease", "ticket:AI-3217", "acquire", "--purpose", "factory: finish")
+        self.assertIn(f"ticket:AI-3217: held by {a_name}", self.cli("B", "find", "AI-3217").stdout.splitlines()[0])
         self.procs["A"].kill()
         self.procs["A"].wait()
         self.cli("B", "todo", "add", "x", "--owner", a_name, ok=False)  # only live sessions take work
         found = self.cli("B", "find", "AI-3217").stdout
+        self.assertNotIn("held by", found, "a dead holder's lease is no claim")
         self.assertIn(f"{a_name} (ended", found)
         self.assertIn(a_name, self.cli("B", "find", "feat/docs").stdout)
         self.assertIn("no session touched", self.cli("B", "find", "AI-9999").stdout)
