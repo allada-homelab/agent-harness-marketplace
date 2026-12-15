@@ -12,10 +12,15 @@ WORKTREE_ROOT="${DUAL_REVIEW_WORKTREES:-$HOME/.git-worktree}"
 PEER="${DUAL_REVIEW_PEER:-codex}"
 # Neon's effort is part of the model id, so agy gets no separate effort default.
 CODEX_DEFAULT_MODEL="gpt-6.1-terra" CODEX_DEFAULT_EFFORT="high" AGY_DEFAULT_MODEL="gemini-4-neon-medium"
+# When the peer's account is out of credits or quota, the round re-runs the peer
+# slot on this Claude model instead of stopping.
+FALLBACK_MODEL="claude-sonnet-5-5" FALLBACK_EFFORT="high"
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 info() { echo "  $*" >&2; }
 check_peer() { [[ "$PEER" == codex || "$PEER" == agy ]] || die "peer must be codex or agy, got: $PEER"; }
+# True when a *_failure_cause line says the peer's account is out of credits or quota.
+peer_out_of_credits() { [[ "$1" == "$PEER account is out of "* ]]; }
 
 # `timeout SECONDS cmd...`, portably.
 #
@@ -140,7 +145,7 @@ codex_failure_cause() {
   local errs
   errs=$(cat "$dir/codex.log" "$dir/codex.stdout" 2>/dev/null | grep -E '(^|[[:space:]])ERROR[: ]|panicked at' || true)
   if grep -qiE 'out of credits|insufficient_quota|quota exceeded|usage limit' <<<"$errs"; then
-    echo "codex account is out of credits/quota — refill it, then re-run this round with --only codex"; return
+    echo "codex account is out of credits/quota — refill it"; return
   fi
   if grep -qiE '401 Unauthorized|not logged in|please (log|sign) in' <<<"$errs"; then
     echo "codex is not logged in (401) — run 'codex login', then re-run this round with --only codex"; return
@@ -197,7 +202,7 @@ agy_failure_cause() {
     echo "agy timed out after ${AGENT_TIMEOUT:-?}s — raise --timeout or narrow the review"; return
   fi
   if grep -qiE 'quota|RESOURCE_EXHAUSTED|rate limit' "$dir/agy.log" 2>/dev/null; then
-    echo "agy account is out of quota (see 'agy usage') — wait or refill, then re-run this round with --only agy"; return
+    echo "agy account is out of quota (see 'agy usage') — wait or refill"; return
   fi
   if grep -qiE 'not logged in|unauthenticated|401|agy login' "$dir/agy.log" 2>/dev/null; then
     echo "agy is not logged in — run 'agy login', then re-run this round with --only agy"; return
@@ -248,14 +253,16 @@ cmd_preflight() {
   if [[ $PEER == agy ]]; then
     answer=$(jq -r 'select(.event == "result") | .result.response' "$probe_dir/$out" 2>/dev/null || true)
   else answer=$(cat "$probe_dir/codex.raw.json" 2>/dev/null || true); fi
+  local probe_note=answered
   if [[ $probe_rc -ne 0 ]] || ! grep -qi ok <<<"$answer"; then
     local cause; cause=$(AGENT_TIMEOUT=120 "${PEER}_failure_cause" "$probe_dir")
     [[ -n "$cause" ]] || cause="cause unknown; its log follows: $(tail -5 "$probe_dir/$PEER.log" 2>/dev/null)"
     rm -rf "$probe_dir"
-    die "$PEER could not answer a one-line probe (exit $probe_rc): $cause"
+    peer_out_of_credits "$cause" || die "$PEER could not answer a one-line probe (exit $probe_rc): $cause"
+    probe_note="$cause; until then each round runs the peer as $FALLBACK_MODEL/$FALLBACK_EFFORT"
   fi
   rm -rf "$probe_dir"
-  echo "$PEER probe : answered"
+  echo "$PEER probe : $probe_note"
   if [[ $PEER == agy ]]; then echo "agy sandbox : NONE — agy runs with --dangerously-skip-permissions and no --sandbox, so the PR's checkout runs with your credentials, network and agy's user MCP servers"
   elif [[ "$(uname -s)" != Linux ]]; then echo "codex sandbox : seatbelt (macOS, read-only)"
   elif [[ "$(codex_sandbox_mode)" == read-only ]]; then echo "codex sandbox : bubblewrap (read-only probe passed)"
@@ -641,6 +648,17 @@ launch_side() {
   ) &
 }
 
+# Moves a side's earlier results to <round>/attempt-N/, so a failed try stays on record.
+archive_attempt() {
+  local dir="$1" who="$2" f n=1 prev=0
+  for f in "$dir/$who".*; do [[ -e "$f" && "$f" != *.prompt.md ]] && prev=1; done
+  [[ $prev == 1 ]] || return 0
+  while [[ -e "$dir/attempt-$n/$who.exit" || -e "$dir/attempt-$n/$who.status" || -e "$dir/attempt-$n/$who.log" ]]; do n=$((n + 1)); done
+  mkdir -p "$dir/attempt-$n"
+  for f in "$dir/$who".*; do [[ "$f" == *.prompt.md ]] || mv "$f" "$dir/attempt-$n/"; done
+  info "$who: earlier attempt moved to $dir/attempt-$n/"
+}
+
 # ── run ──────────────────────────────────────────────────────────────────────
 # Dispatches the reviewers in parallel and blocks until both settle. Call this
 # with run_in_background and poll `status`; a real review takes many minutes.
@@ -713,26 +731,28 @@ Every other shell command (ls, cat, grep, find, rg, sed) is denied — read and 
   local claude_iso=(--permission-mode dontAsk --setting-sources "" --strict-mcp-config
     --tools "Read,Grep,Glob,Bash"
     --allowedTools "$claude_allow"
-    --settings '{"permissions":{"blockReadsOutsideWorkingDirectories":true}}'
     --add-dir "$RUN_DIR")
   local context_dirs=()
   if [[ -f "$run_dir/context_repos.txt" ]]; then
     local d; while IFS= read -r d; do [[ -n "$d" ]] && context_dirs+=(--add-dir "$d"); done < "$run_dir/context_repos.txt"
   fi
+  # A Claude reviewer on <who>'s prompt, answering into <who>.raw.json; an optional
+  # fourth argument is a path pattern its Read is denied.
+  launch_claude() {
+    local who="$1" model="$2" effort="$3" settings='{"permissions":{"blockReadsOutsideWorkingDirectories":true}}'
+    [[ -z "${4:-}" ]] || settings=$(jq -c --arg r "Read(/$4)" '.permissions.deny = [$r]' <<<"$settings")
+    launch_side "$dir" "$who" "$dir/$who.raw.json" \
+      claude -p "$claude_tools_note"$'\n\n'"$(cat "$dir/$who.prompt.md")" \
+      --model "$model" --effort "$effort" \
+      --output-format json --json-schema "$(cat "$schema_file")" \
+      --settings "$settings" "${claude_iso[@]}" ${context_dirs[@]+"${context_dirs[@]}"}
+  }
+  # claude wraps the answer in a result envelope.
+  claude_answer() { jq -e '.structured_output // (.result | fromjson) | objects' "$dir/$1.raw.json" > "$dir/$1.json" 2>/dev/null; }
 
   # Every check that can refuse the launch is above this line; only now move an
   # earlier attempt of the sides about to run out of the way.
-  local f n
-  for who in "${sides[@]}"; do
-    local prev=0
-    for f in "$dir/$who".*; do [[ -e "$f" && "$f" != *.prompt.md ]] && prev=1; done
-    if [[ $prev == 1 ]]; then
-      n=1; while [[ -e "$dir/attempt-$n/$who.exit" || -e "$dir/attempt-$n/$who.status" || -e "$dir/attempt-$n/$who.log" ]]; do n=$((n + 1)); done
-      mkdir -p "$dir/attempt-$n"
-      for f in "$dir/$who".*; do [[ "$f" == *.prompt.md ]] || mv "$f" "$dir/attempt-$n/"; done
-      info "$who: earlier attempt moved to $dir/attempt-$n/"
-    fi
-  done
+  for who in "${sides[@]}"; do archive_attempt "$dir" "$who"; done
   # A side with no prompt that has never run is an empty docket, not a failure.
   for who in claude "$PEER"; do
     [[ -f "$dir/$who.prompt.md" || -f "$dir/$who.status" ]] || echo "skipped (no prompt — empty docket)" > "$dir/$who.status"
@@ -747,11 +767,7 @@ Every other shell command (ls, cat, grep, find, rg, sed) is denied — read and 
 
   local pids=()
   if [[ " ${sides[*]} " == *" claude "* ]]; then
-    launch_side "$dir" claude "$dir/claude.raw.json" \
-      claude -p "$claude_tools_note"$'\n\n'"$(cat "$dir/claude.prompt.md")" \
-      --model "$CLAUDE_MODEL" --effort "$CLAUDE_EFFORT" \
-      --output-format json --json-schema "$(cat "$schema_file")" \
-      "${claude_iso[@]}" ${context_dirs[@]+"${context_dirs[@]}"}
+    launch_claude claude "$CLAUDE_MODEL" "$CLAUDE_EFFORT"
     pids+=($!)
   fi
   if [[ " ${sides[*]} " == *" codex "* ]]; then
@@ -776,10 +792,9 @@ Every other shell command (ls, cat, grep, find, rg, sed) is denied — read and 
   fi
   local pid; for pid in "${pids[@]}"; do wait "$pid" || true; done
 
-  # claude wraps the answer in a result envelope; codex writes the bare message;
-  # agy's last stream event carries it, only when the turn succeeded.
-  [[ " ${sides[*]} " != *" claude "* ]] || jq -e '.structured_output // (.result | fromjson)' "$dir/claude.raw.json" \
-     > "$dir/claude.json" 2>/dev/null || true
+  # codex writes the bare message; agy's last stream event carries it, only when
+  # the turn succeeded.
+  [[ " ${sides[*]} " != *" claude "* ]] || claude_answer claude || true
   [[ " ${sides[*]} " != *" codex "* ]] || jq -e . "$dir/codex.raw.json" > "$dir/codex.json" 2>/dev/null || true
   [[ " ${sides[*]} " != *" agy "* ]] || jq -se 'map(select(.event == "result")) | last | .result
       | select(.status == "SUCCESS") | .structured_output' "$dir/agy.stream.jsonl" > "$dir/agy.json" 2>/dev/null || true
@@ -814,6 +829,22 @@ Every other shell command (ls, cat, grep, find, rg, sed) is denied — read and 
         cause="$who ran no successful read in the PR worktree — it read no code, so its findings are unfounded"
       else cause="no valid JSON answer; see $who.log"; fi
       echo "failed (exit $(cat "$dir/$who.exit" 2>/dev/null || echo '?')): $cause" > "$dir/$who.status"
+      peer_out_of_credits "$cause" || continue
+      # Out of credits: re-run the peer slot now as Claude, with the Claude side's
+      # flags but the peer's prompt and file names, so later rounds read it as the
+      # peer. It starts after the Claude side has written this round's answer, so
+      # it is denied that side's files.
+      local fb="$FALLBACK_MODEL/$FALLBACK_EFFORT (fallback: $who out of credits)"
+      archive_attempt "$dir" "$who"
+      info "$who: out of credits — re-running the peer as $fb"
+      launch_claude "$who" "$FALLBACK_MODEL" "$FALLBACK_EFFORT" "$dir/claude.*"
+      wait $! || true
+      if claude_answer "$who"; then
+        echo "ok — peer: $fb" > "$dir/$who.status"
+      else
+        rm -f "$dir/$who.json"
+        echo "failed (exit $(cat "$dir/$who.exit" 2>/dev/null || echo '?')): peer $fb gave no valid answer; see $who.log" > "$dir/$who.status"
+      fi
     fi
   done
   # Only the sides started this run decide its exit code.
