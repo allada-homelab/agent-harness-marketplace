@@ -94,9 +94,6 @@ Calibration that past reviews got wrong, toward blocking:
 - **"Untested" does not downgrade a confirmed mechanism.** If you traced the
   failure, it is as blocking as its consequence; the missing probe is a merge
   precondition, not a reason to soften it.
-- **A deploy-order or cross-repo dependency is blocking until it has shipped.**
-  "The description says merge the other PR first" is not a guard. If this PR
-  breaks against what is deployed today, say so.
 - **A silent fallback on every request is a silent failure**, not a heads-up.
 - **Broken is blocking, wherever it breaks.** If merging leaves something a user
   or caller will hit that does not work — this PR's own feature, a shared
@@ -129,6 +126,11 @@ drop it rather than file it as a nit:
   will act on.
 - **Already on the PR.** If the PR description or an earlier commit in it already
   names the gap as known, it is not news.
+- **Merge and deploy order.** Assume the author merges and deploys in the right
+  order: the PRs this one needs (named in its description, in its related PRs, or
+  a companion PR in another repo) land first. "This breaks if it ships before #N"
+  is not a finding; review this PR as it will run once those have shipped. Only a
+  dependency nothing names is worth a line, and then as non-blocking.
 
 Separately from severity, set `action` — whether the fix is worth the author's
 time now. Weigh what the code is about to become: a defect on a path behind a

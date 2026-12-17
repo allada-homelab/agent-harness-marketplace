@@ -76,7 +76,8 @@ authority on the run, and its brief templates and schemas sit beside it under
 - **Broken is blocking, wherever it breaks.** If merging leaves something a user or
   caller will hit that does not work — the PR's own feature or anything else it
   touches — it is blocking, whatever both reviewers labelled it. Use common sense
-  about what a user sees, not which line would change.
+  about what a user sees, not which line would change. Judge it with the PRs it
+  depends on already merged and deployed: ordering is the author's.
 - **Finish the dual review.** When the peer fails, give the fix and re-run that side
   with `run --only <peer>`; never recommend dropping the peer first, never adjudicate its
   side yourself, never hand-edit run files. A single-reviewer result happens only
