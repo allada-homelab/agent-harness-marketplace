@@ -52,7 +52,7 @@ or owner-owns-design. `local-first` changes what you try first, not the bar a re
    background, with the same brief discipline. A subagent starts with none of this conversation, so
    its brief carries everything. Prefer a read-only subagent type for analysis.
 
-3. **Fan out in parallel** — independent briefs in one message, at most 4 local runs at a time.
+3. **Fan out in parallel** — independent briefs in one message, at most 8 local runs at a time.
    Parallel *writers* touch disjoint files; same-file pieces are one brief or run serially.
 
 4. **Gate every result on the artifact** — the real `git diff` plus `git status` for untracked

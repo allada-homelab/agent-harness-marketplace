@@ -88,8 +88,9 @@ means the run errored or its answer was truncated, 124 means it timed out, 2 a u
 | `--timeout SECS` | Wall-clock limit, default 1800 |
 
 - **One unit of work per run.** To fan out, issue the Bash calls **in parallel in one message**, at most
-  4 at a time: large-default serves 4 sequences, and extra runs queue on the GPU while their timeout
-  runs.
+  8 at a time: large-default serves up to 16 sequences, but they share the GPU's decode, so each
+  added run slows the others (about 260 tokens/s for one run, about 90 each at 16) and a run's
+  timeout keeps counting while it is slow.
 - **Parallel writers touch disjoint files.** Runs without `--read-only` share one working tree;
   two runs editing the same file clobber each other, sometimes silently. Same-file work is one run.
 - **Long runs go in the background.** Anything that may pass 2 minutes runs with Bash
