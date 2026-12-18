@@ -407,7 +407,9 @@ post them without asking as a **pending** GitHub review — the review, its inli
 comments and the disclosure, visible only to the user until they submit it from
 the PR's Files tab. This workflow never publishes a review itself; the user's own
 read comes first, every time. `no-post` ("don't post", "just show me") shows the
-draft here and posts nothing. What a draft carries is fixed below — never decide
+draft here and posts nothing; only the user's own words set it, never a caller
+running this workflow on their behalf, and posting the pending review needs no
+confirmation. What a draft carries is fixed below — never decide
 on the user's behalf to leave out more than that.
 
 **The user's own PR** (the PR author is the user): there is no one to post to.

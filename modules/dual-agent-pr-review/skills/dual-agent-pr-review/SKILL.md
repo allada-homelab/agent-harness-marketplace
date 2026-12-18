@@ -51,7 +51,10 @@ authority on the run, and its brief templates and schemas sit beside it under
   `prepare --since <that run dir>`, still with both reviewers.
 - A path to a sibling repository the PR depends on goes to `--context-repo`.
 - `no-post` (or "don't post", "just show me") posts nothing to GitHub at all; the run
-  then ends with the draft shown here.
+  then ends with the draft shown here. Only the user's own words turn posting off: a
+  caller running this skill on the user's behalf, such as an orchestrator or a batch of
+  reviews, never adds `no-post` itself. Posting the pending review needs no
+  confirmation, because publishing it stays the user's.
 
 ## Non-negotiables
 
