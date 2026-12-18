@@ -405,9 +405,11 @@ later message about it. Then go to Step 8.
 **Always a draft.** On anyone else's PR, once Step 7 has verified the findings,
 post them without asking as a **pending** GitHub review — the review, its inline
 comments and the disclosure, visible only to the user until they submit it from
-the PR's Files tab. This workflow never publishes a review itself; the user's own
+the PR's Files changed tab. This workflow never publishes a review itself; the user's own
 read comes first, every time. `no-post` ("don't post", "just show me") shows the
-draft here and posts nothing. What a draft carries is fixed below — never decide
+draft here and posts nothing; only the user's own words set it, never a caller
+running this workflow on their behalf, and posting the pending review needs no
+confirmation. What a draft carries is fixed below — never decide
 on the user's behalf to leave out more than that.
 
 **The user's own PR** (the PR author is the user): there is no one to post to.
@@ -457,7 +459,9 @@ pushed fix broke something, revert that commit and push the revert first, then d
   user picks the event when submitting. Recommend **Request changes** when the
   draft has a Blocking or Open-question comment, and **Comment** otherwise —
   requesting changes for non-blocking items alone holds a merge nothing should
-  hold. Never recommend Approve unless the user says so in words.
+  hold. Never recommend Approve unless the user says so in words, or the run is
+  clean (below). Never create a review with `event: APPROVE`: that publishes it
+  at once.
 - **Disclose the automation** at the end of the review body, so it goes public
   only with the review. It says the review came from this workflow and that the
   user will do a human pass once every comment is addressed. Take the login from
@@ -482,12 +486,22 @@ gh pr view <url> --json state,headRefOid,mergedAt
 
 - **Merged or closed** → stop and tell the user; do not post to it.
 - **Nothing postable survived** (no Blocking, Non-blocking or Unresolved finding
-  left to post) → post nothing, not even the disclosure.
+  left to post) → still post a pending review, with no inline comments. Its body
+  is an approval summary: the first line `LGTM. Dual review found no issues.`,
+  then one to three short bullets (what you verified, with `file:line`, and any
+  already-raised or deferred point worth a glance), then the disclosure. Recommend
+  **Approve**.
 - **Head moved since `prepare`** → diff old head to new head for the files the
   findings cite; drop or re-anchor findings the new commits fixed or moved, and
   say which.
-- **The user already posted a review on this PR since `prepare`** → show it and
-  ask before posting a second one.
+- **The user already approved this PR**, at any time, not only since `prepare`
+  (`gh api repos/<owner>/<repo>/pulls/<n>/reviews --jq '.[] | select(.user.login
+  == "<login>" and .state == "APPROVED")'`, the login from `gh api user --jq
+  .login`) → post nothing, neither the clean-run summary nor a findings draft.
+  Report the findings here and note that they already approved: submitting a
+  second approval duplicates it.
+- **The user already posted any other review on this PR since `prepare`** → show
+  it and ask before posting a second one.
 - **The user already has a pending review on this PR** (`gh api
   repos/<owner>/<repo>/pulls/<n>/reviews --jq '.[] | select(.state == "PENDING")'`
   — only the user's own pending review is visible to them) → show it and ask;
@@ -499,11 +513,13 @@ disclosure, a `comments` array of `{path, line, side: "RIGHT", body}`, and no
 <file>`. Check that the response's `state` is `PENDING`. Then append to `final.md`
 what was posted — the pending review URL and id, and every verified finding that
 was **not** posted with the reason — and show the user that ledger with the full
-review URL. Tell them how to publish it: open the PR's Files tab and choose
-**Finish your review →** the recommended event. Submit it yourself only when they
-ask you to, with the event they name: `gh api
+review URL. Tell them where it is: the PR's **Files changed** tab, under
+**Finish your review** (a pending review with only a body never shows on the
+Conversation tab). Say that GitHub sets the event only at submit, so they pick
+the recommended one (Approve, Request changes or Comment) there. Submit it
+yourself only when they ask you to, with the event they name: `gh api
 repos/<owner>/<repo>/pulls/<n>/reviews/<id>/events --method POST -f
-event=<REQUEST_CHANGES|COMMENT>`.
+event=<REQUEST_CHANGES|COMMENT|APPROVE>`.
 
 **Every run ends with cleanup**, whichever path it took (posted, `no-post`, or the
 user's own PR): run `dual_review.sh cleanup <RUN_DIR>` to remove the review

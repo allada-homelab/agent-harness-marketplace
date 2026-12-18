@@ -51,7 +51,10 @@ authority on the run, and its brief templates and schemas sit beside it under
   `prepare --since <that run dir>`, still with both reviewers.
 - A path to a sibling repository the PR depends on goes to `--context-repo`.
 - `no-post` (or "don't post", "just show me") posts nothing to GitHub at all; the run
-  then ends with the draft shown here.
+  then ends with the draft shown here. Only the user's own words turn posting off: a
+  caller running this skill on the user's behalf, such as an orchestrator or a batch of
+  reviews, never adds `no-post` itself. Posting the pending review needs no
+  confirmation, because publishing it stays the user's.
 
 ## Non-negotiables
 
@@ -83,8 +86,9 @@ authority on the run, and its brief templates and schemas sit beside it under
   side yourself, never hand-edit run files. A single-reviewer result happens only
   when the user chooses it, and is labelled so.
 - **Someone else's PR always gets a pending (draft) review** (Step 8), published
-  only when the user submits it; nothing is posted with `no-post`. The user's own PR
-  gets a fix list. Every Blocking, Non-blocking and Unresolved finding is its own
+  only when the user submits it; nothing is posted with `no-post`. A clean run still
+  posts one: no inline comments, a body that starts `LGTM. Dual review found no
+  issues.` The user's own PR gets a fix list, and a clean run there posts nothing. Every Blocking, Non-blocking and Unresolved finding is its own
   inline comment starting `[AI-Review]`, then a severity · category label (e.g.
   `[AI-Review] **[Non-blocking · documentation]**`). Nits, not-worth-raising and author-deferred findings, and ones
   an existing thread already covers are not posted — the user sees them, and
