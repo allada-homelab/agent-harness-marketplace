@@ -86,8 +86,9 @@ authority on the run, and its brief templates and schemas sit beside it under
   side yourself, never hand-edit run files. A single-reviewer result happens only
   when the user chooses it, and is labelled so.
 - **Someone else's PR always gets a pending (draft) review** (Step 8), published
-  only when the user submits it; nothing is posted with `no-post`. The user's own PR
-  gets a fix list. Every Blocking, Non-blocking and Unresolved finding is its own
+  only when the user submits it; nothing is posted with `no-post`. A clean run still
+  posts one: no inline comments, a body that starts `LGTM. Dual review found no
+  issues.` The user's own PR gets a fix list, and a clean run there posts nothing. Every Blocking, Non-blocking and Unresolved finding is its own
   inline comment starting `[AI-Review]`, then a severity · category label (e.g.
   `[AI-Review] **[Non-blocking · documentation]**`). Nits, not-worth-raising and author-deferred findings, and ones
   an existing thread already covers are not posted — the user sees them, and
