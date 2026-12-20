@@ -8,6 +8,7 @@ verified:
   - {by: okf-wiki/opus, at: 2026-09-26T14:22:38Z, commit: 6ac844bcd7e8}
   - {by: okf-wiki/haiku, at: 2026-10-10T03:34:47Z, commit: 41c5f19df087}
   - {by: okf-wiki/deepseek, at: 2026-10-25T07:09:54Z, commit: 2596aa106bc7}
+  - {by: okf-wiki/deepseek, at: 2026-12-20T17:04:39Z, commit: 17309c094cf7}
 sources:
   - {id: s1, resource: modules/pr-flow/skills/pr-flow/pr-flow.py, title: sh() passes cwd to subprocess.run; cmd_watch catches only Fail and TimeoutExpired}
   - {id: s2, resource: "session report 2026-09-16, BetterPostgresCheckpointer #135 during the python-template v0.25.0 rollout", title: watch died silently after a manual worktree remove}
@@ -48,7 +49,7 @@ between polls. A fix would catch `OSError` in the poll loop and refuse with a
 
 ## Verify
 
-- `modules/pr-flow/skills/pr-flow/pr-flow.py` :: `p = subprocess.run([str(a) for a in args], cwd=cwd, text=True, capture_output=True, timeout=timeout)`
+- `modules/pr-flow/skills/pr-flow/pr-flow.py` :: /subprocess\.run\(\[str\(a\) for a in args\], cwd=cwd, text=True, capture_output=True, timeout=timeout,/ => 1
 - `modules/pr-flow/skills/pr-flow/pr-flow.py` :: `except (Fail, subprocess.TimeoutExpired) as e:`
 - `modules/pr-flow/skills/pr-flow/pr-flow.py` :: `os.chdir(ctx.main_root)  # never end as a process whose cwd was just removed`
 - `modules/pr-flow/skills/pr-flow/pr-flow.py` :: /except \(Fail, subprocess\.TimeoutExpired, OSError\)/ => 0

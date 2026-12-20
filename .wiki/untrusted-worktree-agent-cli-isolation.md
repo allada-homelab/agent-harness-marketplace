@@ -5,11 +5,11 @@ description: A permission mode alone does not isolate an agent CLI run on untrus
 tags: [claude-p, injection, worktree]
 generated: {by: okf-wiki/unknown, at: 2026-12-12T16:12:37Z}
 verified:
-  - {by: okf-wiki/haiku, at: 2026-10-09T17:24:51Z, commit: 08add093dd31}
   - {by: okf-wiki/haiku, at: 2026-10-13T23:16:26Z, commit: d5ec0074c310}
   - {by: okf-wiki/deepseek, at: 2026-10-25T07:09:55Z, commit: 2596aa106bc7}
   - {by: okf-wiki/unknown, at: 2026-12-12T16:12:23Z, commit: de144e5949e5}
   - {by: okf-wiki/unknown, at: 2026-12-12T16:12:37Z, commit: de144e5949e5}
+  - {by: okf-wiki/deepseek, at: 2026-12-20T17:04:39Z, commit: 17309c094cf7}
 sources:
   - {resource: https://code.claude.com/docs/en/permission-modes, id: s1}
   - {resource: https://code.claude.com/docs/en/permissions, id: s2}
