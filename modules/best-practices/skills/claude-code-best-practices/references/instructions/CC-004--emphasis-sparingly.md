@@ -3,6 +3,9 @@ type: Best-Practice Rule
 title: Emphasis is rare
 description: Emphasis (`IMPORTANT`, `MUST`) on at most one or two lines per file; aggressive wording over-triggers on current models.
 tags: [prompting]
+generated: {by: "agent:claude-code", at: "2026-12-21T15:35:38.115547Z"}
+verified:
+  - {by: "agent:claude-code", at: "2026-12-21T15:35:38.115547Z", x-bp-against: "code.claude.com docs 2026-12-21"}
 ---
 
 **What.** Use `IMPORTANT`, `MUST`, or ALL-CAPS on at most one or two lines per
@@ -13,6 +16,9 @@ MUST use X").
 models (from Opus 4.5 on) follow plain instructions closely, so emphatic
 wording written for older models now causes overtriggering — applying a rule
 or tool where it doesn't belong.
+
+Source: https://code.claude.com/docs/en/best-practices#what-you-can-stop-doing
+> Older models sometimes needed the emphasis. Current ones follow a plainly worded line, and piling on emphasis mostly makes Claude over-apply the rule.
 
 **How.**
 

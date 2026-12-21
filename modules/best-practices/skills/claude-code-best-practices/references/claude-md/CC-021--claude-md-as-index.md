@@ -4,6 +4,9 @@ title: CLAUDE.md is an index; reference docs and `@path` imports don't save cont
 description: "`CLAUDE.md` is an index: keep API docs/schemas in skills or links, not inlined or `@path`-imported at launch."
 tags: [context-budget, documentation]
 x-bp-when: claude-md
+generated: {by: "agent:claude-code", at: "2026-12-21T15:35:38.864526Z"}
+verified:
+  - {by: "agent:claude-code", at: "2026-12-21T15:35:38.864526Z", x-bp-against: "code.claude.com docs 2026-12-21"}
 ---
 
 **What.** Treat `CLAUDE.md` as a concise index pointing to where details
@@ -15,6 +18,12 @@ than using `@path` imports for occasional content.
 splitting a large file into `@path` imports reorganizes it without reducing
 the always-loaded token cost. Reference material needed occasionally crowds
 out the instructions Claude needs on every turn.
+
+Source: https://code.claude.com/docs/en/memory#import-additional-files
+> Imported files are expanded and loaded into context alongside the CLAUDE.md that references them.
+
+Source: https://code.claude.com/docs/en/memory#write-effective-instructions
+> …don't reduce its context cost, because imported files load together with the CLAUDE.md that imports them.
 
 **How.**
 

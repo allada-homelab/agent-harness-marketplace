@@ -174,11 +174,20 @@ def test_review_threads_and_changes_requested(repo):
     assert r.returncode == 12
 
 
-def test_draft_pr_is_review(repo):
+def test_a_green_draft_waits_on_a_person_and_is_not_a_fix_round(repo):
     _, wt = opened(repo)
-    r = run("watch", cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS")], isDraft=True)]})
-    assert r.returncode == 12
-    assert "draft" in r.stdout
+    draft = {"pr_view": [pr(checks=[check("SUCCESS")], isDraft=True)]}
+    for _ in range(7):  # more than MAX_ATTEMPTS: a fix-class verdict would end attempts-exhausted
+        r = run("watch", cwd=wt, replay=draft)
+    assert r.returncode == 16 and last(r).startswith("pr-flow: watch ci-green-awaiting-review")
+    assert "the draft to be marked ready for review" in r.stdout
+
+
+def test_a_draft_with_changes_requested_is_still_review_and_says_why(repo):
+    _, wt = opened(repo)
+    r = run("watch", cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS")], isDraft=True,
+                                                    review="CHANGES_REQUESTED")]})
+    assert r.returncode == 12 and "reviewDecision=CHANGES_REQUESTED" in r.stdout
 
 
 def test_blocked_merge_state_is_review(repo):
@@ -841,7 +850,7 @@ def test_merge_if_only_leaves_a_draft_with_paths_outside_the_prefix_as_draft(rep
     git("push", "-q", "-u", "origin", "feat/w", cwd=wt)
     r = run("-C", str(wt), "watch", "--merge-if-only", ".wiki/", cwd=root,
             replay={"pr_view": [pr(checks=[check("SUCCESS")], head=head, isDraft=True)]})
-    assert r.returncode == 12, r.stderr
+    assert r.returncode == 16, r.stderr
     assert not any(c[:2] == ["pr", "ready"] for c in gh_calls(root))
     assert "gh pr ready https://github.com/o/r/pull/7" in r.stdout
 

@@ -86,7 +86,8 @@ number or URL (`pr-flow watch 42`). On main without a PR named, it refuses and n
 - **Drafts**: `--draft` watches a draft PR's CI and reports failures as usual, but a green
   ends `ci-green-awaiting-review`, so it never merges (it excludes `--merge`). Under `--merge`,
   or `--merge-if-only` when every changed path is covered, a draft is marked ready
-  (`gh pr ready`) and re-polled; otherwise a draft ends `review` once CI finishes.
+  (`gh pr ready`) and re-polled; otherwise a draft whose CI is green ends
+  `ci-green-awaiting-review` too, since marking it ready is a person's step and not a fix round.
 
 - **Stale-head protection**: every poll queries `git ls-remote origin refs/heads/<branch>`
   and refuses to classify a snapshot whose `headRefOid` lags the pushed commit (bounded by
@@ -99,7 +100,7 @@ number or URL (`pr-flow watch 42`). On main without a PR named, it refuses and n
   zero runs means the run has not registered yet, so it waits out `--no-checks-grace`
   (default 300s) and treats the result as unverified. Empty-rollup and stale-head sleeps are capped at
   `--no-checks-poll` (default 15s).
-- **Review verdict**: reports draft PRs, unresolved review threads and `CHANGES_REQUESTED`,
+- **Review verdict**: reports unresolved review threads and `CHANGES_REQUESTED`,
   and `mergeStateStatus: BLOCKED` by branch protection when no required review explains it.
 - **Merging**: `--merge` binds to the green commit (`gh pr merge --match-head-commit`),
   chooses the repo's allowed method (merge commit, else rebase, else squash), and tolerates
@@ -118,7 +119,8 @@ number or URL (`pr-flow watch 42`). On main without a PR named, it refuses and n
 
 ## Teardown & GC
 
-`teardown` and `gc` remove the worktree and delete the branch locally **and on origin**, only
+`teardown` and `gc` remove the worktree and delete the branch locally **and on origin** (`gc` keeps
+a worktree the calling shell is inside and prints the `teardown` to run), only
 after verifying it is merged — either an ancestor of `origin/<base>` or a `MERGED` PR on
 GitHub whose head holds the local branch tip: `headRefOid` is the tip or a descendant of it,
 as after GitHub's Update branch (with no `OPEN` PR for that branch). `teardown <slug>` resolves

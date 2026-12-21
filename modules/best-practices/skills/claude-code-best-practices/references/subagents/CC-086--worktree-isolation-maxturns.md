@@ -4,6 +4,10 @@ title: "Isolate parallel writer subagents with `isolation: worktree` and bound r
 description: "Isolate parallel writer subagents with `isolation: worktree` and bound every custom subagent with `maxTurns`."
 tags: [concurrency, resource-limits, filesystem]
 x-bp-when: subagents
+generated: {by: "agent:claude-code", at: "2026-12-21T15:35:52.752329Z"}
+verified:
+  - {by: "agent:claude-code", at: "2026-12-21T15:35:36.432914Z", x-bp-against: "code.claude.com docs 2026-12-21"}
+  - {by: "agent:claude-code", at: "2026-12-21T15:35:52.752329Z", x-bp-against: "code.claude.com docs 2026-12-21"}
 ---
 
 **What.** On subagents that edit files and may run in parallel, set
@@ -16,6 +20,12 @@ each other's changes, corrupt build caches, and leave dirty git state that
 fails tests unpredictably. Without `maxTurns`, a subagent hitting a flaky
 test or ambiguous requirement can burn dozens of turns and thousands of
 tokens before timing out.
+
+Source: https://code.claude.com/docs/en/sub-agents
+> giving it an isolated copy of the repository.
+
+Source: https://code.claude.com/docs/en/sub-agents
+> marks the returned output as partial, and Claude can resume the subagent to continue its work.
 
 **How.**
 
