@@ -14,4 +14,7 @@ sizing, timeouts, drivers, migrations, and SQLite async guidance, see
 * [FAPI-070](FAPI-070--sync-session-in-async-route.md) - Never use a sync SQLAlchemy `Session` inside an `async def` route; inject an `AsyncSession` from a lifespan-owned `async_sessionmaker` and handle `None` as 404.
 * [FAPI-071](FAPI-071--async-engine-per-process.md) - Create one async engine and `async_sessionmaker` per process in `lifespan` (never per request), with per-replica pool sizing and driver timeouts (`PG-001`, `PG-014`, `PG-019`).
 * [FAPI-072](FAPI-072--alembic-over-create-all.md) - Manage schema with async Alembic (`alembic init -t async`) in a pre-deploy step; don't call `create_all()` in production.
-* [FAPI-096](FAPI-096--expire-on-commit-eager-loading.md) - Configure `async_sessionmaker(expire_on_commit=False)` and explicit eager loading (`selectinload`/`joinedload` + `lazy="raise"`) to prevent `MissingGreenlet` crashes.
+
+## Retired (IDs never reused)
+
+* [FAPI-096](FAPI-096--expire-on-commit-eager-loading.md) - Retired; consolidated into PG-018, which owns SQLAlchemy session and eager-loading behaviour.

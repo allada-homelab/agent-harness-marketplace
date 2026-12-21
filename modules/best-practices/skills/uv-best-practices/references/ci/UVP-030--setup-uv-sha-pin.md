@@ -4,18 +4,24 @@ title: Pin `astral-sh/setup-uv` to a commit SHA with the version tag in a commen
 description: Pin `astral-sh/setup-uv` to a full 40-char commit SHA with the version tag in a comment, paired with `version:` and pinned runners (`REPO-016`/`REPO-019`).
 tags: [pinning, supply-chain, ci]
 x-bp-when: ci
+generated: {by: "process:defect-fix", at: "2026-12-21T04:32:52.763213Z"}
+verified:
+  - {by: "process:defect-fix", at: "2026-12-21T04:32:52.763213Z", x-bp-against: "setup-uv v10.4.2 (36300bab3f61)"}
+sources:
+  - {id: "setup-uv-action", resource: "https://github.com/astral-sh/setup-uv/blob/v10.4.2/action.yml"}
 ---
 
 **What.** When using GitHub Actions, pin `astral-sh/setup-uv` to a full
 40-character commit SHA with the version tag in a trailing comment, and
-pin `version:` explicitly (UVP-080). For the general GitHub Actions
+set `version: latest-known` with `require-checksums: true` (UVP-080). For the general GitHub Actions
 SHA-pinning rule across all third-party actions and reusable workflows,
 see [REPO-019](../../../repo-best-practices/references/github-actions/REPO-019--action-commit-sha-pinning.md).
 
 ```yaml
-- uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+- uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
   with:
-    version: "0.13.7"
+    version: latest-known
+    require-checksums: true
 ```
 
 **Why.** This is the uv-specific application of
@@ -37,9 +43,10 @@ jobs:
     runs-on: ubuntu-24.04 # pinned runner image (REPO-016)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.7"
+          version: latest-known
+          require-checksums: true
           enable-cache: true
           python-version: "3.12"
       - run: uv sync --locked --all-extras --dev
@@ -57,7 +64,7 @@ gh api repos/astral-sh/setup-uv/git/refs/tags/v9.0.0 \
 Or in the GitHub UI: click the tag, copy the commit hash. Pair with
 versioned runner images
 ([REPO-016](../../../repo-best-practices/references/github-actions/REPO-016--pinned-runner-image.md))
-and an explicit `version:` pin (UVP-080).
+and a pinned uv version (UVP-080).
 
 **When NOT to apply.** Throwaway personal projects where supply-chain
 attack risk is low. Even there, the cost of a SHA pin is one line of

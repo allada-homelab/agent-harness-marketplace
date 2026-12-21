@@ -4,6 +4,11 @@ title: Scan dependencies with `govulncheck` in CI
 description: Scan dependencies and stdlib for known vulnerabilities in CI with pinned `govulncheck`; call-graph reachability keeps the findings actionable.
 tags: [supply-chain, ci, dependencies]
 x-bp-when: ci
+generated: {by: "process:defect-fix", at: "2026-12-21T04:32:00.119505Z"}
+verified:
+  - {by: "process:defect-fix", at: "2026-12-21T04:32:00.119505Z", x-bp-against: "govulncheck v1.11.0"}
+sources:
+  - {id: "govulncheck-tags", resource: "https://go.googlesource.com/vuln"}
 ---
 
 **What.** Run `golang.org/x/vuln/cmd/govulncheck` over the module in CI, next
@@ -34,7 +39,8 @@ CI vulnerability scanning is a convention across this library —
 go tool govulncheck ./...
 
 # Or pinned explicitly in CI (never @latest):
-go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
+go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+# v1.11.0's go.mod declares go 1.26.0
 ```
 
 `govulncheck -mode binary ./bin/server` scans a built artifact instead of

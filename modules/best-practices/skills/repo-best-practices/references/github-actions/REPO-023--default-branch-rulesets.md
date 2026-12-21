@@ -4,6 +4,11 @@ title: Protect the default branch with Repository Rulesets
 description: Protect the default branch with Repository Rulesets requiring pull requests, status checks, code-owner approval, and blocking force-pushes and deletions.
 tags: [code-review, permissions]
 x-bp-when: github-hosted
+generated: {by: "process:defect-fix", at: "2026-12-21T04:32:00.352311Z"}
+verified:
+  - {by: "process:defect-fix", at: "2026-12-21T04:32:00.352311Z", x-bp-against: "GitHub docs About rulesets"}
+sources:
+  - {id: "about-rulesets", resource: "https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets"}
 ---
 
 **What.** Protect the default branch (and release branches/tags) with
@@ -13,8 +18,8 @@ and blocking force-pushes and branch deletion.
 
 **Why.** `CODEOWNERS`, `zizmor`, secret scanning, and CI tests are only
 advisory if anyone with write access can push directly to `main` or
-force-push over history. Repository Rulesets supersede legacy branch
-protection rules, support layering across branches and tags (e.g., protecting
+force-push over history. Repository Rulesets work alongside legacy branch
+protection rules (all applicable rules are enforced), support layering across branches and tags (e.g., protecting
 `v*` release tags from deletion/repointing), and have explicit bypass audit
 trails.
 

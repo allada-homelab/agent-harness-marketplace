@@ -4,6 +4,14 @@ title: Use the top-level `models:` block for AI model dependencies
 description: Use the top-level `models:` block (Compose ≥2.38) for declarative AI-model dependencies via Docker Model Runner (Docker Engine or Desktop); `<KEY>_URL` / `<KEY>_MODEL` injected as env vars.
 tags: [configuration, compatibility]
 x-bp-when: compose
+x-bp-requires: compose>=2.38
+generated: {by: "process:defect-fix", at: "2026-12-21T04:34:04.824230Z"}
+verified:
+  - {by: "process:defect-fix", at: "2026-12-21T04:34:04.824230Z", x-bp-against: "compose-spec main schema; docker/compose v2.38.0 release notes"}
+sources:
+  - {id: "compose-spec-schema", resource: "https://github.com/compose-spec/compose-spec/blob/main/schema/compose-spec.json"}
+  - {id: "compose-v2-38-0", resource: "https://github.com/docker/compose/releases/tag/v2.38.0"}
+  - {id: "compose-models-ref", resource: "https://docs.docker.com/reference/compose-file/models/"}
 ---
 
 **What.** Compose ≥2.38 ships a [Docker Model
@@ -93,14 +101,15 @@ models:
     model: ai/llama3.2:1b
 ```
 
-To use an externally-managed model (already pulled / managed via
-`docker model pull`):
+A model entry has no `external:` form: the compose-spec schema requires
+`model` and allows only `model`, `name`, `context_size` and `runtime_flags`.
+A model you already pulled with `docker model pull` is named the same way,
+by its OCI reference in `model:`:
 
 ```yaml
 models:
   llm:
-    external: true
-    name: ai/llama3.2:1b
+    model: ai/llama3.2:1b
 ```
 
 The `ai/` namespace on Docker Hub hosts the community-curated model

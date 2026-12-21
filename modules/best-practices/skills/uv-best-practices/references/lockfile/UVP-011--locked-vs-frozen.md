@@ -3,6 +3,12 @@ type: Best-Practice Rule
 title: "`--locked` validates lock vs `pyproject.toml`; `--frozen` skips validation — they're not interchangeable"
 description: "`--locked` validates lock vs `pyproject.toml`; `--frozen` skips validation (both still install the project — use `--no-install-project` to skip it) — they're not interchangeable."
 tags: [lockfile, ci]
+generated: {by: "process:defect-fix", at: "2026-12-21T04:32:08.928618Z"}
+verified:
+  - {by: "process:defect-fix", at: "2026-12-21T04:32:08.928618Z", x-bp-against: "uv 0.14.0 sync docs; uv#9379"}
+sources:
+  - {id: "uv-sync-docs", resource: "https://github.com/astral-sh/uv/blob/0.14.0/docs/concepts/projects/sync.md"}
+  - {id: "uv-9379", resource: "https://github.com/astral-sh/uv/issues/9379"}
 ---
 
 **What.** Two superficially-similar flags with importantly different
@@ -30,13 +36,27 @@ the check needs project metadata. A deps-only layer wants
 # CI and deploys — enforce lockfile is current, install everything
 uv sync --locked
 
-# Already validated upstream (e.g. a prior `uv lock --check` gate) or
-# dynamic-metadata deps-only stage where `pyproject.toml` can't be built yet
+# The three --frozen exceptions below: validated by a prior `uv lock --check`
+# gate, a dynamic-metadata deps-only stage, or a workspace pass-1 stage
 uv sync --frozen --no-dev --no-install-project
 
 # Local dev — usually no flag (auto-locks); --locked if you want loud failure
 uv sync
 ```
+
+`--frozen` is the exception, and only in these three cases (the same list
+as UV-005):
+
+1. **A separate `uv lock --check` gate already ran** in the same pipeline,
+   so the validation `--frozen` skips has been done.
+2. **A deps-only layer with dynamic metadata** (`dynamic = ["version"]`)
+   where the project can't be built yet: `--locked` needs the project's
+   metadata and would build it ([uv#9379](https://github.com/astral-sh/uv/issues/9379)).
+3. **A workspace pass-1 stage** where the member `pyproject.toml` files
+   aren't copied yet, so validation can't run (the final sync uses
+   `--locked`).
+
+Anywhere else, use `--locked`.
 
 For Dockerfile two-pass syncs and when `--locked` vs `--frozen` applies
 inside container builds, see

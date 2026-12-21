@@ -62,7 +62,7 @@ Use when working with SQLite or PostgreSQL (Postgres) from Python — sqlite3, a
 Use when building or reviewing FastAPI services — APIRouter layout, create_app() factories, lifespan/TypedDict state, Pydantic v2 models, PATCH exclude_unset, Query() models, UploadFile streaming, WebSockets, Depends()/Security() async vs sync, OAuth2/JWT/Argon2 auth, pydantic-settings, async SQLAlchemy/async_sessionmaker/Alembic, TestClient/httpx/LifespanManager tests, RFC 9457 problem+json errors, OpenAPI client generation, Uvicorn proxy/body-limit/graceful-shutdown deployment, CORS, OpenTelemetry, request-id middleware, and /healthz /readyz probes (`FAPI-*`, `OBS-*`, `API-*`). General Python rules live in python-best-practices; database rules in databases-best-practices.
 
 * [SKILL.md](skills/fastapi-best-practices/SKILL.md) - when to apply it and how to find rules
-* [Async database](skills/fastapi-best-practices/references/async-db/index.md) - 4 rules (FAPI-)
+* [Async database](skills/fastapi-best-practices/references/async-db/index.md) - 3 rules (FAPI-)
 * [Dependencies](skills/fastapi-best-practices/references/dependencies/index.md) - 5 rules (FAPI-)
 * [Deployment](skills/fastapi-best-practices/references/deployment/index.md) - 4 rules (FAPI-)
 * [Error handling](skills/fastapi-best-practices/references/errors/index.md) - 5 rules (API-, FAPI-)
