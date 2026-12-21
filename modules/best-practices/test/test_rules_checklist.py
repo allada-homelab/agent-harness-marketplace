@@ -39,6 +39,13 @@ def verify(out):
     return run("checklist", "--verify", str(out))
 
 
+@pytest.fixture(autouse=True)
+def results_dir(tmp_path, monkeypatch):
+    """Keep every verify's record out of the real results store."""
+    monkeypatch.setenv("BP_RESULTS_DIR", str(tmp_path / "results"))
+    return tmp_path / "results"
+
+
 @pytest.fixture
 def out(tmp_path):
     out = tmp_path / "cl"
@@ -248,3 +255,81 @@ def test_repo_leaves_a_failing_detect_todo_with_its_error(tmp_path):
     assert p.returncode == 0, p.stderr
     assert re.search(r"\| todo \| detect failed \(exit \d+\): .*not a git repository", overview_row(out, "workspace"))
     assert verify(out).returncode == 1
+
+
+def first_rule(out):
+    """The ID of the first rule row in the checklist's first topic file."""
+    topic = sorted((out / SKILL).glob("*.md"))[0]
+    return re.search(r"^\| ([A-Z]+-\d+) \|", topic.read_text(), re.M).group(1), topic
+
+
+def records(results_dir):
+    return [json.loads(f.read_text()) for f in sorted(results_dir.glob("*.json"))]
+
+
+def test_verify_records_each_rules_status_outside_the_checkout(filled, results_dir):
+    rule, topic = first_rule(filled)
+    set_row(topic, rule, "fix", "pyproject.toml:3")
+    assert verify(filled).returncode == 0
+    (rec,) = records(results_dir)
+    assert rec["rules"][rule] == "fix"
+    assert set(rec["rules"].values()) == {"pass", "fix"}
+
+
+def test_reverifying_a_checklist_replaces_its_record(filled, results_dir):
+    rule, topic = first_rule(filled)
+    assert verify(filled).returncode == 0
+    set_row(topic, rule, "review", "who owns the lockfile?")
+    assert verify(filled).returncode == 0
+    (rec,) = records(results_dir)
+    assert rec["rules"][rule] == "review"
+
+
+def test_failed_verify_records_nothing(out, results_dir):
+    assert verify(out).returncode == 1
+    assert records(results_dir) == []
+
+
+def test_rows_skipped_by_an_na_tag_are_recorded_as_skipped(filled, results_dir):
+    overview = filled / "00-overview.md"
+    tag = re.search(r"^\| `([a-z-]+)` \|", overview.read_text(), re.M).group(1)
+    overview.write_text(re.sub(rf"^(\| `{tag}` \|.*\|) applies \| [^|]* \|$", r"\1 n/a | detect: no match |",
+                               overview.read_text(), flags=re.M))
+    assert verify(filled).returncode == 0
+    (rec,) = records(results_dir)
+    assert "skipped" in rec["rules"].values()
+
+
+def test_checklist_repo_names_the_audited_commit_in_the_record(tmp_path, results_dir):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "pyproject.toml").write_text('[project]\nname = "x"\n')
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run([*git, "remote", "add", "origin", "https://token@example.com/org/x.git"], check=True)
+    subprocess.run([*git, "add", "pyproject.toml"], check=True)
+    subprocess.run([*git, "commit", "-qm", "x"], check=True)
+    head = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    out = tmp_path / "cl"
+    assert run("checklist", str(out), SKILL, "--repo", str(repo)).returncode == 0
+    mark(out / "00-overview.md", "applies", "detect: matched")
+    for f in (out / SKILL).glob("*.md"):
+        mark(f, "pass", "pyproject.toml:1")
+    assert verify(out).returncode == 0
+    (rec,) = records(results_dir)
+    assert (rec["repo"], rec["commit"]) == ("https://example.com/org/x.git", head)  # credentials dropped
+
+
+def test_results_counts_each_rules_statuses_across_audits(tmp_path, results_dir):
+    for name, status in (("a", "pass"), ("b", "n/a")):
+        out = tmp_path / name
+        assert run("checklist", str(out), SKILL).returncode == 0
+        mark(out / "00-overview.md", "applies", "detect: matched")
+        for f in (out / SKILL).glob("*.md"):
+            mark(f, status, "pyproject.toml:1")
+        assert verify(out).returncode == 0
+    rule, _ = first_rule(tmp_path / "a")
+    p = run("results")
+    assert p.returncode == 0, p.stderr
+    assert "2 audit(s)" in p.stdout
+    assert re.search(rf"^{rule}\s+2\s+1\s+0\s+0\s+1\s+0$", p.stdout, re.M)
