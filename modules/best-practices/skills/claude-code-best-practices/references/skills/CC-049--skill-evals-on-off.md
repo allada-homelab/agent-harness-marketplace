@@ -4,6 +4,11 @@ title: Evaluate with the skill on and off
 description: At least three evals, each run with the skill on and off.
 tags: [testing]
 x-bp-when: skills
+generated: {by: "agent:claude-code", at: "2026-12-21T15:35:53.966424Z"}
+verified:
+  - {by: "agent:claude-code", at: "2026-12-21T15:35:34.961948Z", x-bp-against: "code.claude.com docs 2026-12-21"}
+  - {by: "agent:claude-code", at: "2026-12-21T15:35:40.713658Z", x-bp-against: "code.claude.com docs 2026-12-21"}
+  - {by: "agent:claude-code", at: "2026-12-21T15:35:53.966424Z", x-bp-against: "code.claude.com docs 2026-12-21"}
 ---
 
 **What.** Write at least three eval prompts that exercise real gaps. Run
@@ -12,6 +17,9 @@ each in a fresh session with the skill on, and again with it off
 
 **Why.** Without the off run there's no evidence the skill changes
 anything; a skill can cost context on every turn while adding nothing.
+
+Source: https://code.claude.com/docs/en/skills#evaluate-and-iterate-on-a-skill
+> run each one in a fresh session with the skill available and again with it turned off
 
 **How.**
 

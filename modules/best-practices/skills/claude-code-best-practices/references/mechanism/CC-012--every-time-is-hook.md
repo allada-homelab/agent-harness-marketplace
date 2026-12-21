@@ -3,6 +3,9 @@ type: Best-Practice Rule
 title: "\"Every time X, do Y\" is a hook"
 description: "\"Every time X, do Y\" is a hook, not prose; parse tool JSON safely instead of piping `jq` into `xargs`."
 tags: [hooks, input-validation]
+generated: {by: "agent:claude-code", at: "2026-12-21T15:35:31.705818Z"}
+verified:
+  - {by: "agent:claude-code", at: "2026-12-21T15:35:31.705818Z", x-bp-against: "code.claude.com docs 2026-12-21"}
 ---
 
 **What.** An instruction of the form "after every edit, run the formatter"
@@ -16,6 +19,9 @@ time, including in long sessions where the instruction has drifted out of
 attention. Piping unvalidated `jq` output through `xargs` fails on paths
 with spaces/quotes, passes literal `"null"` when `file_path` is absent, and
 opens shell-injection bugs ([CC-061](../hooks/CC-061--hook-input-untrusted.md)).
+
+Source: https://code.claude.com/docs/en/best-practices#deterministic-and-non-deterministic-instructions
+> Deterministic: you configure the instruction, and Claude Code (the harness) *has* to execute this. This can be a hook, a deny rule, or a managed setting. Claude Code applies this every time, no matter what the model decided to do.
 
 **How.**
 

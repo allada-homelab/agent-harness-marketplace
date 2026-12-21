@@ -4,9 +4,11 @@ title: Match the hook event to the lifecycle point
 description: Match the hook event to the lifecycle point (`PreToolUse` exit 2, `PostToolUse`, `Stop`, `SessionStart`, `PreCompact`) with tight command matching.
 tags: [signals, error-handling]
 x-bp-when: hooks
-generated: {by: "agent:claude-code", at: "2026-12-21T11:41:31.045569Z"}
+generated: {by: "agent:claude-code", at: "2026-12-21T15:35:43.269502Z"}
 verified:
   - {by: "agent:claude-code", at: "2026-12-21T11:41:31.045569Z", x-bp-against: "claude-code 2.1.353 (fbe9d926ef10)"}
+  - {by: "agent:claude-code", at: "2026-12-21T15:35:30.499937Z", x-bp-against: "code.claude.com docs 2026-12-21"}
+  - {by: "agent:claude-code", at: "2026-12-21T15:35:43.269502Z", x-bp-against: "code.claude.com docs 2026-12-21"}
 ---
 
 **What.** Pick the hook event that matches when the check must run:
@@ -21,6 +23,12 @@ when to choose a hook over prose.)
 `PreToolUse` runs before the write exists; blocking a push in `PostToolUse`
 runs after the remote already received the commits; running a slow test
 suite on every `PostToolUse` instead of `Stop` stalls every edit.
+
+Source: https://code.claude.com/docs/en/hooks-guide
+> Without a matcher, a hook fires on every occurrence of its event. Matchers let you narrow that down.
+
+Source: https://code.claude.com/docs/en/hooks-guide
+> Can block it
 
 **How.** Pair a `PreToolUse` hook with an `"if":` filter ([CC-084](CC-084--hook-if-filter-async.md))
 so the script runs only on `git push`, and match branch targets strictly

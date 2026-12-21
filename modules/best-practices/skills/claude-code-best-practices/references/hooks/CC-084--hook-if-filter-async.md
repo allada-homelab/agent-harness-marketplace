@@ -4,9 +4,11 @@ title: "Filter hooks with `\"if\":` and run non-blocking work with `\"async\": t
 description: "Filter tool hooks with `\"if\":` permission patterns and mark non-blocking side-effect hooks `\"async\": true`."
 tags: [performance, permissions]
 x-bp-when: hooks
-generated: {by: "agent:claude-code", at: "2026-12-21T11:41:31.045569Z"}
+generated: {by: "agent:claude-code", at: "2026-12-21T15:35:43.861260Z"}
 verified:
   - {by: "agent:claude-code", at: "2026-12-21T11:41:31.045569Z", x-bp-against: "claude-code 2.1.353 (fbe9d926ef10)"}
+  - {by: "agent:claude-code", at: "2026-12-21T15:35:31.173570Z", x-bp-against: "code.claude.com docs 2026-12-21"}
+  - {by: "agent:claude-code", at: "2026-12-21T15:35:43.861260Z", x-bp-against: "code.claude.com docs 2026-12-21"}
 ---
 
 **What.** On tool hooks (`PreToolUse`, `PostToolUse`), add an `"if":`
@@ -22,6 +24,12 @@ are irrelevant. `"if":` filters inside Claude Code before spawning the
 command. Likewise, blocking the agent loop for a webhook notification or
 background log upload wastes wall-clock time on every turn; `"async": true`
 runs it out of band without stalling Claude.
+
+Source: https://code.claude.com/docs/en/hooks-guide#filter-by-tool-name-and-arguments-with-the-if-field
+> The `if` field uses permission rule syntax to filter hooks by tool name and arguments together.
+
+Source: https://code.claude.com/docs/en/hooks#run-hooks-in-the-background
+> Async hooks can't block or control Claude's behavior: response fields like `decision`, `permissionDecision`, and `continue` have no effect, because the action they would have controlled has already completed.
 
 **How.**
 
