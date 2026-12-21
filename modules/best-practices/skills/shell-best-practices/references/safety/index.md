@@ -7,6 +7,8 @@ How scripts report errors and keep failures from being masked.
 ## Applies to every project
 
 * [SH-013](SH-013--errors-to-stderr.md) - Write every error or diagnostic message to stderr (`>&2`), ideally through one `err()` helper, and keep stdout for the script's real output.
+* [SH-041](SH-041--strict-mode.md) - Put `set -euo pipefail` right after the shebang of every executable script, and handle the contexts where `-e` is ignored, unset-array expansion on bash before 4.4, and command substitutions that do not inherit `-e` in bash.
+* [SH-042](SH-042--trap-exit-cleanup.md) - Do all cleanup from a single `trap cleanup EXIT`, set right after the first resource is created; under `sh` (dash) also trap `INT` and `TERM` with `exit 130` / `exit 143`, because dash skips the EXIT trap on a signal.
 
 ## When: `bash`
 

@@ -148,8 +148,8 @@ Use when writing, reviewing or linting shell scripts — `.sh` and `.bash` files
 * [SKILL.md](skills/shell-best-practices/SKILL.md) - when to apply it and how to find rules
 * [Portability](skills/shell-best-practices/references/portability/index.md) - 5 rules (SH-)
 * [Quoting and expansion](skills/shell-best-practices/references/quoting/index.md) - 5 rules (SH-)
-* [Error handling](skills/shell-best-practices/references/safety/index.md) - 11 rules (SH-)
-* [Security](skills/shell-best-practices/references/security/index.md) - 2 rules (SH-)
+* [Error handling](skills/shell-best-practices/references/safety/index.md) - 13 rules (SH-)
+* [Security](skills/shell-best-practices/references/security/index.md) - 3 rules (SH-)
 * [Structure](skills/shell-best-practices/references/structure/index.md) - 7 rules (SH-)
 * [Tooling](skills/shell-best-practices/references/tooling/index.md) - 10 rules (SH-)
 
