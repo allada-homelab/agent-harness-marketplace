@@ -13,6 +13,12 @@
         "hooks": [
           { "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/wiki/edit-hint.py\"", "timeout": 5 }
         ]
+      },
+      {
+        "matcher": "Bash|Read|Edit|Write|MultiEdit",
+        "hooks": [
+          { "type": "command", "command": "python3 -I -S \"${CLAUDE_PLUGIN_ROOT}/skills/wiki/trigger-hint.py\"", "timeout": 5 }
+        ]
       }
     ],
     "Stop": [

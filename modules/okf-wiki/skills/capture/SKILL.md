@@ -35,10 +35,14 @@ claim: <one sentence, the description to write>
 why: <the evidence you saw, each claim tagged "observed:" (a command, log, commit or file you read this session) or "inferred:" (a guess at a cause)>
 version: <for a third-party tool's gotcha: the version you observed it on>
 anchor: <path> :: <symbol>   (or: none: <reason>)
+triggers: {commands: [<command text>], paths: [<glob>]}   (optional: the call that should surface it)
 ```
 
 One scribe brief may carry several concepts in sequence: `okf:` and `root:` once, then a
 `mode`/`type`/`claim`/`why`/`anchor` block per concept, each written before the next.
+
+Add `triggers:` when the next agent would hit this at a specific command or path and pay
+for missing it there (the wiki contract's `triggers` rule).
 
 Tag honestly: the scribe keeps an inferred cause out of a gotcha, so write one only after
 you confirmed it (reproduce it, read the source), or leave the cause out. A number from one
