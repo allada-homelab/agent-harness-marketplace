@@ -56,10 +56,11 @@ so parallel starts in one repo queue instead of failing on git's no-retry locks
 
 `open` refuses, before pushing, a new PR whose body (`--body-file <path>`, or `-` for stdin)
 has no `Verified by:` line naming the command(s) run, or no `Live:` line naming the entry point and
-scenario exercised on the real path (or `Live: NOT run — <why>` / `Live: n/a — <why>`); reusing an open PR sets no body and
+scenario exercised on the real path (or `Live: NOT run — <why>` / `Live: n/a — <why>`), each as a
+`<label>:` line or a `## <label>` heading with content under it; reusing an open PR sets no body and
 skips the check. Before pushing it also refuses a diff whose non-test part (`git diff --numstat
 origin/<base>...HEAD`, minus paths under `tests/`, `test/`, `__tests__/` and `test_*`, `*_test.*`,
-`*.spec.*`, `*.test.*` files) is over 50 added + deleted lines when HEAD's commit carries no
+`*.spec.*`, `*.test.*` files, and prose: `*.md` files and everything under `.wiki/`) is over 50 added + deleted lines when HEAD's commit carries no
 `Simplified:` trailer (written by `git commit --trailer 'Simplified: <what /simplify cut>'`);
 `--simplify-skipped <reason>` overrides it, prints the reason, and adds `Simplify skipped: <reason>`
 to a new PR's body. It also refuses detached `HEAD`, protected branches, branches with no commits ahead of their

@@ -311,3 +311,40 @@ def test_open_warns_when_a_task_pr_also_changes_the_wiki(repo):
     r = run("open", *body(wt), cwd=wt, replay={"pr_url": ""})
     assert r.returncode == 0, r.stderr
     assert "1 .wiki/ file(s) beside other work" in r.stderr
+
+
+@pytest.mark.parametrize("path", ["docs/guide.md", "README.md", ".wiki/note.md", ".wiki/img/layout.svg"])
+def test_open_does_not_count_prose_toward_the_simplify_gate(repo, path):
+    wt = big_worktree(repo, "prose", path=path)
+    r = run("open", *body(wt), cwd=wt, replay={"pr_url": ""})
+    assert r.returncode == 0, r.stderr
+
+
+def test_open_still_counts_code_beside_prose(repo):
+    wt = big_worktree(repo, "mixed", path="docs/guide.md")
+    (wt / "big.py").write_text("".join(f"x{i}\n" for i in range(51)))
+    git("add", "big.py", cwd=wt)
+    git("commit", "-q", "-m", "code", cwd=wt)
+    r = run("open", *body(wt), cwd=wt, replay={"pr_url": ""})
+    assert r.returncode == 2 and "51 lines" in r.stderr
+
+
+@pytest.mark.parametrize("text", [
+    "## Why\n\nx\n\n## Verified by\n\npytest -q (12 passed)\n\n## Live\n\nn/a — docs only\n",
+    "### Verified by:\n- pytest -q (12 passed)\n### Live\n- curl /healthz -> 200\n",
+])
+def test_open_accepts_verified_by_and_live_as_headings(repo, text):
+    wt = committed_worktree(repo, "heading")
+    r = run("open", *body(wt, text), cwd=wt, replay={"pr_url": ""})
+    assert r.returncode == 0, r.stderr
+
+
+@pytest.mark.parametrize(("text", "missing"), [
+    ("## Verified by\n\n## Live\n\nn/a — docs only\n", "Verified by:"),
+    ("## Verified by\n\npytest -q (12 passed)\n\n## Live\n", "Live:"),
+    ("## Verification\n\npytest -q (12 passed)\n\n## Live\n\nn/a\n", "Verified by:"),
+])
+def test_open_refuses_a_heading_with_nothing_under_it(repo, text, missing):
+    wt = committed_worktree(repo, "emptyheading")
+    r = run("open", *body(wt, text), cwd=wt, replay={"pr_url": ""})
+    assert r.returncode == 2 and f"`{missing}` line" in r.stderr

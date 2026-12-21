@@ -1527,8 +1527,10 @@ def cmd_watch(a):
 
 
 def _body_line(label):
-    """A `<label>:` line with content on it, or on the lines right after it."""
-    return re.compile(rf"^[ \t>*_-]*{label}:[*_]*[ \t]*(?:[\w`./]|(?=\n\s*\S))", re.M)
+    """A `<label>:` line with content on it or on the lines right after it, or a `## <label>`
+    heading with content under it before the next heading."""
+    return re.compile(rf"^(?:[ \t>*_-]*{label}:[*_]*[ \t]*(?:[\w`./]|(?=\n\s*\S))"
+                      rf"|#+[ \t]+{label}:?[ \t]*(?=\n\s*[^\s#]))", re.M)
 
 
 # A PR states how it was checked, so a reviewer can rerun it and a missing check is visible —
@@ -1539,15 +1541,17 @@ LIVE = _body_line("Live")
 # A non-test diff over SIMPLIFY_LINES needs a /simplify pass first, marked by a `Simplified:` trailer on HEAD.
 SIMPLIFY_LINES = 50
 TEST_PATH = re.compile(r"(^|/)(tests?|__tests__)/|(^|/)test_[^/]*$|_test\.[^/]*$|\.(spec|test)\.[^/]*$")
+# Prose is not what /simplify reviews: Markdown anywhere and everything under a repo's .wiki/.
+PROSE_PATH = re.compile(r"(^|/)\.wiki/|\.md$")
 
 
 def non_test_diff_lines(base, cwd):
-    """Added + deleted lines vs origin/<base>, outside test paths (binary files count 0)."""
+    """Added + deleted lines vs origin/<base>, outside test and prose paths (binary files count 0)."""
     n = 0
     for line in git("-c", "core.quotePath=false", "diff", "--numstat", "--no-renames", f"origin/{base}...HEAD",
                     cwd=cwd).splitlines():
         added, deleted, path = line.split("\t", 2)
-        if added != "-" and not TEST_PATH.search(path):
+        if added != "-" and not TEST_PATH.search(path) and not PROSE_PATH.search(path):
             n += int(added) + int(deleted)
     return n
 

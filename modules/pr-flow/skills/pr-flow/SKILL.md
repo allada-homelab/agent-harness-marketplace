@@ -49,8 +49,9 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
    path (`Live: curl /v1/chat with a 72k prompt -> coherent reply`) or why not
    (`Live: NOT run — <why>`; `Live: n/a — <why>` for a change with no runtime
    path, such as docs or a wiki capture). A unit test, synthetic input, cached
-   state or a subset of consumers is `Verified by:`, not `Live:`. `open`
-   refuses, before pushing, a body without either line. Before `open` or a `gh pr
+   state or a subset of consumers is `Verified by:`, not `Live:`. Each may
+   also be a `## Verified by` / `## Live` heading with the content under it.
+   `open` refuses, before pushing, a body without either. Before `open` or a `gh pr
    edit` of the body, check each factual claim in the draft file (a number,
    version, setting, what a command showed) against its source, or run a
    verifier agent on the draft; drop or mark as inferred any claim you did not
@@ -58,7 +59,8 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
    non-test diff against `origin/<base>` is over 50 added + deleted lines and
    HEAD's commit has no `Simplified:` trailer. Test paths are any under a
    `tests/`, `test/` or `__tests__/` directory, plus `test_*`, `*_test.*`,
-   `*.spec.*` and `*.test.*` files. Run /simplify, apply what it finds, then mark
+   `*.spec.*` and `*.test.*` files; prose does not count either (`*.md` files
+   and everything under `.wiki/`). Run /simplify, apply what it finds, then mark
    HEAD with `git commit --trailer 'Simplified: <what it cut>'` (or `git commit
    --amend --no-edit --trailer 'Simplified: <what it cut>'`). A later commit
    needs the trailer again. To open anyway, pass `--simplify-skipped "<reason>"`;
