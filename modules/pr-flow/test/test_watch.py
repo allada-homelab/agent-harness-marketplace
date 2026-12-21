@@ -216,7 +216,7 @@ def test_merge_refuses_on_grace_expired_green(repo):
     _, wt = opened(repo)
     r = run("watch", "--merge", "--no-checks-grace", "0", cwd=wt, replay={"pr_view": [pr(checks=[])]})
     assert r.returncode == 0, r.stderr
-    assert "refusing --merge" in r.stdout
+    assert "refusing --merge" in r.stdout and "pr-flow watch --merge again" in r.stdout
     calls = gh_calls(wt)
     assert not any(c[:2] == ["pr", "merge"] for c in calls)
 
@@ -822,7 +822,7 @@ def test_merged_while_the_callers_shell_is_in_the_worktree_keeps_it_and_names_th
             replay={"pr_view": [pr(state="MERGED", head=git("rev-parse", "HEAD", cwd=wt))]})
     assert r.returncode == 0 and last(r).startswith("pr-flow: watch merged")
     assert wt.exists()
-    assert f"cd {root}, then pr-flow teardown feat/w" in r.stderr
+    assert f"cd {root} && pr-flow teardown feat/w" in r.stderr
 
 
 def test_merge_marks_a_draft_ready_then_merges(repo):
@@ -961,3 +961,10 @@ def test_graphql_owner_and_repo_are_sent_as_strings(repo):
     call = next(c for c in gh_calls(wt) if c[:2] == ["api", "graphql"])
     assert call[call.index("o=o") - 1] == "-f" and call[call.index("r=r") - 1] == "-f"
     assert call[call.index("n=7") - 1] == "-F"
+
+
+def test_green_names_the_merge_command_to_use_on_the_users_go(repo):
+    _, wt = opened(repo)
+    r = run("watch", cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS")])]})
+    assert r.returncode == 0 and last(r).startswith("pr-flow: watch green")
+    assert "pr-flow watch --merge" in r.stdout and "gh pr merge" in r.stdout

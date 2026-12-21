@@ -111,8 +111,8 @@ number or URL (`pr-flow watch 42`). On main without a PR named, it refuses and n
   the given exact files or directories, and never in a repo that deploys on merge — one with
   `.agents/deploys-on-merge` (first line: what a merge deploys) at `origin/<base>` or the PR head;
   that PR ends `green` and unmerged, waiting for an explicit `--merge`. After a merge the worktree is torn down, unless the
-  calling shell's cwd is inside it: then it is kept and the `pr-flow teardown <branch>` to run
-  from the main checkout is printed.
+  calling shell's cwd is inside it: then it is kept and the `cd <main> && pr-flow teardown <branch>` to
+  run is printed. A plain `green` (no merge flag) names `pr-flow watch --merge` as the way to merge on the user's go.
 - **Sync hints**: conflict and behind-base hints tell the agent to rebase +
   `push --force-with-lease` on rebase-only repos or stacked branches, and merge otherwise.
 
@@ -127,7 +127,8 @@ pushed (e.g. a PR branch with the base merged in locally for an e2e run) is also
 every commit on it that origin's branch and PR heads lack is a clean two-parent merge, so no
 work is lost; a hand-resolved conflict or any other local commit still refuses. A branch with no
 worktree, no local branch and no branch on origin left (already torn down by `watch --merge`)
-reports `teardown ok`.
+reports `teardown ok`. `teardown` run from a shell inside the worktree it would remove refuses
+(exit 2) and prints the `cd <main> && pr-flow teardown <branch>` to run instead.
 
 - `gc --dry-run` reports which worktrees would be swept without removing anything or invoking
   `devc`.
