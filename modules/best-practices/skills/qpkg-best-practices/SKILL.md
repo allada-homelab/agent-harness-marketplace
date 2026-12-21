@@ -71,13 +71,13 @@ when its tag's check matches.
 
 | Tag | Applies when | Detect |
 |---|---|---|
-| `native-binary` | Package ships or builds compiled binaries | `git ls-files \| grep -qE '(^\|/)(x86_64\|arm_64\|arm-x41\|Cargo\.toml\|go\.mod\|Makefile\|CMakeLists\.txt)'` |
-| `web-ui` | Package declares a QTS web UI or proxy | `git grep -qE 'QPKG_WEBUI\|QPKG_WEB_PORT\|QPKG_USE_PROXY\|QPKG_DESKTOP_APP' -- '*qpkg.cfg*'` |
-| `vendor-patch` | Package inspects or runtime-patches a vendor QPKG | `git grep -qE '\.orig\|qbuild.*--extract\|QPKG-035\|vendor' -- 'shared/*' '*/shared/*' '*package_routines*'` |
-| `qbuild-hooks` | Build uses QDK setup/pre-build/post-build/teardown hooks | `git grep -qE 'QDK_(SETUP\|PRE_BUILD\|POST_BUILD\|TEARDOWN)\|--(setup\|pre-build\|post-build\|teardown)'` |
-| `config-files` | Package ships or migrates user-editable config files | `git grep -qE 'QPKG_CONFIG\|add_qpkg_config\|set_qpkg_config' -- '*qpkg.cfg*' '*package_routines*'` |
-| `cron` | Package installs scheduled cron jobs | `git grep -qE 'crontab\|crond\.sh'` |
-| `credentials` | Package generates or stores service credentials | `git grep -qiE 'password\|secret_key\|api_key\|credential\|token' -- 'shared/*' '*/shared/*' '*package_routines*' '*qpkg.cfg*'` |
+| `native-binary` | Package ships or builds compiled binaries | `git ls-files \| grep -E '(^\|/)(x86_64\|arm_64\|arm-x41\|Cargo\.toml\|go\.mod\|Makefile\|CMakeLists\.txt)'` |
+| `web-ui` | Package declares a QTS web UI or proxy | `git grep -lE 'QPKG_WEBUI\|QPKG_WEB_PORT\|QPKG_USE_PROXY\|QPKG_DESKTOP_APP' -- '*qpkg.cfg*'` |
+| `vendor-patch` | Package inspects or runtime-patches a vendor QPKG | `git grep -lE '\.orig\|qbuild.*--extract\|QPKG-035\|vendor' -- 'shared/*' '*/shared/*' '*package_routines*'` |
+| `qbuild-hooks` | Build uses QDK setup/pre-build/post-build/teardown hooks | `git grep -lE 'QDK_(SETUP\|PRE_BUILD\|POST_BUILD\|TEARDOWN)\|--(setup\|pre-build\|post-build\|teardown)'` |
+| `config-files` | Package ships or migrates user-editable config files | `git grep -lE 'QPKG_CONFIG\|add_qpkg_config\|set_qpkg_config' -- '*qpkg.cfg*' '*package_routines*'` |
+| `cron` | Package installs scheduled cron jobs | `git grep -lE 'crontab\|crond\.sh'` |
+| `credentials` | Package generates or stores service credentials | `git grep -liE 'password\|secret_key\|api_key\|credential\|token' -- 'shared/*' '*/shared/*' '*package_routines*' '*qpkg.cfg*'` |
 
 Last checked on 2026-11-30 against `qnap-dev/QDK` 2.5.3, QTS 5.x/6.1.0, and
 QuTS hero h5.x documentation.

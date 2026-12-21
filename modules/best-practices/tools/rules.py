@@ -29,6 +29,7 @@ from __future__ import annotations
 import collections
 import json
 import re
+import shlex
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -158,6 +159,26 @@ def applicability_rows(skill: str) -> list[list[str]]:
         if m:
             rows.append([m.group(1), *cells(ln)[1:3]])
     return rows
+
+
+def detect_problem(cell: str) -> str | None:
+    """Why a Detect cell is not one command that prints when its tag applies; None when it is."""
+    one = "must be one command in one code span (join alternatives with `||`)"
+    m = re.fullmatch(r"(`+)(.+)\1", cell)
+    if not m or re.search(rf"(?<!`){m.group(1)}(?!`)", m.group(2)):
+        return one
+    try:
+        words = list(shlex.shlex(m.group(2).replace("\\|", "|"), posix=True, punctuation_chars=True))
+    except ValueError as e:
+        return f"does not parse as a shell command ({e})"
+    if {";", "&", "&&"} & set(words):
+        return one
+    grep = False
+    for w in words:
+        grep = w == "grep" or (grep and w not in {"|", "||"})
+        if grep and (w in {"--quiet", "--silent"} or re.fullmatch(r"-[A-Za-z]*q[A-Za-z]*", w)):
+            return "must print what it matched, so no quiet grep: output means the tag applies"
+    return None
 
 
 def applicability(skill: str) -> list[str]:
@@ -394,6 +415,9 @@ def cmd_lint() -> int:
             warn(where, "description should be third-person")
         elif len(desc) < 80:
             warn(where, f"description is short ({len(desc)} chars); add trigger keywords")
+        for tag, _, detect in applicability_rows(skill.name):
+            if problem := detect_problem(detect):
+                err(where, f"Applicability tag `{tag}`: Detect {problem}")
         refs = skill / "references"
         if refs.is_dir() and subdirs(refs):
             text = sk.read_text()

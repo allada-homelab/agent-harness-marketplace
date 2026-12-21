@@ -53,11 +53,11 @@ when its tag's check matches.
 
 | Tag | Applies when | Detect |
 |---|---|---|
-| `pre-commit` | Repo uses pre-commit hooks | `git ls-files \| grep -qE '(^\|/)\.pre-commit-config\.ya?ml$'` |
-| `dependabot` | Repo configures Dependabot or Renovate | `git ls-files \| grep -qE '(^\|/)\.github/dependabot\.ya?ml$\|(^\|/)\.?renovate(rc)?\.json5?$\|(^\|/)\.github/renovate\.json5?$'` |
-| `just` | Repo uses a `justfile` task runner | `git ls-files \| grep -qiE '(^\|/)\.?justfile$'` |
-| `github-hosted` | Repo is hosted on GitHub | `git remote -v 2>/dev/null \| grep -qi 'github\.com'` |
-| `github-actions` | Repo defines GitHub Actions workflows | `git ls-files .github/workflows \| grep -qE '\.ya?ml$'` |
+| `pre-commit` | Repo uses pre-commit hooks | `git ls-files \| grep -E '(^\|/)\.pre-commit-config\.ya?ml$'` |
+| `dependabot` | Repo configures Dependabot or Renovate | `git ls-files \| grep -E '(^\|/)\.github/dependabot\.ya?ml$\|(^\|/)\.?renovate(rc)?\.json5?$\|(^\|/)\.github/renovate\.json5?$'` |
+| `just` | Repo uses a `justfile` task runner | `git ls-files \| grep -iE '(^\|/)\.?justfile$'` |
+| `github-hosted` | Repo is hosted on GitHub | `git remote -v 2>/dev/null \| grep -io 'github\.com'` |
+| `github-actions` | Repo defines GitHub Actions workflows | `git ls-files .github/workflows \| grep -E '\.ya?ml$'` |
 
 Last checked on 2026-11-30 against GitHub Actions secure-use docs, Dependabot
 options reference, `zizmor`, `gitleaks`, `just`, and `ruff 0.17.3`.

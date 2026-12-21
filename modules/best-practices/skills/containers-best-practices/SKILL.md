@@ -73,7 +73,7 @@ rules whose tag matched.
 | `compose` | The repo has a Compose file | `git ls-files \| grep -iE '(^\|/)(docker-)?compose[^/]*\.ya?ml$'` |
 | `devcontainer` | The repo has a dev container | `git ls-files \| grep -E '(^\|/)\.devcontainer(/[^/]+)*/devcontainer\.json$\|(^\|/)\.devcontainer\.json$'` |
 | `uv` | An image or Compose service uses uv | `git grep -lE 'astral-sh/uv\|uv (sync\|pip\|tool)' -- '*Dockerfile*' '*.dockerfile' '*compose*.y*ml'` |
-| `python-pip` | A Dockerfile installs Python packages with pip (excluding `uv pip`) | `git grep -E '\bpip3? install' -- '*Dockerfile*' '*.dockerfile' '*Containerfile*' \| grep -vqE '\buv[[:space:]]+pip'` |
+| `python-pip` | A Dockerfile installs Python packages with pip (excluding `uv pip`) | `git grep -E '\bpip3? install' -- '*Dockerfile*' '*.dockerfile' '*Containerfile*' \| grep -vE '\buv[[:space:]]+pip'` |
 | `go` | A Dockerfile builds a Go binary | `git grep -lE 'FROM.*golang\|\bgo (mod\|build)' -- '*Dockerfile*' '*.dockerfile' '*Containerfile*'` |
 | `node-js` | A Dockerfile builds a Node.js, TypeScript, Bun, React, or Next.js app | `git grep -lE 'FROM.*(node\|oven/bun)\|npm ci\|pnpm \|bun (install\|build\|run)' -- '*Dockerfile*' '*.dockerfile' '*Containerfile*'` |
 | `rust` | A Dockerfile builds a Rust crate | `git grep -lE 'FROM.*(rust\|cargo-chef)\|cargo (build\|chef)' -- '*Dockerfile*' '*.dockerfile' '*Containerfile*'` |
@@ -81,7 +81,7 @@ rules whose tag matched.
 | `cache-export` | A build exports its cache | `git grep -lE -- '--cache-to\|cache-to:\|cache_to:' -- .github .gitlab-ci.yml '*bake*' '*compose*.y*ml' scripts Makefile justfile` |
 | `multi-platform` | Images are built for more than one platform | `git grep -lE -- '(--platform[ =]\|platforms:).*(linux/[a-z0-9/]+,\|\[.*,)' -- .github .gitlab-ci.yml '*bake*' '*compose*.y*ml' scripts Makefile justfile` |
 | `attestations` | Builds attach SBOM or provenance | `git grep -lE -- '--(sbom\|provenance\|attest)\b\|^\s*(sbom\|provenance\|attest):' -- .github .gitlab-ci.yml '*bake*' scripts Makefile justfile` |
-| `docker-host` | The repo configures a Docker daemon | `git ls-files \| grep -E '(^\|/)daemon\.json$'`, or `git grep -lE 'userns-remap\|dockerd-rootless'` |
+| `docker-host` | The repo configures a Docker daemon | `git ls-files \| grep -E '(^\|/)daemon\.json$' \|\| git grep -lE 'userns-remap\|dockerd-rootless'` |
 
 Core rules (`DOCKER-001`–`039`, `DEVC-*`, `COMPOSE-*`, `BUILDX-001`–`015`,
 `SEC-*`, `UV-001`–`012`) were last checked on 2026-11-03 against docker/docs

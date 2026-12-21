@@ -57,8 +57,8 @@ then read the untagged rules plus the rules whose tag matched. `packaged` and
 | Tag | Applies when | Detect |
 |---|---|---|
 | `asyncio` | The code uses asyncio | `git grep -lE '^[[:space:]]*(import asyncio\|from asyncio\b)\|async def ' -- '*.py'` |
-| `ruff` | ruff is configured or run | `git ls-files \| grep -E '(^\|/)\.?ruff\.toml$'`; or `git grep -lE '^\[tool\.ruff\|ruff-pre-commit\|\bruff (check\|format)' -- '*pyproject.toml' '.pre-commit-config.yaml' '.github/**'` |
-| `pytest` | The test suite uses pytest | `git ls-files \| grep -E '(^\|/)(conftest\.py\|pytest\.ini\|\.?pytest\.toml\|tests?/test_[^/]*\.py)$'`; or `git grep -lE '^\[tool\.pytest\|import pytest' -- '*pyproject.toml' '*.py'` |
+| `ruff` | ruff is configured or run | `git ls-files \| grep -E '(^\|/)\.?ruff\.toml$' \|\| git grep -lE '^\[tool\.ruff\|ruff-pre-commit\|\bruff (check\|format)' -- '*pyproject.toml' '.pre-commit-config.yaml' '.github/**'` |
+| `pytest` | The test suite uses pytest | `git ls-files \| grep -E '(^\|/)(conftest\.py\|pytest\.ini\|\.?pytest\.toml\|tests?/test_[^/]*\.py)$' \|\| git grep -lE '^\[tool\.pytest\|import pytest' -- '*pyproject.toml' '*.py'` |
 | `logging-config` | The code configures logging | `git grep -lE 'logging\.(basicConfig\|config\.dictConfig\|config\.fileConfig)\|\b(dictConfig\|basicConfig)\(\|\.addHandler\(\|\.addFilter\(\|QueueHandler\|structlog\.configure' -- '*.py'` |
 | `structlog` | The code uses structlog | `git grep -lE '^[[:space:]]*(import\|from)[[:space:]]+structlog' -- '*.py'` |
 | `packaged` | The project declares a build backend | `git grep -lE '^\[build-system\]\|^(tool\.uv\.)?package[[:space:]]*=[[:space:]]*true' -- '*pyproject.toml'` |

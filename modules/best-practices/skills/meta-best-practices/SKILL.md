@@ -233,8 +233,14 @@ skill's `SKILL.md`, one row per tag:
 ```markdown
 | Tag | Applies when | Detect |
 |---|---|---|
-| `workspace` | The repo is a uv workspace | `git grep -q '^\[tool\.uv\.workspace\]' -- pyproject.toml` |
+| `workspace` | The repo is a uv workspace | `git grep -lE '^\[tool\.uv\.workspace\]' -- '*pyproject.toml'` |
 ```
+
+A `Detect` cell is one shell command in one code span, run from the
+repository root. It prints what it matched when the tag applies and
+nothing when it does not, so the output is also the audit evidence:
+write `git grep -l`, never `grep -q`, and join alternatives with `||`.
+`rules.py lint` rejects a cell that breaks either rule.
 
 Prefer `git grep` / `git ls-files` over raw `grep -r .` in `Detect`
 commands so untracked directories (`.venv/`, `node_modules/`,
