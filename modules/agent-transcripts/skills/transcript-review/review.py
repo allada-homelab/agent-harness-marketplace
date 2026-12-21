@@ -1134,12 +1134,10 @@ GOAL_MAX, SUMMARY_MAX, NOTE_MAX, LABEL_MAX = 300, 1500, 500, 60
 EVIDENCE_LISTS = ("turning_points", "went_well", "went_badly", "optimizations")
 ANALYSIS_KEYS = ("goal", "outcome", "summary", *EVIDENCE_LISTS, "root_causes", "recommendations")
 SEVERITIES = ("high", "medium", "low")
-# A new label at least this close (difflib ratio) to a recorded one is probably its synonym.
-# At 0.8 the recorded labels pair e.g. foreground-poll-loop with foreground-wait-loop, with
-# some unrelated pairs too: cheap in a warning, which is all it drives.
+# A new label this close (difflib ratio) to a recorded one is likely a synonym; it also pairs
+# some unrelated labels, which a warning can afford.
 LABEL_SIMILAR = 0.8
-# The hidden result behind a claim usually sits a few calls before it: in a 76-session run,
-# 90 of 263 unverified_claim items had a logged expand within 10 ords, 30 at the exact ord.
+# The hidden result behind a claim usually sits a few calls before the claim.
 CLAIM_EXPAND_ORDS = 10
 # A recommendation that only says nothing should change (themes counted one 4 times).
 NO_CHANGE = re.compile(r"(?:^|[.;:]\s+)(?:no (?:further )?change(?: needed)?|none needed"
@@ -1768,11 +1766,12 @@ def label_uses(fconn, skip: tuple | None = None) -> dict[str, Counter]:
     """label -> Counter(category -> items) over every recorded analysis but `skip`'s
     (run_id, harness, native_id), the one a re-record replaces."""
     uses: dict[str, Counter] = {}
-    for run_id, harness, native_id, body in fconn.execute(
-            "SELECT run_id, harness, native_id, body FROM session_analyses"):
-        if (run_id, harness, native_id) != skip:
-            for item in json.loads(body).get("went_badly", []):
-                uses.setdefault(item["label"], Counter())[item["category"]] += 1
+    for label, category in fconn.execute(  # in SQL: the bodies' other fields are the bulk
+            "SELECT json_extract(i.value, '$.label'), json_extract(i.value, '$.category')"
+            " FROM session_analyses a, json_each(a.body, '$.went_badly') i"
+            " WHERE NOT (a.run_id IS ? AND a.harness IS ? AND a.native_id IS ?)",
+            skip or (None, None, None)):
+        uses.setdefault(label, Counter())[category] += 1
     return uses
 
 
@@ -1793,9 +1792,7 @@ def analysis_warnings(fconn, run_id: int, harness: str, native_id: str, analysis
             warnings.append(f"{where}: label {label!r} is recorded under {elsewhere}, not "
                             f"{category}; use one category per label")
         elif label not in uses:
-            close = sorted(((difflib.SequenceMatcher(None, label, other).ratio(), other)
-                            for other in uses), reverse=True)
-            close = [other for ratio, other in close[:3] if ratio >= LABEL_SIMILAR]
+            close = difflib.get_close_matches(label, uses, n=3, cutoff=LABEL_SIMILAR)
             if close:
                 warnings.append(f"{where}: new label {label!r} is close to existing "
                                 f"{', '.join(close)}; reuse one if it is the same problem "
