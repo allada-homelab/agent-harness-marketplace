@@ -114,13 +114,13 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
      only with the user's OK on rebase-only repos or stacked branches, then
      rebase any PRs stacked above it layer by layer). Never force-push
      otherwise.
-   - `review` (12): unresolved review threads, changes requested, draft PR, or
+   - `review` (12): unresolved review threads, changes requested, or
      branch-protection block. Address threads (bots included) or the blocking
      condition, push, reply, watch again.
    - `ci-green-awaiting-review` (16): every automated check passed and only a
      person's step is left — a required review, an approval check
-     (`ownership`, Chromatic's `UI Review`/`UI Tests`), or a draft under
-     `--draft`. Not a fix and not merge-ready: report what it waits on and stop.
+     (`ownership`, Chromatic's `UI Review`/`UI Tests`), or a draft still to be
+     marked ready. Not a fix and not merge-ready: report what it waits on and stop.
    - `closed` (13): stop and report.
    - `timeout` (14): nothing finished within the hour, or GitHub kept the
      head's mergeability `UNKNOWN`; watch again.

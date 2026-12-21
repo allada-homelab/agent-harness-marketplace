@@ -690,12 +690,19 @@ def test_teardown_refuses_detached_head_without_branch_arg(repo):
     assert "detached" in r.stderr and wt.exists()
 
 
-def test_gc_from_inside_swept_worktree_chdirs_to_root(repo):
+def test_gc_keeps_the_worktree_the_callers_shell_is_in_and_names_the_teardown(repo):
     root, wt = merged_branch(repo, "gcself")
     r = run("gc", cwd=wt, replay={"merged_branches": ["feat/gcself"]})
     assert r.returncode == 0, r.stderr
-    assert not wt.exists()
-    assert "swept: feat/gcself" in r.stdout
+    assert wt.exists() and "kept:  feat/gcself" in r.stdout
+    assert f"cd {root} && pr-flow teardown feat/gcself" in r.stderr
+
+
+def test_gc_pointed_at_a_worktree_from_outside_it_sweeps_it(repo):
+    root, wt = merged_branch(repo, "gcself")
+    r = run("-C", str(wt), "gc", cwd=root, replay={"merged_branches": ["feat/gcself"]})
+    assert r.returncode == 0, r.stderr
+    assert not wt.exists() and "swept: feat/gcself" in r.stdout
 
 
 def test_watch_merge_recovers_from_transient_post_merge_poll_errors(repo):
