@@ -318,6 +318,7 @@ every session in a window, without reading any of them:
 ```bash
 uv run --script ./corpus.py sizes --since 2026-11-02
 uv run --script ./corpus.py anchors --since 2026-11-02            # --kind correction|interrupt|claim|push|merge
+uv run --script ./corpus.py turns --since 2026-11-02              # what the human typed, to a file
 uv run --script ./corpus.py thread 44203                          # a PR number, ticket id or branch
 review.py read <session> --around <ord> --window 12
 ```
@@ -327,7 +328,9 @@ rows and tool traffic; expect tool traffic to be several times the prose, which 
 hides it. `anchors` lists each human correction and interrupt, each claim that tests pass, a
 fix works or CI is green, and each push or merge with the last thing the human said before
 it (`after [87] go`), so an unapproved push stands out. Claims are found by wording, so a
-question ("merge once CI is green?") is listed too; the reader judges. `thread` lists every
+question ("merge once CI is green?") is listed too; the reader judges. Corrections are found
+by wording as well and most are missed; `turns` writes every short message the human typed to
+a file for a reader to label (the `transcript-learn` skill, step 1). `thread` lists every
 main session that mentions the term, oldest first, with its opening request, hit count, first
 mention and number of commits and pushes, so one piece of work can be followed across
 compactions, restarts and review rounds. `--around` prints only the messages within

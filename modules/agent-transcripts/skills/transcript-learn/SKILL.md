@@ -46,6 +46,10 @@ are the candidate lessons, and each issue's ord and quote are evidence `record-l
 accepts as they are. Take the sessions behind the clusters the user confirmed first, then
 go on with step 3.
 
+Readers work in parallel and cannot see each other's labels, so one problem can carry
+several names. Group the run's issues by cause before you count sessions, and record one
+lesson label per problem.
+
 ### 1. Get the queue
 
 ```bash
@@ -53,9 +57,8 @@ uv run --script ../transcript-review/review.py learn-queue --unlearned --limit 2
 ```
 
 Each row is a session with a lesson signal: review findings in a category a repo could
-have prevented (a correction, a retried failing approach, an ignored instruction, wasted
-exploration, an unnecessary question, tool friction or misuse), a short user correction,
-or an analysis that made recommendations. `score` counts the distinct signals.
+have prevented (every category but `secret_exposure` and `unresolved_end`), a short user
+correction, or an analysis that made recommendations. `score` counts the distinct signals.
 
 `repo` is worked out from what the session touched — file paths, `cd` and `git -C`
 targets, the working directory — and named `owner/name` after the checkout's `origin`. A
@@ -66,6 +69,25 @@ repos too. Sessions run in a dev container name container paths: add
 owner/name` keeps one repo's sessions.
 
 The queue is a ranking. Mine the first few rows, not the whole list.
+
+**Its `correction` marker misses most corrections.** It matches a few words ("no,",
+"wrong", "again"), and most corrections use none of them: over 287 typed messages it found
+1 of the 7 that two independent readers both called a correction, and 6 of its 9 matches
+were neither a correction nor a reported fault (seen 2026-12-21). When the user's own
+corrections matter, have a reader find them:
+
+```bash
+uv run --script ../transcript-analyze/corpus.py turns --since <date>
+```
+
+It writes each short message the user typed, with the end of the agent message before it,
+to one file and prints only the path. Give that path to one child agent (Sonnet on Claude
+Code, `large-default` on any other harness) to read whole, not to search with a pattern. It
+returns the `n` of each message where the user says the agent did, assumed or skipped
+something wrong, including one phrased as a question ("don't we already have X?"), and the
+`n` of each report that something the agent built does not work. That took about 110,000
+tokens for the 287 messages. Readers also return some that are only hints, so open each hit
+with `review.py read <session> --around <ord>` before it counts as evidence.
 
 ### 2. View one session
 
@@ -103,9 +125,15 @@ Pick the narrowest home that fits:
 | `skill` | a repeatable procedure, especially one with several steps or easy to get wrong | `.agents/skills/<name>/SKILL.md` plus a script beside it |
 | `hook` | it must be enforced, not remembered, or it bundles several skills | a repo hook or a repo-scoped plugin |
 | `rule` | every session in the repo must follow it | `AGENTS.md` / `CLAUDE.md` |
+| `tool` | the repo's own script or code caused it (a swallowed error, a missing option) | that script, with a test beside it |
 
 When the session ignored text the repo already has, more text will not help: choose a home
-that makes the step hard to get wrong (`skill` or `hook`).
+that makes the step hard to get wrong (`skill`, `hook` or `tool`).
+
+Before you record a lesson, look at the repo's default branch (`git fetch`, then `git grep
+<term> origin/<default>`): the fix may have landed since the session. When a rule is already
+there, `git log -S '<its words>'` gives the date it was added. Added after the session, the
+session is no evidence that the rule was ignored.
 
 ### 4. Record it
 
@@ -127,7 +155,7 @@ uv run --script ../transcript-review/review.py record-lessons <native_id> --run-
 ```
 
 - `repo`: `owner/name`, or `global`.
-- `home`: `wiki`, `skill`, `hook` or `rule`.
+- `home`: `wiki`, `skill`, `hook`, `rule` or `tool`.
 - `label`: a kebab-case name for the lesson, at most 60 characters. Run
   `lessons --repo <repo>` first and reuse the label of a lesson already recorded for the
   same thing: `lessons` groups sessions by it, and the count is the evidence.

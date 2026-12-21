@@ -175,6 +175,38 @@ def cmd_anchors(conn, args) -> int:
     return 0
 
 
+TURN_CHARS, BEFORE_CHARS = 600, 300  # a longer turn is a new instruction or a pasted log
+
+
+def typed_turns(conn, since) -> tuple[list[dict], int]:
+    """(each short message the human typed in a main session, with the end of what it answers;
+    how many longer ones were left out)."""
+    out, longer, before, session = [], 0, "", None
+    for native_id, harness, ord_, role, text, _ in conn.execute(
+            ANCHOR_SQL, {"max": SIGNAL_TEXT_MAX, "since": since, "until": None}):
+        if native_id != session:
+            session, before = native_id, ""
+        if role == "assistant":
+            before = (text or "").strip() or before
+            continue
+        said = human_text(text or "", harness)
+        if text is None or len(said) > TURN_CHARS:
+            longer += 1
+        elif said and not said.startswith(INTERRUPT):
+            out.append({"n": len(out) + 1, "session": native_id, "ord": ord_,
+                        "before": before[-BEFORE_CHARS:], "user": said})
+    return out, longer
+
+
+def cmd_turns(conn, args) -> int:
+    turns, longer = typed_turns(conn, args.since)
+    path = resolve_dest(args.dest) / "work" / "turns.jsonl"
+    write_private(path, "".join(json.dumps(t, ensure_ascii=False) + "\n" for t in turns))
+    print(f"{len(turns)} typed messages in {len({t['session'] for t in turns})} sessions"
+          f" ({longer} over {TURN_CHARS} characters left out): {path}")
+    return 0
+
+
 def cmd_thread(conn, args) -> int:
     require_fresh_fts(conn)
     hits = conn.execute(
@@ -377,8 +409,11 @@ def cmd_mine_next(conn, args) -> int:
         ords = ",".join(map(str, anchors)) or "-"
         mode, pages = reading_mode(conn, harness, native_id)
         if args.brief:
-            print(f"----- reader brief: {native_id}\n" + reader_brief(
-                dest, run_id, settings, native_id, n_sub, redo, mode, pages, flags, ords))
+            brief = reader_brief(dest, run_id, settings, native_id, n_sub, redo, mode, pages,
+                                 flags, ords)
+            path = work_dir(dest, run_id) / native_id / "brief.md"
+            write_private(path, brief)
+            print(f"----- reader brief: {native_id}\n{brief}\nbrief file: {path}")
         else:
             print(f"{native_id}\t{project}\t{n_sub}\t{redo}\t{flags}\t{ords}\t{mode}\t{pages}")
     return 0
@@ -441,6 +476,9 @@ def main(argv: list[str] | None = None) -> int:
                    choices=("correction", "interrupt", "claim", "push", "merge"),
                    help="only these kinds (repeatable)")
     a.add_argument("--limit", type=int, default=200)
+    tt = sub.add_parser("turns", help="write each short message the human typed to a file, for a"
+                                      " reader to label (nothing but the path is printed)")
+    tt.add_argument("--since", help="ISO date or timestamp; sessions started at or after it")
     t = sub.add_parser("thread", help="every session that mentions a PR, ticket or branch")
     t.add_argument("term", help="a PR number, ticket id, branch name or other phrase")
     t.add_argument("--limit", type=int, default=60)
@@ -478,7 +516,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "mine-status":  # reads only findings.db
         return cmd_mine_status(args)
     conn = connect(resolve_dest(args.dest))
-    return {"sizes": cmd_sizes, "anchors": cmd_anchors, "thread": cmd_thread,
+    return {"sizes": cmd_sizes, "anchors": cmd_anchors, "turns": cmd_turns, "thread": cmd_thread,
             "mine-plan": cmd_mine_plan, "mine-next": cmd_mine_next}[args.cmd](conn, args)
 
 

@@ -1672,6 +1672,16 @@ def test_learn_queue_ignores_review_categories_that_teach_no_lesson(index, store
     assert learn_queue(tmp_path, capsys) == []
 
 
+@pytest.mark.parametrize("category", ["unverified_claim", "stopped_short", "boundary_workaround"])
+def test_learn_queue_counts_a_behavior_problem_as_a_lesson(index, store, tmp_path, capsys, category):
+    index.assistant(index.session("claimed"), "all tests pass")
+    index.close()
+    review_flag(store, "claimed", category, 1)
+
+    assert [(r["native_id"], r["why"]) for r in learn_queue(tmp_path, capsys)] == [
+        ("claimed", category)]
+
+
 def test_learn_queue_attributes_a_worktree_path_to_the_main_checkouts_origin(
         index, store, tmp_path, capsys):
     repo = git_checkout(tmp_path / "src/widgets", "git@github.com:acme/widgets.git")
@@ -1857,6 +1867,17 @@ def test_view_keeps_a_window_around_review_evidence(index, store, tmp_path, caps
     out = view(tmp_path, capsys, "v6", "--budget", "2000")
 
     assert "no, use the make target instead" in out
+
+
+def test_record_lessons_accepts_a_fix_in_the_repos_own_tool(index, store, tmp_path, capsys):
+    ord_ = corrected_session(index, "t1")
+    index.close()
+
+    assert record_lessons(tmp_path, "t1", [{**lesson(ord_), "home": "tool"}],
+                          learn_run(store)) == 0
+    capsys.readouterr()
+
+    assert lessons(tmp_path, capsys)[0]["homes"] == {"tool": 1}
 
 
 def test_the_learn_skill_example_is_one_record_lessons_accepts(index, store, tmp_path, capsys):
@@ -2230,6 +2251,28 @@ def test_anchors_lists_a_correction(anchored):
     assert "correction  no, don't touch the fixture" in anchored
 
 
+def test_turns_writes_what_the_human_typed_and_prints_only_the_path(index, tmp_path, capsys):
+    s = index.session("t1")
+    index.user(s, "wire up the login")
+    index.assistant(s, "I pointed it at the staging host.")
+    index.user(s, "shouldn't that be the one in the cluster")
+    index.user(s, "<system-reminder>injected</system-reminder>")
+    index.user(s, "x" * (cp.TURN_CHARS + 1))
+    index.user(index.session("s1", kind="subagent"), "a brief, not a human")
+    index.close()
+
+    assert cp.main(["--dest", str(tmp_path), "turns"]) == 0
+
+    out = capsys.readouterr().out
+    path = rv.Path(out.rstrip().rsplit(": ", 1)[1])
+    turns = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert out.startswith("2 typed messages in 1 sessions (1 over 600 characters left out): ")
+    assert "cluster" not in out
+    assert [(t["n"], t["session"], t["before"], t["user"]) for t in turns] == [
+        (1, "t1", "", "wire up the login"),
+        (2, "t1", "I pointed it at the staging host.", "shouldn't that be the one in the cluster")]
+
+
 def test_anchors_lists_an_interrupt(anchored):
     assert "interrupt" in anchored
 
@@ -2380,6 +2423,22 @@ def test_learn_queue_run_id_ranks_one_runs_analyses_by_lesson_issues(index, stor
         ("two", 2, "user_correction"), ("one", 1, "user_correction")]
 
 
+def test_learn_queue_run_id_keeps_a_session_whose_worst_issue_fits_no_category(
+        index, store, tmp_path, capsys):
+    index.user(index.session("outage"), "move the cable")
+    index.close()
+    run_id = fi.start_run(store[0], "transcript-mine", "m", None, "{}")
+    store[0].execute("INSERT INTO session_analyses (run_id, harness, native_id, goal, outcome,"
+                     " summary, body, created_at) VALUES (?, 'claude', 'outage', 'g', 'partial',"
+                     " 's', ?, 'now')", (run_id, json.dumps(
+                         {"went_badly": [{"category": "other", "severity": "high"}]})))
+    store[0].commit()
+
+    rows = learn_queue(tmp_path, capsys, "--run-id", str(run_id))
+
+    assert [(r["native_id"], r["why"]) for r in rows] == [("outage", "other")]
+
+
 def long_session(index, name, chars):
     s = index.session(name, ended_at="2026-06-01T10:00:00Z")
     index.user(s, "fix it"); index.user(s, "and then the rest")
@@ -2414,6 +2473,19 @@ def test_mine_next_brief_is_filled_from_the_run(index, capsys):
         assert str(rv.Path(rv.__file__).resolve()) in brief
     assert new.startswith("new\n") and "Start with step 0, `review.py analyzed new`" in new
     assert "analyzed in an earlier run" in old and "Subagent transcripts: 2." in old
+
+
+def test_mine_next_brief_is_also_a_file_the_reader_can_open(index, capsys):
+    mine_index(index)
+    mine_plan(index, capsys)
+
+    out = mine(index, capsys, "mine-next", "--run", "d", "--n", "2", "--brief")
+
+    for printed in out.split("----- reader brief: ")[1:]:
+        native_id, rest = printed.split("\n", 1)
+        body, path = rest.rstrip("\n").rsplit("\nbrief file: ", 1)
+        assert rv.Path(path).parent.name == native_id
+        assert rv.Path(path).read_text(encoding="utf-8") == body
 
 
 def test_mine_status_ids_and_top_read_the_runs_analyses(index, capsys):

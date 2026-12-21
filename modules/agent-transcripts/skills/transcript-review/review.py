@@ -2241,8 +2241,8 @@ def cmd_render(args) -> int:
 LEARN_SKILL = "transcript-learn"
 # Where a lesson lands in a repo, narrowest first: a durable fact, a repeatable procedure
 # (skill + script), behavior that needs a hook or a bundle of skills, a rule every session
-# must follow (AGENTS.md / CLAUDE.md).
-HOMES = ("wiki", "skill", "hook", "rule")
+# must follow (AGENTS.md / CLAUDE.md), or a fix to the repo's own script or code.
+HOMES = ("wiki", "skill", "hook", "rule", "tool")
 GLOBAL_REPO = "global"  # a lesson about how the agent works anywhere, not about one repo
 REPO_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
 LABEL_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -2250,10 +2250,11 @@ LESSON_KEYS = ("repo", "home", "label", "statement", "ord", "quote", "note")
 LESSON_STATUSES = ("applied", "duplicate", "stale", "rejected")
 # Outcomes that say the repo carries the lesson, so a later session showing it is a repeat.
 CARRIED_STATUSES = ("applied", "duplicate")
-# Review categories that point at something the repo's agent knowledge could have prevented.
-LESSON_CATEGORIES = ("user_correction", "repeat_failing_approach", "ignored_instruction",
-                     "wasted_exploration", "unnecessary_question", "tool_contract_friction",
-                     "tool_misuse")
+# Every problem is a lesson candidate, `other` included, except one no agent knowledge prevents
+# and one that only says how the session ended. A shorter list hid the largest group of a
+# measured run (unverified_claim) and both of its high-severity issues (other).
+NOT_LESSONS = ("secret_exposure", "unresolved_end")
+LESSON_CATEGORIES = tuple(c for c in (*CATEGORIES, OTHER) if c not in NOT_LESSONS)
 # pr-flow's worktrees sit inside the checkout and are torn down after merge, so a path in
 # one is attributed to the main checkout that outlives it.
 WORKTREE_RE = re.compile(r"/\.(?:claude|agents)/worktrees/[^/]+")
