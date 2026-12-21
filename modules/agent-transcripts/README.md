@@ -121,8 +121,9 @@ a worktree path counts for its main checkout and `--map` rewrites a container pr
 `lessons` groups lessons by repo and label, so the number of sessions behind a lesson is
 its evidence. Applying is one agent per repo: it re-checks each lesson against the default
 branch, writes the ones that still hold, opens one pull request with lesson statements only
-— never transcript text — and records the outcome with `lesson-status`, so a lesson is
-never applied twice. Its commands live in `transcript-review`'s script.
+— never transcript text — and records the outcome with `lesson-status`, so a lesson is not
+applied again unless it comes back: `lessons --repeated` lists those a later session still
+showed, which need a stronger home. Its commands live in `transcript-review`'s script.
 
 ## The decision labels
 

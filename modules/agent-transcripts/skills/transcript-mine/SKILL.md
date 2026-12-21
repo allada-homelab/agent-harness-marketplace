@@ -131,7 +131,7 @@ When the queue is empty or the user stops:
 Ask before landing anything. Confirmed clusters whose fix lives in a repo go to the
 `transcript-learn` skill, started from this run (its "From a mine run"), which opens one
 pull request per repo. Fixes to the user's own
-global instructions are proposed as text for the user to apply.
+global instructions follow that skill's rule for `global` lessons.
 
 ## Hard rules
 

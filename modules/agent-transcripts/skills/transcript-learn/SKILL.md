@@ -155,13 +155,23 @@ was last seen. Apply the bar the user's instructions set. Without one, apply a l
 in two or more sessions, or in one session where the user corrected the agent outright or
 it cost real debugging; leave the rest open, since a later run may add evidence.
 
+```bash
+uv run --script ../transcript-review/review.py lessons --repeated
+```
+
+These were applied, and `repeats` sessions that started later showed them again. Apply each
+one again whatever its count, somewhere stronger than the text that did not work: a `rule`
+or `wiki` lesson becomes a `skill` or `hook`. If the pull request was not merged and
+installed when those sessions ran, the fix was never tried: leave the lesson as it is.
+
 ### 6. One agent per repo, in parallel
 
 Dispatch one child agent per repo with lessons to apply, all in one message: Opus on
 Claude Code, `large-default` on any other harness. A child sees
 none of your conversation, so its brief holds: the repo, the output of
-`lessons --repo <repo> --open --json`, what the user allows there (pull request, merge
-when green, neither), the run's command path, and this procedure:
+`lessons --repo <repo> --open --json` and `lessons --repo <repo> --repeated --json`, what
+the user allows there (pull request, merge when green, neither), the run's command path, and
+this procedure:
 
 1. Find the repo's checkout on this machine; ask the parent if there is none. Work on a
    new branch off the latest default branch, using the repo's branch-and-pull-request
