@@ -65,7 +65,7 @@ Model and reasoning effort are per-agent and independently settable:
 
 | Flag | Default | Accepts |
 |---|---|---|
-| `--claude-model` | `claude-opus-5-5` | `opus`, `sonnet`, `fable`, or a full model id |
+| `--claude-model` | `claude-opus-5-6` | `opus`, `sonnet`, `fable`, or a full model id |
 | `--claude-effort` | `medium` | `low`, `medium`, `high`, `xhigh`, `max` |
 | `--peer` | `$DUAL_REVIEW_PEER`, else `codex` | `codex`, `agy` |
 | `--peer-model` | codex `gpt-6.1-terra` · agy `gemini-4-neon-medium` | any model the peer's auth allows (`agy models` lists agy's) |
@@ -152,9 +152,9 @@ Each agent lands in `<RUN_DIR>/round1/{claude,<peer>}.json`. A failed peer statu
 line names the cause (credits, not logged in, sandbox, timeout, read no code); a
 failed Claude line gives its exit code and points at `claude.log`. A peer out of
 credits or quota is not a failure: `run` archives that attempt and re-runs the
-peer slot in the same round as Claude `claude-sonnet-5-5`/`high`, under the peer's
+peer slot in the same round as Claude `claude-sonnet-5-6`/`high`, under the peer's
 file names and ids, denied this round's Claude files; its status reads `ok — peer:
-claude-sonnet-5-5/high (fallback: <peer> out of credits)`. Each later round tries
+claude-sonnet-5-6/high (fallback: <peer> out of credits)`. Each later round tries
 the peer again first. If one side fails, fix the cause and re-run **only that side**:
 
 ```bash
@@ -360,7 +360,7 @@ id · `file:line` · severity · action · disposition (blocking / non-blocking 
 unresolved / not-worth-raising / author-deferred / withdrawn / rejected /
 dropped-by-judge) · provenance. Step 8 appends what was posted. When any round's
 peer status names the fallback, the ledger's first line says which rounds ran the
-peer as `claude-sonnet-5-5/high (fallback: <peer> out of credits)`.
+peer as `claude-sonnet-5-6/high (fallback: <peer> out of credits)`.
 
 Then present, in this order and with these headings:
 

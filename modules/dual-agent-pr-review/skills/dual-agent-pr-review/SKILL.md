@@ -38,12 +38,12 @@ authority on the run, and its brief templates and schemas sit beside it under
 - The second reviewer (the peer) is Codex or Antigravity (`agy`): `$DUAL_REVIEW_PEER`
   when set, else codex. `codex:…` or `agy:…` picks that peer (`--peer`).
   When the peer's account is out of credits or quota, `run` re-runs the peer in the
-  same round as Claude `claude-sonnet-5-5`/`high` and its status says so. That is a
+  same round as Claude `claude-sonnet-5-6`/`high` and its status says so. That is a
   second Claude model, not a second model family, so agreement is weaker evidence
   than with Codex or agy: say in the report that the peer was this fallback.
 - `claude:<model>/<effort>`, `codex:<model>/<effort>` and `agy:<model>` set each reviewer
   independently, e.g. `claude:opus/high codex:gpt-6.1-terra/xhigh`. Either half may be
-  omitted (`codex:/xhigh`). Defaults: `claude-opus-5-5`/`medium`, codex `gpt-6.1-terra`/`high`,
+  omitted (`codex:/xhigh`). Defaults: `claude-opus-5-6`/`medium`, codex `gpt-6.1-terra`/`high`,
   agy `gemini-4-neon-medium`.
 - If no models or effort are named, use the defaults and say which you used — do not
   ask.

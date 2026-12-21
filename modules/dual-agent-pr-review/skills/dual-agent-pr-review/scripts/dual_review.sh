@@ -14,7 +14,7 @@ PEER="${DUAL_REVIEW_PEER:-codex}"
 CODEX_DEFAULT_MODEL="gpt-6.1-terra" CODEX_DEFAULT_EFFORT="high" AGY_DEFAULT_MODEL="gemini-4-neon-medium"
 # When the peer's account is out of credits or quota, the round re-runs the peer
 # slot on this Claude model instead of stopping.
-FALLBACK_MODEL="claude-sonnet-5-5" FALLBACK_EFFORT="high"
+FALLBACK_MODEL="claude-sonnet-5-6" FALLBACK_EFFORT="high"
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 info() { echo "  $*" >&2; }
@@ -412,7 +412,7 @@ write_prior() {
 # Builds the shared snapshot both reviewers see: PR metadata, the full diff, and
 # a detached worktree at the PR head so file reads land on the right revision.
 cmd_prepare() {
-  local pr="" task="" claude_model="claude-opus-5-5" claude_effort="medium"
+  local pr="" task="" claude_model="claude-opus-5-6" claude_effort="medium"
   local peer_model="" peer_effort timeout_s=2400  # peer_effort unset = the peer's default
   local since="" context_repos=()
   while [[ $# -gt 0 ]]; do
@@ -950,7 +950,7 @@ case "${1:-}" in
 usage: dual_review.sh <command>
   preflight [--peer codex|agy]
   prepare --pr <url|number> --task <text>
-          [--claude-model claude-opus-5-5] [--claude-effort medium]
+          [--claude-model claude-opus-5-6] [--claude-effort medium]
           [--peer codex|agy]   (default: $DUAL_REVIEW_PEER, else codex)
           [--peer-model <model>] [--peer-effort <effort>] [--timeout 2400]
             codex: gpt-6.1-terra / high · agy: gemini-4-neon-medium / none
