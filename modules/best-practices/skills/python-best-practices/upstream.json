@@ -1,0 +1,70 @@
+{
+  "checked": "2026-11-03",
+  "sources": [
+    {
+      "name": "CPython",
+      "repo": "https://github.com/python/cpython",
+      "tag_prefix": "v",
+      "checked": "3.15.2"
+    },
+    {
+      "name": "ruff",
+      "repo": "https://github.com/astral-sh/ruff",
+      "checked": "0.17.3"
+    },
+    {
+      "name": "pytest",
+      "repo": "https://github.com/pytest-dev/pytest",
+      "checked": "9.2.0"
+    },
+    {
+      "name": "structlog",
+      "repo": "https://github.com/hynek/structlog",
+      "checked": "26.1.0"
+    },
+    {
+      "name": "python/typing",
+      "repo": "https://github.com/python/typing",
+      "checked": "main@1f8d6f8"
+    },
+    {
+      "name": "packaging.python.org",
+      "repo": "https://github.com/pypa/packaging.python.org",
+      "checked": "main@44c9aac"
+    },
+    {
+      "name": "mypy",
+      "repo": "https://github.com/python/mypy",
+      "tag_prefix": "v",
+      "checked": "2.4.1"
+    },
+    {
+      "name": "basedpyright",
+      "repo": "https://github.com/DetachHead/basedpyright",
+      "tag_prefix": "v",
+      "checked": "1.40.2"
+    },
+    {
+      "name": "pyright",
+      "checked": "1.1.414"
+    },
+    {
+      "name": "pyrefly",
+      "checked": "1.0"
+    },
+    {
+      "name": "ty"
+    },
+    {
+      "name": "hatchling",
+      "checked": "1.33"
+    },
+    {
+      "name": "pytest-asyncio",
+      "repo": "https://github.com/pytest-dev/pytest-asyncio",
+      "tag_prefix": "v",
+      "checked": "1.5.0"
+    }
+  ],
+  "note": "CPython, ruff, pytest, structlog, python/typing and packaging.python.org were read by `rules-sweep`; the other tools were checked beside it. The set was audited and extended on 2026-11-30."
+}

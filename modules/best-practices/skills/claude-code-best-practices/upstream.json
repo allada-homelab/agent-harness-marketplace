@@ -1,0 +1,18 @@
+{
+  "checked": "2026-11-30",
+  "sources": [
+    {
+      "name": "Claude Code",
+      "repo": "https://github.com/anthropics/claude-code",
+      "tag_prefix": "v",
+      "checked": "2.1.296"
+    },
+    {
+      "name": "Messages API",
+      "checked": "`2026-10-21`"
+    },
+    {
+      "name": "Opus/Sonnet/Haiku 5.5 prompting guidance"
+    }
+  ]
+}

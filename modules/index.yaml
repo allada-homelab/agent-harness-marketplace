@@ -138,7 +138,7 @@ modules:
       tool — as one self-contained file the user opens locally; design, dataviz and diagramming guidance
       plus a check-and-deliver flow.
 - name: best-practices
-  version: 0.22.1
+  version: 0.23.0
   kinds:
   - skills
   - dsh-plugin
@@ -300,7 +300,7 @@ modules:
       / `lock` / `run` / `tool` / `build` / `publish` / `audit` / `export` / `version`, `uvx`, `uv.lock`,
       `.python-version`, PEP 723 inline scripts, or a `pyproject.toml` with `[tool.uv]` or `[dependency-groups]`.
 - name: best-practices-maintainer
-  version: 0.3.1
+  version: 0.3.2
   kinds:
   - skills
   - dsh-plugin
