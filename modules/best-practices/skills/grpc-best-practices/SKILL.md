@@ -57,12 +57,12 @@ Topics this skill covers, for matching against the task at hand:
 
 | Tag | Applies when | Detect |
 |---|---|---|
-| `proto` | The repo defines or manages `.proto` schemas / `buf` config | `git ls-files -- '*.proto' 'buf.yaml' 'buf.gen.yaml' \| grep -q .` |
-| `server` | The repo implements a gRPC server | `git grep -qE 'grpc\.NewServer\|Register[A-Za-z0-9_]+Server\|grpc\.server\('` |
-| `client` | The repo dials or calls a gRPC service | `git grep -qE 'grpc\.NewClient\|grpc\.Dial\|grpc\.insecure_channel\|grpc\.secure_channel'` |
-| `streaming` | The repo defines or consumes streaming RPCs | `git grep -qE '\([[:space:]]*stream[[:space:]]+\|ServerStreamingServer\|ClientStreamingServer\|BidiStreamingServer\|\.Recv\('` |
-| `grpc-go` | The repo uses `google.golang.org/grpc` in Go | `git grep -q 'google\.golang\.org/grpc' -- go.mod` |
-| `multi-backend` | A client balances across multiple backends (`round_robin` / `dns:///`) | `git grep -qE 'round_robin\|dns:///\|healthCheckConfig'` |
+| `proto` | The repo defines or manages `.proto` schemas / `buf` config | `git ls-files -- '*.proto' 'buf.yaml' 'buf.gen.yaml'` |
+| `server` | The repo implements a gRPC server | `git grep -lE 'grpc\.NewServer\|Register[A-Za-z0-9_]+Server\|grpc\.server\('` |
+| `client` | The repo dials or calls a gRPC service | `git grep -lE 'grpc\.NewClient\|grpc\.Dial\|grpc\.insecure_channel\|grpc\.secure_channel'` |
+| `streaming` | The repo defines or consumes streaming RPCs | `git grep -lE '\([[:space:]]*stream[[:space:]]+\|ServerStreamingServer\|ClientStreamingServer\|BidiStreamingServer\|\.Recv\('` |
+| `grpc-go` | The repo uses `google.golang.org/grpc` in Go | `git grep -l 'google\.golang\.org/grpc' -- '*go.mod'` |
+| `multi-backend` | A client balances across multiple backends (`round_robin` / `dns:///`) | `git grep -lE 'round_robin\|dns:///\|healthCheckConfig'` |
 
 Rules were last checked on 2026-11-30 against `grpc-go` v1.85, `buf` v1.75 / Protobuf Editions 2024, `protovalidate`, and OpenTelemetry `otelgrpc`.
 

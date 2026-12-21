@@ -146,3 +146,26 @@ def test_lint_accepts_true_and_rejects_other_values(flagged):
         rule.write_text(text)
     assert p.returncode == 1
     assert "x-bp-optional must be `true` (or omitted)" in p.stderr
+
+
+@pytest.mark.parametrize(
+    "cell, message",
+    [
+        ("`git grep -qE 'async def ' -- '*.py'`", "must print what it matched"),
+        ("`git ls-files '*.py'`; or `git grep -l asyncio`", "must be one command in one code span"),
+        ("`git ls-files '*.py' && git grep -l asyncio`", "must be one command in one code span"),
+        ("`git grep -E asyncio --quiet -- '*.py'`", "must print what it matched"),
+    ],
+)
+def test_lint_rejects_a_detect_cell_that_is_not_one_printing_command(flagged, cell, message):
+    rules, _ = flagged
+    skill_md = rules.parents[1] / "skills" / SKILL / "SKILL.md"
+    text = skill_md.read_text()
+    row = next(ln for ln in text.splitlines() if ln.startswith("| `asyncio` |"))
+    skill_md.write_text(text.replace(row, f"| `asyncio` | The code uses asyncio | {cell} |"))
+    try:
+        p = run("lint", rules=rules)
+    finally:
+        skill_md.write_text(text)
+    assert p.returncode == 1
+    assert message in p.stderr

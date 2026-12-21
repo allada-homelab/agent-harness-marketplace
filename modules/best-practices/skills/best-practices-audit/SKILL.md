@@ -45,7 +45,8 @@ In `<checklist-dir>/00-overview.md`, for each skill:
    count. An `n/a` here exempts the whole skill.
 2. Each tag row of a skill that applies: run its Detect command from the
    repository root. Output → `applies`; no output → `n/a` with
-   `detect: no match`. An `n/a` exempts that tag's `When:` section in every
+   `detect: no match`. A cell can list many files; the first few lines are
+   enough evidence, so pipe a long one through `head -n 3`. An `n/a` exempts that tag's `When:` section in every
    topic file.
 
 ## Step 3 — Fill the topic files

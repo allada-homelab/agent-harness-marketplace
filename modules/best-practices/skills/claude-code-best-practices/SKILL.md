@@ -60,16 +60,16 @@ Topics this skill covers, for matching against the task at hand:
 
 | Tag | Applies when | Detect |
 |---|---|---|
-| `claude-md` | The repo has `CLAUDE.md` or `AGENTS.md` instruction files | `git ls-files -- 'CLAUDE.md' '*/CLAUDE.md' '.claude/CLAUDE.md' 'AGENTS.md' '.claude/AGENTS.md' \| grep -q .` |
-| `rules` | The repo defines `.claude/rules/` files | `git ls-files -- '.claude/rules/*.md' '.claude/rules/**/*.md' \| grep -q .` |
-| `skills` | The repo authors skills or slash commands | `git ls-files -- '**/SKILL.md' 'SKILL.md' '.claude/commands/*.md' '.claude/commands/**/*.md' \| grep -q .` |
-| `subagents` | The repo defines custom subagents or agent memory | `git ls-files -- '.claude/agents/*.md' 'agents/*.md' '.claude/agent-memory/**' \| grep -q .` |
-| `hooks` | The repo configures hooks, permissions, or sandboxing | `git ls-files -- '.claude/settings.json' '.claude/settings.local.json' 'hooks/hooks.json' \| grep -q .` |
-| `output-styles` | The repo defines custom output styles | `git ls-files -- '.claude/output-styles/*.md' \| grep -q .` |
-| `plugins` | The repo ships a Claude Code plugin or marketplace | `git ls-files -- '.claude-plugin/plugin.json' '.claude-plugin/marketplace.json' \| grep -q .` |
-| `mcp` | The repo configures MCP servers | `git ls-files -- '.mcp.json' 'mcp.json' \| grep -q .` |
-| `mcp-author` | The repo implements an MCP server | `git grep -qE 'FastMCP\|@modelcontextprotocol/sdk\|mcp\.server\|ServerCapabilities' -- '*.py' '*.ts' '*.js' '*.go'` |
-| `api-prompts` | The repo calls the Claude Messages API or maintains API prompts | `git grep -qE 'messages\.(create\|stream)\|output_config\|anthropic' -- '*.py' '*.ts' '*.js' '*.go'` |
+| `claude-md` | The repo has `CLAUDE.md` or `AGENTS.md` instruction files | `git ls-files -- 'CLAUDE.md' '*/CLAUDE.md' '.claude/CLAUDE.md' 'AGENTS.md' '.claude/AGENTS.md'` |
+| `rules` | The repo defines `.claude/rules/` files | `git ls-files -- '.claude/rules/*.md' '.claude/rules/**/*.md'` |
+| `skills` | The repo authors skills or slash commands | `git ls-files -- '**/SKILL.md' 'SKILL.md' '.claude/commands/*.md' '.claude/commands/**/*.md'` |
+| `subagents` | The repo defines custom subagents or agent memory | `git ls-files -- '.claude/agents/*.md' 'agents/*.md' '.claude/agent-memory/**'` |
+| `hooks` | The repo configures hooks, permissions, or sandboxing | `git ls-files -- '.claude/settings.json' '.claude/settings.local.json' 'hooks/hooks.json'` |
+| `output-styles` | The repo defines custom output styles | `git ls-files -- '.claude/output-styles/*.md'` |
+| `plugins` | The repo ships a Claude Code plugin or marketplace | `git ls-files -- '.claude-plugin/plugin.json' '.claude-plugin/marketplace.json'` |
+| `mcp` | The repo configures MCP servers | `git ls-files -- '.mcp.json' 'mcp.json'` |
+| `mcp-author` | The repo implements an MCP server | `git grep -lE 'FastMCP\|@modelcontextprotocol/sdk\|mcp\.server\|ServerCapabilities' -- '*.py' '*.ts' '*.js' '*.go'` |
+| `api-prompts` | The repo calls the Claude Messages API or maintains API prompts | `git grep -lE 'messages\.(create\|stream)\|output_config\|anthropic' -- '*.py' '*.ts' '*.js' '*.go'` |
 
 Rules were last checked on 2026-11-30 against Claude Code v2.1.296, Messages API `2026-10-21`, and Opus/Sonnet/Haiku 5.5 prompting guidance.
 
