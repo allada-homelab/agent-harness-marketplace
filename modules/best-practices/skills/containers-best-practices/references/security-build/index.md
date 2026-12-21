@@ -44,7 +44,7 @@ before claiming defaults — BuildKit features evolve.
 ## When: `ci-build`
 
 * [SEC-021](SEC-021--pin-scanner-tools.md) - Pin third-party scanner/tool images by digest and CI Actions by commit SHA — floating tags get hijacked (Trivy supply-chain compromise, CVE-2026-33634).
-* [SEC-022](SEC-022--cosign-keyless-signing.md) - Sign images with keyless cosign and verify with explicit `--certificate-identity` + `--certificate-oidc-issuer` (Docker Content Trust was removed in Engine 29; its Notary v1 service at `notary.docker.io` was scheduled to shut down on 2026-12-08); verify third-party bases against the publisher's identity before adopting a new digest pin.
+* [SEC-022](SEC-022--cosign-keyless-signing.md) - Sign images with keyless cosign and verify with explicit `--certificate-identity` + `--certificate-oidc-issuer` (Docker Content Trust was removed in Engine 29; its Notary v1 service at `notary.docker.io` shut down and answers HTTP 410); verify third-party bases against the publisher's identity before adopting a new digest pin.
 * [SEC-027](SEC-027--image-scan-ci.md) - Scan the built image in CI and fail on severity (`trivy image --exit-code 1 --severity CRITICAL,HIGH --ignore-unfixed <digest>`); Trivy exits 0 on findings by default.
 
 ## When: `docker-host`

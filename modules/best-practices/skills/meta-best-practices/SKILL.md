@@ -330,6 +330,10 @@ Conventions for `SKILL.md`:
   writes the `Rules were last checked …` paragraph from it, and
   `rules.py pins` lists every watched source whose upstream has moved
   since. A sweep or a hand check updates the file, then runs `render`.
+  `rules.py quotes [<skill>...]` fetches each `Source:` URL and exits 1
+  when a `>` quote under it no longer appears there (markup, spacing, an
+  ellipsis and a trailing " — <attribution>" are ignored); it needs the
+  network, so `bin/check.sh` does not run it.
 
 ## Description-field rules
 
@@ -446,6 +450,10 @@ Exits non-zero on:
 8. **Retired rules** — `status` other than `deprecated`, or a `superseded_by` that does not exist.
 9. **`SKILL.md`** — invalid frontmatter, `name:` not matching the directory, missing `description:`, a missing finding-rules block, or an unlinked topic (person and length of the description are warnings).
 10. **Dead link** — a relative link in the root `index.md`, a `SKILL.md`, a topic index or a rule file to a non-existent path.
+
+Warnings, which never fail the gate: a dated statement about the future whose
+ISO date has passed ("scheduled to shut down on 2026-12-08"), and two rule
+sets whose descriptions share at least 80% of their words.
 
 ### Marketplace portable-skill lint (`bin/lint-skills.py`)
 

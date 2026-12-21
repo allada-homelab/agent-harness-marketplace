@@ -1,12 +1,13 @@
 ---
 type: Best-Practice Rule
 title: Sign images with keyless cosign and verify with an explicit identity
-description: Sign images with keyless cosign and verify with explicit `--certificate-identity` + `--certificate-oidc-issuer` (Docker Content Trust was removed in Engine 29; its Notary v1 service at `notary.docker.io` was scheduled to shut down on 2026-12-08); verify third-party bases against the publisher's identity before adopting a new digest pin.
+description: Sign images with keyless cosign and verify with explicit `--certificate-identity` + `--certificate-oidc-issuer` (Docker Content Trust was removed in Engine 29; its Notary v1 service at `notary.docker.io` shut down and answers HTTP 410); verify third-party bases against the publisher's identity before adopting a new digest pin.
 tags: [supply-chain, auth, publishing]
 x-bp-when: ci-build
 generated: {by: "process:defect-fix", at: "2026-12-21T04:34:05.349672Z"}
 verified:
   - {by: "process:defect-fix", at: "2026-12-21T04:34:05.349672Z", x-bp-against: "docs.docker.com retired.md and content trust page (main); notary.docker.io HTTP 410"}
+  - {by: "process:defect-fix", at: "2026-12-21T11:55:23.622321Z", x-bp-against: "notary.docker.io HTTP 410 (2026-12-21)"}
 sources:
   - {id: "docker-dct-retired", resource: "https://docs.docker.com/retired/"}
 ---

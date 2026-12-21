@@ -15,6 +15,15 @@ def run(*args, rules=RULES):
     return subprocess.run([sys.executable, str(rules), *args], text=True, capture_output=True)
 
 
+def copy_library(lib):
+    """A copy of the rule library to edit in a test, with its own rules.py."""
+    for d in ("tools", "skills"):
+        shutil.copytree(RULES.parents[1] / d, lib / d)
+    for f in ("index.md", "CONVENTIONS.md"):
+        shutil.copy(RULES.parents[1] / f, lib / f)
+    return lib
+
+
 def mark(path, status, evidence):
     """Fill Status and Evidence on every `todo` row."""
     row = re.compile(r"^(\|.*?)\| todo \| \|$", re.M)
@@ -110,11 +119,7 @@ def test_refuses_unknown_skill(tmp_path):
 @pytest.fixture(scope="module")
 def flagged(tmp_path_factory):
     """A copy of the library with PY-030 marked optional, and its rules.py."""
-    lib = tmp_path_factory.mktemp("lib")
-    for d in ("tools", "skills"):
-        shutil.copytree(RULES.parents[1] / d, lib / d)
-    for f in ("index.md", "CONVENTIONS.md"):
-        shutil.copy(RULES.parents[1] / f, lib / f)
+    lib = copy_library(tmp_path_factory.mktemp("lib"))
     rule = next((lib / "skills" / SKILL / "references").rglob("PY-030--*.md"))
     rule.write_text(rule.read_text().replace("\n---\n", "\nx-bp-optional: true\n---\n", 1))
     return lib / "tools" / "rules.py", rule
@@ -175,11 +180,7 @@ def test_lint_rejects_a_detect_cell_that_is_not_one_printing_command(flagged, ce
 @pytest.fixture
 def pinned(tmp_path):
     """A copy of the library whose uv set watches one local repo tagged v1.2.0 and v1.3.1."""
-    lib = tmp_path / "lib"
-    for d in ("tools", "skills"):
-        shutil.copytree(RULES.parents[1] / d, lib / d)
-    for f in ("index.md", "CONVENTIONS.md"):
-        shutil.copy(RULES.parents[1] / f, lib / f)
+    lib = copy_library(tmp_path / "lib")
     repo = tmp_path / "upstream"
     git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True)
     repo.mkdir()
