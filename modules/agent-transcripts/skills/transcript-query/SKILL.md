@@ -108,6 +108,17 @@ SELECT harness, sum(input_tokens) AS uncached, sum(cache_read_tokens) AS cache_r
 FROM messages GROUP BY 1
 ```
 
+What ran beside the conversation is in `events` (kinds in the ingest skill's schema). Which
+sessions fell back to another model, or asked for one the session did not answer with:
+
+```sql
+SELECT s.native_id, e.kind, e.name, e.value, e.ts
+FROM events e JOIN sessions s ON s.id = e.session_id
+WHERE e.kind = 'model_fallback'
+   OR (e.kind = 'api_request' AND e.name LIKE 'repl_main_thread%' AND e.value <> s.model)
+ORDER BY e.ts DESC LIMIT 50
+```
+
 How much a session says, without tool traffic. Tool results are their own `tool_result`
 rows and call arguments live in `tool_calls`; an assistant message that makes calls has
 empty text. So user plus assistant text is the conversation itself (`system` rows are
