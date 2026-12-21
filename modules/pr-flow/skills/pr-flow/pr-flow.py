@@ -674,7 +674,7 @@ def ci_workflow(ctx, cwd, head, base):
     root = Path(git("rev-parse", "--show-toplevel", cwd=cwd))
     files = sorted((root / ".github" / "workflows").glob("*.y*ml"))
     # Listed only for a trigger with a path filter (it costs a fetch), and then once.
-    list_changed = functools.cache(lambda: changed_paths(ctx, cwd, head))
+    list_changed = functools.cache(lambda: changed_paths(ctx, cwd, head, base))
     for f in files:
         try:
             events = workflow_events(f.read_text())
@@ -1013,27 +1013,29 @@ def merge_queue_state(cwd, pr):
     return node.get("state"), "AUTO_MERGE" if node.get("autoMergeRequest") else None
 
 
-def changed_paths(ctx, cwd, head):
-    """Paths the PR changes at `head`, diffed against its base; None when git cannot list them."""
-    base = branch_base(ctx.main_root, ctx.branch)
+def changed_paths(ctx, cwd, head, base):
+    """Paths the PR changes at `head`, diffed against `base`; None when git cannot list them.
+
+    `base` is the branch the PR targets now, which a retarget moves away from the one `start`
+    recorded. A moved file counts at both ends: its old path is a change too."""
     try:
         fetch_tracking(base, cwd)
         if subprocess.run([GIT, "cat-file", "-e", f"{head}^{{commit}}"], cwd=cwd,
                           capture_output=True, timeout=30).returncode != 0:
             fetch_tracking(ctx.branch, cwd)
-        return git("-c", "core.quotePath=false", "diff", "--name-only", f"origin/{base}...{head}",
-                   cwd=cwd).splitlines()
+        return git("-c", "core.quotePath=false", "diff", "--name-only", "--no-renames",
+                   f"origin/{base}...{head}", cwd=cwd).splitlines()
     except (Fail, subprocess.TimeoutExpired):
         return None
 
 
-def paths_outside(ctx, cwd, head, prefixes):
+def paths_outside(ctx, cwd, head, base, prefixes):
     """Paths the PR changes at `head` that no prefix covers — None when git cannot list them.
 
     A prefix covers itself (an exact file) and everything under it as a directory. Diffed
     against the exact commit watch saw green, not the PR's current file list, so a push after
     that poll cannot sneak a file outside the prefixes past the check."""
-    changed = changed_paths(ctx, cwd, head)
+    changed = changed_paths(ctx, cwd, head, base)
     if not changed:
         return None
     roots = [prefix.strip("/") for prefix in prefixes]
@@ -1348,7 +1350,7 @@ def cmd_watch(a):
             # A merge the user authorized covers leaving draft; without this the watch ends on "PR is
             # a draft" and needs a second round. Re-polled before classifying, as GitHub updates it.
             readied = bool(pr.get("isDraft") and pr.get("state") == "OPEN" and (a.merge or (
-                a.merge_if_only and paths_outside(ctx, cwd, pr.get("headRefOid"), a.merge_if_only) == []
+                a.merge_if_only and paths_outside(ctx, cwd, pr.get("headRefOid"), base, a.merge_if_only) == []
                 and deploys_on_merge(cwd, base, pr.get("headRefOid")) is None)))
             if readied:
                 gh("pr", "ready", pr.get("url") or str(pr["number"]), cwd=cwd)
@@ -1448,16 +1450,16 @@ def cmd_watch(a):
         st["attempts"] = 0
         save_state(ctx, ctx.branch, st)
         if verdict == "green" and pr.get("mergeStateStatus") == "BEHIND":
-            base = branch_base(ctx.main_root, ctx.branch)
-            print(f"head is behind origin/{base}; a repo that requires up-to-date branches will refuse the merge "
-                  f"— in the worktree: {sync_hint(ctx, cwd, base)}, watch again")
+            recorded = branch_base(ctx.main_root, ctx.branch)
+            print(f"head is behind origin/{recorded}; a repo that requires up-to-date branches will refuse the merge "
+                  f"— in the worktree: {sync_hint(ctx, cwd, recorded)}, watch again")
     if verdict == "green" and (a.merge or a.merge_if_only):
         if grace_expired:
             print("this head's checks are unverified (none reported, or the PR head lagged the push); "
                   "refusing --merge — merge by hand once you have evidence")
         else:
             allowed = ", ".join(a.merge_if_only or [])
-            outside = paths_outside(ctx, cwd, pr.get("headRefOid"), a.merge_if_only) if a.merge_if_only else []
+            outside = paths_outside(ctx, cwd, pr.get("headRefOid"), base, a.merge_if_only) if a.merge_if_only else []
             if outside is None:
                 print(f"could not list the files this PR changes; not merging under --merge-if-only {allowed}")
             elif outside:
