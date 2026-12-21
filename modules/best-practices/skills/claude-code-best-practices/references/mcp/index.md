@@ -9,6 +9,8 @@ Covers MCP server configuration (`.mcp.json`) and MCP server authoring.
 * [CC-076](CC-076--prefer-installed-cli.md) - Prefer an installed CLI where it covers the need.
 * [CC-078](CC-078--pair-mcp-with-skill.md) - Pair each MCP server with a skill that teaches how to use it.
 * [CC-079](CC-079--mcp-json-env-expansion.md) - Use `${VAR}` expansion for secrets in committed `.mcp.json` and remember MCP scopes override rather than merge.
+* [CC-092](CC-092--mcp-json-mcpservers-key.md) - Put every server of a committed `.mcp.json` under a top-level `mcpServers` object; any other shape loads no servers.
+* [CC-093](CC-093--mcpjson-server-allowlists.md) - List `.mcp.json` servers in `enabledMcpjsonServers` / `disabledMcpjsonServers` as an array of their exact keys, matching case and separators.
 
 ## When: `mcp-author`
 

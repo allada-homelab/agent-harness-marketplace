@@ -9,7 +9,7 @@ Covers choosing where an instruction lives.
 * [CC-012](CC-012--every-time-is-hook.md) - "Every time X, do Y" is a hook, not prose; parse tool JSON safely instead of piping `jq` into `xargs`.
 * [CC-013](CC-013--never-is-deny-or-hook.md) - "Never do X" is a `PreToolUse` hook, deny rules (covering `Read` and `Grep`), OS Bash sandboxing, or managed settings, not only prose.
 * [CC-014](CC-014--long-procedures-as-skills.md) - A procedure longer than about 10 lines moves from `CLAUDE.md` into a skill.
-* [CC-016](CC-016--personal-preferences-uncommitted.md) - Personal preferences stay out of committed project files.
+* [CC-016](CC-016--personal-preferences-uncommitted.md) - Personal preferences and permission grants (`CLAUDE.local.md`, `.claude/settings.local.json`) stay out of committed project files.
 * [CC-018](CC-018--repeated-format-output-style.md) - Repeated "be shorter" or format instructions become an output style.
 
 ## Retired (IDs never reused)

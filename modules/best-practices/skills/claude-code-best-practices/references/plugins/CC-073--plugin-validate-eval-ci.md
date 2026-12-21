@@ -1,25 +1,47 @@
 ---
 type: Best-Practice Rule
 title: Validate and evaluate in CI
-description: "`claude plugin validate` passes and `claude plugin eval` gates CI against its no-plugin baseline."
+description: "CI runs `claude plugin validate --strict` and `claude plugin eval` with a `--threshold`; the eval compares against a no-plugin baseline by default."
 tags: [ci, testing, packaging]
 x-bp-when: plugins
 x-bp-requires: claude-code>=2.1.269
+generated: {by: "process:rules-sweep", at: "2026-12-21T11:39:11.783924Z"}
+verified:
+  - {by: "process:rules-sweep", at: "2026-12-21T11:39:11.783924Z", x-bp-against: "claude-code 2.1.353 (fbe9d926ef10)"}
 ---
 
-**What.** Gate plugin CI on `claude plugin validate` and `claude plugin eval`
-run against its no-plugin baseline with a pass threshold.
+**What.** Gate plugin CI on `claude plugin validate --strict` and
+`claude plugin eval` with a pass threshold. `--strict` fails on warnings the
+runtime tolerates, such as a `commands`, `outputStyles` or `workflows` entry
+that never loads because of its extension, a marketplace entry whose `hooks`
+is a file path or array, or a type error in a TypeScript hooks module.
 
-**Why.** Validation catches manifests and frontmatter that don't parse;
-the baseline comparison proves the plugin actually improves task outcomes
-rather than only adding context cost.
+**Why.** Validation catches manifests and frontmatter that don't parse, and
+with `--strict` the entries that are silently ignored at load time. The
+eval's no-plugin baseline arm proves the plugin actually improves task
+outcomes rather than only adding context cost. Since 2.1.299 an eval run that
+ends on an API error scores 0 and makes the suite exit 1, so an outage fails
+the gate instead of passing it.
+
+Source: https://github.com/anthropics/claude-code/blob/fbe9d926ef1009f0e584ff97c4c9126771349f2c/CHANGELOG.md
+> Fixed `claude plugin validate --strict` passing a `commands`, `outputStyles` or `workflows` file in `plugin.json` that never loads because of its extension (anthropics/claude-code#114158)
+
+Source: https://github.com/anthropics/claude-code/blob/fbe9d926ef1009f0e584ff97c4c9126771349f2c/CHANGELOG.md
+> Fixed `claude plugin eval` passing runs that the API refused: a run that ends on an API error now scores 0 without grading and makes the suite exit 1
 
 **How.** Add both commands to the plugin repository's CI workflow:
 
 ```bash
-claude plugin validate .
-claude plugin eval --baseline-off --min-pass-rate 0.85
+claude plugin validate --strict .
+claude plugin eval . --trust-plugin --threshold 0.85
 ```
+
+`--threshold` exits 1 when any case scores below it; `--trust-plugin`
+answers the first-run trust prompt for CI. The no-plugin baseline arm is the
+default (`--ablation with-without`), so no flag turns it on. Observed on
+Claude Code 2.1.353: `plugin eval --help` lists `--threshold`,
+`--trust-plugin` and `--ablation` and has no `--baseline-off` or
+`--min-pass-rate`. An eval run itself needs a model and was not run.
 
 **When NOT to apply.** Never skip validation or baseline evaluation on a
 published plugin — unvalidated manifests break silently on install and

@@ -4,10 +4,13 @@ title: "Filter hooks with `\"if\":` and run non-blocking work with `\"async\": t
 description: "Filter tool hooks with `\"if\":` permission patterns and mark non-blocking side-effect hooks `\"async\": true`."
 tags: [performance, permissions]
 x-bp-when: hooks
+generated: {by: "agent:claude-code", at: "2026-12-21T11:41:31.045569Z"}
+verified:
+  - {by: "agent:claude-code", at: "2026-12-21T11:41:31.045569Z", x-bp-against: "claude-code 2.1.353 (fbe9d926ef10)"}
 ---
 
 **What.** On tool hooks (`PreToolUse`, `PostToolUse`), add an `"if":`
-permission-rule pattern (for example `"if": "Bash(git push*)"` or
+permission-rule pattern (for example `"if": "Bash(git push *)"` or
 `"if": "Edit(*.py)"`) so Claude Code spawns the hook process only when the
 tool call matches. Set `"async": true` on side-effect hooks that do not need
 to block or alter the tool call (telemetry, desktop notifications,
@@ -31,7 +34,7 @@ runs it out of band without stalling Claude.
         "hooks": [
           {
             "type": "command",
-            "if": "Bash(git push*)",
+            "if": "Bash(git push *)",
             "command": ".claude/hooks/block-push-main.sh"
           }
         ]
