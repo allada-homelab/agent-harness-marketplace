@@ -264,12 +264,13 @@ def cmd_mine_plan(conn, args) -> int:
               "re-run with --re-analyze to include them.")
     if not queue:
         return 0
-    run_id = load_findings().start_run(fconn, "transcript-mine", args.model, args.agent, vars(args))
-    fconn.executemany(
-        "INSERT INTO mine_queue (run, run_id, position, harness, native_id, last_activity,"
-        " project, human_turns, subagent_count, chars) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        [(args.run, run_id, i, *row) for i, row in enumerate(queue)])
-    fconn.commit()
+    with fconn:  # the run row and its queue land together or not at all
+        run_id = load_findings().start_run(fconn, "transcript-mine", args.model, args.agent,
+                                           vars(args), commit=False)
+        fconn.executemany(
+            "INSERT INTO mine_queue (run, run_id, position, harness, native_id, last_activity,"
+            " project, human_turns, subagent_count, chars) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [(args.run, run_id, i, *row) for i, row in enumerate(queue)])
     print(f"run {args.run}: run id {run_id}")
     return 0
 
