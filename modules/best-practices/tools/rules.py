@@ -953,7 +953,7 @@ def fetch_url(url: str) -> str:
 def plain(text: str) -> str:
     """The letters and digits of a text without its HTML, Markdown link or Texinfo markup, so a quote
     copied from rendered docs (spacing, punctuation and quote marks differ) matches its source."""
-    text = html.unescape(re.sub(r"<[^>]+>", " ", text))
+    text = html.unescape(re.sub(r"</?[A-Za-z][^<>]*>", " ", text))  # a tag; a bare `<` in Markdown is text
     text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
     text = re.sub(r"@\w+\{([^}]*)\}", r"\1", text)
     return re.sub(r"[\W_]+", "", text).casefold()

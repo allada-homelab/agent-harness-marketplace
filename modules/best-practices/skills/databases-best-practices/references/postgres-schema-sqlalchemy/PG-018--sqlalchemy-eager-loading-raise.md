@@ -4,9 +4,11 @@ title: Configure `async_sessionmaker(expire_on_commit=False)` and explicit eager
 description: Configure `async_sessionmaker(expire_on_commit=False)` and explicit eager loading (`selectinload`/`joinedload` + `lazy="raise"`) to eliminate async `MissingGreenlet` crashes and N+1 storms.
 tags: [asyncio, sql, performance]
 x-bp-when: sqlalchemy
-generated: {by: "process:defect-fix", at: "2026-12-21T04:33:16.589433Z"}
+generated: {by: "agent:claude-code", at: "2026-12-21T13:29:58.032844Z"}
 verified:
   - {by: "process:defect-fix", at: "2026-12-21T04:33:16.589433Z", x-bp-against: "folded the sync-app caveat from retired FAPI-096; no upstream claim changed"}
+  - {by: "process:defect-fix", at: "2026-12-21T13:29:12.479195Z", x-bp-against: "SQLAlchemy 2.0 docs (2026-12-21)"}
+  - {by: "agent:claude-code", at: "2026-12-21T13:29:58.032844Z", x-bp-against: "SQLAlchemy 2.0 and PostgreSQL 18 docs (2026-12-21)"}
 ---
 
 **What.** Construct async sessions through one shared
@@ -30,8 +32,13 @@ tests so every query declares its exact loading strategy.
 
 Source: <https://docs.sqlalchemy.org/en/20/orm/extensions/asyncio.html#preventing-implicit-io-when-using-asyncsession>
 
-> By default, SQLAlchemy expires all attributes on an object when a transaction commits, and lazy-loads relationships on attribute access — both trigger implicit I/O that is disallowed in AsyncSession and raises MissingGreenlet.
-> — SQLAlchemy 2.0 docs (summary)
+> Accessing the A.bs collection on newly loaded instances of A when eager loading is not in use will normally use lazy loading, which in order to succeed will usually emit IO to the database, which will fail under asyncio as no implicit IO is allowed. … The AsyncSession is configured using Session.expire_on_commit set to False, so that we may access attributes on an object subsequent to a call to AsyncSession.commit(), as in the line at the end where we access an attribute:
+> — SQLAlchemy 2.0 docs
+
+Source: <https://docs.sqlalchemy.org/en/20/errors.html#error-xd2s>
+
+> A call to the async DBAPI was initiated outside the greenlet spawn context usually setup by the SQLAlchemy AsyncIO proxy classes. Usually this error happens when an IO was attempted in an unexpected place, using a calling pattern that does not directly provide for use of the await keyword.
+> — SQLAlchemy 2.0 docs, MissingGreenlet
 
 **How.**
 

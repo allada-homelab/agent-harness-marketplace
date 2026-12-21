@@ -5,6 +5,9 @@ description: Commit a workflow dependency lockfile (`gh actions-lock`) and run `
 tags: [lockfile, supply-chain, ci]
 x-bp-when: github-actions
 x-bp-requires: gh-actions-lock>=0.2 (preview)
+generated: {by: "process:defect-fix", at: "2026-12-21T13:29:13.318623Z"}
+verified:
+  - {by: "process:defect-fix", at: "2026-12-21T13:29:13.318623Z", x-bp-against: "GitHub Docs workflow dependency lockfiles (2026-12-21)"}
 ---
 
 **What.** Generate a workflow dependency lockfile with the
@@ -21,7 +24,7 @@ composite actions by mutable tag. The lockfile pins transitive actions as
 well and checks repository identity at job start.
 Source: https://docs.github.com/en/actions/concepts/security/workflow-dependency-lockfiles.md
 
-> A workflow dependency lockfile pins a commit SHA to every action (including transitive dependencies) and reusable workflow your workflows depend on.
+> A workflow dependency lockfile pins a commit SHA to every action your workflows depend on, including transitive dependencies.
 
 **How.**
 

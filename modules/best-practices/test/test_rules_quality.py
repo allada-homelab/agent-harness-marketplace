@@ -59,6 +59,15 @@ def test_quotes_matches_a_quote_across_markup_spacing_and_an_ellipsis(cited):
     assert "1 quote(s) from 1 page(s): 0 missing, 0 unchecked" in p.stdout
 
 
+def test_quotes_reads_text_after_a_bare_angle_bracket(cited):
+    rules, quote = cited
+    page = next(Path(rules.parents[2]).glob("page.html"))
+    page.write_text("- Fixed sorting when a < b\n- Use pytest.raises as a context manager\n- Exit codes > 0 now fail\n")
+    quote("Use pytest.raises as a context manager")
+    p = run("quotes", SKILL, rules=rules)
+    assert p.returncode == 0, p.stdout + p.stderr
+
+
 def test_quotes_reports_a_quote_its_source_does_not_contain(cited):
     rules, quote = cited
     quote("Use pytest.raises as a decorator.")

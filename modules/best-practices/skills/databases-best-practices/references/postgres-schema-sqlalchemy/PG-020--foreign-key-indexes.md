@@ -4,6 +4,9 @@ title: Index every foreign-key column explicitly
 description: Index every foreign-key column explicitly (PostgreSQL never auto-indexes FKs).
 tags: [sql, performance]
 x-bp-when: postgres
+generated: {by: "process:defect-fix", at: "2026-12-21T13:29:12.621421Z"}
+verified:
+  - {by: "process:defect-fix", at: "2026-12-21T13:29:12.621421Z", x-bp-against: "PostgreSQL 18 docs (2026-12-21)"}
 ---
 
 **What.** Declare an explicit index (`index=True` on `mapped_column`, or
@@ -20,7 +23,7 @@ joins (`WHERE order.customer_id = :id`) degrade to sequential scans too.
 
 Source: <https://www.postgresql.org/docs/18/ddl-constraints.html#DDL-CONSTRAINTS-FK>
 
-> A foreign key must reference columns that either are a primary key or form a unique constraint. … Since a DELETE of a row from the referenced table or an UPDATE of a referenced column will require a scan of the referencing table for rows matching the old value, it is often a good idea to index the referencing columns too. Because this is not always needed, PostgreSQL does not automatically create an index on referencing columns.
+> A foreign key must reference columns that either are a primary key or form a unique constraint, or are columns from a non-partial unique index. … Since a DELETE of a row from the referenced table or an UPDATE of a referenced column will require a scan of the referencing table for rows matching the old value, it is often a good idea to index the referencing columns too. Because this is not always needed, and there are many choices available on how to index, the declaration of a foreign key constraint does not automatically create an index on the referencing columns.
 > — PostgreSQL 18 docs
 
 **How.**
