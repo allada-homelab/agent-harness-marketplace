@@ -1,0 +1,46 @@
+{
+  "domain": "shell",
+  "skill": "shell-best-practices",
+  "subject": "shell scripts in bash and POSIX sh (structure, quoting, error handling, portability, security and their tooling: ShellCheck, shfmt, bats)",
+  "sources": [
+    {
+      "name": "google-shellguide",
+      "repo": "https://github.com/google/styleguide",
+      "ref": "default",
+      "paths": ["shellguide.md"]
+    },
+    {
+      "name": "shellcheck-wiki",
+      "repo": "https://github.com/koalaman/shellcheck.wiki.git",
+      "ref": "default",
+      "paths": ["Directive.md", "Ignore.md", "Optional.md", "Recursiveness.md", "severity.md", "Integration.md", "GitHub-Actions.md"]
+    },
+    {
+      "name": "shellcheck",
+      "repo": "https://github.com/koalaman/shellcheck",
+      "ref": "latest-tag",
+      "tag_prefix": "v",
+      "paths": ["README.md"],
+      "changelog": ["CHANGELOG.md"]
+    },
+    {
+      "name": "shfmt",
+      "repo": "https://github.com/mvdan/sh",
+      "ref": "latest-tag",
+      "tag_prefix": "v",
+      "paths": ["cmd/shfmt/shfmt.1.scd", "README.md"],
+      "changelog": ["CHANGELOG.md"]
+    },
+    {
+      "name": "bats",
+      "repo": "https://github.com/bats-core/bats-core",
+      "ref": "latest-tag",
+      "tag_prefix": "v",
+      "paths": ["docs/source/writing-tests.md", "docs/source/usage.md", "docs/source/gotchas.rst", "docs/source/faq.rst"],
+      "changelog": ["docs/CHANGELOG.md"]
+    }
+  ],
+  "out_of_scope": "Installing the tools; restating an individual ShellCheck check (SCxxxx) as its own rule, since one rule says to run ShellCheck; interactive shell configuration (dotfiles, prompts, zsh and fish); Dockerfile RUN lines (containers-best-practices) and GitHub Actions run: steps beyond the shell they select (repo-best-practices); developing ShellCheck, shfmt or bats themselves.",
+  "live": "Run ShellCheck as `docker run --rm -v \"$PWD:/mnt\" -w /mnt koalaman/shellcheck:v{shellcheck} …`, shfmt as `docker run --rm -v \"$PWD:/mnt\" -w /mnt mvdan/shfmt:v{shfmt} …`, bats as `docker run --rm -v \"$PWD:/code\" bats/bats:{bats} …`, and shell behavior as `docker run --rm -v \"$PWD:/w\" -w /w bash:5.3 bash …` (bash:3.2 for macOS's /bin/bash; `dash` from debian:stable-slim for POSIX sh).",
+  "floors": "for a bash feature, the oldest of the bash:3.2, 4.0, 4.1, 4.2, 4.3, 4.4, 5.0, 5.1, 5.2 and 5.3 images it works on (run it on each); for a ShellCheck, shfmt or bats option, the earliest release that adds it in that source's changelog in its checkout. Null when it works on all of them."
+}
