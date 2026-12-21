@@ -1,6 +1,6 @@
 ---
 name: best-practices-audit
-description: Audit a repository against every best-practices rule skill (containers, uv, Python, FastAPI, databases, repo hygiene, Go, gRPC, QPKG, Claude Code) with a fill-in checklist that gives each rule pass, fix, review or n/a plus evidence, split across agents by topic file, gated by `rules.py checklist --verify`; then offers each fix one at a time with per-finding approval. Use when asked to audit, scan or harden a repo, its Dockerfiles, compose files, dev containers, Python or CI setup against best practices; never autofixes.
+description: Audit a repository against every best-practices rule skill (containers, uv, Python, FastAPI, databases, repo hygiene, shell, Go, gRPC, QPKG, Claude Code) with a fill-in checklist that gives each rule pass, fix, review or n/a plus evidence, split across agents by topic file, gated by `rules.py checklist --verify`; then offers each fix one at a time with per-finding approval. Use when asked to audit, scan or harden a repo, its Dockerfiles, compose files, dev containers, Python or CI setup against best practices; never autofixes.
 user-invocable: true
 argument-hint: "[path] [skill...]"
 ---

@@ -69,7 +69,7 @@ FE-040              # frontend-best-practices (reserved), a11y topic
   skills use one prefix spread across several topic directories (for
   example `PY-*` across `project-layout/`, `typing/`, `linting/`,
   `testing/`, `async/`, `logging/`, `packaging/`, `security/`,
-  `profiling/`; similarly `UVP-*`, `GO-*`, `GRPC-*`, `QPKG-*`, `REPO-*`).
+  `profiling/`; similarly `UVP-*`, `GO-*`, `GRPC-*`, `QPKG-*`, `REPO-*`, `SH-*`).
 - Multi-prefix skills are also fine when a skill covers clearly
   separated sub-domains or tool families (`containers-best-practices`
   uses `DOCKER`, `DEVC`, `COMPOSE`, `BUILDX`, `SEC`, `UV`, `GOC`,

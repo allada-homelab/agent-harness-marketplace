@@ -16,6 +16,7 @@ command: `/best-practices:best-practices-audit` on Claude Code,
 | [`fastapi-best-practices`](skills/fastapi-best-practices/) | FastAPI services — structure, models, settings, dependencies, lifespan, errors, security, async DB, testing, deployment, observability (`FAPI-`, `OBS-`, `API-`) |
 | [`databases-best-practices`](skills/databases-best-practices/) | SQLite (connection PRAGMAs, WAL, writer/reader split, migrations) and PostgreSQL (pool sizing, migration locking and tests, row-lock order) (`SQLITE-`, `PG-`) |
 | [`repo-best-practices`](skills/repo-best-practices/) | Repository hygiene — pre-commit, Dependabot, secret scanning, task-runner/CI parity, CODEOWNERS, GitHub Actions hardening (`REPO-`) |
+| [`shell-best-practices`](skills/shell-best-practices/) | Shell scripts in bash and POSIX sh — structure, quoting, error handling, portability, security, and ShellCheck, shfmt and bats tooling (`SH-`) |
 | [`go-best-practices`](skills/go-best-practices/) | Go — layout, errors, concurrency, `net/http`, security, modules, quality, testing (`GO-`) |
 | [`grpc-best-practices`](skills/grpc-best-practices/) | gRPC — proto design, error model, deadlines, streaming, interceptors, security, tooling, performance (`GRPC-`) |
 | [`qpkg-best-practices`](skills/qpkg-best-practices/) | QNAP QPKG packages — QDK build and metadata, static binaries for x86_64/ARM models, service scripts, install/upgrade/uninstall, QTS integration, signing and patching vendor packages (`QPKG-`) |

@@ -1,7 +1,7 @@
 ---
 okf_version: "0.3"
 title: Best-practices rule library
-description: Checkable rules, one file each, for Claude Code configuration, containers, databases, FastAPI, Go, gRPC, Python, QNAP QPKG, repository hygiene and uv. Use it to apply or audit those practices.
+description: Checkable rules, one file each, for Claude Code configuration, containers, databases, FastAPI, Go, gRPC, Python, QNAP QPKG, repository hygiene, shell scripts and uv. Use it to apply or audit those practices.
 license: MIT
 ---
 
@@ -9,7 +9,7 @@ license: MIT
 
 # best-practices-audit
 
-Audit a repository against every best-practices rule skill (containers, uv, Python, FastAPI, databases, repo hygiene, Go, gRPC, QPKG, Claude Code) with a fill-in checklist that gives each rule pass, fix, review or n/a plus evidence, split across agents by topic file, gated by `rules.py checklist --verify`; then offers each fix one at a time with per-finding approval. Use when asked to audit, scan or harden a repo, its Dockerfiles, compose files, dev containers, Python or CI setup against best practices; never autofixes.
+Audit a repository against every best-practices rule skill (containers, uv, Python, FastAPI, databases, repo hygiene, shell, Go, gRPC, QPKG, Claude Code) with a fill-in checklist that gives each rule pass, fix, review or n/a plus evidence, split across agents by topic file, gated by `rules.py checklist --verify`; then offers each fix one at a time with per-finding approval. Use when asked to audit, scan or harden a repo, its Dockerfiles, compose files, dev containers, Python or CI setup against best practices; never autofixes.
 
 * [SKILL.md](skills/best-practices-audit/SKILL.md) - when to apply it and how to find rules
 
@@ -140,6 +140,18 @@ Use when editing repository hygiene, Git config, and CI plumbing — .pre-commit
 * [SKILL.md](skills/repo-best-practices/SKILL.md) - when to apply it and how to find rules
 * [GitHub Actions](skills/repo-best-practices/references/github-actions/index.md) - 14 rules (REPO-)
 * [Hooks, bots and review routing](skills/repo-best-practices/references/hooks-and-bots/index.md) - 9 rules (REPO-)
+
+# shell-best-practices
+
+Use when writing, reviewing or linting shell scripts — `.sh` and `.bash` files, files with a `#!/bin/sh` or `#!/usr/bin/env bash` shebang, sourced shell libraries, `.bats` tests, `.shellcheckrc`, ShellCheck directives, shfmt and `.editorconfig` shell settings — or when asked about quoting, `"$@"`, arrays, `[[ ]]`, `set -e`, `PIPESTATUS`, `local`, `eval`, `command -v`, portability between bash and POSIX sh, or bats-core tests. Covers the SH- rule family. Dockerfile `RUN` lines live in containers-best-practices, GitHub Actions `run:` steps in repo-best-practices.
+
+* [SKILL.md](skills/shell-best-practices/SKILL.md) - when to apply it and how to find rules
+* [Portability](skills/shell-best-practices/references/portability/index.md) - 5 rules (SH-)
+* [Quoting and expansion](skills/shell-best-practices/references/quoting/index.md) - 5 rules (SH-)
+* [Error handling](skills/shell-best-practices/references/safety/index.md) - 11 rules (SH-)
+* [Security](skills/shell-best-practices/references/security/index.md) - 2 rules (SH-)
+* [Structure](skills/shell-best-practices/references/structure/index.md) - 7 rules (SH-)
+* [Tooling](skills/shell-best-practices/references/tooling/index.md) - 10 rules (SH-)
 
 # uv-best-practices
 
