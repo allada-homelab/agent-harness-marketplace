@@ -896,3 +896,57 @@ def test_merge_if_only_diffs_against_the_base_the_pr_targets_now(repo):
             replay={"pr_view": [dict(pr(checks=[check("SUCCESS")], head=head), baseRefName="main")]})
     assert "1 path(s) outside .wiki/ (e.g. code.py)" in r.stdout, r.stdout + r.stderr
     assert not any(c[:2] == ["pr", "merge"] for c in gh_calls(root))
+
+
+def review_required(checks=()):
+    return pr(checks=checks, review="REVIEW_REQUIRED", mergeStateStatus="BLOCKED")
+
+
+def test_required_review_with_no_checks_yet_waits_for_ci_before_calling_it_green(repo):
+    _, wt = opened(repo)
+    r = run("watch", cwd=wt, replay={"pr_view": [review_required(), review_required([check("FAILURE")])]})
+    assert last(r).startswith("pr-flow: watch checks-failed"), r.stdout + r.stderr
+    assert "CI is green" not in r.stdout
+
+
+def test_required_review_with_no_checks_past_the_grace_window_is_awaiting_review(repo):
+    _, wt = opened(repo)
+    r = run("watch", "--merge", "--no-checks-grace", "0", cwd=wt, replay={"pr_view": [review_required()]})
+    assert r.returncode == 16, r.stdout + r.stderr
+    assert "no checks reported for this head" in r.stdout and "waiting on required review" in r.stdout
+    assert not any(c[:2] == ["pr", "merge"] for c in gh_calls(wt))
+
+
+def test_required_review_on_a_repo_without_ci_is_awaiting_review_after_the_runs_check(repo):
+    _, wt = opened(repo)
+    r = run("watch", "--no-runs-confirm", "0", cwd=wt,
+            replay={"pr_view": [review_required()], "workflow_runs": 0, "rules_plan_403": True})
+    assert r.returncode == 16, r.stdout + r.stderr
+    assert "no CI applies" in r.stdout and "waiting on required review" in r.stdout
+
+
+def test_watch_carries_on_from_the_main_checkout_when_its_worktree_is_removed(repo):
+    root, wt = opened(repo)
+    going = pr(checks=[check("", "IN_PROGRESS")])
+    r = run("-C", str(wt), "watch", cwd=root,
+            replay={"pr_view": [going, {"__fail__": True, "__rmtree__": str(wt)}, going, pr(checks=[check("SUCCESS")])]})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert last(r) == "pr-flow: watch green https://github.com/o/r/pull/7"
+    assert f"{wt} was removed; watching https://github.com/o/r/pull/7 from {root}" in r.stderr
+
+
+def test_a_worktree_removed_in_the_middle_of_a_poll_ends_the_watch_with_a_message(repo):
+    root, wt = opened(repo)
+    r = run("-C", str(wt), "watch", cwd=root,
+            replay={"pr_view": [dict(pr(checks=[check("", "IN_PROGRESS")]), __rmtree__=str(wt))]})
+    assert r.returncode == 2
+    assert "was removed while pr-flow ran in it" in r.stderr and "Traceback" not in r.stderr
+
+
+def test_watch_on_a_branch_without_a_pr_stops_after_three_polls(repo):
+    _, wt = opened(repo)
+    r = run("watch", cwd=wt,
+            replay={"pr_view": [{"__fail__": 'no pull requests found for branch "feat/w"'}]})
+    assert r.returncode == 2
+    assert "feat/w has no PR" in r.stderr and "pr-flow open" in r.stderr
+    assert len(gh_calls(wt)) == 3
