@@ -9,6 +9,9 @@
 # the codex behaviour. An out-of-credits peer is re-run in the same round as
 # Claude Sonnet, which CLAUDE_ARGS_OUT and CLAUDE_FAIL_ON observe.
 set -uo pipefail
+# The host's chosen peer (a user may set it to agy) would send preflight to the real CLI
+# instead of the codex stub every case here is written against.
+unset DUAL_REVIEW_PEER
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 SCRIPT="$PWD/skills/dual-agent-pr-review/scripts/dual_review.sh"
