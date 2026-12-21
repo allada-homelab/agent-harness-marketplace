@@ -311,7 +311,7 @@ modules:
       / `lock` / `run` / `tool` / `build` / `publish` / `audit` / `export` / `version`, `uvx`, `uv.lock`,
       `.python-version`, PEP 723 inline scripts, or a `pyproject.toml` with `[tool.uv]` or `[dependency-groups]`.
 - name: best-practices-maintainer
-  version: 0.4.0
+  version: 0.5.0
   kinds:
   - skills
   - dsh-plugin

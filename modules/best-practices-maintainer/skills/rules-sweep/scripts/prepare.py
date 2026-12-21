@@ -13,6 +13,7 @@ split into line ranges at blank lines. Prints the workflow's `args` as JSON.
 --delta packs only what changed since the rule set was last checked. Each
 source's base is the `checked` pin of the same repo in <rules-dir>/upstream.json:
 a release (`1.2.3`, read as the tag <tag_prefix>1.2.3) or a commit (`main@<sha>`).
+A source with no such pin is skipped and named on stderr; a later full run pins it.
 A docs file that changed between the base and the new ref is packed as its
 unified diff, written under <work-dir>/delta/. A source's `changelog` files are
 read only in delta mode, and only their release sections newer than the base
@@ -153,7 +154,14 @@ def main() -> None:
 
     sources, pieces, versions = [], [], {}
     for src in domain["sources"]:
+        checked = next((p.get("checked", "") for p in pins if same_repo(p.get("repo", ""), src["repo"])), "")
+        release, commit = PIN_RELEASE.match(checked), PIN_COMMIT.match(checked)
         dest, prefix = root / src["name"], src.get("tag_prefix", "")
+        if delta and not (release or commit):
+            ref = overrides.pop(src["name"], src["ref"])
+            versions[src["name"]] = (latest_tag(src["repo"], prefix) if ref == "latest-tag" else ref).removeprefix(prefix)
+            print(f"prepare.py: --delta: skipping {src['name']}: {rules_dir}/upstream.json has no checked release or commit for {src['repo']}", file=sys.stderr)
+            continue
         ref, sha = fetch(src, dest, overrides.pop(src["name"], src["ref"]), delta)
         sources.append({"name": src["name"], "repo": src["repo"], "ref": ref, "sha": sha})
         versions[src["name"]] = ref.removeprefix(prefix)
@@ -163,10 +171,6 @@ def main() -> None:
                 pieces += [{"path": f.relative_to(root).as_posix(), "start": s, "end": e} for s, e in ranges(text)]
             continue
 
-        checked = next((p.get("checked", "") for p in pins if same_repo(p.get("repo", ""), src["repo"])), "")
-        release, commit = PIN_RELEASE.match(checked), PIN_COMMIT.match(checked)
-        if not (release or commit):
-            sys.exit(f"prepare.py: --delta: {rules_dir}/upstream.json has no checked release or commit for {src['repo']}")
         if src.get("changelog") and not release:
             sys.exit(f"prepare.py: --delta: {src['name']}: a changelog needs a release base, not {checked!r}")
         base = prefix + release.group(1) if release else commit.group(1)

@@ -162,7 +162,7 @@ For each item:
 - behavioral: true when correctness depends on what a tool does at runtime (a default value, a flag's effect, preview vs stable, an error) rather than on file content alone.
 - existing_rule: the rule ID that already states this practice, or null.
 
-List every heading you read in \`sections\` with its disposition (items, no-practice, out-of-scope). That list is the coverage record, so include headings that yielded nothing. Do not edit any file.`,
+List every heading you read in \`sections\` with its disposition (items, no-practice, out-of-scope), and give each section's \`path\` exactly as listed above: for a diff, the docs path after "the changes to", never the diff file. That list is the coverage record, so include headings that yielded nothing. Do not edit any file.`,
   { label: `extract:${s.id}`, phase: 'Extract', schema: EXTRACT, model: 'sonnet', effort: 'medium' },
 )))
 
