@@ -5,6 +5,9 @@ description: "Use ruff range suppression (`# ruff: disable[CODE]` / `# ruff: ena
 tags: [linting]
 x-bp-when: ruff
 x-bp-requires: ruff>=0.15
+generated: {by: "process:rules-sweep", at: "2026-12-21T11:32:10.347045Z"}
+verified:
+  - {by: "process:rules-sweep", at: "2026-12-21T11:32:10.347045Z", x-bp-against: "ruff 0.17.8 (9c57bfb5156c)"}
 ---
 
 **What.** Ruff 0.15+ supports block-level suppression:
@@ -44,5 +47,6 @@ Always name the rule code; never a bare `# ruff: disable`. Keep per-line
 suppression is for blocks.
 
 **When NOT to apply.** Single-line or single-statement suppressions —
-those stay as `# noqa: CODE` (PY-016), which is more local and shows up
-in `RUF100` unused-suppression checks (PY-025).
+those stay as `# noqa: CODE` (PY-016), which is more local. `RUF100` flags
+an unused suppression in either form, `noqa` or a `ruff: disable` range
+(observed on ruff 0.17.8; PY-025).

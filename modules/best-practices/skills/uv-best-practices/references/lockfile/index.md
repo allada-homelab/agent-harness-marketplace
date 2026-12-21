@@ -21,6 +21,7 @@ The lockfile format itself is documented in
 ## When: `uv-settings`
 
 * [UVP-086](UVP-086--prerelease-package-scope.md) - Scope pre-releases with `prerelease-package = { foo = "allow" }`, not a global `prerelease = "allow"`. _(requires uv>=0.12.1)_
+* [UVP-100](UVP-100--commit-required-preview-features.md) - When `uv.lock` lists `requires-preview-features`, enable the same features in committed `[tool.uv] preview-features`, so every consumer can read the lock. _(requires uv>=0.13.13 (preview: lock-without-metadata))_
 
 ## When: `requirements-files`
 

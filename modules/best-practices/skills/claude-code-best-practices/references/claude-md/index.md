@@ -12,6 +12,7 @@ Covers memory files (`CLAUDE.md`, `CLAUDE.local.md`, nested and user-level `CLAU
 * [CC-023](CC-023--compaction-preservation.md) - Tell Claude what to preserve when the conversation compacts.
 * [CC-024](CC-024--claude-md-ownership-audit.md) - A checked-in `CLAUDE.md` has a `CODEOWNERS` owner and is audited with `/doctor` and `/doctor prompt-audit`. _(requires claude-code>=2.1.283)_
 * [CC-081](CC-081--agents-md-loading.md) - `AGENTS.md` loads only when no project `CLAUDE.md` or `CLAUDE.local.md` exists; mind double-injection on harnesses like `dsh` when importing `@AGENTS.md`. _(requires claude-code>=2.1.277)_
+* [CC-088](CC-088--review-md-for-code-review.md) - Put review-only criteria in a root `REVIEW.md`, or one in the folder they cover, and keep them out of `CLAUDE.md`. _(requires claude-code>=2.1.334)_
 
 ## Retired (IDs never reused)
 

@@ -4,6 +4,12 @@ title: "`uv_build` backend for pure-Python packages"
 description: Use `uv_build` for pure-Python packages, pinned `>=<current>,<next-minor>`, with a dotted `module-name` for namespace packages, never `namespace = true`.
 tags: [packaging]
 x-bp-when: packaged
+generated: {by: "process:rules-sweep", at: "2026-12-21T11:25:37.156784Z"}
+verified:
+  - {by: "process:rules-sweep", at: "2026-12-21T11:25:37.156784Z", x-bp-against: "uv 0.14.0 (5fa93ac02c84)"}
+sources:
+  - {id: "changelog", resource: "https://github.com/astral-sh/uv/blob/5fa93ac02c84eea0a6dd6eb672562b94d79a75a6/CHANGELOG.md"}
+  - {id: "build-backend", resource: "https://github.com/astral-sh/uv/blob/5fa93ac02c84eea0a6dd6eb672562b94d79a75a6/docs/concepts/build-backend.md"}
 ---
 
 **What.** uv ships a native PEP 517 build backend (`uv_build`). It has
@@ -22,7 +28,7 @@ Or in an existing project, swap `[build-system]`:
 ```toml
 # pyproject.toml
 [build-system]
-requires = ["uv_build>=0.13.7,<0.14"]
+requires = ["uv_build>=0.14.0,<0.15"]
 build-backend = "uv_build"
 ```
 
@@ -37,7 +43,12 @@ See the [uv_build backend docs](https://docs.astral.sh/uv/concepts/build-backend
 **Why.** Two concrete wins, two trade-offs:
 
 1. **Fast, zero-config builds.** The docs describe the backend as "very fast", with defaults chosen so most projects need no configuration. It also validates project metadata and structure, catching common mistakes at build time.
-2. **Small, self-contained build dependency.** `uv_build` is a separate package optimized for portability and small binary size. `uv build` uses the copy bundled in the uv binary when its version satisfies the `uv_build` requirement, and fetches a compatible `uv_build` otherwise. Other frontends (`python -m build`) always install the `uv_build` package.
+2. **Small, self-contained build dependency.** `uv_build` is a separate package optimized for portability and small binary size. `uv build` uses the copy bundled in the uv binary when its version satisfies the `uv_build` requirement, and fetches a compatible `uv_build` otherwise. Other frontends (`python -m build`) always install the `uv_build` package. Since uv 0.14.0 a project that requires `uv_build<0.14` no longer gets the bundled backend: uv downloads an older `uv_build`, so offline builds fail. The changelog's fix is to allow the current minor, `uv_build>=0.14.0,<0.15`.
+
+   Source: https://github.com/astral-sh/uv/blob/5fa93ac02c84eea0a6dd6eb672562b94d79a75a6/CHANGELOG.md
+   > With the new script name checks, uv may need to download an older backend for projects that require `uv_build<0.14`, which can cause offline builds to fail.
+
+   Observed on uv 0.14.0 (`uv init --lib`, which writes `uv_build>=0.14.0,<0.15.0`): `uv build --offline` succeeds. With the pin edited to `>=0.13.8,<0.14.0`, `uv build --offline --no-cache` fails with "uv-build was not found in the cache ... network was disabled"; online it builds by downloading. On uv 0.13.8 the old pin builds offline.
 
 Trade-offs:
 
@@ -77,7 +88,7 @@ requires-python = ">=3.12"
 dependencies = ["httpx"]
 
 [build-system]
-requires = ["uv_build>=0.13.7,<0.14"]
+requires = ["uv_build>=0.14.0,<0.15"]
 build-backend = "uv_build"
 
 # default layout: src/mylib/ — no extra config needed
@@ -101,7 +112,7 @@ For a workspace where every member is pure Python:
 ```toml
 # each member's pyproject.toml
 [build-system]
-requires = ["uv_build>=0.13.7,<0.14"]
+requires = ["uv_build>=0.14.0,<0.15"]
 build-backend = "uv_build"
 ```
 

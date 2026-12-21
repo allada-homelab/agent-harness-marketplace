@@ -18,7 +18,7 @@ and the [uv project config docs](https://docs.astral.sh/uv/concepts/projects/con
 
 ## When: `ci`
 
-* [UVP-098](UVP-098--no-build-sdist.md) - Set `no-build = true` (`UV_NO_BUILD=1`) in hardened CI and production to forbid third-party sdist `setup.py` execution.
+* [UVP-098](UVP-098--no-build-sdist.md) - Set `no-build = true` (`UV_NO_BUILD=1`) in hardened CI and production to forbid third-party sdist `setup.py` execution; `uv pip` honors it only from uv 0.14.0.
 
 ## When: `workspace`
 
@@ -28,10 +28,11 @@ and the [uv project config docs](https://docs.astral.sh/uv/concepts/projects/con
 
 * [UVP-025](UVP-025--named-uv-indexes.md) - Use named `[[tool.uv.index]]` entries, not the deprecated `index-url`/`extra-index-url`. Keep `first-index`. `default = true` drops PyPI. Credentials are never locked: use credential-free URLs and `UV_INDEX_<NAME>_*`, plus `authenticate = "always"` for indexes that forward to PyPI.
 * [UVP-085](UVP-085--keyring-index-auth.md) - Keyring index auth needs `keyring-provider = "subprocess"` and a `keyring` on PATH, installed with its plugin from public PyPI via `uv tool install`, never as a project dependency.
+* [UVP-099](UVP-099--proxy-index-for-mirrors.md) - When a repo commits `uv.lock` and resolves through an internal PyPI mirror, declare the mirror as a `proxy-index` with `proxy-for`, not a bare `UV_DEFAULT_INDEX` or `default = true` index, so the lock keeps upstream URLs. _(requires uv>=0.13.10 (preview: proxy-index))_
 
 ## When: `scripts`
 
-* [UVP-024](UVP-024--inline-script-deps-uv.md) - PEP 723 scripts: manage deps with `uv add --script`, lock with `uv lock --script`, and audit with `uv audit --script`. Inline metadata isolates the script from the project even without `--script`. Use the `uv run --script` shebang, and list scripts in Renovate's `pep723` patterns.
+* [UVP-024](UVP-024--inline-script-deps-uv.md) - PEP 723 scripts: manage deps with `uv add --script`, lock with `uv lock --script` (commit the `.lock` when CI sets `UV_LOCKED`/`UV_FROZEN`), and audit with `uv audit --script`. Inline metadata isolates the script from the project even without `--script`. Use the `uv run --script` shebang, and list scripts in Renovate's `pep723` patterns.
 
 ## When: `uv-settings`
 
@@ -40,4 +41,5 @@ and the [uv project config docs](https://docs.astral.sh/uv/concepts/projects/con
 ## When: `env-overrides`
 
 * [UVP-022](UVP-022--uv-project-environment-path.md) - Set `UV_PROJECT_ENVIRONMENT` to an absolute path for one project only, never a system prefix.
-* [UVP-082](UVP-082--tls-intercepting-proxy-certs.md) - Behind a TLS-intercepting proxy, trust the corporate CA with `system-certs` (or a complete PEM bundle in `SSL_CERT_FILE`/`SSL_CERT_DIR`); never commit `allow-insecure-host`. _(requires uv>=0.11.0)_
+* [UVP-082](UVP-082--tls-intercepting-proxy-certs.md) - Behind a TLS-intercepting proxy, set `tls-ca-store = "system"` (`system-certs` before uv 0.13.17) or a complete PEM bundle in `SSL_CERT_FILE`/`SSL_CERT_DIR`; never use the removed `native-tls` or commit `allow-insecure-host`. _(requires uv>=0.11.0)_
+* [UVP-101](UVP-101--pip-system-python-env.md) - Select the system interpreter for `uv pip` with `UV_PIP_SYSTEM_PYTHON`; `UV_SYSTEM_PYTHON` is deprecated in uv 0.14.0, so set both while older uv is supported. _(requires uv>=0.14.0)_

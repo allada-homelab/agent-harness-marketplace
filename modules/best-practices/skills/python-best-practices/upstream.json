@@ -1,16 +1,16 @@
 {
-  "checked": "2026-11-03",
+  "checked": "2026-12-21",
   "sources": [
     {
       "name": "CPython",
       "repo": "https://github.com/python/cpython",
       "tag_prefix": "v",
-      "checked": "3.15.2"
+      "checked": "3.15.3"
     },
     {
       "name": "ruff",
       "repo": "https://github.com/astral-sh/ruff",
-      "checked": "0.17.3"
+      "checked": "0.17.8"
     },
     {
       "name": "pytest",
@@ -25,12 +25,12 @@
     {
       "name": "python/typing",
       "repo": "https://github.com/python/typing",
-      "checked": "main@1f8d6f8"
+      "checked": "main@8e4590e"
     },
     {
       "name": "packaging.python.org",
       "repo": "https://github.com/pypa/packaging.python.org",
-      "checked": "main@44c9aac"
+      "checked": "main@f4cfd2a"
     },
     {
       "name": "mypy",

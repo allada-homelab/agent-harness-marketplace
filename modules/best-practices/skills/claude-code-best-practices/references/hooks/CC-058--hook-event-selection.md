@@ -4,6 +4,9 @@ title: Match the hook event to the lifecycle point
 description: Match the hook event to the lifecycle point (`PreToolUse` exit 2, `PostToolUse`, `Stop`, `SessionStart`, `PreCompact`) with tight command matching.
 tags: [signals, error-handling]
 x-bp-when: hooks
+generated: {by: "agent:claude-code", at: "2026-12-21T11:41:31.045569Z"}
+verified:
+  - {by: "agent:claude-code", at: "2026-12-21T11:41:31.045569Z", x-bp-against: "claude-code 2.1.353 (fbe9d926ef10)"}
 ---
 
 **What.** Pick the hook event that matches when the check must run:
@@ -32,7 +35,7 @@ rather than using loose substring globs:
         "hooks": [
           {
             "type": "command",
-            "if": "Bash(git push*)",
+            "if": "Bash(git push *)",
             "command": ".claude/hooks/block-push-main.sh"
           }
         ]
