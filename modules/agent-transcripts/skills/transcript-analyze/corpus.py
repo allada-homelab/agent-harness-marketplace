@@ -207,6 +207,9 @@ SELECT s.id, s.native_id, s.harness, coalesce(s.ended_at, s.started_at) AS activ
   sum(m.role = 'assistant'), sum(m.role = 'user'), coalesce(sum(length(m.text)), 0),
   (SELECT count(*) FROM sessions c WHERE c.parent_native_id = s.native_id AND c.kind != 'main')
 FROM sessions s JOIN messages m ON m.session_id = s.id
+-- A session indexed twice (its raw transcript in two project copies) is queued once, from its
+-- lowest session id, as transcript-sweep does; both would break mine_queue's UNIQUE key.
+JOIN (SELECT min(id) AS id FROM sessions GROUP BY harness, native_id) keep ON keep.id = s.id
 WHERE s.kind = 'main' AND activity < :cutoff AND (:since IS NULL OR activity >= :since)
 GROUP BY s.id
 ORDER BY activity DESC, s.native_id
