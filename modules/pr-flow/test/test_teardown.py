@@ -403,6 +403,10 @@ def queued(entry=None, auto=False):
     ([queued("QUEUED")], "0", 14, "still waiting in the merge queue"),
     ([queued("UNMERGEABLE")], "3600", 2, "UNMERGEABLE"),
     ([queued()], "3600", 2, "after 5 reads"),
+    # One failed read of the queue is not the queue letting go of the PR.
+    ([queued("QUEUED"), {"__fail__": True}, queued("QUEUED"), {"state": "MERGED"}], "3600", 0,
+     "could not read the merge queue state"),
+    ([queued("QUEUED"), {"__fail__": True}], "3600", 2, "5 times in a row"),
 ])
 def test_watch_merge_waits_while_the_pr_is_in_a_merge_queue(repo, queue, timeout, rc, out):
     root, wt = merged_branch(repo, "mq")
