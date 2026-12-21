@@ -1,4 +1,5 @@
 import os
+import subprocess
 
 import pytest
 from pr_flow_testlib import git, popen, run
@@ -484,3 +485,13 @@ def test_start_pr_refuses_a_fork_pr(repo):
     r = run("start", "--pr", "5", cwd=root, replay={"pr_info": info})
     assert r.returncode == 2
     assert "from a fork: True" in r.stderr
+
+
+def test_start_leaves_a_new_branch_without_an_upstream(repo):
+    # Tracking origin/main until `open` pushes would make `git pull` merge main in, and a bare
+    # `git push` under push.default=upstream send the branch to main.
+    root, _ = repo
+    assert run("start", "w", cwd=root).returncode == 0
+    wt = root / ".claude" / "worktrees" / "feat-w"
+    p = subprocess.run(["git", "rev-parse", "--abbrev-ref", "feat/w@{upstream}"], cwd=wt, capture_output=True, text=True)
+    assert p.returncode != 0, p.stdout

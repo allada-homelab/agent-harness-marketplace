@@ -409,7 +409,10 @@ def cmd_start(a):
         wt_created = False
         try:
             # An adopted PR continues from its head; new work starts from the base.
-            git("worktree", "add", "-q", "-b", branch, wt, f"origin/{branch if a.pr else base}", cwd=root)
+            # A new branch gets its upstream from `open`'s push; tracking the base until then would
+            # point `git pull` and an upstream-mode `git push` at it. An adopted PR tracks its own branch.
+            git("worktree", "add", "-q", *([] if a.pr else ["--no-track"]), "-b", branch, wt,
+                f"origin/{branch if a.pr else base}", cwd=root)
             wt_created = True
             git("config", f"branch.{branch}.pr-flow-base", base, cwd=root)
             copy_worktreeinclude(root, wt, include)
@@ -1201,7 +1204,13 @@ def stop_worktree_procs(wt):
             children.setdefault(ppid, []).append(pid)
     # git and ps may spell the path differently (/var vs /private/var on macOS).
     here = re.compile("|".join(re.escape(n) for n in {str(wt), os.path.realpath(wt)}) + r"(?![\w.-])")
-    tops = [pid for pid, (ppid, cmd) in procs.items() if ppid == 1 and pid != os.getpid()
+    # Never this process or what launched it: `timeout 3600 pr-flow -C <worktree> watch --merge`,
+    # detached, names the worktree and has parent pid 1 too.
+    own, p = set(), os.getpid()
+    while p in procs and p not in own:
+        own.add(p)
+        p = procs[p][0]
+    tops = [pid for pid, (ppid, cmd) in procs.items() if ppid == 1 and pid != os.getpid() and pid not in own
             and here.search(cmd) and ".app/Contents/" not in cmd]
     if not tops:
         return

@@ -806,3 +806,26 @@ def test_teardown_deletes_the_remote_branch_when_nothing_is_stacked_on_it(repo):
     r = run("teardown", "feat/w", cwd=root, replay={})
     assert r.returncode == 0, r.stderr
     assert not git("ls-remote", "origin", "refs/heads/feat/w", cwd=root)
+
+
+def test_teardown_never_stops_the_process_tree_it_runs_in(repo, tmp_path):
+    # `timeout 3600 pr-flow -C <worktree> watch --merge`, detached: the wrapper has parent pid 1 and
+    # names the worktree, and pr-flow is its child. A fake `ps` reports the shell that launches
+    # pr-flow here as exactly that.
+    from pr_flow_testlib import SCRIPT, _base_env
+    import sys
+    root, wt = merged_branch(repo)
+    real_ps = shutil.which("ps")
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    (fake_bin / "ps").write_text(
+        "#!/bin/sh\n"
+        f"shell=$({real_ps} -o ppid= -p $PPID | tr -d ' ')\n"
+        f"echo \"$shell 1 timeout 3600 pr-flow -C {wt} watch --merge\"\n"
+        "echo \"$PPID $shell python pr-flow.py\"\n")
+    (fake_bin / "ps").chmod(0o755)
+    env = dict(_base_env(), PATH=f"{fake_bin}{os.pathsep}{os.environ['PATH']}")
+    r = subprocess.run(["bash", "-c", f'"{sys.executable}" "{SCRIPT}" teardown feat/w; echo "after rc=$?"'],
+                       cwd=root, env=env, text=True, capture_output=True)
+    assert "after rc=0" in r.stdout, r.stdout + r.stderr
+    assert "pr-flow: teardown ok feat/w" in r.stdout and not wt.exists()
