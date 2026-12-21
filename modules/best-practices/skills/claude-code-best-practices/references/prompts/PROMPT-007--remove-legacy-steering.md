@@ -1,29 +1,8 @@
 ---
 type: Best-Practice Rule
-title: Remove legacy steering, per model
-description: "Remove legacy steering the target model's guidance names: aggressive tool prompting, and model-specific verification and \"think carefully\" lines."
-tags: [prompting, deprecation]
-x-bp-when: api-prompts
+title: PROMPT-007 (retired)
+description: Retired with the PROMPT- family; read Anthropic's live prompting guide instead.
+status: deprecated
 ---
 
-**What.** Remove model-specific prompt lines written to compensate for older
-models' under-triggering (see [CC-004](../instructions/CC-004--emphasis-sparingly.md) for general
-emphasis hygiene across instruction files):
-
-- "If in doubt, use [tool]" and other aggressive tool prompting —
-  current models (from Opus 4.5 on) over-trigger on it.
-- Explicit verification instructions — on **Opus 5 only**, which verifies
-  well unprompted and over-verifies when told to.
-- "Think carefully before answering" in chat system prompts — consider
-  removing for **Opus 5.5**, where `effort` is the control.
-
-**Why.** Each of these compensated for a weakness the newer model doesn't
-have, and now pushes it too far: extra tool calls, extra verification
-passes, slower replies.
-
-**How.** Search the prompt for the phrases above and test removal with
-your evals.
-
-**When NOT to apply.** On other models, keep self-check instructions —
-Anthropic's guide says they catch errors reliably, especially for code
-and math.
+Retired 2026-12-20 with the whole `PROMPT-` family: Claude API prompting guidance changes with each model, so read the live guide instead: https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices. The ID is never reused.

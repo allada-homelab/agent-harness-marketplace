@@ -1,22 +1,8 @@
 ---
 type: Best-Practice Rule
-title: Solve generally, not for the test
-description: Ask for a general solution; never hard-code to tests.
-tags: [prompting, testing]
-x-bp-when: api-prompts
+title: PROMPT-015 (retired)
+description: Retired with the PROMPT- family; read Anthropic's live prompting guide instead.
+status: deprecated
 ---
 
-**What.** Ask for a general solution, forbid hard-coding to tests, and
-ask the model to report a bad test rather than work around it.
-
-**Why.** An agent optimizing for green tests can special-case the test
-inputs; the suite passes and the code is wrong.
-
-**How.**
-
-```text
-Implement a general solution. Never hard-code values for tests. If a test looks wrong, say so instead of working around it.
-```
-
-**When NOT to apply.** Never — reward-hacking tests produces broken
-production code that passes CI.
+Retired 2026-12-20 with the whole `PROMPT-` family: Claude API prompting guidance changes with each model, so read the live guide instead: https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices. The ID is never reused.

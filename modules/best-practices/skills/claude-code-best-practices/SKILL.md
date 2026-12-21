@@ -1,14 +1,17 @@
 ---
 name: claude-code-best-practices
-description: Use when writing, reviewing, or auditing Claude Code configuration or Claude API prompts — CLAUDE.md, AGENTS.md, CLAUDE.local.md, .claude/rules, SKILL.md skills and commands, .claude/agents subagents (worktree isolation, maxTurns, agent-memory), hooks ("if", async, stop_hook_active), Bash sandboxing and permissions in settings.json, output styles, plugin.json and marketplace.json, .mcp.json and MCP tool descriptions, or Messages API calls (prompt caching, output_config.format, tool_search, adaptive thinking, messages.create / messages.stream). Covers the CC- and PROMPT- rule families plus a review procedure. The rule format of this library lives in meta-best-practices.
+description: Use when writing, reviewing, or auditing Claude Code configuration — CLAUDE.md, AGENTS.md, CLAUDE.local.md, .claude/rules, SKILL.md skills and commands, .claude/agents subagents (worktree isolation, maxTurns, agent-memory), hooks ("if", async, stop_hook_active), Bash sandboxing and permissions in settings.json, output styles, plugin.json and marketplace.json, or .mcp.json and MCP tool descriptions. Covers the CC- rule family plus a review procedure. The rule format of this library lives in meta-best-practices.
 user-invocable: true
 argument-hint: "[paths...]"
 ---
 
 # Claude Code best practices
 
-A curated rule set for Claude Code configuration (`CC-`) and for prompts
-sent to current Claude models through the Messages API (`PROMPT-`). Each
+A curated rule set for Claude Code configuration (`CC-`): each rule judges
+files a repository contains. How Claude Code works, and how to prompt
+Claude through the API, change with each release, so read the live docs
+for those: <https://code.claude.com/docs/en/best-practices> and
+<https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices>. Each
 rule has a stable ID and a one-line summary. Full
 **What / Why / How / When-not-to-apply** entries live in `./references/`.
 
@@ -25,7 +28,7 @@ Rules are [OKF v0.3](https://github.com/open-knowledge-format/open-knowledge-for
 2. Read a rule's file before you apply or flag it; the summary drops the caveats. Open one by ID: `references/*/CC-019--*.md`.
 3. Search across topics from this skill's directory:
    - one applicability tag: `grep -rl '^x-bp-when: claude-md' references/`
-   - one tag: `grep -rlE '^tags: .*\bprompting\b' references/`
+   - one tag: `grep -rlE '^tags: .*\bcontext-budget\b' references/`
    - any text: `grep -rli '<term>' references/`
 4. To audit a repository, follow [`best-practices-audit`](../best-practices-audit/SKILL.md): it writes a checklist of every rule (`tools/rules.py checklist`), marks each `pass`, `fix`, `review` or `n/a` with evidence, and is done only when `rules.py checklist --verify` exits 0.
 5. A file with `status: deprecated` is a retired ID that is never reused; follow its `superseded_by`.
@@ -42,19 +45,17 @@ Activate when any of these are true:
 - A `CLAUDE.md`, `AGENTS.md`, `.claude/rules/` file, `SKILL.md`, `.claude/agents/` file, output style, `settings.json` hook/sandbox/permission block, `.claude-plugin/plugin.json`, `marketplace.json`, or `.mcp.json` is being written, edited, or reviewed.
 - The user asks whether a skill, prompt, hook, subagent, or plugin follows best practices, or invokes `/claude-code-best-practices` to review or audit their setup.
 - A skill doesn't trigger or mis-triggers, Claude ignores `CLAUDE.md`, or context cost from instructions is too high.
-- A system prompt, `messages.create`, `messages.stream`, or `output_config` call for the Claude API is being written or reviewed.
-- The user references a `CC-` or `PROMPT-` rule ID.
+- The user references a `CC-` rule ID.
 
 ## Coverage
 
 Topics this skill covers, for matching against the task at hand:
 
 - **All instructions & mechanism choice** — conciseness, rationale, positive framing, sparse emphasis, examples/templates, conflict & secret hygiene, choosing `CLAUDE.md` vs rule vs skill vs subagent vs hook vs output style vs plugin.
-- **Memory & rules** — `CLAUDE.md` line budget, index pattern, nested loading, compaction preservation, `CODEOWNERS` + `/doctor prompt-audit`, auto memory, `AGENTS.md` loading, `paths:`-scoped rules.
+- **Memory & rules** — `CLAUDE.md` line budget, index pattern, compaction preservation, `CODEOWNERS` + `/doctor prompt-audit`, `AGENTS.md` loading, `paths:`-scoped rules.
 - **Skills, subagents & output styles** — frontmatter validation, invocation flags, `context: fork`, `allowed-tools`, evals, subagent tool minimization, `memory: project`, `isolation: worktree`, `maxTurns`, `keep-coding-instructions`.
-- **Hooks, sandboxing & permissions** — lifecycle event selection, `"if":` filters & `"async": true`, untrusted stdin quoting, minimal `pipefail` output, `Stop` `stop_hook_active`, tool-boundary limits, OS Bash sandboxing, settings/permission precedence, hardened `claude -p`.
+- **Hooks, sandboxing & permissions** — lifecycle event selection, `"if":` filters & `"async": true`, untrusted stdin quoting, minimal `pipefail` output, `Stop` `stop_hook_active`, tool-boundary limits, OS Bash sandboxing, hardened `claude -p`.
 - **Plugins & MCP** — plugin layout, plugin-root / plugin-data variables, CI validation/eval, CLI-first vs MCP, `${VAR}` expansion & scope override, MCP description truncation caps.
-- **Messages API prompts** — XML structure, no prefill, adaptive thinking & `effort`, prompt caching, `output_config.format` (`json_schema`), `defer_loading` + `tool_search`, `task_budget`, API `2026-10-21` `document`/`citations` hygiene, agentic & multi-agent pacing.
 
 ## Applicability
 
@@ -69,10 +70,9 @@ Topics this skill covers, for matching against the task at hand:
 | `plugins` | The repo ships a Claude Code plugin or marketplace | `git ls-files -- '.claude-plugin/plugin.json' '.claude-plugin/marketplace.json'` |
 | `mcp` | The repo configures MCP servers | `git ls-files -- '.mcp.json' 'mcp.json'` |
 | `mcp-author` | The repo implements an MCP server | `git grep -lE 'FastMCP\|@modelcontextprotocol/sdk\|mcp\.server\|ServerCapabilities' -- '*.py' '*.ts' '*.js' '*.go'` |
-| `api-prompts` | The repo calls the Claude Messages API or maintains API prompts | `git grep -lE 'messages\.(create\|stream)\|output_config\|anthropic' -- '*.py' '*.ts' '*.js' '*.go'` |
 
 <!-- upstream: generated by tools/rules.py render from upstream.json -->
-Rules were last checked on 2026-11-30 against Claude Code 2.1.296, Messages API `2026-10-21` and Opus/Sonnet/Haiku 5.5 prompting guidance.
+Rules were last checked on 2026-11-30 against Claude Code 2.1.296.
 <!-- /upstream -->
 
 ## Topics
@@ -89,4 +89,4 @@ Each topic's `index.md` lists its rules with a one-line summary, grouped by appl
 - [Output styles](references/output-styles/index.md)
 - [Plugins and marketplaces](references/plugins/index.md)
 - [MCP servers](references/mcp/index.md)
-- [API prompts](references/prompts/index.md)
+- [API prompts](references/prompts/index.md): retired; each rule points at the live prompting guide

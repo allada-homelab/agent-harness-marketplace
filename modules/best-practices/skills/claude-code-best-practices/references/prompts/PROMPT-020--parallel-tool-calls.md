@@ -1,23 +1,8 @@
 ---
 type: Best-Practice Rule
-title: Parallel tool calls; never guess parameters
-description: Parallel tool calls for independent operations; never guess parameters.
-tags: [performance, prompting]
-x-bp-when: api-prompts
+title: PROMPT-020 (retired)
+description: Retired with the PROMPT- family; read Anthropic's live prompting guide instead.
+status: deprecated
 ---
 
-**What.** Encourage parallel tool calls for independent operations, and
-tell the model never to guess or use placeholders for missing
-parameters.
-
-**Why.** Sequential independent calls waste wall-clock time; a guessed
-parameter produces a confident wrong action.
-
-**How.**
-
-```text
-Make independent tool calls in parallel. If a required parameter is unknown, ask or look it up; never guess.
-```
-
-**When NOT to apply.** Calls that depend on each other's results run in
-sequence.
+Retired 2026-12-20 with the whole `PROMPT-` family: Claude API prompting guidance changes with each model, so read the live guide instead: https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices. The ID is never reused.

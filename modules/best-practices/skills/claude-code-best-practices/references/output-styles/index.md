@@ -7,4 +7,7 @@ Covers output styles and appended system prompts.
 ## When: `output-styles`
 
 * [CC-066](CC-066--keep-coding-instructions.md) - A custom output style drops the coding instructions unless it sets `keep-coding-instructions: true`.
-* [CC-067](CC-067--append-system-prompt-length.md) - Keep `--append-system-prompt` short.
+
+## Retired (IDs never reused)
+
+* [CC-067](CC-067--append-system-prompt-length.md) - Retired; it advised on a command-line flag, not a file in the repository, which the live Claude Code docs keep current.

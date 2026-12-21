@@ -7,8 +7,7 @@ tags: [hooks, permissions, least-privilege]
 
 **What.** A prohibition that must hold — never push to `main`, never read
 `.env` — is enforced by a `PreToolUse` hook, permission deny rules, OS-level
-Bash sandboxing ([CC-085](../hooks/CC-085--bash-sandboxing.md)), or managed settings
-([CC-087](../hooks/CC-087--settings-precedence-permission-order.md)), not only by a sentence in `CLAUDE.md`. Keep
+Bash sandboxing ([CC-085](../hooks/CC-085--bash-sandboxing.md)), or managed settings, not only by a sentence in `CLAUDE.md`. Keep
 `.env*` out of git tracking per
 [REPO-024](../../../repo-best-practices/references/hooks-and-bots/REPO-024--env-files-gitignore.md).
 

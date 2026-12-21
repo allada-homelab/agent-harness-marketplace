@@ -23,4 +23,4 @@ Handlers validate input with the shared zod schemas in src/api/schemas.
 ```
 
 **When NOT to apply.** A rule that must hold in every session, or must
-survive compaction, is deliberately unscoped ([CC-028](CC-028--rules-surviving-compaction.md)).
+survive compaction, is deliberately unscoped.
