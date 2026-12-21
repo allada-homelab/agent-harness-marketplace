@@ -8,7 +8,7 @@ Covers skills and commands: frontmatter, invocation control, body, supporting fi
 
 * [CC-029](CC-029--frontmatter-line-one.md) - Frontmatter starts on line 1 and parses; malformed YAML silently disables auto-invocation.
 * [CC-030](CC-030--frontmatter-field-spelling.md) - Frontmatter field names are spelled exactly; unknown fields are silently ignored.
-* [CC-031](CC-031--skill-name-constraints.md) - `name`: at most 64 lowercase-hyphen characters, no reserved words, not vague; no `synced` or `anthropic-skills` folder.
+* [CC-031](CC-031--skill-name-constraints.md) - `name`: at most 64 lowercase-hyphen characters, unique, no reserved words (`computer-use`), not vague; no `synced` or `anthropic-skills` folder.
 * [CC-032](CC-032--skill-description-constraints.md) - `description`: third person, what and when in the user's words, key use case first, no overlap with other skills.
 * [CC-033](CC-033--skills-over-command-files.md) - New commands are skill folders, not `.claude/commands/` files.
 * [CC-034](CC-034--disable-model-invocation.md) - Skills that deploy, commit, push, send, delete or spend set `disable-model-invocation: true`.
@@ -27,6 +27,7 @@ Covers skills and commands: frontmatter, invocation control, body, supporting fi
 * [CC-048](CC-048--injected-command-determinism.md) - Injected commands are deterministic, fast and pre-approved; a failure aborts the invocation.
 * [CC-049](CC-049--skill-evals-on-off.md) - At least three evals, each run with the skill on and off.
 * [CC-050](CC-050--trigger-testing-per-model.md) - Test triggering in both directions on every model the skill runs on.
+* [CC-094](CC-094--indexed-arguments.md) - In skills and commands, write the tenth and later arguments, and any placeholder directly after capital letters, as `$ARGUMENTS[N]`. _(requires claude-code>=2.1.347)_
 
 ## Retired (IDs never reused)
 

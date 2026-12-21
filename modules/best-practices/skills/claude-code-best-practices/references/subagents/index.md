@@ -14,6 +14,7 @@ Covers subagent definitions in `.claude/agents/*.md` (and plugin `agents/`).
 * [CC-057](CC-057--subagent-skill-preload.md) - `skills:` preloads full skill content; list only skills the subagent uses.
 * [CC-083](CC-083--subagent-project-memory.md) - A recurring subagent gets `memory: project` for notes that persist across runs; it adds `Read`/`Write`/`Edit` and does nothing while auto memory is off. _(requires claude-code>=2.1.33)_
 * [CC-086](CC-086--worktree-isolation-maxturns.md) - Isolate parallel writer subagents with `isolation: worktree` and bound every custom subagent with `maxTurns`.
+* [CC-096](CC-096--unique-agent-names.md) - Give every agent file a `name` no other agent file and no built-in agent (`Explore`, `Plan`, `general-purpose`) uses.
 
 ## Retired (IDs never reused)
 
