@@ -30,7 +30,9 @@ uv run --script ../../tools/rules.py checklist <checklist-dir> [<skill>...]
 ```
 
 With no skill names it covers every rule skill, so the overview records an
-explicit `n/a` for each skill the repository does not use. Tell the user the
+explicit `n/a` for each skill the repository does not use. Rules marked
+`x-bp-optional: true` are left out, and the overview says how many; add
+`--include-optional` when the user asks for every rule. Tell the user the
 checklist directory's absolute path.
 
 ## Step 2 — Fill the overview

@@ -17,8 +17,9 @@ profile; this script is the only thing that writes the generated parts.
                               create the next rule in <PREFIX> as a stub
   rules.py stamp <file>... --by <actor> [--changed] [--verified-against VERSIONS] [--source ID=URL]...
                               record OKF provenance (generated / verified / sources) with the real time
-  rules.py checklist <out-dir> [<skill>...]
-                              write an audit checklist: 00-overview.md plus one file per topic
+  rules.py checklist <out-dir> [<skill>...] [--include-optional]
+                              write an audit checklist: 00-overview.md plus one file per topic;
+                              rules marked `x-bp-optional: true` are left out unless --include-optional
   rules.py checklist --verify <out-dir>
                               exit 1 unless every checklist row has a final status and evidence
 """
@@ -45,8 +46,9 @@ TAG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 REQ_TERM = r"[a-z][a-z0-9-]*>=[0-9]+(?:\.[0-9]+)*(?: \(preview(?:: [a-z0-9][a-z0-9._-]*)?\))?"
 REQ_RE = re.compile(rf"^{REQ_TERM}(?:(?:, | or ){REQ_TERM})*$")
 # Keys an agent greps for; each must sit on one line so `grep '^key: '` finds it.
-ONE_LINE_KEYS = ("type", "title", "description", "tags", "status", "superseded_by", "x-bp-when", "x-bp-requires")
-PROFILE_KEYS = {"x-bp-when", "x-bp-requires"}
+ONE_LINE_KEYS = ("type", "title", "description", "tags", "status", "superseded_by", "x-bp-when", "x-bp-requires",
+                 "x-bp-optional")
+PROFILE_KEYS = {"x-bp-when", "x-bp-requires", "x-bp-optional"}
 OKF_KEYS = {"type", "title", "description", "resource", "tags", "sources", "usage_window",
             "generated", "verified", "status", "superseded_by", "stale_after"}
 BODY_PARTS = ("**What.**", "**Why.**", "**How.**", "**When NOT to apply.**")
@@ -65,6 +67,10 @@ class Rule:
     @property
     def deprecated(self) -> bool:
         return self.fm.get("status") == "deprecated"
+
+    @property
+    def optional(self) -> bool:
+        return self.fm.get("x-bp-optional") is True
 
     @property
     def sort_key(self):
@@ -454,6 +460,8 @@ def cmd_lint() -> int:
                 when = fm.get("x-bp-when")
                 if when is not None and when not in vocab:
                     err(where, f"x-bp-when {when!r} is not a tag in {t.skill}'s ## Applicability table")
+                if "x-bp-optional" in fm and fm["x-bp-optional"] is not True:
+                    err(where, "x-bp-optional must be `true` (or omitted)")
                 req = fm.get("x-bp-requires")
                 if req is not None and not REQ_RE.match(str(req)):
                     err(where, f"x-bp-requires {req!r} must look like 'python>=3.12[, other>=1.2]'")
@@ -625,17 +633,26 @@ def topic_title(t: Topic) -> str:
     return index_head(t.dir / "index.md", t).split("\n", 1)[0].removeprefix("# ").strip()
 
 
-def cmd_checklist(out: Path, skills: list[str]) -> int:
+def cmd_checklist(out: Path, skills: list[str], include_optional: bool) -> int:
     by_skill = collections.defaultdict(list)
+    left_out = collections.Counter()  # optional rules left out, per skill
     for t in topics():
+        if not include_optional:
+            left_out[t.skill] += sum(r.optional and not r.deprecated for r in t.rules)
+            t.rules = [r for r in t.rules if not r.optional]
         if any(not r.deprecated for r in t.rules):
             by_skill[t.skill].append(t)
     unknown = [s for s in skills if s not in by_skill]
     if unknown:
-        sys.exit(f"no rules in: {', '.join(unknown)} (choose from: {', '.join(sorted(by_skill))})")
+        hint = " or add --include-optional" if any(left_out[s] for s in unknown) else ""
+        sys.exit(f"no rules in: {', '.join(unknown)} (choose from: {', '.join(sorted(by_skill))}{hint})")
+    n_left = sum(left_out[s] for s in skills or left_out)
     if out.exists() and any(out.iterdir()):
         sys.exit(f"{out} is not empty; a checklist never overwrites one being filled in")
     lines = ["# Best-practices audit checklist", "", CHECKLIST_HOWTO, ""]
+    if n_left:
+        lines += [f"{n_left} rule(s) marked `x-bp-optional: true` are left out; rerun with --include-optional"
+                  " to audit them too.", ""]
     files: dict[Path, str] = {}
     for skill in skills or sorted(by_skill):
         lines += [f"## {skill}", "", "| Group | Applies when | Detect | Status | Evidence |", "|---|---|---|---|---|",
@@ -737,7 +754,8 @@ def main(argv: list[str]) -> int:
     if argv[:2] == ["checklist", "--verify"] and len(argv) == 3:
         return cmd_verify(Path(argv[2]))
     if argv[:1] == ["checklist"] and len(argv) >= 2 and not argv[1].startswith("-"):
-        return cmd_checklist(Path(argv[1]), argv[2:])
+        flag = "--include-optional"
+        return cmd_checklist(Path(argv[1]), [a for a in argv[2:] if a != flag], include_optional=flag in argv[2:])
     if argv[:1] == ["new"] and len(argv) == 6:
         return cmd_new(*argv[1:])
     print(__doc__, file=sys.stderr)
