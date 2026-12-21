@@ -404,8 +404,9 @@ Key details:
   writes the `Rules were last checked …` paragraph from it, and
   `rules.py pins` lists every watched source whose upstream has moved
   since. A sweep or a hand check updates the file, then runs `render`.
-  `rules.py quotes [<skill>...]` fetches each `Source:` URL and exits 1
-  when a `>` quote under it no longer appears there (markup, spacing, an
+  `rules.py quotes [<skill>...]` fetches each `Source:` URL that ends its
+  line (at a line start, mid-sentence or in an indented list item) and
+  exits 1 when a `>` quote under it no longer appears there (markup, spacing, an
   ellipsis and a trailing " — <attribution>" are ignored); it needs the
   network, so `bin/check.sh` does not run it.
 - **The `description:` field** is the most load-bearing thing in the
@@ -531,6 +532,7 @@ Exits non-zero on:
 8. **Retired rules** — a `status` other than `deprecated`, or a `superseded_by` that does not exist.
 9. **`SKILL.md`** — missing or invalid frontmatter, `name:` not matching the directory, a missing `description:`, a missing `finding-rules` block, or a topic directory not linked from it. (Description person and length are warnings.)
 10. **Dead local link** — a relative link in `index.md`, a `SKILL.md`, a topic index or a rule file whose path does not exist (fragment anchors are not checked).
+11. **Citation** — an active rule with a `Source:` that no URL follows, whose quote `rules.py quotes` would skip.
 
 Warnings, which never fail the gate: a dated statement about the future whose
 ISO date has passed ("scheduled to shut down on 2026-12-08"), and two rule
