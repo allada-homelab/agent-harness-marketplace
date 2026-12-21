@@ -42,7 +42,7 @@ Use when working with Dockerfiles, compose.yml, buildx, devcontainer.json, or .d
 * [Go in containers](skills/containers-best-practices/references/go/index.md) - 6 rules (GOC-)
 * [Node.js, TypeScript, Bun & React](skills/containers-best-practices/references/node-js/index.md) - 9 rules (NODE-)
 * [Rust in containers](skills/containers-best-practices/references/rust/index.md) - 6 rules (RUST-)
-* [Security & build](skills/containers-best-practices/references/security-build/index.md) - 24 rules (SEC-)
+* [Security & build](skills/containers-best-practices/references/security-build/index.md) - 25 rules (SEC-)
 * [Python + uv](skills/containers-best-practices/references/uv-python/index.md) - 16 rules (UV-)
 
 # databases-best-practices

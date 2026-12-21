@@ -4,6 +4,9 @@ title: "Minimize the final image: distroless / alpine / slim"
 description: "Minimize the final image: distroless / alpine / slim — choose with eyes open."
 tags: [image-size, supply-chain]
 x-bp-when: dockerfile
+generated: {by: "process:rules-sweep", at: "2026-12-21T14:56:26.350423Z"}
+verified:
+  - {by: "process:rules-sweep", at: "2026-12-21T14:56:26.350423Z", x-bp-against: "distroless@6e0856fa6150; nginx-unprivileged@2c14cd91735f; Docker Engine 29.9.0"}
 ---
 
 **What.** Use the smallest base image that meets your runtime needs.
@@ -42,6 +45,7 @@ For Distroless Python: `gcr.io/distroless/python3` is significantly
 larger than the `static`/`base`/`cc` variants because it bundles a
 CPython runtime — don't expect "distroless = always smallest."
 
-**When NOT to apply.** Debug images and dev containers (you *want* shell and
-tools there). Workloads that need many system libraries — sometimes the
+**When NOT to apply.** Dev containers and local debugging builds (you *want*
+shell and tools there); a production final stage never uses a distroless
+`:debug` tag (SEC-032). Workloads that need many system libraries — sometimes the
 "full" image is genuinely the right call.

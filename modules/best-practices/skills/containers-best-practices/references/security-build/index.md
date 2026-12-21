@@ -31,6 +31,7 @@ before claiming defaults — BuildKit features evolve.
 * [SEC-023](SEC-023--hardened-base-images.md) - Prefer a hardened/minimal verified base (Docker Hardened Images — Apache-2.0, distroless runtime variants — Chainguard, distroless) for production runtimes.
 * [SEC-028](SEC-028--proxy-build-args.md) - Don't declare the predefined proxy `ARG`s (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, ...) in a Dockerfile — `--build-arg` alone works and stays out of `docker history` and the cache key; declaring one writes the proxy URL (often with credentials) into history.
 * [SEC-029](SEC-029--build-entitlements.md) - Don't grant builds privileged entitlements — flag `RUN --security=insecure` (equivalent to `--privileged`), `RUN --network=host`, `--allow`/`--allow-insecure-entitlement`, and compose `build.entitlements` / `build.privileged`.
+* [SEC-032](SEC-032--distroless-published-tags.md) - Name only a distroless image from the README's published table (`-debian13` suffix, tag `latest`/`nonroot`), never a deprecated image or tag, and never `:debug`/`:debug-nonroot` in a production final stage.
 
 ## When: `build-secrets`
 

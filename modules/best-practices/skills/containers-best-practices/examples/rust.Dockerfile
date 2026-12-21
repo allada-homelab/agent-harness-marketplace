@@ -16,7 +16,7 @@
 #   strip = true
 #   lto = "thin"
 
-FROM lukemathwalker/cargo-chef:0.1.73-rust-1-slim-trixie@sha256:408652671cfc3f40ac020d354b0b819372299d2f37979d1b405490ec7fa4945e AS chef
+FROM lukemathwalker/cargo-chef:0.1.78-rust-1-slim-trixie@sha256:180306e1fe8da9ccc36de463beaf969e4f6d7bd84602fe6741b8f3bfc21c0fa6 AS chef
 WORKDIR /app
 
 # ---- Stage 1: Compute dependency recipe (fast; ignores .rs logic edits unless deps change) ----

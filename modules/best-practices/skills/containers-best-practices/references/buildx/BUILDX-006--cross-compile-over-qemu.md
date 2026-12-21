@@ -4,6 +4,9 @@ title: Cross-compile or build natively instead of QEMU emulation for multi-arch
 description: "Avoid QEMU emulation for non-trivial multi-arch builds. For compiled languages, cross-compile first: put the build stage on `FROM --platform=$BUILDPLATFORM` and pass `TARGETOS`/`TARGETARCH` to the compiler. Use native nodes per architecture (a multi-node builder, or separate CI jobs + `imagetools create`) for builds that can't cross-compile."
 tags: [multi-platform, build-performance]
 x-bp-when: multi-platform
+generated: {by: "process:rules-sweep", at: "2026-12-21T14:56:26.219665Z"}
+verified:
+  - {by: "process:rules-sweep", at: "2026-12-21T14:56:26.219665Z", x-bp-against: "distroless@6e0856fa6150; nginx-unprivileged@2c14cd91735f; Docker Engine 29.9.0"}
 ---
 
 **What.** `docker buildx build --platform linux/amd64,linux/arm64`
@@ -41,7 +44,7 @@ WORKDIR /src
 COPY . .
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -o /out/server .
 
-FROM gcr.io/distroless/static-debian12
+FROM gcr.io/distroless/static-debian13
 COPY --from=build /out/server /server
 ENTRYPOINT ["/server"]
 ```
