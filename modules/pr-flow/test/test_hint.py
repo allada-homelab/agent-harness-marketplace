@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from pr_flow_testlib import git
+from pr_flow_testlib import git, run
 
 HOOK = Path(__file__).resolve().parents[1] / "hooks" / "protected-branch.py"
 
@@ -332,3 +332,51 @@ def test_guard_still_blocks_a_plain_commit_in_the_cwd_main_checkout(two_repos):
     assert guard(a_root, "git commit -m x")[0] == 2
     assert guard(b_wt, f"git -C {a_root} commit -m x")[0] == 2
     assert guard(b_wt, f"pushd {a_root} && git commit -m x")[0] == 2
+
+
+@pytest.mark.parametrize("command", [
+    "if ! git diff --quiet; then git commit -am wip; fi",
+    "for f in a b; do git checkout -- $f; done",
+    "while true; do git reset --hard; break; done",
+    "{ git reset --hard; }",
+    "test -f x || { echo no; } && ! git clean -fd",
+    "time git commit -m x",
+    "command git commit -m x",
+    "nohup git rebase origin/main",
+    "exec git commit -m x",
+    "env git commit -m x",
+    "env -i FOO=1 git commit -m x",
+    "timeout 60 git commit -m x",
+    "timeout -k 5 --signal=KILL 60 git commit -m x",
+    "FOO=1 timeout 60 env BAR=2 git commit -m x",
+    "if true; then timeout 5 bash -c 'git commit -m x'; fi",
+])
+def test_guard_sees_git_behind_a_shell_keyword_or_wrapper(repo, command):
+    root, _ = repo
+    rc, err = guard(root, command)
+    assert rc == 2 and "pr-flow start" in err
+
+
+@pytest.mark.parametrize("command", [
+    "if git diff --quiet; then git status; fi",
+    "command -v git",
+    "timeout 60 git fetch origin",
+    "env GIT_DIR=/elsewhere/.git git commit -m x",  # names its repo in the environment: fail open
+    "echo then git commit -m x",
+    "git merge --ff-only origin/main",
+])
+def test_guard_allows_harmless_git_behind_a_keyword_or_wrapper(repo, command):
+    root, _ = repo
+    assert guard(root, command)[0] == 0
+
+
+def test_guard_blocks_a_wrapped_stash_pop_in_any_worktree(repo):
+    root, _ = repo
+    assert run("start", "w", cwd=root).returncode == 0
+    rc, err = guard(root / ".claude" / "worktrees" / "feat-w", "timeout 60 git stash pop")
+    assert rc == 2 and "stash stack" in err
+
+
+def test_guard_still_blocks_a_merge_that_is_not_fast_forward_only(repo):
+    root, _ = repo
+    assert guard(root, "git merge origin/main")[0] == 2
