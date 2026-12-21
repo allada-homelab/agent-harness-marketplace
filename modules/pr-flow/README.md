@@ -32,7 +32,9 @@ stdout line; refusals print `pr-flow: <reason>` to stderr and exit 2.
 so parallel starts in one repo queue instead of failing on git's no-retry locks
 (`.git/config`, and the commit-graph a fetch writes under `fetch.writeCommitGraph`).
 
-- Refuses protected branch names, a local branch that already exists without a worktree, or
+- Refuses protected branch names (`main`, `master`, `dev`, `develop`, `production`, `release`, and
+  the repo's default branch, `origin/HEAD`, whatever it is called — here and in every verb and the
+  hook), a local branch that already exists without a worktree, or
   a worktree path collision with another branch.
 - Untracked Finder `.DS_Store` files never count as uncommitted work (here and in
   `teardown`'s dirty-worktree check), and `--carry` leaves them on main.

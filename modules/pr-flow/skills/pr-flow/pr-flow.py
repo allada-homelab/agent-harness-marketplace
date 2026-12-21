@@ -108,6 +108,11 @@ def default_base(root):
         return "main"
 
 
+def protected(root, branch):
+    """A well-known long-lived branch name, or whatever this repo calls its default branch."""
+    return branch in PROTECTED or branch == default_base(root)
+
+
 def branch_base(root, branch):
     """The base branch recorded for `branch` by `start`, falling back to the repo default."""
     try:
@@ -325,10 +330,10 @@ def cmd_start(a):
             raise Fail("name a slug (pr-flow start <slug>), or adopt an open PR's branch with pr-flow start --pr <number>")
         else:
             base = a.base or default_base(root)
-            if a.slug in PROTECTED:
+            if protected(root, a.slug):
                 raise Fail(f"{a.slug} is a protected branch name")
             branch = a.slug if "/" in a.slug else f"feat/{a.slug}"
-        if branch in PROTECTED:
+        if protected(root, branch):
             raise Fail(f"{branch} is a protected branch name")
         real = ensure_worktree_dirs(root)
         existing = worktree_for_branch(root, branch)
@@ -942,7 +947,7 @@ def stacked_on(cwd, branch):
 def sync_hint(ctx, cwd, base):
     """How to bring the branch up to date with `base` so the repo's merge method still accepts it."""
     above = stacked_on(cwd, ctx.branch)
-    if above or base not in PROTECTED:
+    if above or not protected(cwd, base):
         # A stack is updated layer by layer by rebase; a merged-in base tangles every layer above it.
         return (f"git fetch origin && git rebase origin/{base}, git push --force-with-lease once the user "
                 f"says go; then rebase each PR stacked on {ctx.branch} ({', '.join(above) or 'none open'}) "
@@ -1246,7 +1251,7 @@ def alive(pid):
 
 
 def teardown(ctx, branch, dry_run=False, already_merged=False):
-    if branch in PROTECTED:
+    if protected(ctx.main_root, branch):
         raise Fail(f"{branch} is protected; outside the worktree, name the branch: pr-flow teardown <branch>")
     root = ctx.main_root
     wt = worktree_for_branch(root, branch)
@@ -1325,7 +1330,7 @@ def _ordinal(n):
 def cmd_watch(a):
     cwd = Path.cwd()
     ctx = repo_ctx(cwd)
-    if not a.pr and (ctx.branch in PROTECTED or ctx.branch == "HEAD"):
+    if not a.pr and (protected(ctx.main_root, ctx.branch) or ctx.branch == "HEAD"):
         raise Fail(f"{ctx.branch} has no PR to watch; name the PR (pr-flow watch <number>) or watch a worktree's:\n"
                    + worktree_commands(ctx.main_root, "watch"))
     deadline = time.time() + a.timeout
@@ -1580,7 +1585,7 @@ def cmd_open(a):
     ctx = repo_ctx(cwd)
     if ctx.branch == "HEAD":
         raise Fail("HEAD is detached; switch to a branch or run `pr-flow start <slug>` first")
-    if ctx.branch in PROTECTED:
+    if protected(ctx.main_root, ctx.branch):
         raise Fail(f"refusing to open a PR from protected branch {ctx.branch}; open a worktree's:\n"
                    + worktree_commands(ctx.main_root, "open --body-file <path>"))
     base = branch_base(ctx.main_root, ctx.branch)
