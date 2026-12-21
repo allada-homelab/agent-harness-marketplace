@@ -39,6 +39,8 @@ def test_lint_warns_when_two_rule_sets_share_a_description(lib):
 def cited(lib, tmp_path):
     """PY-030 cites a local page through a Source line; returns rules.py and a function setting the quote."""
     rules, rule = lib
+    for other in rule.parents[1].rglob("*--*.md"):  # the set's real citations would need the network
+        other.write_text(other.read_text().replace("\nSource: ", "\nSource (offline): "))
     page = tmp_path / "page.html"
     page.write_text("<p>Use <code>pytest.raises</code> as a\n<em>context manager</em> , then check the message.</p>")
     text = rule.read_text()
