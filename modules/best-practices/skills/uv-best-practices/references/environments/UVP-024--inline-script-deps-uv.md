@@ -1,9 +1,12 @@
 ---
 type: Best-Practice Rule
 title: "PEP 723 inline scripts: manage deps with `uv add --script`, lock with `uv lock --script`"
-description: "PEP 723 scripts: manage deps with `uv add --script`, lock with `uv lock --script`, and audit with `uv audit --script`. Inline metadata isolates the script from the project even without `--script`. Use the `uv run --script` shebang, and list scripts in Renovate's `pep723` patterns."
+description: "PEP 723 scripts: manage deps with `uv add --script`, lock with `uv lock --script` (commit the `.lock` when CI sets `UV_LOCKED`/`UV_FROZEN`), and audit with `uv audit --script`. Inline metadata isolates the script from the project even without `--script`. Use the `uv run --script` shebang, and list scripts in Renovate's `pep723` patterns."
 tags: [dependencies, reproducibility]
 x-bp-when: scripts
+generated: {by: "process:rules-sweep", at: "2026-12-21T11:32:14.713978Z"}
+verified:
+  - {by: "process:rules-sweep", at: "2026-12-21T11:32:14.713978Z", x-bp-against: "uv 0.14.0 (5fa93ac02c84)"}
 ---
 
 **What.** Single-file Python scripts can declare their own
@@ -28,7 +31,13 @@ PEP 723 scripts run in an **isolated environment that ignores the
 surrounding project's lockfile**:
 
 1. **Project deps are invisible inside the script env.** If `analyze.py` lives at the root of a uv project with `httpx` in `[project.dependencies]`, `uv run analyze.py` still won't have httpx available unless `analyze.py`'s inline block declares it. Dropping `--script` does not change this: "Scripts that declare inline metadata are automatically executed in environments isolated from the project" ([run docs](https://docs.astral.sh/uv/concepts/projects/run/#running-scripts)), and "the `--no-project` flag is not required" ([scripts guide](https://docs.astral.sh/uv/guides/scripts/#declaring-script-dependencies)). This is by design (scripts are portable; they should work checked out alone) but trips up users who expect "run script in this project" semantics. For project-aware execution, remove the `# /// script` block or make the script a `[project.scripts]` entry point.
-2. **No lockfile by default.** `uv run --script` happily re-resolves on every cold cache, mirroring the `uvx <tool>` footgun (UVP-041). Pin the script's deps with `uv lock --script analyze.py`, which produces a sibling `analyze.py.lock` file. Commit the lockfile if the script is shared.
+2. **No lockfile by default.** `uv run --script` happily re-resolves on every cold cache, mirroring the `uvx <tool>` footgun (UVP-041). Pin the script's deps with `uv lock --script analyze.py`, which produces a sibling `analyze.py.lock` file. Commit the lockfile if the script is shared, and always if CI runs it with `UV_LOCKED=1` / `UV_FROZEN=1` (or `--locked` / `--frozen`): from uv 0.14.0, `uv run` then fails on an inline-metadata script that has no lockfile, instead of warning and running.
+
+   Source: https://github.com/astral-sh/uv/blob/5fa93ac02c84eea0a6dd6eb672562b94d79a75a6/CHANGELOG.md
+
+   > Previously, if you set `UV_LOCKED=1` or `UV_FROZEN=1` and ran a script with inline metadata but no lockfile, `uv run` warned and ran the script anyway. Now, uv fails before running the script, matching the behavior of providing `--locked` and `--frozen` directly.
+
+   Observed on uv 0.14.0 with an unlocked script: `UV_LOCKED=1 uv run s.py` and `UV_FROZEN=1 uv run s.py` both exit 1 with "Unable to find lockfile for Python script, but `UV_LOCKED=1` was provided" (hint: `uv lock --script`); on 0.13.8 both warned "No lockfile found for Python script" and ran it. `--no-locked` (and `--no-frozen`) override the variable for one invocation, and the script runs.
 3. **Editing the metadata by hand drifts from intent.** `uv add --script` writes the spec uv expects to read back; hand-edits ("oh, I'll just tighten the version") often work but occasionally break the field encoding.
 
 **How.**
@@ -53,7 +62,7 @@ uv add --script analyze.py 'httpx>=0.28'
 
 # refresh the lockfile
 uv lock --script analyze.py
-git add analyze.py analyze.py.lock
+git add analyze.py analyze.py.lock   # CI with UV_LOCKED=1 needs the .lock (uv >= 0.14.0)
 
 # run with the locked deps
 uv run --script analyze.py

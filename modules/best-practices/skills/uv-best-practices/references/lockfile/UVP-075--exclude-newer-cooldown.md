@@ -4,6 +4,12 @@ title: Set a relative `exclude-newer` as a resolver-side release cooldown
 description: Set a relative `exclude-newer` (`"7 days"`) as a resolver-side release cooldown, match the Dependabot/Renovate cooldown to it, and opt out an index that has no upload times per index.
 tags: [supply-chain, lockfile]
 x-bp-requires: uv>=0.9.17
+generated: {by: "process:rules-sweep", at: "2026-12-21T11:26:18.713066Z"}
+verified:
+  - {by: "process:rules-sweep", at: "2026-12-21T11:26:18.713066Z", x-bp-against: "uv 0.14.0 (5fa93ac02c84)"}
+sources:
+  - {id: "uv-resolution", resource: "https://github.com/astral-sh/uv/blob/5fa93ac02c84eea0a6dd6eb672562b94d79a75a6/docs/concepts/resolution.md"}
+  - {id: "uv-changelog-0-14", resource: "https://github.com/astral-sh/uv/blob/5fa93ac02c84eea0a6dd6eb672562b94d79a75a6/CHANGELOG.md"}
 ---
 
 **What.** Set `[tool.uv] exclude-newer` to a relative duration
@@ -21,7 +27,7 @@ A bot cooldown (REPO-002) only delays *the PR the bot opens*. A
 developer running `uv add` or `uv lock --upgrade` by hand still
 resolves to a release minutes old. `exclude-newer` puts the same
 cooldown in the resolver, so every path to a new version honours it.
-A fixed date (`"2026-09-01"`) does the same job but has to be bumped
+A fixed date (`"2026-09-01T00:00:00Z"`) does the same job but has to be bumped
 by hand, so it becomes a stale cap nobody remembers to move.
 
 The two cooldowns must match. If the bot's is shorter, it opens
@@ -39,6 +45,24 @@ exclude-newer = "7 days"
 # Escape hatch for a single urgent upgrade; remove once it ages past the window.
 exclude-newer-package = { cryptography = "2026-10-03T00:00:00Z" }
 ```
+
+An absolute `exclude-newer` or `exclude-newer-package` value in
+`pyproject.toml` or `uv.toml` must be an RFC 3339 timestamp with a UTC
+offset, such as `2026-10-03T00:00:00Z`. A bare date (`"2026-09-01"`) or an
+offset-less datetime was read in the system time zone, so the cutoff
+differed between machines and CI. Since uv 0.14.0 uv warns about such a
+value and the warning's hint gives the equivalent `Z` timestamp that
+keeps the current cutoff; `--preview-features local-date-exclude-newer`
+turns the warning into an error, and upstream says a future uv will error
+on it. Dates on the command line and in `UV_EXCLUDE_NEWER` are unaffected.
+Observed on uv 0.14.0: `exclude-newer = "2026-09-01"` in `[tool.uv]` printed
+"The `exclude-newer` value `2026-09-01` in your configuration has no UTC
+offset" with the hint "Use `2026-09-02T04:00:00Z` to keep this cutoff"
+(the hint reflects the machine's time zone) and `uv lock` still exited 0.
+Source: https://github.com/astral-sh/uv/blob/5fa93ac02c84eea0a6dd6eb672562b94d79a75a6/docs/concepts/resolution.md
+> In configuration files, uv warns when a date or datetime in `exclude-newer` or
+> `exclude-newer-package` has no UTC offset. The cutoff depends on the system time zone, so uv
+> suggests an equivalent UTC timestamp you can use to keep the cutoff consistent across machines.
 
 To exempt a package from the cooldown entirely, use `false` instead of
 a date (uv>=0.9.25): `exclude-newer-package = { cryptography = false }`.
