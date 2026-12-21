@@ -31,7 +31,53 @@
       "repo": "https://github.com/docker/compose",
       "tag_prefix": "v",
       "checked": "5.6.0"
+    },
+    {
+      "name": "GoogleContainerTools/distroless",
+      "repo": "https://github.com/GoogleContainerTools/distroless",
+      "checked": "main@6e0856f"
+    },
+    {
+      "name": "golang/website",
+      "repo": "https://github.com/golang/website",
+      "checked": "master@f7d4ef5"
+    },
+    {
+      "name": "nodejs/docker-node",
+      "repo": "https://github.com/nodejs/docker-node",
+      "checked": "main@b88a487"
+    },
+    {
+      "name": "pnpm/pnpm.io",
+      "repo": "https://github.com/pnpm/pnpm.io",
+      "checked": "main@c5a55df"
+    },
+    {
+      "name": "oven-sh/bun",
+      "repo": "https://github.com/oven-sh/bun",
+      "checked": "main@00feebc"
+    },
+    {
+      "name": "vercel/next.js",
+      "repo": "https://github.com/vercel/next.js",
+      "checked": "canary@bd02ac6"
+    },
+    {
+      "name": "nginx/docker-nginx-unprivileged",
+      "repo": "https://github.com/nginx/docker-nginx-unprivileged",
+      "checked": "main@2c14cd9"
+    },
+    {
+      "name": "LukeMathWalker/cargo-chef",
+      "repo": "https://github.com/LukeMathWalker/cargo-chef",
+      "checked": "0.1.78",
+      "tag_prefix": "v"
+    },
+    {
+      "name": "rust-lang/cargo",
+      "repo": "https://github.com/rust-lang/cargo",
+      "checked": "master@6467ce4"
     }
   ],
-  "note": "That covers the core rules (`DOCKER-001`–`039`, `DEVC-*`, `COMPOSE-*`, `BUILDX-001`–`015`, `SEC-*`, `UV-001`–`012`): the docs were read by the `rules-sweep` command in the `best-practices-maintainer` module, with live runs on Docker Engine, Buildx and Compose. The language extensions (`DOCKER-040`–`049`, `BUILDX-016`, `UV-013`–`015`, `GOC-*`, `NODE-*`, `RUST-*`) and `./examples/` were added and live-verified against fixture builds on 2026-11-29."
+  "note": "That covers the core rules (`DOCKER-001`–`039`, `DEVC-*`, `COMPOSE-*`, `BUILDX-001`–`015`, `SEC-*`, `UV-001`–`012`): the docs were read by the `rules-sweep` command in the `best-practices-maintainer` module, with live runs on Docker Engine, Buildx and Compose. The language extensions (`DOCKER-040`–`049`, `BUILDX-016`, `UV-013`–`015`, `GOC-*`, `NODE-*`, `RUST-*`) and `./examples/` were added and live-verified against fixture builds on 2026-11-29, and swept by `rules-sweep` against the nine language sources pinned here (distroless through cargo) on 2026-12-21."
 }
