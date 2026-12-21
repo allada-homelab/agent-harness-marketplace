@@ -4,6 +4,9 @@ title: "Add constraints on live tables in two steps: `ADD CONSTRAINT … NOT VAL
 description: "Add `CHECK` and `FOREIGN KEY` constraints to live tables in two online steps: `ADD CONSTRAINT … NOT VALID`, then `VALIDATE CONSTRAINT`."
 tags: [migrations, schema]
 x-bp-when: postgres
+generated: {by: "process:defect-fix", at: "2026-12-21T13:29:12.766262Z"}
+verified:
+  - {by: "process:defect-fix", at: "2026-12-21T13:29:12.766262Z", x-bp-against: "PostgreSQL 18 docs (2026-12-21)"}
 ---
 
 **What.** When adding a `CHECK` or `FOREIGN KEY` constraint to a live,
@@ -24,8 +27,8 @@ lock, which allows concurrent `SELECT`, `INSERT`, `UPDATE`, and `DELETE`.
 
 Source: <https://www.postgresql.org/docs/18/sql-altertable.html>
 
-> If a constraint is marked NOT VALID, the potentially-lengthy initial check to verify that all rows in the table satisfy the constraint is skipped. The constraint will still be enforced against subsequent inserts or updates. … A subsequent VALIDATE CONSTRAINT acquires only a SHARE UPDATE EXCLUSIVE lock on the table being altered.
-> — PostgreSQL 18 docs (summary)
+> But if the NOT VALID option is used, this potentially-lengthy scan is skipped. … Hence, validation acquires only a SHARE UPDATE EXCLUSIVE lock on the table being altered.
+> — PostgreSQL 18 docs
 
 **How.**
 

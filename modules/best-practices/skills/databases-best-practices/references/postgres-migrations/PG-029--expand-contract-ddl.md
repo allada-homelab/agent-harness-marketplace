@@ -4,6 +4,9 @@ title: Use expand-and-contract DDL for zero-downtime rolling deploys
 description: Use expand-and-contract DDL for zero-downtime rolling deploys (never drop/rename columns or rewrite column types while old replicas are running).
 tags: [migrations, compatibility]
 x-bp-when: alembic
+generated: {by: "process:defect-fix", at: "2026-12-21T13:29:13.181960Z"}
+verified:
+  - {by: "process:defect-fix", at: "2026-12-21T13:29:13.181960Z", x-bp-against: "PostgreSQL 18 docs (2026-12-21)"}
 ---
 
 **What.** During rolling deploys where old and new application code run
@@ -33,8 +36,8 @@ table rewrite.
 
 Source: <https://www.postgresql.org/docs/18/sql-altertable.html>
 
-> Changing a column's type generally requires rewriting the entire table under an ACCESS EXCLUSIVE lock; additive columns without volatile defaults complete as metadata-only operations.
-> — PostgreSQL 18 docs (summary)
+> An ACCESS EXCLUSIVE lock is acquired unless explicitly noted. … When a column is added with ADD COLUMN and a non-volatile DEFAULT is specified, the default value is evaluated at the time of the statement and the result stored in the table's metadata, where it will be returned when any existing rows are accessed. … Changing the type of an existing column will normally cause the entire table and its indexes to be rewritten.
+> — PostgreSQL 18 docs
 
 **How.** Example: renaming `user.full_name` → `user.display_name` with
 zero downtime:

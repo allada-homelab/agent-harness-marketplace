@@ -4,6 +4,10 @@ title: Never hold a database transaction open across network I/O
 description: Never hold a database transaction open across network I/O (HTTP calls, queues, sleeps).
 tags: [concurrency, network, timeouts]
 x-bp-when: postgres
+generated: {by: "agent:claude-code", at: "2026-12-21T13:29:58.032844Z"}
+verified:
+  - {by: "process:defect-fix", at: "2026-12-21T13:29:12.903490Z", x-bp-against: "PostgreSQL 18 docs (2026-12-21)"}
+  - {by: "agent:claude-code", at: "2026-12-21T13:29:58.032844Z", x-bp-against: "SQLAlchemy 2.0 and PostgreSQL 18 docs (2026-12-21)"}
 ---
 
 **What.** Never perform HTTP requests, RPCs, webhook deliveries, LLM
@@ -23,8 +27,13 @@ API worker stalls on `pool_timeout` and `idle_in_transaction_session_timeout`
 
 Source: <https://www.postgresql.org/docs/18/routine-vacuuming.html#AUTOVACUUM>
 
-> Long-running open transactions prevent VACUUM from removing dead rows that might still be visible to those transactions, leading to table bloat and connection pool exhaustion.
-> — PostgreSQL 18 docs (summary)
+> This approach is necessary to gain the benefits of multiversion concurrency control (MVCC, see Chapter 13): the row version must not be deleted while it is still potentially visible to other transactions. But eventually, an outdated or deleted row version is no longer of interest to any transaction.
+> — PostgreSQL 18 docs
+
+Source: <https://www.postgresql.org/docs/18/routine-vacuuming.html#VACUUM-FOR-WRAPAROUND>
+
+> End long-running open transactions. You can find these by checking pg_stat_activity for rows where age(backend_xid) or age(backend_xmin) is large. Such transactions should be committed or rolled back, or the session can be terminated using pg_terminate_backend.
+> — PostgreSQL 18 docs
 
 **How.**
 
