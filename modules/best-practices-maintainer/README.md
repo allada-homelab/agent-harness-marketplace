@@ -17,7 +17,8 @@ tools for live checks, and where version floors come from.
    pinned ref (`latest-tag`, the default branch, or a `source=ref` override),
    records the commits, and packs the docs into shards. With `--delta` it packs
    only what changed since the rule set's `upstream.json` pins: each changed
-   docs page as its diff, and the changelog entries after the base.
+   docs page as its diff, and the changelog entries after the base. A source
+   with no pin is skipped and named on stderr.
 2. Runs `workflows/rules-sweep.workflow.js`:
    - **Extract**: one Sonnet reader per shard. Each item carries a verbatim
      quote, `path:line`, a topic, an `applies_when` condition and a

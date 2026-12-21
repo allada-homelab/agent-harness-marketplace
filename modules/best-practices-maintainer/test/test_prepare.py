@@ -74,12 +74,30 @@ def test_full_mode_reads_every_doc_and_no_changelog(tmp_path, upstream):
     assert [f["path"] for f in pieces(p.stdout)] == ["tool/docs/a.md", "tool/docs/b.md"]
 
 
-def test_delta_refuses_a_source_without_a_pin(tmp_path, upstream):
+def test_delta_skips_a_source_without_a_pin_and_reads_the_pinned_ones(tmp_path, upstream):
+    domain, rules = upstream
+    unpinned = tmp_path / "unpinned"
+    unpinned.mkdir()
+    git(unpinned, "init", "-q", "-b", "main")
+    release(unpinned, "2.0.0", {"docs/c.md": "# C\n"})
+    descriptor = json.loads(domain.read_text())
+    descriptor["sources"].append({"name": "unpinned", "repo": unpinned.as_uri(), "ref": "latest-tag", "paths": ["docs"]})
+    descriptor["live"] = "tool {tool}, unpinned {unpinned}"
+    domain.write_text(json.dumps(descriptor))
+    p = prepare(tmp_path, domain, rules, "--delta")
+    assert p.returncode == 0, p.stderr
+    assert "skipping unpinned: " in p.stderr
+    args = json.loads(p.stdout)
+    assert [s["name"] for s in args["sources"]] == ["tool"]
+    assert args["live"] == "tool 1.2.0, unpinned 2.0.0"  # a skipped source still fills its version placeholder
+
+
+def test_delta_with_no_pinned_source_fails(tmp_path, upstream):
     domain, rules = upstream
     (rules / "upstream.json").write_text(json.dumps({"checked": "2026-12-01", "sources": []}))
     p = prepare(tmp_path, domain, rules, "--delta")
     assert p.returncode != 0
-    assert "has no checked release or commit" in p.stderr
+    assert "skipping tool: " in p.stderr
 
 
 def test_delta_matches_a_pin_whose_repo_url_ends_in_git(tmp_path, upstream):

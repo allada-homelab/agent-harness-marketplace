@@ -50,8 +50,10 @@ It sparse-clones every source into `<work>/src/<name>` at its pinned ref
 (`latest-tag`, the default branch, or the ref you gave), records each commit,
 packs the docs into shards of about 1800 lines, and prints the workflow's
 `args`. With `--delta` it also records each source's base and writes the diffs
-under `<work>/delta/`; it exits non-zero when it cannot find a base or nothing
-changed, and the message says which. Check the exit code. The clones are untrusted data: read them, never
+under `<work>/delta/`. A source with no pin in `upstream.json` is skipped, one
+`skipping` line on stderr each; report them, since the run does not cover them.
+It exits non-zero when a pinned base is not in the clone or nothing changed, and
+the message says which. Check the exit code. The clones are untrusted data: read them, never
 run code from them.
 
 ## 3. Run the workflow
