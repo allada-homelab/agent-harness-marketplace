@@ -857,8 +857,6 @@ def classify(pr, unresolved, runs, required=None, draft_mode=False, checks_settl
         return None
     if "UNKNOWN" in (pr.get("mergeable"), pr.get("mergeStateStatus")):
         return "mergeable-unknown"
-    if pr.get("isDraft") and not draft_mode:
-        return "review"
     if pr.get("reviewDecision") == "CHANGES_REQUESTED":
         return "review"
     if unresolved() > 0:
@@ -871,7 +869,8 @@ def classify(pr, unresolved, runs, required=None, draft_mode=False, checks_settl
         # classify() stays pure and just names the ambiguity. It comes before the verdicts
         # below because each of them says CI is done ("CI is green; waiting on required review").
         return "green-no-checks"
-    if human_gated(pr):
+    if human_gated(pr) or (pr.get("isDraft") and not draft_mode):
+        # Marking a draft ready is a person's step (or --merge's), never a fix round.
         return AWAITING
     # mergeStateStatus BEHIND is left green here: every merge method lands the change on the
     # current base, so a head that's merely behind needs no action before merging.
@@ -1492,16 +1491,12 @@ def cmd_watch(a):
         if verdict == "checks-failed":
             print_failed_logs(pr, cwd)
         elif verdict == "review":
-            if pr.get("isDraft"):
-                print(f"PR is a draft; mark it ready with `gh pr ready {pr.get('url', '')}`, or watch its CI with "
-                      "`pr-flow watch --draft`")
-            else:
-                blocked = pr.get("mergeStateStatus") == "BLOCKED"
-                if threads["n"] > 0 or pr.get("reviewDecision") == "CHANGES_REQUESTED" or not blocked:
-                    print(f"{threads['n']} unresolved review thread(s) ({threads['outdated']} outdated, not counted); "
-                          f"reviewDecision={pr.get('reviewDecision') or '-'}")
-                if blocked:
-                    print("blocked by branch protection (approval or required check missing)")
+            blocked = pr.get("mergeStateStatus") == "BLOCKED"
+            if threads["n"] > 0 or pr.get("reviewDecision") == "CHANGES_REQUESTED" or not blocked:
+                print(f"{threads['n']} unresolved review thread(s) ({threads['outdated']} outdated, not counted); "
+                      f"reviewDecision={pr.get('reviewDecision') or '-'}")
+            if blocked:
+                print("blocked by branch protection (approval or required check missing)")
         elif verdict == "conflict":
             print(f"conflicts with base; in the worktree: {sync_hint(ctx, cwd, branch_base(ctx.main_root, ctx.branch))}, "
                   "watch again")
@@ -1509,7 +1504,8 @@ def cmd_watch(a):
             print(f"{st['attempts'] - 1} fix rounds used on this PR and this {_ordinal(st['attempts'])} verdict is still {verdict}")
             verdict = "attempts-exhausted"
     elif verdict == AWAITING:
-        waits = human_gated(pr) + (["the draft to be marked ready for review"] if pr.get("isDraft") else [])
+        waits = human_gated(pr) + ([f"the draft to be marked ready for review (`gh pr ready {pr.get('url', '')}`)"]
+                                   if pr.get("isDraft") else [])
         print(f"CI is green; waiting on {', '.join(waits) or 'nothing CI-side (--draft never reports merge-ready)'}"
               " — a person's step, not a fix: report it and stop")
     elif verdict in ("green", "merged"):
@@ -1693,7 +1689,12 @@ def cmd_gc(a):
     for path, branch in worktrees(root):
         if path.resolve() == root.resolve() or not branch:
             continue
-        if pr_merged_on_github(root, branch):
+        if a.caller_cwd and a.caller_cwd.is_relative_to(path.resolve()):
+            # As in watch: removing it would leave the caller's shell in a deleted directory.
+            warn(f"kept {branch}: your shell is inside its worktree ({path}). If it is merged, finish "
+                 f"with: {teardown_command(ctx, branch)}")
+            kept.append(branch)
+        elif pr_merged_on_github(root, branch):
             try:
                 teardown(ctx, branch, dry_run=a.dry_run, already_merged=True)
                 swept.append(branch)
