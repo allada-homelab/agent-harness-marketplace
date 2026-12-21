@@ -76,27 +76,27 @@ RD=$(new_run 2); CLAUDE_ARGS_OUT="$RD/claude.args" CODEX_MODE=credits "$BASH" "$
 check "a non-zero codex exit is recorded, not lost to set -e" "3" "$(cat "$RD/round1/attempt-1/codex.exit" 2>/dev/null || echo '<none>')"
 check "out of credits is named as the cause on the archived attempt" "out of credits" "$(cat "$RD/round1/attempt-1/codex.status" 2>/dev/null || echo '<none>')"
 check "out of credits re-runs the peer as Claude Sonnet in the same round" \
-  "ok — peer: claude-sonnet-5-5/high (fallback: codex out of credits)" "$(status "$RD" codex)"
+  "ok — peer: claude-sonnet-5-6/high (fallback: codex out of credits)" "$(status "$RD" codex)"
 check "the fallback's answer is the peer's answer" '"findings": []' "$(cat "$RD/round1/codex.json" 2>/dev/null)"
-grep -A1 -x -- --model "$RD/claude.args" | grep -qx claude-sonnet-5-5 && grep -A1 -x -- --effort "$RD/claude.args" | grep -qx high \
-  && pass "the fallback runs claude-sonnet-5-5 at high effort" || fail "fallback model/effort" "$(tr '\n' ' ' < "$RD/claude.args")"
+grep -A1 -x -- --model "$RD/claude.args" | grep -qx claude-sonnet-5-6 && grep -A1 -x -- --effort "$RD/claude.args" | grep -qx high \
+  && pass "the fallback runs claude-sonnet-5-6 at high effort" || fail "fallback model/effort" "$(tr '\n' ' ' < "$RD/claude.args")"
 grep -qF "\"deny\":[\"Read(/$RD/round1/claude.*)\"]" "$RD/claude.args" \
   && pass "the fallback is denied the Claude side's files" || fail "fallback deny rule missing" "$(grep -F settings -A1 "$RD/claude.args")"
-check "status names the fallback peer" "codex: ok — peer: claude-sonnet-5-5/high" "$("$BASH" "$SCRIPT" status "$RD" round1 2>&1)"
+check "status names the fallback peer" "codex: ok — peer: claude-sonnet-5-6/high" "$("$BASH" "$SCRIPT" status "$RD" round1 2>&1)"
 [[ $rc -eq 0 ]] && pass "a round the fallback completed exits 0" || fail "a round the fallback completed exits 0" "rc=$rc"
 
-RD=$(new_run 16); CLAUDE_FAIL_ON=claude-sonnet-5-5 CODEX_MODE=credits "$BASH" "$SCRIPT" run "$RD" round1 findings >/dev/null 2>&1; rc=$?
-check "a failed fallback is a failed peer, naming the fallback" "failed (exit 8): peer claude-sonnet-5-5/high" "$(status "$RD" codex)"
+RD=$(new_run 16); CLAUDE_FAIL_ON=claude-sonnet-5-6 CODEX_MODE=credits "$BASH" "$SCRIPT" run "$RD" round1 findings >/dev/null 2>&1; rc=$?
+check "a failed fallback is a failed peer, naming the fallback" "failed (exit 8): peer claude-sonnet-5-6/high" "$(status "$RD" codex)"
 [[ $rc -ne 0 ]] && pass "a failed fallback makes run exit non-zero" || fail "a failed fallback makes run exit non-zero"
 
 RD=$(new_run 3); CLAUDE_ARGS_OUT="$RD/claude.args" CODEX_MODE=auth "$BASH" "$SCRIPT" run "$RD" round1 findings >/dev/null 2>&1; rc=$?
 check "a 401 is named as not logged in" "not logged in" "$(status "$RD" codex)"
-! grep -qx claude-sonnet-5-5 "$RD/claude.args" && pass "only out of credits falls back" || fail "only out of credits falls back"
+! grep -qx claude-sonnet-5-6 "$RD/claude.args" && pass "only out of credits falls back" || fail "only out of credits falls back"
 [[ $rc -ne 0 ]] && pass "a failed side makes run exit non-zero" || fail "a failed side makes run exit non-zero"
 
 out=$(CODEX_MODE=credits "$BASH" "$SCRIPT" preflight 2>&1); rc=$?
 [[ $rc -eq 0 ]] && pass "preflight passes an out-of-credits codex (rounds fall back)" || fail "preflight passes an out-of-credits codex" "rc=$rc: $out"
-check "preflight names the fallback" "claude-sonnet-5-5/high" "$out"
+check "preflight names the fallback" "claude-sonnet-5-6/high" "$out"
 out=$(CODEX_MODE=auth "$BASH" "$SCRIPT" preflight 2>&1); rc=$?
 [[ $rc -ne 0 ]] && pass "preflight still fails a logged-out codex" || fail "preflight still fails a logged-out codex" "$out"
 
@@ -192,7 +192,7 @@ check "agy reading only the run dir (and a failed command) fails the evidence ga
 
 RD=$(new_agy_run 22); AGY_MODE=quota "$BASH" "$SCRIPT" run "$RD" round1 findings >/dev/null 2>&1
 check "agy out of quota is named as the cause on the archived attempt" "out of quota" "$(cat "$RD/round1/attempt-1/agy.status" 2>/dev/null || echo '<none>')"
-check "agy out of quota re-runs the peer as Claude Sonnet" "ok — peer: claude-sonnet-5-5/high (fallback: agy out of credits)" "$(status "$RD" agy)"
+check "agy out of quota re-runs the peer as Claude Sonnet" "ok — peer: claude-sonnet-5-6/high (fallback: agy out of credits)" "$(status "$RD" agy)"
 
 RD=$(new_agy_run 23); AGY_MODE=status "$BASH" "$SCRIPT" run "$RD" round1 findings >/dev/null 2>&1
 check "a non-SUCCESS agy turn is a failure" "status ERROR" "$(status "$RD" agy)"
