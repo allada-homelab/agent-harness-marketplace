@@ -585,7 +585,10 @@ def _strip_yaml_comment(line):
     return line
 
 
-CI_EVENTS = ("pull_request", "pull_request_target", "push")
+# Events whose runs land on a PR's head. The review events start CI on an approval, after the PR
+# already reads mergeable.
+CI_EVENTS = ("pull_request", "pull_request_target", "push", "pull_request_review", "pull_request_review_comment")
+FILTERS = ("branches", "branches-ignore", "tags", "tags-ignore", "paths", "paths-ignore")
 
 
 def _indent(line):
@@ -596,58 +599,93 @@ def _mapping(lines):
     """[(key, inline value, nested lines)] for the YAML mapping (or `- item` list) in `lines`."""
     rows = [l for l in lines if l.strip()]
     out = []
+    is_list = bool(rows) and rows[0].lstrip().startswith("-")
     for l in rows:
-        if _indent(l) > _indent(rows[0]) and out:
+        # YAML lets a key's `- item` list sit at the key's own indent.
+        if out and (_indent(l) > _indent(rows[0]) or (not is_list and l.lstrip().startswith("-"))):
             out[-1][2].append(l)
         elif _indent(l) == _indent(rows[0]):
             s = l.strip()
             if s.startswith("-"):
-                out.append((s[1:].strip().strip("'\""), "", []))
+                out.append((s[1:].strip().strip("'\""), s[1:].strip(), []))  # the item, and as written
             else:
                 k, _, v = s.partition(":")
                 out.append((k.strip().strip("'\""), v.strip(), []))
     return out
 
 
+def _opaque(v):
+    """A YAML key or value this line reader does not interpret: an anchor, alias, tag, block scalar,
+    merge key, flow mapping or a flow list over several lines. Only a plain or quoted scalar and a
+    one-line `[...]` are read."""
+    return v[:1] in tuple("&*!|>{%@`?<") or (v.startswith("[") and not v.endswith("]"))
+
+
 def _yaml_list(val, nested):
+    """The items of a one-line `[...]` list, a scalar or a block list; None for a form this does not read."""
     if val.startswith("["):
-        return [x.strip().strip("'\"") for x in val.strip("[]").split(",") if x.strip()]
-    if val:
-        return [val.strip("'\"")]
-    return [k for k, _, _ in _mapping(nested)]
+        raw = [x.strip() for x in val.strip("[]").split(",") if x.strip()]
+    else:
+        raw = [val] if val else [written for _, written, _ in _mapping(nested)]
+    if _opaque(val) or any(map(_opaque, raw)):
+        return None
+    return [x.strip("'\"") for x in raw]
+
+
+def _patterns(val, nested):
+    """A filter's patterns; None when the list, or any pattern in it, cannot be read."""
+    items = _yaml_list(val, nested)
+    try:
+        for p in items or ():
+            re.compile(_filter_re(p.removeprefix("!")))
+    except re.error:
+        return None
+    return items
 
 
 def workflow_events(text):
     """{event: {filter: [patterns]}} for each CI_EVENTS trigger in a workflow's top-level `on:`.
 
-    Line-based on purpose (stdlib only). A form it does not read (an inline `{...}` mapping)
-    counts as the event with no filters, erring towards "CI runs"."""
+    Line-based on purpose (stdlib only). A form it does not read counts as the event with no
+    filters (or, for the whole `on:`, as every event), erring towards "CI runs"."""
     val, block = None, None
     for line in (_strip_yaml_comment(l) for l in text.splitlines()):
         if block is None:
             m = re.match(r"""^['"]?(on|true)['"]?\s*:(.*)$""", line)
             if m:
                 val, block = m.group(2).strip(), []
-        elif line.strip() and not line.startswith((" ", "\t")):
+        elif line.strip() and not line.startswith((" ", "\t", "- ")) and line.rstrip() != "-":
             break
         else:
             block.append(line)
     if val is None or block is None:
         return {}
-    if val.startswith("{"):
+    if val.startswith("{") and val.endswith("}"):
         return {e: {} for e in CI_EVENTS if re.search(rf"\b{e}\b", val)}
     if val:
-        return {e: {} for e in _yaml_list(val, []) if e in CI_EVENTS}
-    return {key: {} if v.startswith("{") else {f: _yaml_list(fv, fn) for f, fv, fn in _mapping(nested)}
-            for key, v, nested in _mapping(block) if key in CI_EVENTS}
+        events = _yaml_list(val, [])
+        return {e: {} for e in (CI_EVENTS if events is None else events) if e in CI_EVENTS}
+    rows = _mapping(block)
+    if any(_opaque(key) for key, _, _ in rows):
+        return {e: {} for e in CI_EVENTS}  # e.g. a `<<:` merge key brings in events this cannot see
+    out = {}
+    for key, v, nested in rows:
+        if key in CI_EVENTS:
+            filters = {} if _opaque(v) else {f: _patterns(fv, fn) for f, fv, fn in _mapping(nested) if f in FILTERS}
+            out[key] = {} if None in filters.values() else filters
+    return out
 
 
 def _filter_re(pat):
-    """GitHub's filter syntax: `*` stays inside a path segment, `**` crosses them, and `?`, `+`
-    and `[...]` act as in a regex."""
+    """GitHub's filter syntax: `*` stays inside a path segment, `**` crosses them, `?`, `+` and
+    `[...]` act as in a regex, and `\\` makes the next character literal."""
     out, i = "", 0
     while i < len(pat):
-        if pat.startswith("**/", i):
+        if pat[i] == "\\" and i + 1 < len(pat):
+            out, i = out + re.escape(pat[i + 1]), i + 2
+        elif pat[i] == "[" and (j := pat.find("]", i + 1)) > i:
+            out, i = out + pat[i:j + 1], j + 1
+        elif pat.startswith("**/", i):
             out, i = out + "(?:.*/)?", i + 3
         elif pat.startswith("**", i):
             out, i = out + ".*", i + 2
@@ -676,7 +714,9 @@ def _event_runs(event, filters, list_changed, branch, base):
         return False
     if "branches-ignore" in keys and _matches(filters["branches-ignore"], ref):
         return False
-    if not {"paths", "paths-ignore"} & keys:
+    if event == "push" or not {"paths", "paths-ignore"} & keys:
+        # A push's path filter is matched against that push's own diff, which a merge or rebase
+        # from the base widens past the PR's; it is not known here.
         return True
     changed = list_changed()
     if changed is None:
@@ -686,24 +726,39 @@ def _event_runs(event, filters, list_changed, branch, base):
     return not ("paths-ignore" in keys and all(_matches(filters["paths-ignore"], p) for p in changed))
 
 
-def ci_workflow(ctx, cwd, head, base):
-    """The first workflow file that runs on this head, or None.
-
-    A workflow runs when a pull_request, pull_request_target or push trigger admits the branch and
-    the files the PR changes. Only None makes zero Actions runs mean "no CI applies"; with a
-    workflow that runs, zero runs only means GitHub has not registered it yet (seen minutes late).
-    """
+def _workflow_texts(ctx, cwd, head, base):
+    """[(name, text)] for every copy of a workflow GitHub may run on this PR: the head's, the
+    base's (pull_request runs the PR's merge commit, which holds a workflow the base gained after
+    the branch was cut), the default branch's (pull_request_target runs that one), and the
+    working tree's."""
     root = Path(git("rev-parse", "--show-toplevel", cwd=cwd))
-    files = sorted((root / ".github" / "workflows").glob("*.y*ml"))
-    # Listed only for a trigger with a path filter (it costs a fetch), and then once.
+    out = [(f.name, f.read_text()) for f in sorted((root / ".github" / "workflows").glob("*.y*ml"))]
+    fetch_tracking(base, cwd)
+    ensure_commit(ctx, cwd, head)
+    for ref in dict.fromkeys([head, f"origin/{base}", f"origin/{default_base(root)}"]):
+        for path in git("ls-tree", "--name-only", ref, "--", ".github/workflows/", cwd=cwd).splitlines():
+            if path.endswith((".yml", ".yaml")):
+                out.append((f"{ref}:{path}", git("show", f"{ref}:{path}", cwd=cwd)))
+    return out
+
+
+def ci_workflow(ctx, cwd, head, base):
+    """The first workflow that runs on this head, or None.
+
+    A workflow runs when a trigger in CI_EVENTS admits the branch and the files the PR changes.
+    Only None makes zero Actions runs mean "no CI applies"; with a workflow that runs, zero runs
+    only means GitHub has not registered it yet (seen minutes late). A workflow that cannot be
+    read counts as one that runs.
+    """
+    try:
+        texts = _workflow_texts(ctx, cwd, head, base)
+    except (Fail, OSError, subprocess.TimeoutExpired) as e:
+        return f"(workflows unreadable: {e})"
+    # Listed only for a trigger with a path filter, and then once.
     list_changed = functools.cache(lambda: changed_paths(ctx, cwd, head, base))
-    for f in files:
-        try:
-            events = workflow_events(f.read_text())
-        except OSError:
-            return f.name
-        if any(_event_runs(e, flt, list_changed, ctx.branch, base) for e, flt in events.items()):
-            return f.name
+    for name, text in texts:
+        if any(_event_runs(e, flt, list_changed, ctx.branch, base) for e, flt in workflow_events(text).items()):
+            return name
     return None
 
 
@@ -1046,6 +1101,13 @@ def merge_queue_state(cwd, pr):
     return node.get("state"), "AUTO_MERGE" if node.get("autoMergeRequest") else None
 
 
+def ensure_commit(ctx, cwd, head):
+    """Fetch the branch when `head` is not here yet (a watch by URL, a push from elsewhere)."""
+    if subprocess.run([GIT, "cat-file", "-e", f"{head}^{{commit}}"], cwd=cwd,
+                      capture_output=True, timeout=30).returncode != 0:
+        fetch_tracking(ctx.branch, cwd)
+
+
 def changed_paths(ctx, cwd, head, base):
     """Paths the PR changes at `head`, diffed against `base`; None when git cannot list them.
 
@@ -1053,9 +1115,7 @@ def changed_paths(ctx, cwd, head, base):
     recorded. A moved file counts at both ends: its old path is a change too."""
     try:
         fetch_tracking(base, cwd)
-        if subprocess.run([GIT, "cat-file", "-e", f"{head}^{{commit}}"], cwd=cwd,
-                          capture_output=True, timeout=30).returncode != 0:
-            fetch_tracking(ctx.branch, cwd)
+        ensure_commit(ctx, cwd, head)
         return git("-c", "core.quotePath=false", "diff", "--name-only", "--no-renames",
                    f"origin/{base}...{head}", cwd=cwd).splitlines()
     except (Fail, subprocess.TimeoutExpired):
@@ -1345,6 +1405,11 @@ def cmd_watch(a):
     threads = {"n": 0, "outdated": 0}
     consecutive_fails = 0
     no_checks_since = None
+
+    @functools.cache
+    def workflow_on(head, base):  # it fetches, so once per head rather than once per poll
+        return ci_workflow(ctx, cwd, head, base)
+
     stale_since = None
     grace_expired = False
     required, required_read, unknown_polls = None, False, 0
@@ -1452,7 +1517,7 @@ def cmd_watch(a):
                 merge_state = pr.get("mergeStateStatus")
                 if (not grace_expired and elapsed >= a.no_runs_confirm
                         and merge_state in ("CLEAN", "BLOCKED") and required == set()
-                        and ci_workflow(ctx, cwd, pr.get("headRefOid") or "", base) is None):
+                        and workflow_on(pr.get("headRefOid") or "", base) is None):
                     runs = workflow_runs_for(cwd, pr.get("headRefOid") or "", owner=owner, repo=repo)
                 if runs == 0 and elapsed >= a.no_runs_confirm:
                     state = "mergeable" if merge_state == "CLEAN" else "held only by branch protection"

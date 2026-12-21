@@ -506,7 +506,7 @@ def test_workflow_runs_exist_keeps_polling_until_check_arrives(repo):
 def test_runs_lookup_failure_falls_back_to_grace(repo):
     _, wt = opened(repo)
     r = run("watch", "--merge", "--no-runs-confirm", "0", "--no-checks-grace", "0", cwd=wt,
-            replay={"pr_view": [pr(checks=[])], "runs_fail": True})
+            replay={"pr_view": [pr(checks=[], head=commit(wt, "docs/a.md"))], "runs_fail": True})
     assert r.returncode == 0, r.stderr
     assert "could not list workflow runs" in r.stderr
     assert "refusing --merge" in r.stdout
@@ -907,8 +907,8 @@ def test_merge_if_only_diffs_against_the_base_the_pr_targets_now(repo):
     assert not any(c[:2] == ["pr", "merge"] for c in gh_calls(root))
 
 
-def review_required(checks=()):
-    return pr(checks=checks, review="REVIEW_REQUIRED", mergeStateStatus="BLOCKED")
+def review_required(checks=(), head="h1"):
+    return pr(checks=checks, review="REVIEW_REQUIRED", mergeStateStatus="BLOCKED", head=head)
 
 
 def test_required_review_with_no_checks_yet_waits_for_ci_before_calling_it_green(repo):
@@ -929,7 +929,8 @@ def test_required_review_with_no_checks_past_the_grace_window_is_awaiting_review
 def test_required_review_on_a_repo_without_ci_is_awaiting_review_after_the_runs_check(repo):
     _, wt = opened(repo)
     r = run("watch", "--no-runs-confirm", "0", cwd=wt,
-            replay={"pr_view": [review_required()], "workflow_runs": 0, "rules_plan_403": True})
+            replay={"pr_view": [review_required(head=commit(wt, "docs/a.md"))], "workflow_runs": 0,
+                    "rules_plan_403": True})
     assert r.returncode == 16, r.stdout + r.stderr
     assert "no CI applies" in r.stdout and "waiting on required review" in r.stdout
 
@@ -977,3 +978,57 @@ def test_green_names_the_merge_command_to_use_on_the_users_go(repo):
     r = run("watch", cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS")])]})
     assert r.returncode == 0 and last(r).startswith("pr-flow: watch green")
     assert "pr-flow watch --merge" in r.stdout and "gh pr merge" in r.stdout
+
+
+@pytest.mark.parametrize(("yaml_body", "changed"), [
+    ("on:\n  pull_request:\n    paths:\n    - 'src/**'\n", "src/a.py"),          # a list at its key's indent
+    ("on:\n- push\n- pull_request\n", "README.md"),                            # the same, at the top level
+    ("on:\n  pull_request:\n    paths: ['db/[0-9]*.sql']\n", "db/5_add.sql"),     # a [...] range
+    ("on:\n  pull_request:\n    paths: ['c\\+\\+/**']\n", "c++/main.cpp"),   # an escaped special character
+    ("on:\n  push:\n    branches: [main]\n    paths: &p ['src/**']\n  pull_request:\n    paths: *p\n",
+     "src/a.py"),                                                                    # an anchor and its alias
+    ("on:\n  pull_request:\n    paths: [\n      'src/**'\n    ]\n", "src/a.py"),  # a list over several lines
+    ("on: [\n  push,\n  pull_request\n]\n", "README.md"),
+    ("on:\n  push:\n    paths: ['src/**']\n", "docs/x.md"),                       # a push diff can be wider than the PR's
+    ("on:\n  pull_request_review:\n    types: [submitted]\n", "README.md"),        # CI that starts on approval
+    ("on:\n  pull_request:\n    paths: |\n      src/**\n", "src/a.py"),            # a block scalar
+    ("on:\n  pull_request:\n    paths: !!seq ['src/**']\n", "src/a.py"),           # a tag
+    ("x: &t\n  pull_request: {}\non:\n  <<: *t\n", "src/a.py"),                     # a merge key
+    ("on:\n  pull_request:\n    paths: ['src/**', '!src/a[']\n", "src/a.py"),     # a pattern that cannot compile
+])
+def test_zero_runs_is_not_no_ci_for_a_trigger_form_github_runs(repo, yaml_body, changed):
+    _, wt = opened(repo)
+    wf = wt / ".github" / "workflows"
+    wf.mkdir(parents=True)
+    (wf / "ci.yml").write_text(yaml_body + "jobs: {}\n")
+    r = run("watch", "--merge", "--no-runs-confirm", "0", "--no-checks-grace", "0", cwd=wt,
+            replay={"pr_view": [pr(checks=[], head=commit(wt, changed))], "workflow_runs": 0})
+    assert r.returncode == 0, r.stderr
+    assert "no CI applies" not in r.stdout and "refusing --merge" in r.stdout
+
+
+def test_zero_runs_is_not_no_ci_when_the_base_gained_a_workflow_after_the_branch(repo):
+    # pull_request runs the workflow in the PR's merge commit, so a base-only workflow runs too.
+    root, wt = opened(repo)
+    wf = root / ".github" / "workflows"
+    wf.mkdir(parents=True)
+    (wf / "ci.yml").write_text("on: pull_request\njobs: {}\n")
+    git("add", ".github", cwd=root)
+    git("commit", "-q", "-m", "ci", cwd=root)
+    git("push", "-q", "origin", "main", cwd=root)
+    r = run("watch", "--merge", "--no-runs-confirm", "0", "--no-checks-grace", "0", cwd=wt,
+            replay={"pr_view": [pr(checks=[], head=commit(wt, "docs/a.md"))], "workflow_runs": 0})
+    assert r.returncode == 0, r.stderr
+    assert "no CI applies" not in r.stdout and "refusing --merge" in r.stdout
+
+
+def test_a_list_at_its_keys_indent_still_allows_the_no_ci_green_for_a_docs_change(repo):
+    _, wt = opened(repo)
+    wf = wt / ".github" / "workflows"
+    wf.mkdir(parents=True)
+    (wf / "ci.yml").write_text("on:\n  pull_request:\n    paths:\n    - 'src/**'\njobs: {}\n")
+    r = run("watch", "--merge", "--no-runs-confirm", "0", cwd=wt,
+            replay={"pr_view": [pr(checks=[], head=commit(wt, "docs/a.md"))], "workflow_runs": 0})
+    assert r.returncode == 0, r.stderr
+    assert "no CI applies" in r.stdout and last(r).startswith("pr-flow: watch merged")
+
