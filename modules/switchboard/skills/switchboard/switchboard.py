@@ -56,7 +56,29 @@ TICKET = re.compile(r"\b(?!(?:UTF|SHA|ISO|RFC|HTTP|TLS|PEP|GPT|CVE)-)[A-Z][A-Z0-
 PR_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+")
 # Bash commands after which a session's branch or worktree may have changed.
 MOVES = re.compile(r"\bgit\s+(checkout|switch|worktree\s+add)\b|\bpr-flow\s+start\b|\bgh\s+pr\s+checkout\b")
-OPENS_PR = re.compile(r"\bgh\s+pr\s+create\b|\bpr-flow\s+open\b")
+HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?\n[ \t]*\2(?=\n|$)", re.S)
+QUOTED = re.compile(r"\"(?:\\.|[^\"\\])*\"|'[^']*'")
+SEGMENT_SPLIT = re.compile(r"&&|\|\||[;|\n]")
+OPEN_PR_WORDS = (("gh", "pr", "create"), ("pr-flow", "open"))
+
+
+def opens_pr(cmd: str) -> bool:
+    """True when a command segment actually invokes `pr-flow open` / `gh pr create`.
+
+    Heredoc bodies and quoted text are dropped first, so a note that merely quotes the
+    command (`cat <<EOF ... pr-flow open ... EOF`, `echo "gh pr create"`) never matches.
+    """
+    cmd = QUOTED.sub('""', HEREDOC.sub("", cmd))
+    for segment in SEGMENT_SPLIT.split(cmd):
+        words = [w for w in segment.split() if not re.fullmatch(r"\w+=\S*", w)]
+        for head, *rest in OPEN_PR_WORDS:
+            if words[:1] == [head]:
+                tail = words[1:]
+                while tail and tail[0].startswith("-"):  # `pr-flow -C <path> open`, `gh -R o/r pr create`
+                    tail = tail[2:] if tail[0] in ("-C", "-R") else tail[1:]
+                if tail[: len(rest)] == rest:
+                    return True
+    return False
 HOOK_EVENTS = ("session-start", "prompt", "pre-tool", "post-tool", "stop")
 
 TODO_STATUSES = ("todo", "doing", "blocked", "done", "dropped")
@@ -570,7 +592,7 @@ def track_tool(db, row: sqlite3.Row, data: dict) -> list[str]:
     if MOVES.search(cmd):
         started = re.search(r"pr-flow: start ok (\S+)", out)
         note_place(db, sid, *git_info(started.group(1) if started else data.get("cwd")))
-    if OPENS_PR.search(cmd):
+    if opens_pr(cmd):
         posts += [f"opened {u}" for u in note_refs(db, sid, out)]
     return posts
 

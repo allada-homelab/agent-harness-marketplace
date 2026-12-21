@@ -273,6 +273,30 @@ class Switchboard(unittest.TestCase):
         self.assertIn("dev is broken", got)
         self.assertNotIn("acquired demo-stack", got)
 
+    def test_opened_ledger_item_needs_an_invoked_command(self):
+        self.hook("A", "session-start")
+        self.hook("B", "session-start")
+        a_name = self.cli("A", "whoami").stdout.split()[0]
+        cases = [
+            ("pr-flow open --body-file f", True),
+            ("pr-flow -C /p open --body-file f", True),
+            ("gh pr create --fill", True),
+            ("gh -R o/r pr create --fill", True),
+            ("cd x && pr-flow -C y open --body-file f", True),
+            ("GH_TOKEN=t gh pr create --fill", True),
+            ("cat <<'EOF' > n.md\nran pr-flow open earlier\nEOF", False),
+            ("cat <<EOF\ngh pr create\nEOF\nls", False),
+            ('echo "pr-flow open and gh pr create"', False),
+            ("printf 'a; pr-flow open x'", False),
+            ("grep 'gh pr create' notes.md", False),
+        ]
+        for n, (command, opens) in enumerate(cases, start=100):
+            url = f"https://github.com/o/r/pull/{n}"
+            self.hook("A", "post-tool", tool_name="Bash", tool_input={"command": command},
+                      tool_response={"stdout": url + "\n", "stderr": ""})
+            got = self.hook("B", "prompt", prompt="?")
+            self.assertEqual(f"{a_name}: [pr] opened {url}" in got, opens, command)
+
     def repo(self, name, branch):
         path = self.home / name
         path.mkdir()
