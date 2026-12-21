@@ -7,8 +7,7 @@ tags: [prompting]
 
 **What.** Use `IMPORTANT`, `MUST`, or ALL-CAPS on at most one or two lines per
 file. Write ordinary directives plainly ("Use X when …", not "CRITICAL: You
-MUST use X"). For removing model-specific legacy steering phrases in API
-prompts, see [PROMPT-007](../prompts/PROMPT-007--remove-legacy-steering.md).
+MUST use X").
 
 **Why.** When many lines are emphasized, none stands out. Current Claude
 models (from Opus 4.5 on) follow plain instructions closely, so emphatic

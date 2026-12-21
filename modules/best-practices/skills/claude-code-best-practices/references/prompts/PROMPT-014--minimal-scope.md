@@ -1,22 +1,8 @@
 ---
 type: Best-Practice Rule
-title: Keep scope minimal
-description: Keep scope minimal; validate only at system boundaries.
-tags: [prompting, input-validation]
-x-bp-when: api-prompts
+title: PROMPT-014 (retired)
+description: Retired with the PROMPT- family; read Anthropic's live prompting guide instead.
+status: deprecated
 ---
 
-**What.** Forbid unrequested features, refactors, abstractions,
-docstrings, and defensive code for cases that can't happen; validate only
-at system boundaries.
-
-**Why.** Capable models overreach: a one-line fix arrives with a
-refactor that has to be reviewed and may break something.
-
-**How.**
-
-```text
-Make only the changes requested. Don't refactor, add features, or add error handling for impossible cases.
-```
-
-**When NOT to apply.** Open-ended "improve this module" tasks.
+Retired 2026-12-20 with the whole `PROMPT-` family: Claude API prompting guidance changes with each model, so read the live guide instead: https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices. The ID is never reused.

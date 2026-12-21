@@ -1,23 +1,8 @@
 ---
 type: Best-Practice Rule
-title: Keep `--append-system-prompt` short
-description: Keep `--append-system-prompt` short.
-tags: [prompting, context-budget]
-x-bp-when: output-styles
+title: CC-067 (retired)
+description: Retired; it advised on a command-line flag, not a file in the repository, which the live Claude Code docs keep current.
+status: deprecated
 ---
 
-**What.** Use `--append-system-prompt` for a short, invocation-specific
-addition.
-
-**Why.** It adds to the default prompt for that invocation only.
-Adherence drops as the appended volume grows and when it conflicts with
-other instructions.
-
-**How.**
-
-```bash
-claude -p "…" --append-system-prompt "Reply in JSON matching schema.json."
-```
-
-**When NOT to apply.** Durable session-wide format belongs in an output
-style ([CC-018](../mechanism/CC-018--repeated-format-output-style.md)).
+Retired 2026-12-20; it advised on a command-line flag, not a file in the repository, which changes with Claude Code releases. Read the live page instead: https://code.claude.com/docs/en/cli-reference. The ID is never reused.

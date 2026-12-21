@@ -1,29 +1,8 @@
 ---
 type: Best-Practice Rule
-title: Adaptive thinking and `effort`, not `budget_tokens`
-description: Adaptive thinking and `effort`; `budget_tokens` returns a 400 from 4.7 on.
-tags: [compatibility, deprecation]
-x-bp-when: api-prompts
+title: PROMPT-004 (retired)
+description: Retired with the PROMPT- family; read Anthropic's live prompting guide instead.
+status: deprecated
 ---
 
-**What.** Use adaptive thinking (`thinking={"type": "adaptive"}`) and
-control reasoning depth with `output_config={"effort": ...}` instead of
-`thinking.budget_tokens`.
-
-**Why.** On Claude 4.7 and later, setting `budget_tokens` returns a `400`
-error. (On Opus 4.6 and Sonnet 4.6 it is deprecated.)
-
-**How.**
-
-```python
-resp = client.messages.create(
-    model="claude-opus-5-5",
-    max_tokens=16000,
-    thinking={"type": "adaptive"},
-    output_config={"effort": "medium"},
-    messages=messages,
-)
-```
-
-**When NOT to apply.** Older models that predate adaptive thinking require
-explicit `budget_tokens`.
+Retired 2026-12-20 with the whole `PROMPT-` family: Claude API prompting guidance changes with each model, so read the live guide instead: https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices. The ID is never reused.

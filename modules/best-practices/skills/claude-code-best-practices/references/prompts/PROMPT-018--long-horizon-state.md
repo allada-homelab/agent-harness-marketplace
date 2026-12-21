@@ -1,18 +1,8 @@
 ---
 type: Best-Practice Rule
-title: Keep long-horizon state in files and git
-description: Keep long-horizon state in files and git.
-tags: [memory, context-budget]
-x-bp-when: api-prompts
+title: PROMPT-018 (retired)
+description: Retired with the PROMPT- family; read Anthropic's live prompting guide instead.
+status: deprecated
 ---
 
-**What.** For work spanning context windows, keep state in files
-(`tests.json`, `progress.txt`) and in git.
-
-**Why.** A fresh context window can rediscover state from files and
-commits; state held only in the conversation is lost at the boundary.
-
-**How.** Ask the model to update `progress.txt` and commit at each
-milestone.
-
-**When NOT to apply.** Tasks that fit in one context window.
+Retired 2026-12-20 with the whole `PROMPT-` family: Claude API prompting guidance changes with each model, so read the live guide instead: https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices. The ID is never reused.

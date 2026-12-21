@@ -19,7 +19,7 @@ command: `/best-practices:best-practices-audit` on Claude Code,
 | [`go-best-practices`](skills/go-best-practices/) | Go — layout, errors, concurrency, `net/http`, security, modules, quality, testing (`GO-`) |
 | [`grpc-best-practices`](skills/grpc-best-practices/) | gRPC — proto design, error model, deadlines, streaming, interceptors, security, tooling, performance (`GRPC-`) |
 | [`qpkg-best-practices`](skills/qpkg-best-practices/) | QNAP QPKG packages — QDK build and metadata, static binaries for x86_64/ARM models, service scripts, install/upgrade/uninstall, QTS integration, signing and patching vendor packages (`QPKG-`) |
-| [`claude-code-best-practices`](skills/claude-code-best-practices/) | Claude Code configuration — CLAUDE.md, rules, skills, subagents, hooks and permissions, output styles, plugins, MCP — and API prompts for current Claude models, plus a review procedure (`CC-`, `PROMPT-`) |
+| [`claude-code-best-practices`](skills/claude-code-best-practices/) | Claude Code configuration — CLAUDE.md, rules, skills, subagents, hooks and permissions, output styles, plugins, MCP — plus a review procedure (`CC-`) |
 | [`meta-best-practices`](skills/meta-best-practices/) | Format spec for the library — rule IDs, severity, entry structure, authoring tools |
 | [`best-practices-audit`](skills/best-practices-audit/) | Whole-repo audit against every rule skill through a fill-in checklist (pass / fix / review / n/a per rule, split across agents by topic file), then per-finding approval of every fix |
 
@@ -125,4 +125,9 @@ Where the reference generalized model-specific advice, the rule now names
 the model (PROMPT-007, PROMPT-008, CC-055). Its review procedure became
 `references/review.md`. Its companion `updating-agent-practices`
 self-refresh skill is not carried, because this library changes through
-reviewed, versioned rule edits.
+reviewed, versioned rule edits. On 2026-12-20 the 28 `PROMPT-` rules and
+11 `CC-` rules that explained how Claude Code works were retired: that
+guidance changes with each release, and the live docs keep it current
+(<https://code.claude.com/docs/en/best-practices>,
+<https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices>).
+The set keeps the rules that judge files a repository contains.

@@ -1,19 +1,8 @@
 ---
 type: Best-Practice Rule
-title: Plugin skill names are namespaced
-description: Plugin skills are namespaced `/plugin:skill`.
-tags: [packaging, compatibility]
-x-bp-when: plugins
+title: CC-072 (retired)
+description: Retired; it explained how plugin skills are namespaced, which the live Claude Code docs keep current.
+status: deprecated
 ---
 
-**What.** Plugin skills are namespaced as `/plugin:skill`; the
-frontmatter `name` sets only the last segment.
-
-**Why.** Documentation and other skills that refer to `/skill` alone can
-collide with another command of the same name; the namespaced form is
-unambiguous.
-
-**How.** Refer to `/my-plugin:deploying` in docs and cross-references.
-
-**When NOT to apply.** The bare `/skill` works when nothing else uses the
-name, so interactive use can stay short.
+Retired 2026-12-20; it explained how plugin skills are namespaced, which changes with Claude Code releases. Read the live page instead: https://code.claude.com/docs/en/plugins/overview. The ID is never reused.

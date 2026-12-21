@@ -23,4 +23,4 @@ Migrations are append-only; create a new file rather than editing an applied one
 ```
 
 **When NOT to apply.** Guidance specific to one directory belongs in that
-directory's `CLAUDE.md` ([CC-022](../claude-md/CC-022--nested-claude-md-loading.md)).
+directory's `CLAUDE.md`.

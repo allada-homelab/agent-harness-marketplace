@@ -7,7 +7,6 @@ Covers hooks in settings, plugins and frontmatter, sandboxing, and permission ru
 ## When: `hooks`
 
 * [CC-058](CC-058--hook-event-selection.md) - Match the hook event to the lifecycle point (`PreToolUse` exit 2, `PostToolUse`, `Stop`, `SessionStart`, `PreCompact`) with tight command matching.
-* [CC-059](CC-059--hook-types-and-sources.md) - Know the five hook types and every source hooks merge from (including `allowManagedHooksOnly`).
 * [CC-060](CC-060--hook-latency.md) - Synchronous hooks are fast; `/doctor` flags slow ones.
 * [CC-061](CC-061--hook-input-untrusted.md) - Hook input is untrusted: extract with `jq`, quote and validate it, never interpolate unquoted into a shell.
 * [CC-062](CC-062--hook-output-pipefail.md) - Hook output is minimal; cap output and use `set -o pipefail` so pipes never mask failures.
@@ -16,4 +15,8 @@ Covers hooks in settings, plugins and frontmatter, sandboxing, and permission ru
 * [CC-065](CC-065--unattended-run-bounds.md) - Unattended `claude -p` runs use `--bare`, `--permission-mode dontAsk`, explicit `--allowedTools`, `--max-turns`, `--max-budget-usd`, and `--output-format json --json-schema`.
 * [CC-084](CC-084--hook-if-filter-async.md) - Filter tool hooks with `"if":` permission patterns and mark non-blocking side-effect hooks `"async": true`.
 * [CC-085](CC-085--bash-sandboxing.md) - Enable OS-level Bash sandboxing (`sandbox.enabled`, `autoAllowBashIfSandboxed`, `network.allowedDomains`, minimal `excludedCommands`) for real filesystem and network isolation.
-* [CC-087](CC-087--settings-precedence-permission-order.md) - Know settings precedence (managed > CLI > project local > project > user) and permission evaluation order (`deny` > `ask` > `allow`).
+
+## Retired (IDs never reused)
+
+* [CC-059](CC-059--hook-types-and-sources.md) - Retired; it listed the hook types and where hooks come from, which the live Claude Code docs keep current.
+* [CC-087](CC-087--settings-precedence-permission-order.md) - Retired; it explained settings precedence and permission evaluation order, which the live Claude Code docs keep current.
