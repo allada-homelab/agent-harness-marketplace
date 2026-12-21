@@ -101,6 +101,11 @@ elif argv[:2] == ["api", "graphql"]:
 elif argv[:2] == ["run", "view"]:
     print("\n".join(f"LOG-FOR-{argv[2]} line {i}" for i in range(300)))
 elif argv[:2] == ["pr", "merge"]:
+    # cwd_pr_merged: the cwd's repo has its own, already-merged PR with this number. Real gh
+    # resolves a bare number there, warns "already merged" and exits 0 without merging anything.
+    if replay.get("cwd_pr_merged") and not argv[2].startswith("https://"):
+        print(f"! Pull request other/repo#{argv[2]} was already merged", file=sys.stderr)
+        sys.exit(0)
     if replay.get("merge_fails"):
         print("boom", file=sys.stderr)
         sys.exit(1)

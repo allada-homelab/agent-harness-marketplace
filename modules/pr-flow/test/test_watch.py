@@ -796,6 +796,21 @@ def test_watch_by_number_tears_down_the_prs_worktree_after_merge(repo):
     assert not wt.exists()
 
 
+def test_merge_by_url_from_another_repos_checkout_merges_that_url(repo):
+    # Watching a PR by URL from a different repo's checkout: a bare-number `gh pr merge` would
+    # resolve the number in the cwd's repo, find its own merged PR and exit 0 without merging.
+    root, wt = opened(repo)
+    url = "https://github.com/o/r/pull/7"
+    r = run("watch", url, "--merge", cwd=root,
+            replay={"pr_view": [{**pr(checks=[check("SUCCESS")], head=git("rev-parse", "HEAD", cwd=wt)),
+                                 "headRefName": "feat/w"}], "cwd_pr_merged": True})
+    assert r.returncode == 0, r.stderr
+    assert last(r).startswith("pr-flow: watch merged")
+    calls = gh_calls(root)
+    assert [c[2] for c in calls if c[:2] == ["pr", "merge"]] == [url]
+    assert all("o/r" in c for c in calls if c[:2] == ["repo", "view"] and any("mergeCommitAllowed" in a for a in c))
+
+
 def test_merge_from_outside_with_dash_c_tears_the_worktree_down(repo):
     root, wt = opened(repo)
     r = run("-C", str(wt), "watch", "--merge", cwd=root,

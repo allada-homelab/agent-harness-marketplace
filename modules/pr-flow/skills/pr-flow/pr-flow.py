@@ -896,10 +896,12 @@ def print_failed_logs(pr, cwd):
                 warn(f"could not fetch log for run {rid}: {e}")
 
 
-def merge_method(cwd):
-    """The `gh pr merge` method: a merge commit when the repo allows one, else rebase, else squash."""
-    allowed = json.loads(gh("repo", "view", "--json", "mergeCommitAllowed,rebaseMergeAllowed,squashMergeAllowed",
-                            cwd=cwd))
+def merge_method(cwd, pr=None):
+    """The `gh pr merge` method: a merge commit when the repo allows one, else rebase, else squash.
+    Reads `pr`'s repo when given (it may not be the cwd's), else the cwd's."""
+    owner, repo = pr_owner_repo(pr or {})
+    allowed = json.loads(gh("repo", "view", *([f"{owner}/{repo}"] if owner else []),
+                            "--json", "mergeCommitAllowed,rebaseMergeAllowed,squashMergeAllowed", cwd=cwd))
     for method, key in (("merge", "mergeCommitAllowed"), ("rebase", "rebaseMergeAllowed"),
                         ("squash", "squashMergeAllowed")):
         if allowed.get(key):
@@ -937,9 +939,11 @@ def sync_hint(ctx, cwd, base):
 
 
 def do_merge(ctx, cwd, pr, deadline):
-    method = merge_method(cwd)
+    method = merge_method(cwd, pr)
     try:
-        gh("pr", "merge", str(pr["number"]), f"--{method}", "--match-head-commit", pr["headRefOid"], cwd=cwd)
+        # The URL, not the number: a bare number resolves in the cwd's repo, which may hold its own
+        # already-merged PR of that number — gh then warns and exits 0 without merging this one.
+        gh("pr", "merge", pr.get("url") or str(pr["number"]), f"--{method}", "--match-head-commit", pr["headRefOid"], cwd=cwd)
     except Fail as e:
         rebase_cause = (", a merge commit on the branch (a rebase merge cannot replay one; "
                         f"{sync_hint(ctx, cwd, branch_base(ctx.main_root, ctx.branch))})") if method == "rebase" else ""
