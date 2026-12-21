@@ -2217,3 +2217,89 @@ def test_thread_lists_sessions_mentioning_a_term_in_time_order(index, tmp_path, 
     assert out.index("th1") < out.index("th2") and "th3" not in out
     assert "open a PR for the cache fix" in out
     assert "merge PR 4242 now that it is green" in out  # a bare /clear is not the request
+
+
+def test_record_analysis_lists_every_problem_in_one_refusal(index, store, tmp_path, capsys):
+    bad = analyzed_session(index)
+    run_id = fi.start_run(store[0], "transcript-analyze", "m", None, "{}")
+    read_all(tmp_path, capsys, "a1", run_id)
+    payload = analysis(bad, "npm ERR! peer dep missing", outcome="great", summary="",
+                       recommendations=[{"target": "everyone"}])
+    payload["went_badly"][0].update(severity="huge", quote="not in it")
+
+    assert record_analysis(tmp_path, "a1", payload, run_id) == 2
+
+    err = capsys.readouterr().err
+    for message in ("outcome must be one of", "summary: needs a string",
+                    "went_badly[0]: quote is not in message", "went_badly[0]: severity",
+                    "recommendations[0]: target"):
+        assert message in err
+    assert store[0].execute("SELECT count(*) FROM session_analyses").fetchone() == (0,)
+
+
+def test_record_analysis_ends_with_a_matchable_status_line(index, store, tmp_path, capsys):
+    bad = analyzed_session(index)
+    run_id = fi.start_run(store[0], "transcript-analyze", "m", None, "{}")
+    good = analysis(bad, "npm ERR! peer dep missing")
+
+    assert record_analysis(tmp_path, "a1", good, run_id) == 2  # no page read yet
+    assert capsys.readouterr().out.splitlines()[-1] == f"record-analysis: refused a1 run {run_id}"
+    assert record_analysis(tmp_path, "nope", good, run_id) == 1
+    assert capsys.readouterr().out.splitlines()[-1] == f"record-analysis: refused nope run {run_id}"
+    read_all(tmp_path, capsys, "a1", run_id)
+    assert record_analysis(tmp_path, "a1", analysis(bad, "x"), run_id) == 2
+    assert capsys.readouterr().out.splitlines()[-1] == f"record-analysis: refused a1 run {run_id}"
+
+    assert record_analysis(tmp_path, "a1", good, run_id) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == f"record-analysis: ok claude/a1 run {run_id}"
+
+
+def test_an_unknown_session_id_names_the_closest_ids(index, tmp_path, capsys):
+    for native_id in ("c8d8e30a-aaaa", "c8d8e30a-abbb", "ffff0000-zzzz"):
+        index.user(index.session(native_id), "hi")
+    index.close()
+
+    with pytest.raises(SystemExit) as exc:
+        rv.main(["--dest", str(tmp_path), "read", "c8d8e30a-abzz"])
+
+    assert str(exc.value) == ("no session 'c8d8e30a-abzz' in the index;"
+                              " closest ids: c8d8e30a-abbb, c8d8e30a-aaaa")
+
+
+def test_analyzed_with_a_run_id_counts_only_that_runs_analysis(index, store, tmp_path, capsys):
+    index.user(index.session("a1"), "hi")
+    index.close()
+    old = fi.start_run(store[0], "transcript-analyze", "m", None, "{}")
+    new = fi.start_run(store[0], "transcript-mine", "m", None, "{}")
+    store[0].execute("INSERT INTO session_analyses (run_id, harness, native_id, goal, outcome,"
+                     " summary, body, created_at) VALUES (?, 'claude', 'a1', 'g', 'completed',"
+                     " 's', '{}', '2026-06-01T00:00:00Z')", (old,))
+    store[0].commit()
+
+    assert rv.main(["--dest", str(tmp_path), "analyzed", "a1", "--run-id", str(new)]) == 0
+    assert capsys.readouterr().out == f"not analyzed: a1 in run {new}\n"
+    assert rv.main(["--dest", str(tmp_path), "analyzed", "a1", "--run-id", str(old)]) == 0
+    assert capsys.readouterr().out.startswith(f"Session a1 was already analyzed (run {old},")
+
+
+def test_read_index_accepts_a_run_id(index, store, tmp_path, capsys):
+    index.user(index.session("a1"), "hi")
+    index.close()
+    run_id = fi.start_run(store[0], "transcript-analyze", "m", None, "{}")
+
+    assert "pages=1" in read(tmp_path, capsys, "a1", "--index", "--run-id", str(run_id))
+
+
+def test_a_failed_mine_plan_leaves_no_run_behind(index, capsys):
+    mine_index(index)
+    conn = fi.open_findings(index.root)
+    conn.execute("CREATE TRIGGER refuse BEFORE INSERT ON mine_queue"
+                 " BEGIN SELECT RAISE(ABORT, 'queue insert failed'); END")
+    conn.commit()
+
+    with pytest.raises(sqlite3.IntegrityError):
+        cp.main(["--dest", str(index.root), "mine-plan", "--run", "d", "--model", "m",
+                 "--agent", "agy", "--days", "all"])
+
+    assert conn.execute("SELECT count(*) FROM runs WHERE skill = 'transcript-mine'"
+                        ).fetchone() == (0,)

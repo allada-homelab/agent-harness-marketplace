@@ -216,12 +216,14 @@ def migrate(conn: sqlite3.Connection, db: Path) -> None:
 
 
 def start_run(
-    conn: sqlite3.Connection, skill: str, model: str | None, agent: str | None, args
+    conn: sqlite3.Connection, skill: str, model: str | None, agent: str | None, args,
+    *, commit: bool = True,
 ) -> int:
     """Record one invocation and return its id; `args` is JSON-encoded unless already a string.
 
     `agent` is the harness the analyzing agent ran in (claude, codex, hermes, agy, pi, dsh);
-    None for a scripted run with no agent behind it.
+    None for a scripted run with no agent behind it. `commit=False` leaves the row in the
+    caller's transaction, so a run whose setup fails leaves no orphan row.
     """
     if args is not None and not isinstance(args, str):
         args = json.dumps(args, ensure_ascii=False)
@@ -229,7 +231,8 @@ def start_run(
         "INSERT INTO runs (skill, model, agent, started_at, args) VALUES (?, ?, ?, ?, ?)",
         (skill, model, agent, datetime.now(timezone.utc).isoformat(timespec="seconds"), args),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
     return int(cur.lastrowid)
 
 

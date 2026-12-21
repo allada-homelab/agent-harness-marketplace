@@ -2293,3 +2293,70 @@ def test_annotate_never_flags_a_short_reply_the_human_typed_in_many_sessions(tmp
 def test_annotate_flags_long_text_repeated_across_sessions(tmp_path):
     standing = "Always check for a dev container first. " * 10
     assert _annotated_user_rows(tmp_path, [standing]) == {standing: 1}
+
+
+def _remote_control_session(root: Path) -> Path:
+    """A main log, Remote Control's mirror of its tail, and a subagent beside the mirror."""
+    proj = root / "raw/claude/host/projects/-tmp-proj"
+    turns = [_claude_rec("u1", None, content="start"),
+             _claude_rec("u2", "u1", content="more"),
+             _claude_rec("u3", "u2", content="done")]
+    _write_lines(proj / "sess-rc.jsonl", turns)
+    _write_lines(proj / "sess-rc/remote-control/sess-rc.jsonl", turns[1:])
+    _write_lines(proj / "sess-rc/remote-control/sess-rc/subagents/agent-r1.jsonl",
+                 [_claude_user("r1", "sub")])
+    return proj
+
+
+def test_a_remote_control_mirror_is_not_a_second_main_session(tmp_path):
+    root = tmp_path / "cache"
+    _remote_control_session(root)
+
+    errors, conn = _ingested(root)
+
+    assert errors == 0
+    assert _rows(conn, "SELECT native_id, kind, parent_native_id FROM sessions"
+                       " ORDER BY native_id") == [
+        ("agent-r1", "subagent", "sess-rc"),
+        ("sess-rc", "main", None),
+    ]
+    conn.close()
+
+
+def test_an_indexed_remote_control_mirror_is_dropped_on_the_next_incremental_run(
+        tmp_path, monkeypatch):
+    root = tmp_path / "cache"
+    _remote_control_session(root)
+    with monkeypatch.context() as m:  # an index built before mirrors were recognized
+        m.setattr(tr, "_is_remote_control_copy", lambda path: False)
+        tr.ingest(root, False)
+    conn = tr.open_db(root)
+    assert _rows(conn, "SELECT count(*) FROM sessions WHERE kind = 'main'") == [(2,)]
+    conn.close()
+
+    errors, conn = _ingested(root)
+
+    assert errors == 0
+    assert _rows(conn, "SELECT f.relpath FROM sessions s JOIN files f ON f.id = s.file_id"
+                       " WHERE s.kind = 'main'") == [
+        ("raw/claude/host/projects/-tmp-proj/sess-rc.jsonl",)]
+    conn.close()
+
+
+def test_a_subagent_starts_at_its_own_first_record_not_the_copied_parent_turn(tmp_path):
+    """Claude copies the parent's opening turn into each subagent log as an injected row
+    carrying the parent's (earlier) timestamp."""
+    root = tmp_path / "cache"
+    copied = _queued("p1", None, "the parent's request", kind="unclassified")
+    copied["timestamp"] = "2026-01-01T00:00:00.000Z"
+    brief = _claude_rec("b1", "p1", content="the brief")
+    brief["timestamp"] = "2026-01-01T05:00:00.000Z"
+    _write_lines(root / "raw/claude/host/projects/-tmp-proj/s9/subagents/agent-x.jsonl",
+                 [copied, brief])
+
+    errors, conn = _ingested(root)
+
+    assert errors == 0
+    assert _rows(conn, "SELECT started_at, ended_at FROM sessions WHERE native_id = 'agent-x'") == [
+        ("2026-01-01T05:00:00.000Z", "2026-01-01T05:00:00.000Z")]
+    conn.close()

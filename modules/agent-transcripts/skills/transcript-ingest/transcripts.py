@@ -487,7 +487,8 @@ def export_sources(
 #     interrupts are kept; Claude parents resolve through records that are not indexed.
 # 12: a Claude output style's text is a `system` row.
 #     A resumed session's shorter prefix copy in another project directory is dropped.
-PARSER_VERSION = 12
+# 13: a subagent starts at its first record of its own, not the parent turns copied into it.
+PARSER_VERSION = 13
 
 # Migrations keyed on PRAGMA user_version (SQLITE-008). MIGRATIONS[0] is the
 # schema as of 0.6.3, idempotent for a database that already has it.
@@ -771,6 +772,13 @@ def _connect(db_path: Path) -> sqlite3.Connection:
     return conn
 
 
+def _is_remote_control_copy(path: Path) -> bool:
+    """Claude Remote Control mirrors a session into `<id>/remote-control/<id>.jsonl` beside
+    the main `<id>.jsonl`; every record in it is also in the main log, so indexing it would
+    make a second main session with the same id. Its `subagents/` are not copies."""
+    return path.parent.name == "remote-control" and path.parent.parent.name == path.stem
+
+
 _DSH_LOG_NAME = re.compile(r"session(?:\.v(\d+))?\.jsonl\.zstd")
 
 
@@ -782,7 +790,8 @@ def iter_raw_files(dest_root: Path) -> list[tuple[str, Path]]:
         ("claude", "*/**/*.jsonl"),
         ("pi", "*/**/*.jsonl"),
     ):
-        found += [(harness, p) for p in (raw / harness).glob(pattern) if p.is_file()]
+        found += [(harness, p) for p in (raw / harness).glob(pattern)
+                  if p.is_file() and not _is_remote_control_copy(p)]
     # Each dsh format upgrade rewrites a session's whole history into a new
     # session.vN.jsonl.zstd beside the older logs; only the newest is indexed.
     newest: dict[Path, tuple[int, Path]] = {}
@@ -846,7 +855,9 @@ def _finalize(session: Session, messages: list[Message], shapes: Counter) -> Par
         evidence = json.dumps([len(messages), ends])
         session.fingerprint = hashlib.sha256(evidence.encode()).hexdigest()
     stamps = [m.ts for m in messages if m.ts]
-    session.started_at = stamps[0] if stamps else None
+    # Claude copies the parent's opening turns into a subagent's log as injected rows.
+    own = [m.ts for m in messages if m.ts and not (session.kind == "subagent" and m.injected)]
+    session.started_at = (own or stamps or [None])[0]
     session.ended_at = stamps[-1] if stamps else None
     models = [m.model for m in messages if m.role == "assistant" and m.model]
     session.model = models[-1] if models else None
