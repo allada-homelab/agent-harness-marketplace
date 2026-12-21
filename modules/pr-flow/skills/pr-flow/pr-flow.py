@@ -1273,12 +1273,19 @@ def teardown(ctx, branch, dry_run=False, already_merged=False):
         stop_worktree_procs(wt)
         git("worktree", "remove", "--force", wt, cwd=root)
     git("branch", "-D", branch, cwd=root)
-    try:
-        if subprocess.run([GIT, "push", "-q", "origin", "--delete", branch],
-                          cwd=root, capture_output=True, text=True, timeout=120).returncode:
-            warn(f"remote branch {branch} already gone or not deletable; continuing")
-    except subprocess.TimeoutExpired:
-        warn(f"remote branch {branch} delete timed out; continuing")
+    above = stacked_on(root, branch)
+    if above:
+        # GitHub closes a PR whose base branch is deleted by a push, so the stack decides when.
+        warn(f"kept origin/{branch}: {len(above)} open PR(s) are based on it ({', '.join(above)}) and deleting "
+             f"it would close them. Retarget each (gh pr edit <url> --base {branch_base(root, branch)}), "
+             f"then: git push origin --delete {branch}")
+    else:
+        try:
+            if subprocess.run([GIT, "push", "-q", "origin", "--delete", branch],
+                              cwd=root, capture_output=True, text=True, timeout=120).returncode:
+                warn(f"remote branch {branch} already gone or not deletable; continuing")
+        except subprocess.TimeoutExpired:
+            warn(f"remote branch {branch} delete timed out; continuing")
     # No `git worktree prune`: `remove` already dropped this record, and a global prune deletes
     # every worktree whose path this process cannot see (a devcontainer's, seen from the host).
     try:
