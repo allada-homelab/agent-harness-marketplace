@@ -867,3 +867,32 @@ def test_outside_a_git_checkout_the_refusal_names_dash_c(repo, tmp_path):
     r = run("watch", cwd=tmp_path)
     assert r.returncode == 2
     assert "pass -C <repo or worktree path>" in r.stderr and "Traceback" not in r.stderr
+
+
+def test_merge_if_only_counts_the_path_a_file_was_moved_from(repo):
+    root, wt = opened(repo)
+    (wt / ".wiki").mkdir()
+    git("mv", "README.md", ".wiki/readme.md", cwd=wt)
+    git("commit", "-q", "-m", "move", cwd=wt)
+    git("push", "-q", "-u", "origin", "feat/w", cwd=wt)
+    r = run("-C", str(wt), "watch", "--merge-if-only", ".wiki/", cwd=root,
+            replay={"pr_view": [pr(checks=[check("SUCCESS")], head=git("rev-parse", "HEAD", cwd=wt))]})
+    assert "1 path(s) outside .wiki/ (e.g. README.md)" in r.stdout, r.stdout + r.stderr
+    assert not any(c[:2] == ["pr", "merge"] for c in gh_calls(root))
+
+
+def test_merge_if_only_diffs_against_the_base_the_pr_targets_now(repo):
+    # Started on feat/a, then retargeted to main: a merge would land feat/a's commits as well.
+    root, _ = repo
+    assert run("start", "a", cwd=root).returncode == 0
+    a = root / ".claude" / "worktrees" / "feat-a"
+    commit(a, "code.py")
+    git("push", "-q", "-u", "origin", "feat/a", cwd=a)
+    assert run("start", "w", "--base", "feat/a", cwd=root).returncode == 0
+    wt = root / ".claude" / "worktrees" / "feat-w"
+    head = commit(wt, ".wiki/note.md")
+    git("push", "-q", "-u", "origin", "feat/w", cwd=wt)
+    r = run("-C", str(wt), "watch", "--merge-if-only", ".wiki/", cwd=root,
+            replay={"pr_view": [dict(pr(checks=[check("SUCCESS")], head=head), baseRefName="main")]})
+    assert "1 path(s) outside .wiki/ (e.g. code.py)" in r.stdout, r.stdout + r.stderr
+    assert not any(c[:2] == ["pr", "merge"] for c in gh_calls(root))
