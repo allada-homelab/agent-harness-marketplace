@@ -1,0 +1,18 @@
+{
+  "domain": "claude-code",
+  "skill": "claude-code-best-practices",
+  "subject": "Claude Code configuration a repository checks in (CLAUDE.md, .claude/ settings, rules, skills, agents, hooks, output styles, plugins and .mcp.json)",
+  "sources": [
+    {
+      "name": "claude-code",
+      "repo": "https://github.com/anthropics/claude-code",
+      "ref": "latest-tag",
+      "tag_prefix": "v",
+      "paths": [],
+      "changelog": ["CHANGELOG.md"]
+    }
+  ],
+  "out_of_scope": "Prompting Claude and the Messages API (retired from this set; the PROMPT- rules point to the live docs), personal settings under ~/.claude, IDE, desktop and web app features, and changes with no effect on a file a repository checks in.",
+  "live": "Run Claude Code only as `npx -y @anthropic-ai/claude-code@{claude-code} …` in a scratch directory with its own HOME; checks that need a model call are inconclusive.",
+  "floors": "the earliest Claude Code release whose entry in CHANGELOG.md in the claude-code checkout adds the feature or setting. Null when it predates the changelog."
+}

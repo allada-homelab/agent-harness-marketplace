@@ -7,8 +7,9 @@
       "name": "uv",
       "repo": "https://github.com/astral-sh/uv",
       "ref": "latest-tag",
-      "paths": ["docs", "uv.schema.json", "CHANGELOG.md", "changelogs", "crates"],
-      "exclude": ["docs/pip/", "CHANGELOG.md", "changelogs/", "crates/"],
+      "paths": ["docs", "uv.schema.json", "changelogs", "crates"],
+      "exclude": ["docs/pip/", "changelogs/", "crates/"],
+      "changelog": ["CHANGELOG.md"],
       "history": true
     }
   ],
