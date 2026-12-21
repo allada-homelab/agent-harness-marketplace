@@ -28,6 +28,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "transcript-ingest"))
 from signals import (  # noqa: E402  sibling, shared with ingest
+    COMPACT_SUMMARY,
     SIGNAL_TEXT_MAX,
     SIGNALS_VERSION,
     correction_text,
@@ -101,12 +102,24 @@ def resolve_dest(cli_dest: str | None) -> Path:
     return root / DEFAULT_DEST_NAME
 
 
+# Columns this reader queries that older indexes lack. Checked by column, not by sweep's parser
+# version: while a newer ingest builds its generation, the live index is still the old schema.
+NEEDED_COLUMNS = (("tool_calls", "duration_ms"), ("sessions", "parent_call_id"))
+
+
 def connect(dest_root: Path) -> sqlite3.Connection:
     """Read-only: a review can never lock or corrupt an index an ingest is writing."""
     db = dest_root / "transcripts.db"
     if not db.exists():
         raise SystemExit(f"no index at {db}; run the transcript-ingest skill first")
-    return sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    have = {(t, r[1]) for t in {t for t, _ in NEEDED_COLUMNS}
+            for r in conn.execute(f"PRAGMA table_info({t})")}
+    missing = [f"{t}.{c}" for t, c in NEEDED_COLUMNS if (t, c) not in have]
+    if missing:
+        raise SystemExit(f"{db} predates this review ({', '.join(missing)} missing): run the"
+                         " transcript-ingest skill, or wait for the rebuild in progress to finish")
+    return conn
 
 
 def load_findings():
@@ -1196,7 +1209,7 @@ def system_row(ord_: int, text: str, fallback_chars: int) -> tuple[str, str]:
         # A skill body reloaded on every pass can be most of a session.
         m = re.search(r"skills/([^/\s]+)", text.split("\n", 1)[0])
         return "skill", f"[{ord_}] SKILL loaded {m.group(1) if m else '?'} ({len(text):,} chars)"
-    if text.startswith("This session is being continued from a previous"):
+    if COMPACT_SUMMARY.search(text):
         work = re.search(r"Current Work:?(.*?)(?:\n\s*\d+\.\s+\w[^\n]*:|\Z)", text, re.S)
         gist = capped(work.group(1) if work else text[-GIST_CHARS:], GIST_CHARS)
         return "compaction", (f"[{ord_}] ════ COMPACTION ════ everything above was replaced by a "
@@ -1253,20 +1266,26 @@ def subagents(conn, native_id: str) -> list[tuple[str, str, int]]:
         " GROUP BY c.id ORDER BY c.started_at, c.native_id", (native_id,)).fetchall()
 
 
+def brief_key(brief: str) -> str:
+    return normalize(brief)[:200]
+
+
 def subagent_links(conn, native_id: str) -> dict[str, tuple[str, str]]:
-    """brief → (subagent native id, call digest). A subagent's first user turn is its brief."""
+    """Spawning call id or, when the harness did not record it, brief_key(brief) → (subagent
+    native id, call digest). A subagent's first user turn is its brief; parallel agents' briefs
+    can share an opening, so the call id is used whenever it is known."""
     rows = conn.execute(
-        "SELECT s.native_id, (SELECT text FROM messages WHERE session_id = s.id AND role = 'user'"
-        " ORDER BY ord LIMIT 1), (SELECT group_concat(name || ':' || coalesce(is_error, 0))"
+        "SELECT s.native_id, s.parent_call_id, CASE WHEN s.parent_call_id IS NULL THEN"
+        " (SELECT text FROM messages WHERE session_id = s.id AND role = 'user'"
+        " ORDER BY ord LIMIT 1) END, (SELECT group_concat(name || ':' || coalesce(is_error, 0))"
         " FROM tool_calls t JOIN messages m ON m.id = t.message_id WHERE m.session_id = s.id)"
         " FROM sessions s WHERE s.parent_native_id = ?", (native_id,)).fetchall()
     links = {}
-    for sub_id, brief, calls in rows:
+    for sub_id, call_id, brief, calls in rows:
         names = Counter(c.rsplit(":", 1)[0] for c in (calls or "").split(",") if c)
         errors = sum(c.endswith(":1") for c in (calls or "").split(","))
         tools = ", ".join(f"{k} {v}" for k, v in names.most_common(4))
-        links[normalize(brief)[:200]] = (
-            sub_id, f"{sum(names.values())} calls ({tools}), {errors} errors")
+        links[call_id or brief_key(brief)] = (sub_id, f"{sum(names.values())} calls ({tools}), {errors} errors")
     return links
 
 
@@ -1299,14 +1318,15 @@ def build_read_units(conn, session, *, user_chars, assistant_chars, args_chars) 
     links = subagent_links(conn, native_id)
     calls: dict[int, list] = {}
     results: dict[int, tuple] = {}
-    for call_id, message_id, name, arguments, is_error, result_id, ms, bg in conn.execute(
+    for call_id, message_id, name, arguments, is_error, result_id, ms, bg, native in conn.execute(
         "SELECT t.id, t.message_id, t.name, t.arguments, t.is_error, t.result_message_id,"
-        " t.duration_ms, t.background"
+        " t.duration_ms, t.background, t.call_id"
         " FROM tool_calls t JOIN messages m ON m.id = t.message_id WHERE m.session_id = ?"
         " ORDER BY t.id",
         (session_id,),
     ):
-        calls.setdefault(message_id, []).append((call_id, name, arguments, is_error, slow_tag(ms, bg)))
+        calls.setdefault(message_id, []).append(
+            (call_id, name, arguments, is_error, slow_tag(ms, bg), native))
         if result_id is not None:
             results[result_id] = (name, is_error, message_id)
     ord_of = {row[0]: row[1] for row in messages}
@@ -1327,15 +1347,15 @@ def build_read_units(conn, session, *, user_chars, assistant_chars, args_chars) 
             elif text.strip():
                 prose = f"[{ord_}] ASSISTANT {head_tail(text, assistant_chars)}"
             tools = []
-            for call_id, name, arguments, is_error, slow in calls.get(message_id, []):
+            for call_id, name, arguments, is_error, slow, native in calls.get(message_id, []):
                 if final_call and final_call[0] == call_id:
                     shown = normalize(final_call[1] or "")
                 elif name in DISPATCH_TOOLS:
                     brief = arg_field(arguments, "prompt") or arguments or ""
                     shown = capped(brief, BRIEF_CHARS)
-                    if normalize(brief)[:200] in links:
-                        sub_id, digest = links[normalize(brief)[:200]]
-                        shown += f" ⤷ subagent {sub_id}: {digest}"
+                    link = links.get(native) or links.get(brief_key(brief))
+                    if link:
+                        shown += f" ⤷ subagent {link[0]}: {link[1]}"
                 else:
                     shown = capped(arguments or "", args_chars)
                 tools.append((name, f"[{ord_}] CALL {name} {shown}{' ERR' if is_error else ''}{slow}"))
@@ -2030,6 +2050,22 @@ def cmd_themes(args) -> int:
     print("\nwent badly, by category and label (sessions: main sessions):")
     print(render_table(["category", "label", "items", "sessions"], rows) if rows
           else f"  no group reached --min {args.min} sessions")
+
+    delegated = {key: body["delegation"] for key, (_run, _outcome, body) in latest.items()
+                 if "delegation" in body}
+    if delegated:
+        quality = Counter(d["brief_quality"] for d in delegated.values())
+        kinds: dict[str, set] = {}
+        kind_items: Counter = Counter()
+        for key, d in delegated.items():
+            for item in d["items"]:
+                kinds.setdefault(item["kind"], set()).add(roots[key])
+                kind_items[item["kind"]] += 1
+        print(f"\ndelegation ({len(delegated)} analyses that dispatched subagents),"
+              " brief quality: " + ", ".join(f"{q} {quality[q]}" for q in BRIEF_QUALITIES))
+        print(render_table(["kind", "items", "sessions"],
+                           [[k, kind_items[k], len(kinds[k])] for k in DELEGATION_KINDS if k in kinds])
+              if kinds else "  no delegation problems recorded")
 
     recs = {(roots[key], rec["target"], normalize(rec["text"]))  # once per main session
             for key, (_run, _outcome, body) in latest.items()

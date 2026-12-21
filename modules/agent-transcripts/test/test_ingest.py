@@ -2585,3 +2585,18 @@ def test_a_v8_database_gains_the_events_table(tmp_path):
     assert {r[1] for r in conn.execute("PRAGMA table_info(events)")} == {
         "id", "session_id", "ts", "kind", "name", "value", "duration_ms"}
     conn.close()
+
+
+def test_a_claude_subagent_records_the_call_that_spawned_it(tmp_path):
+    root = tmp_path / "cache"
+    proj = root / "raw/claude/host/projects/-tmp-proj"
+    _write_lines(proj / "sess-1.jsonl", [_claude_user("m1", "main")])
+    _write_lines(proj / "sess-1/subagents/agent-d1.jsonl", [_claude_user("d1", "review it")])
+    (proj / "sess-1/subagents/agent-d1.meta.json").write_text(
+        json.dumps({"agentType": "general-purpose", "toolUseId": "toolu_01abc"}))
+    _write_lines(proj / "sess-1/subagents/agent-d2.jsonl", [_claude_user("d2", "no meta file")])
+
+    errors, conn = _ingested(root)
+    assert errors == 0
+    assert _rows(conn, "SELECT native_id, parent_call_id FROM sessions WHERE kind = 'subagent'"
+                       " ORDER BY native_id") == [("agent-d1", "toolu_01abc"), ("agent-d2", None)]

@@ -21,6 +21,10 @@ SIGNAL_TEXT_MAX = 8000
 # (label, harness or "*", regex); a match is replaced by `[stripped: <label>]`.
 # Block forms come first; the `.*` forms run to the end of the message, which is how the
 # harness appends them. Tune here, not in the renderer.
+# A compaction summary's opening line; notices Claude adds may sit above it.
+COMPACT_SUMMARY = re.compile(r"^This session is being continued from a previous conversation.*",
+                             re.S | re.M)
+
 BOILERPLATE = (
     ("system-reminder", "*", re.compile(r"<system-reminder>.*?</system-reminder>", re.S)),
     ("system-reminder", "*", re.compile(r"<system-reminder>.*", re.S)),  # truncated block
@@ -36,8 +40,7 @@ BOILERPLATE = (
         re.S | re.M)),
     ("background-task", "claude",
      re.compile(r"^\[SYSTEM NOTIFICATION - NOT USER INPUT\].*", re.S | re.M)),
-    ("compact-summary", "claude",
-     re.compile(r"^This session is being continued from a previous conversation.*", re.S | re.M)),
+    ("compact-summary", "claude", COMPACT_SUMMARY),
     ("runtime-context", "dsh", re.compile(r"^Current runtime context\..*", re.S | re.M)),
     ("checkpoint", "dsh",
      re.compile(r"^This is an automatically generated checkpoint.*", re.S | re.M)),

@@ -109,7 +109,9 @@ Options: `--dest DIR` overrides the cache root (default `$AGENT_TRANSCRIPT_DIR`,
   does) from a different session that shares its id (both kept).
   A Claude file anywhere under a session's `subagents/` directory is a `subagent` whose
   `parent_native_id` is that session — direct subagents and Workflow agents
-  (`subagents/workflows/<run>/agent-<id>.jsonl`) alike. A subagent's `started_at` is its
+  (`subagents/workflows/<run>/agent-<id>.jsonl`) alike. Its `parent_call_id` is the tool call that
+  spawned it, from the `<agent>.meta.json` Claude writes beside the log (`NULL` for logs
+  without one, and for pi and dsh). A subagent's `started_at` is its
   first record of its own, not the parent turns Claude copies into its log. Remote
   Control's `<session>/remote-control/<session>.jsonl` mirrors the main log and is not
   indexed; the subagents beside it are.

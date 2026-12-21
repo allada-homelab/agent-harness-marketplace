@@ -2499,3 +2499,57 @@ def test_read_marks_a_slow_call_and_lists_slow_calls_and_turns(index, tmp_path, 
     assert "took 0s" not in out  # a fast call carries no mark
     assert f"slowest calls: [{slow}] Bash 4m12s" in out
     assert f"longest turns (ending at): [{slow}] 2h05m" in out
+
+
+def test_read_links_parallel_agents_with_one_brief_to_their_own_subagents(index, tmp_path, capsys):
+    s = index.session("w8")
+    brief = json.dumps({"prompt": "Code-quality review. The diff is at /x.diff; angle: " + "y" * 300})
+    first, second = (index.call(s, "Agent", brief, result="done") for _ in range(2))
+    calls = [r[0] for r in index.conn.execute("SELECT call_id FROM tool_calls ORDER BY id")]
+    for name, call in (("agent-one", calls[0]), ("agent-two", calls[1])):
+        sub = index.session(name, kind="subagent", parent="w8")
+        index.user(sub, json.loads(brief)["prompt"])
+        index.conn.execute("UPDATE sessions SET parent_call_id = ? WHERE id = ?", (call, sub))
+    index.close()
+
+    out = read(tmp_path, capsys, "w8")
+    assert f"[{first}] CALL Agent" in out and "⤷ subagent agent-one" in out
+    assert f"[{second}] CALL Agent" in out and "⤷ subagent agent-two" in out
+
+
+def test_read_finds_a_compaction_summary_behind_a_harness_notice(index, tmp_path, capsys):
+    s = index.session("w9")
+    index.user(s, "go")
+    at = index.system(s, "<artifact-content-authored-by-others/>\nThe summarized conversation"
+                         " included content by others.\nThis session is being continued from a"
+                         " previous conversation that ran out of context.\nCurrent Work: x")
+    index.close()
+
+    out = read(tmp_path, capsys, "w9")
+    assert f"compactions at ords: {at}" in out and "════ COMPACTION ════" in out
+
+
+def test_themes_rolls_up_delegation_items(index, store, tmp_path, capsys):
+    bad = analyzed_session(index)
+    run_id = fi.start_run(store[0], "transcript-analyze", "m", None, "{}")
+    read_all(tmp_path, capsys, "a1", run_id)
+    delegation = {"brief_quality": "poor", "items": [
+        {"ord": bad, "quote": "npm ERR! peer dep missing", "note": "brief left out the error",
+         "kind": "weak_brief"}]}
+    assert record_analysis(tmp_path, "a1", analysis(bad, "npm ERR! peer dep missing",
+                                                    delegation=delegation), run_id) == 0
+    capsys.readouterr()
+
+    assert rv.main(["--dest", str(tmp_path), "themes"]) == 0
+    out = capsys.readouterr().out
+    assert "delegation (1 analyses that dispatched subagents), brief quality: good 0, mixed 0, poor 1" in out
+    assert "weak_brief  1      1" in out
+
+
+def test_review_refuses_an_index_older_than_its_columns_with_a_clear_message(tmp_path):
+    conn = sqlite3.connect(tmp_path / "transcripts.db")
+    conn.executescript(tr.SCHEMA.replace("    parent_call_id   TEXT\n", "").replace(
+        "fingerprint      TEXT NOT NULL DEFAULT '',", "fingerprint      TEXT NOT NULL DEFAULT ''"))
+    conn.close()
+    with pytest.raises(SystemExit, match="sessions.parent_call_id missing"):
+        rv.connect(tmp_path)
