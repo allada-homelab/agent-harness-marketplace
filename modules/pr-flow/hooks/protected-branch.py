@@ -27,6 +27,12 @@ MUTATING = {"commit", "checkout", "switch", "reset", "clean", "rebase", "merge",
 # Global flags that take a separate value; -C, -c, --git-dir and --work-tree are walked by name.
 GIT_VAL_FLAGS = {"--namespace", "--super-prefix", "--config-env"}
 STASH_READ = ("list", "show", "create")
+# Words a shell allows before the command it runs, and wrappers that run their arguments as one.
+PREFIX_WORDS = {"if", "then", "elif", "else", "while", "until", "do", "!", "{", "time", "command", "builtin",
+                "exec", "nohup"}
+# Wrappers with flags of their own, mapped to the flags that take a separate value.
+WRAPPER_VAL_FLAGS = {"env": {"-u", "--unset", "-C", "--chdir", "-S", "--split-string"},
+                     "timeout": {"-k", "--kill-after", "-s", "--signal"}}
 GIT_REPO_ENV = {"GIT_DIR", "GIT_WORK_TREE"}
 ENV_ASSIGN = re.compile(r"^[A-Za-z_]\w*=")
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
@@ -252,6 +258,20 @@ def _iter_commands(cmd):
         yield c
 
 
+def _wrapper_len(tokens):
+    """How many leading tokens are a keyword or wrapper (`then`, `timeout 60`, `env -i`) in front
+    of the command that runs; 0 when `tokens` starts with the command itself."""
+    name = tokens[0]
+    if name in PREFIX_WORDS:
+        return 1
+    if name not in WRAPPER_VAL_FLAGS:
+        return 0
+    i = 1
+    while i < len(tokens) and tokens[i].startswith("-"):
+        i += 2 if tokens[i] in WRAPPER_VAL_FLAGS[name] else 1
+    return i + (name == "timeout")  # its duration
+
+
 def _iter_git_commands(cmd, initial_cwd):
     """Yield `(target_dir, verb, rest_tokens)` for each `git` invocation in `cmd`."""
     current_cwd = initial_cwd
@@ -263,13 +283,20 @@ def _iter_git_commands(cmd, initial_cwd):
             elif item[0] == ")" and cwd_stack:
                 current_cwd = cwd_stack.pop()
             continue
-        tokens = item
-        while tokens and ENV_ASSIGN.match(tokens[0]):
-            tokens = tokens[1:]
+        tokens, env_names = item, set()
+        while tokens:
+            if ENV_ASSIGN.match(tokens[0]):
+                env_names.add(tokens[0].split("=", 1)[0])
+                skip = 1
+            else:
+                skip = _wrapper_len(tokens)
+            if not skip:
+                break
+            tokens = tokens[skip:]
         if not tokens:
             continue
         # `GIT_DIR=… git commit` names its repo in the environment: not resolved, so fail open.
-        repo_env = any(t.split("=", 1)[0] in GIT_REPO_ENV for t in item[:len(item) - len(tokens)])
+        repo_env = bool(env_names & GIT_REPO_ENV)
         if tokens[0] == "popd":
             current_cwd = None
             continue
@@ -356,7 +383,7 @@ def block(ev):
             return ("pr-flow: every worktree and session shares one stash stack, so this can take or drop "
                     "another session's entry. Set work aside with a WIP commit (`git add -A && git commit "
                     "-m wip`); `git stash create`/`apply <sha>` do not set the working tree aside.")
-        if verb not in MUTATING or (verb == "pull" and "--ff-only" in rest):
+        if verb not in MUTATING or (verb in ("pull", "merge") and "--ff-only" in rest):
             continue
         if verb == "stash" and rest and rest[0] in STASH_READ:
             continue
