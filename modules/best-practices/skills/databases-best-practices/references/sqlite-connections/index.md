@@ -19,5 +19,5 @@ verbatim from the SQLite 3.53.1 and Python 3.14 docs. See also
 * [SQLITE-006](SQLITE-006--single-writer-readonly-readers.md) - One writer connection and a pool of `mode=ro` readers (opened after WAL is enabled), each read in one explicit transaction.
 * [SQLITE-011](SQLITE-011--sqlite3-autocommit-threading.md) - Use `sqlite3` with `autocommit=True` (3.12+; `isolation_level=None` on 3.11) and `check_same_thread=False`, one thread per connection at a time. _(requires python>=3.12)_
 * [SQLITE-012](SQLITE-012--cache-size-temp-store.md) - Set `cache_size` (negative means KiB) and `temp_store=MEMORY` on every connection.
-* [SQLITE-020](SQLITE-020--trusted-schema-pragma.md) - Run `PRAGMA trusted_schema = OFF` (and Python 3.12+ `SQLITE_DBCONFIG_DEFENSIVE`) on connections opening untrusted files or registering custom SQL functions.
+* [SQLITE-020](SQLITE-020--trusted-schema-pragma.md) - Run `PRAGMA trusted_schema = OFF` (and Python 3.12+ `SQLITE_DBCONFIG_DEFENSIVE`) on connections opening untrusted files or registering custom SQL functions. _(requires python>=3.12)_
 * [SQLITE-022](SQLITE-022--sqlite-blocking-asyncio-batch-alembic.md) - Never call `sqlite3` or hold its `threading.Lock` directly inside an `async def` event loop; offload via `asyncio.to_thread()` or `aiosqlite`, and set `render_as_batch=True` for Alembic on SQLite.

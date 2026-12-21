@@ -13,7 +13,7 @@ and [Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
 * [FAPI-002](FAPI-002--router-level-dependencies.md) - Declare shared auth/validation dependencies on the `APIRouter`, not per route.
 * [FAPI-003](FAPI-003--include-router-prefix-tags.md) - Set `prefix`/`tags` at `include_router()` for routers reused across apps.
 * [FAPI-004](FAPI-004--lifespan-over-on-event.md) - Use a `lifespan` context manager for startup/shutdown; never `@app.on_event`.
-* [FAPI-005](FAPI-005--app-state-over-globals.md) - Share startup-created resources via `app.state`, not module-level globals.
+* [FAPI-005](FAPI-005--app-state-over-globals.md) - Create startup resources (pools, clients, models) in a `Depends(factory, scope="lifespan")` dependency, not module-level globals; below FastAPI 0.166 yield them as typed lifespan state (FAPI-094). _(requires fastapi>=0.166.0)_
 * [FAPI-006](FAPI-006--url-path-api-versioning.md) - Version the API by URL path prefix (`/v1`), not by header.
 * [FAPI-094](FAPI-094--typed-lifespan-state.md) - Type lifespan state: yield a `TypedDict` and read it through one `async def` dependency that casts to `Request[AppState]`; never annotate a route parameter as `Request[AppState]`. _(requires starlette>=0.52)_
 * [FAPI-099](FAPI-099--create-app-factory.md) - Build the app in a `create_app(settings)` factory (run via `uvicorn --factory`), not at module import time, so tests can inject settings into `lifespan` cleanly.

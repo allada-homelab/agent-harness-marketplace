@@ -4,6 +4,11 @@ title: Use `cargo-chef` (pinned base image) to cache Rust dependencies separatel
 description: Use `cargo-chef` (pinned `lukemathwalker/cargo-chef` base) to cache Rust dependencies (`prepare` → `cook`) separately from source edits.
 tags: [caching, build-performance]
 x-bp-when: rust
+generated: {by: "process:defect-fix", at: "2026-12-21T04:34:05.144178Z"}
+verified:
+  - {by: "process:defect-fix", at: "2026-12-21T04:34:05.144178Z", x-bp-against: "docker build on Engine 29.9.0 with cargo-chef 0.1.73 image: workspace+build.rs repro fails, fix builds"}
+sources:
+  - {id: "cargo-chef-readme", resource: "https://github.com/LukeMathWalker/cargo-chef/blob/main/README.md"}
 ---
 
 **What.** Split Rust Docker builds into `planner` (`cargo chef prepare`),
@@ -26,8 +31,8 @@ FROM lukemathwalker/cargo-chef:0.1.73-rust-1-slim-trixie@sha256:408652671cfc3f40
 WORKDIR /app
 
 FROM chef AS planner
-COPY Cargo.toml Cargo.lock ./
-COPY src/ ./src/
+# Whole tree (keep target/ in .dockerignore): the recipe needs every workspace member, build.rs and bench/example target
+COPY . .
 RUN cargo chef prepare --recipe-path recipe.json
 
 FROM chef AS builder
@@ -37,8 +42,7 @@ RUN --mount=type=cache,id=cargo-reg,target=/usr/local/cargo/registry,sharing=loc
     --mount=type=cache,id=cargo-git,target=/usr/local/cargo/git,sharing=locked \
     cargo chef cook --release --recipe-path recipe.json
 
-COPY Cargo.toml Cargo.lock ./
-COPY src/ ./src/
+COPY . .
 RUN --mount=type=cache,id=cargo-reg,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=cargo-git,target=/usr/local/cargo/git,sharing=locked \
     cargo build --release --locked --bin app

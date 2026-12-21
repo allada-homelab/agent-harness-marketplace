@@ -1,9 +1,14 @@
 ---
 type: Best-Practice Rule
 title: Sign images with keyless cosign and verify with an explicit identity
-description: Sign images with keyless cosign and verify with explicit `--certificate-identity` + `--certificate-oidc-issuer` (Docker Content Trust was removed in Engine 29; its Notary v1 service shuts down 2026-12-08); verify third-party bases against the publisher's identity before adopting a new digest pin.
+description: Sign images with keyless cosign and verify with explicit `--certificate-identity` + `--certificate-oidc-issuer` (Docker Content Trust was removed in Engine 29; its Notary v1 service at `notary.docker.io` was scheduled to shut down on 2026-12-08); verify third-party bases against the publisher's identity before adopting a new digest pin.
 tags: [supply-chain, auth, publishing]
 x-bp-when: ci-build
+generated: {by: "process:defect-fix", at: "2026-12-21T04:34:05.349672Z"}
+verified:
+  - {by: "process:defect-fix", at: "2026-12-21T04:34:05.349672Z", x-bp-against: "docs.docker.com retired.md and content trust page (main); notary.docker.io HTTP 410"}
+sources:
+  - {id: "docker-dct-retired", resource: "https://docs.docker.com/retired/"}
 ---
 
 **What.** Sign release images in CI with keyless cosign (a short-lived
@@ -17,9 +22,10 @@ transparency log), and verify with the **required**
 live on Engine 29.9.0: `docker trust inspect` fails with
 `docker: unknown command: docker trust`. The docs still describe DCT as
 "being retired", with the Notary v1 service at `notary.docker.io`
-shutting down on December 8, 2026
-([Content trust](https://docs.docker.com/engine/security/trust/)), so
-don't sign or verify with `DOCKER_CONTENT_TRUST` or `docker trust` on
+scheduled to shut down on December 8, 2026
+([Content trust](https://docs.docker.com/engine/security/trust/)); that
+date has passed, and `notary.docker.io` now answers HTTP 410 (checked
+2026-12-21). So don't sign or verify with `DOCKER_CONTENT_TRUST` or `docker trust` on
 older engines either. The subtle
 footgun is verification: `cosign verify` *without* pinning the identity
 and issuer will accept *any* valid keyless signature — including an

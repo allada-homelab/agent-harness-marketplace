@@ -3,6 +3,7 @@ type: Best-Practice Rule
 title: Wrap `yield` dependencies in `try/finally` so cleanup runs on error
 description: Wrap `yield` dependencies in `try/finally` (and `rollback()` on error for DB sessions) so cleanup runs on failure.
 tags: [error-handling, sql]
+generated: {by: "process:defect-fix", at: "2026-12-21T04:34:47.869474Z"}
 ---
 
 **What.** Any dependency that acquires a resource (DB session, file
@@ -34,7 +35,7 @@ async def get_db(request: Request) -> AsyncIterator[AsyncSession]:
             raise
 ```
 
-Use `async with session_factory() as session:` (FAPI-071, FAPI-096) so
+Use `async with session_factory() as session:` (FAPI-071, PG-018) so
 the context manager guarantees `close()` even on `CancelledError`, and
 roll back explicitly on error when the handler didn't wrap writes in
 `async with session.begin():`.

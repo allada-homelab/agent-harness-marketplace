@@ -4,6 +4,11 @@ title: Two-pass Go build with dual BuildKit cache mounts
 description: "Two-pass Go build with dual BuildKit cache mounts: bind-mount `go.mod`/`go.sum` for `go mod download` (`/go/pkg/mod`, arch-independent), then compile with `/root/.cache/go-build` scoped by `${TARGETOS}-${TARGETARCH}` (omit `--network=none` unless modules are vendored or in a layer, DOCKER-009)."
 tags: [caching, build-performance]
 x-bp-when: go
+generated: {by: "process:defect-fix", at: "2026-12-21T04:34:05.238119Z"}
+verified:
+  - {by: "process:defect-fix", at: "2026-12-21T04:34:05.238119Z", x-bp-against: "docker build --platform linux/arm64 on Engine 29.9.0: orig yields x86-64, fixed yields aarch64"}
+sources:
+  - {id: "buildkit-multi-platform-args", resource: "https://docs.docker.com/build/building/multi-platform/"}
 ---
 
 **What.** Split dependency fetching from compilation and mount both Go caches:
@@ -24,6 +29,9 @@ builds thrash the shared build cache.
 **How.**
 
 ```dockerfile
+# Declare in this stage (DOCKER-036, GOC-001); without them the ${...:-default}s below always build linux/amd64
+ARG TARGETOS
+ARG TARGETARCH
 ENV GOMODCACHE=/go/pkg/mod \
     GOCACHE=/root/.cache/go-build
 

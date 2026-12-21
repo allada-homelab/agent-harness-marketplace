@@ -4,9 +4,10 @@ title: "Type lifespan state: yield a `TypedDict`, read it through one typed depe
 description: "Type lifespan state: yield a `TypedDict` and read it through one `async def` dependency that casts to `Request[AppState]`; never annotate a route parameter as `Request[AppState]`."
 tags: [typing]
 x-bp-requires: starlette>=0.52
+generated: {by: "process:defect-fix", at: "2026-12-21T04:34:47.869474Z"}
 ---
 
-**What.** Instead of setting attributes on `app.state` (FAPI-005), let
+**What.** Instead of setting attributes on `app.state`, let
 `lifespan` yield a `TypedDict` of the resources it created. Starlette
 gives every request a shallow copy of it as `request.state`. Read it in
 one dependency that casts the request to `Request[AppState]` and returns
@@ -60,7 +61,8 @@ async def root(http: Http) -> dict[str, str]:
 ```
 
 **When NOT to apply.** Below Starlette 0.52 there is no dictionary-style
-access; keep FAPI-005's `app.state`. The per-request copy is shallow, so
+access; keep `app.state` attributes. On FastAPI 0.166 and later, a
+lifespan dependency (FAPI-005) is the simpler default. The per-request copy is shallow, so
 it suits handles (pools, clients), not values a request reassigns, and
 FAPI-005's per-worker caveat applies unchanged. An app with one resource
 and no type checker gains little.

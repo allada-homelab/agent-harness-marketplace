@@ -4,6 +4,11 @@ title: Know `--load` vs `--push` vs `--output`
 description: Choose `--load` (single-arch, into local daemon), `--push` (registry, multi-arch OK), or `--output type=...` (OCI archive, local dir). Without one of these, multi-arch builds run and **discard** the result.
 tags: [publishing, multi-platform]
 x-bp-when: ci-build
+generated: {by: "process:defect-fix", at: "2026-12-21T04:34:05.041524Z"}
+verified:
+  - {by: "process:defect-fix", at: "2026-12-21T04:34:05.041524Z", x-bp-against: "docker/docs exporters page, main"}
+sources:
+  - {id: "buildx-exporters", resource: "https://docs.docker.com/build/exporters/"}
 ---
 
 **What.** A `docker buildx build` invocation produces output, and you
@@ -55,5 +60,10 @@ If you build without specifying `--load`/`--push`/`--output` and the
 build succeeds but `docker images` shows nothing — that's the discard
 case. You forgot to tell buildx what to do with the result.
 
-**When NOT to apply.** Never — every buildx build needs to specify an
-output. If you don't, you wasted compute.
+**When NOT to apply.** Builds that deliberately keep no output: a
+validation build such as a `pull_request` build with `push: false`
+([BUILDX-014](BUILDX-014--pull-request-no-push.md)), or a test build whose
+result you only want in the build cache (`--output type=cacheonly`). Buildx
+defaults to `cacheonly` there (and warns); with the `docker` driver the result
+is loaded instead. Any build whose image you intend to use needs one of the
+three modes above.

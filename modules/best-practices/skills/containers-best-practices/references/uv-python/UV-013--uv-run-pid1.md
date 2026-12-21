@@ -4,6 +4,12 @@ title: Never run `uv run` as production PID 1; put `.venv/bin` on `PATH` and set
 description: Never run `uv run` as production PID 1; put `/app/.venv/bin` on `PATH`, set `PYTHONUNBUFFERED=1` and `PYTHONDONTWRITEBYTECODE=1` at runtime (after build-time `UV_COMPILE_BYTECODE=1`), and invoke the app directly behind `tini`.
 tags: [signals, graceful-shutdown, environment-variables]
 x-bp-when: uv
+generated: {by: "process:defect-fix", at: "2026-12-21T04:34:04.940848Z"}
+verified:
+  - {by: "process:defect-fix", at: "2026-12-21T04:34:04.940848Z", x-bp-against: "CPython 3.14 docs sys.stderr buffering, -u"}
+sources:
+  - {id: "cpython-sys-stderr", resource: "https://docs.python.org/3/library/sys.html"}
+  - {id: "cpython-pythonunbuffered", resource: "https://docs.python.org/3/using/cmdline.html#envvar-PYTHONUNBUFFERED"}
 ---
 
 **What.** In the final production stage, put `/app/.venv/bin` on `PATH`, set
@@ -15,8 +21,10 @@ use `CMD ["uv", "run", ...]` as the production container entrypoint.
 **Why.** Using `uv run` in production forces you to ship `uv` in the final
 image, adds a wrapper process between PID 1 and your app, and risks `uv`
 attempting to check or re-sync the environment on startup unless `--no-sync` is
-passed. Meanwhile, omitting `PYTHONUNBUFFERED=1` buffers stdout/stderr so crash
-tracebacks vanish on `OOMKill`/`SIGKILL`, and setting `PYTHONDONTWRITEBYTECODE=1`
+passed. Meanwhile, omitting `PYTHONUNBUFFERED=1` leaves `stdout` block-buffered when it is not a
+terminal (as in a container), so log lines still in the buffer are lost on
+`OOMKill`/`SIGKILL`; `stderr`, where tracebacks go, is line-buffered since
+Python 3.9 and is unaffected. Setting `PYTHONDONTWRITEBYTECODE=1`
 at runtime (after pre-compiling `.pyc` via `UV_COMPILE_BYTECODE=1` in the
 builder) keeps the container compatible with `--read-only` rootfs (DOCKER-045).
 

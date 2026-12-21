@@ -4,6 +4,11 @@ title: "Outbound HTTP: reuse `*http.Client`, carry context, set timeouts, and dr
 description: "Outbound HTTP: reuse `*http.Client`, carry context, set timeouts, tune `MaxIdleConnsPerHost`, and drain/close `resp.Body`."
 tags: [timeouts, network, performance]
 x-bp-when: http-client
+generated: {by: "process:defect-fix", at: "2026-12-21T04:32:00.013737Z"}
+verified:
+  - {by: "process:defect-fix", at: "2026-12-21T04:32:00.013737Z", x-bp-against: "Go 1.27 release notes"}
+sources:
+  - {id: "go-1-27-notes", resource: "https://go.dev/doc/go1.27"}
 ---
 
 **What.** Construct one `*http.Client` (or one per upstream policy) at startup
@@ -18,8 +23,11 @@ the calling goroutine indefinitely — the client-side analog of GO-010. Creatin
 a fresh `http.Transport` per call leaks idle connection goroutines and disables
 TCP/TLS connection reuse. Even with a reused client, Go's `http.DefaultTransport`
 defaults `MaxIdleConnsPerHost` to `2` (far too low for service-to-service
-traffic, causing constant TCP/TLS churn), and closing an unread `resp.Body`
-discards the underlying HTTP/1.1 connection instead of returning it to the pool.
+traffic, causing constant TCP/TLS churn), and before Go 1.27, closing an
+unread `resp.Body` discards the underlying HTTP/1.1 connection instead of
+returning it to the pool. Go 1.27 drains unread HTTP/1 body content on `Close`
+up to a conservative limit ([release notes](https://go.dev/doc/go1.27)), so
+the manual drain below matters only for older toolchains.
 
 **How.**
 
@@ -48,8 +56,11 @@ defer func() {
 ```
 
 `http.NewRequestWithContext` and `client.Timeout` compose: the shorter deadline
-wins. Capping the drain with `io.LimitReader` lets small unread error bodies
-reuse the connection without letting a malicious multi-GB response stall cleanup.
+wins. Before Go 1.27, capping the drain with `io.LimitReader` lets small unread
+error bodies reuse the connection without letting a malicious multi-GB response
+stall cleanup. On Go 1.27+ `defer resp.Body.Close()` alone is enough; the drain
+is redundant but harmless. The zero-`Timeout` and `MaxIdleConnsPerHost`
+advice is unchanged on every version.
 
 **When NOT to apply.** Long-lived streams (SSE, long-poll, streaming downloads)
 must *not* set an overall `client.Timeout` (which includes reading the response

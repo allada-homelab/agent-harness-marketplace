@@ -4,6 +4,9 @@ title: Configure `async_sessionmaker(expire_on_commit=False)` and explicit eager
 description: Configure `async_sessionmaker(expire_on_commit=False)` and explicit eager loading (`selectinload`/`joinedload` + `lazy="raise"`) to eliminate async `MissingGreenlet` crashes and N+1 storms.
 tags: [asyncio, sql, performance]
 x-bp-when: sqlalchemy
+generated: {by: "process:defect-fix", at: "2026-12-21T04:33:16.589433Z"}
+verified:
+  - {by: "process:defect-fix", at: "2026-12-21T04:33:16.589433Z", x-bp-against: "folded the sync-app caveat from retired FAPI-096; no upstream claim changed"}
 ---
 
 **What.** Construct async sessions through one shared
@@ -17,9 +20,8 @@ many-to-1).
 **Why.** In SQLAlchemy's asyncio extension, implicit synchronous lazy I/O
 is forbidden. With default `expire_on_commit=True`, committing a session
 marks every ORM attribute expired; reading `order.id` afterwards (for
-instance, during Pydantic response serialization in FastAPI — see
-[FAPI-096](../../../fastapi-best-practices/references/async-db/FAPI-096--expire-on-commit-eager-loading.md))
-triggers an implicit refresh and crashes at runtime with
+instance, when a FastAPI route returns the ORM object for Pydantic
+response serialization) triggers an implicit refresh and crashes at runtime with
 `sqlalchemy.exc.MissingGreenlet: greenlet_spawn has not been called`.
 Likewise, accessing an unloaded relationship either crashes with
 `MissingGreenlet` (async) or fires a hidden N+1 query storm (sync).
@@ -80,7 +82,10 @@ Note that `joinedload()` on a 1-to-many collection duplicates parent rows
 and requires `.unique()` on the result — prefer `selectinload()` for
 collections and `joinedload()` for many-to-1 / 1-to-1 scalars.
 
-**When NOT to apply.** If another database trigger or concurrent writer
+**When NOT to apply.** Purely synchronous SQLAlchemy apps where `def`
+routes run in threads: implicit lazy loads don't raise `MissingGreenlet`
+there, though `lazy="raise"` + `selectinload` still pays off to prevent
+N+1 query regressions. If another database trigger or concurrent writer
 modifies server-generated columns during `COMMIT` and you need fresh
 values, call `await session.refresh(obj, attribute_names=[...])` (or use
 `RETURNING`) explicitly instead of turning `expire_on_commit=True` back
