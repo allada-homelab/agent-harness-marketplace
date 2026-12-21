@@ -184,12 +184,12 @@ Should activate:
 - "Is this subagent definition any good?"
 - "Write a PreToolUse hook that blocks pushes to main"
 - "Check my plugin.json and marketplace.json"
-- "Review this system prompt for Opus 5.5"
-- "What's CC-034?" / "What's PROMPT-004?" (rule-ID match)
+- "What's CC-034?" (rule-ID match)
 
 Should NOT activate:
 
 - "Add a rule to go-best-practices" / "what's the rule format here?" (→ meta-best-practices).
+- "Review this system prompt for Opus 5.5" (→ Anthropic's live prompting guide; the `PROMPT-` rules are retired).
 - "Call the Claude API from Python" with no prompt or config to review (→ the API reference, not a best-practices review).
 - "Write a GitHub Actions workflow" (→ repo-best-practices).
 

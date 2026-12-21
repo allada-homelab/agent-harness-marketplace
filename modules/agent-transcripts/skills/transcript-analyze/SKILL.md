@@ -57,8 +57,10 @@ rule may postdate the session, and then it is not a violation.
 Unless you were given `--re-analyze`, start with:
 
 ```bash
-review.py analyzed <native_id>
+review.py analyzed <native_id> [--run-id <run id>]
 ```
+
+With `--run-id`, only an analysis from that run counts, and it exits 1 when there is none.
 
 If it prints `Session … was already analyzed …`, stop: read no pages, and relay that line
 to the user (or your caller) exactly as printed, not paraphrased or dropped. It names the run,
@@ -156,10 +158,9 @@ Dispatch children several in one message so they run in parallel. They may run i
 background (on Claude Code a subagent's own children always do): wait for every one to
 return before you record or reply. A child sees none of your conversation: give it the path
 to this file, the ids or pages it owns, the run id, its own directory and the standing
-instructions paths. Also
-give it this line: "On macOS the shell may be bash 3.2: no heredoc inside `$(...)`, no `sed -i`
+instructions paths. Also give it this line: "On macOS the shell may be bash 3.2: no heredoc inside `$(...)`, no `sed -i`
 without a suffix." End the brief with what done means. A sub-id child is done when
-`record-analysis` exited 0 for each id it owns. A page-range child is done when every page
+`record-analysis` printed `record-analysis: ok` for each id it owns. A page-range child is done when every page
 it owns was read and each note has an ord and a verbatim quote. Merge page-range notes by
 ord: notes on the same ord are one finding.
 
@@ -270,8 +271,10 @@ concrete fix is low value; say what would have prevented it.
 review.py record-analysis <native_id> --run-id <run id> --file <path to the JSON>
 ```
 
-Exit 2 means it was refused and nothing was stored; the message names what was wrong (a
-quote not in its message, a page never read, a missing key). Fix that and run it again.
+Its last stdout line is `record-analysis: ok <harness>/<id> run <run id>` or
+`record-analysis: refused …`. A refusal exits 2, stores nothing and lists every problem
+on stderr (a quote not in its message, a page never read, a missing key). Fix them all
+and run it again.
 Recording the same session again in the same run replaces the earlier analysis. The
 recorded analysis is the deliverable: write no other report file.
 

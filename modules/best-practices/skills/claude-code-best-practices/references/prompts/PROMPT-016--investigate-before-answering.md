@@ -1,20 +1,8 @@
 ---
 type: Best-Practice Rule
-title: Investigate before answering
-description: Investigate before answering; never speculate about unopened code.
-tags: [prompting]
-x-bp-when: api-prompts
+title: PROMPT-016 (retired)
+description: Retired with the PROMPT- family; read Anthropic's live prompting guide instead.
+status: deprecated
 ---
 
-**What.** Tell the model never to speculate about code it hasn't opened.
-
-**Why.** Without it the model answers from priors and confidently
-describes code that doesn't exist.
-
-**How.**
-
-```text
-Open and read the relevant files before answering questions about the code.
-```
-
-**When NOT to apply.** Questions that don't depend on the codebase.
+Retired 2026-12-20 with the whole `PROMPT-` family: Claude API prompting guidance changes with each model, so read the live guide instead: https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices. The ID is never reused.

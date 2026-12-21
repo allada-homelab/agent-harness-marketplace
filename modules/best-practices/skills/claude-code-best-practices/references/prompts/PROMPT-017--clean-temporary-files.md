@@ -1,22 +1,8 @@
 ---
 type: Best-Practice Rule
-title: Clean up temporary files
-description: Clean up temporary files.
-tags: [filesystem, prompting]
-x-bp-when: api-prompts
+title: PROMPT-017 (retired)
+description: Retired with the PROMPT- family; read Anthropic's live prompting guide instead.
+status: deprecated
 ---
 
-**What.** Tell the model to remove temporary files it created by the end
-of the task.
-
-**Why.** Agents create scratch scripts and test files to iterate; left
-behind, they end up committed.
-
-**How.**
-
-```text
-If you create temporary files or scripts, delete them before finishing.
-```
-
-**When NOT to apply.** Never leave agent-created scratch files behind —
-untracked temporary scripts pollute diffs and routinely slip into commits.
+Retired 2026-12-20 with the whole `PROMPT-` family: Claude API prompting guidance changes with each model, so read the live guide instead: https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices. The ID is never reused.

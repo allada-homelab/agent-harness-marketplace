@@ -174,7 +174,11 @@ def resolve_session(conn: sqlite3.Connection, ident: str) -> sqlite3.Row:
         (ident, int(ident) if ident.isdigit() else -1),
     ).fetchall()
     if not rows:
-        raise SystemExit(f"no session {ident!r} in the index")
+        ids = [r[0] for r in conn.execute("SELECT DISTINCT native_id FROM sessions")]
+        scored = sorted((-len(os.path.commonprefix([n, ident])), n) for n in ids)
+        near = [n for score, n in scored[:3] if score <= -4]
+        raise SystemExit(f"no session {ident!r} in the index"
+                         + (f"; closest ids: {', '.join(near)}" if near else ""))
     if len(rows) > 1:
         seen = ", ".join(f"{r[1]}/{r[2]} (id {r[0]})" for r in rows)
         raise SystemExit(f"{ident!r} matches several sessions: {seen}; pass the numeric id")
@@ -1673,60 +1677,82 @@ def text_field(analysis: dict, key: str, limit: int) -> str:
 
 
 def validate_analysis(analysis, conn, session_id: int, harness: str) -> dict:
+    """The cleaned analysis; raises Invalid with every problem found, one per arg."""
     if not isinstance(analysis, dict):
         raise Invalid("the analysis must be a JSON object")
+    errors: list[str] = []
+
+    def collect(check, *args):
+        try:
+            return check(*args)
+        except Invalid as exc:
+            errors.append(str(exc))
+
     missing = [k for k in ANALYSIS_KEYS if k not in analysis]
     extra = [k for k in analysis if k not in (*ANALYSIS_KEYS, "delegation")]
     if missing or extra:
-        raise Invalid(f"keys must be exactly {', '.join(ANALYSIS_KEYS)}; missing: "
+        errors.append(f"keys must be exactly {', '.join(ANALYSIS_KEYS)}; missing: "
                       f"{', '.join(missing) or '-'}; unknown: {', '.join(extra) or '-'}")
-    out = {"goal": text_field(analysis, "goal", GOAL_MAX),
-           "outcome": analysis["outcome"],
-           "summary": text_field(analysis, "summary", SUMMARY_MAX)}
-    if out["outcome"] not in OUTCOMES:
-        raise Invalid(f"outcome must be one of {'/'.join(OUTCOMES)}")
+    out = {"goal": collect(text_field, analysis, "goal", GOAL_MAX) if "goal" in analysis else None,
+           "outcome": analysis.get("outcome"),
+           "summary": (collect(text_field, analysis, "summary", SUMMARY_MAX)
+                       if "summary" in analysis else None)}
+    if "outcome" in analysis and out["outcome"] not in OUTCOMES:
+        errors.append(f"outcome must be one of {'/'.join(OUTCOMES)}")
     for key in EVIDENCE_LISTS:
+        if key not in analysis:
+            continue
         if not isinstance(analysis[key], list):
-            raise Invalid(f"{key}: must be a list")
+            errors.append(f"{key}: must be a list")
+            continue
         out[key] = []
         for i, item in enumerate(analysis[key]):
             where = f"{key}[{i}]"
-            clean = check_evidence(item, where, conn, session_id, harness)
-            if key == "went_badly":
+            clean = collect(check_evidence, item, where, conn, session_id, harness)
+            if key == "went_badly" and isinstance(item, dict):
                 category, label = item.get("category"), item.get("label")
                 if category not in (*CATEGORIES, OTHER):
-                    raise Invalid(f"{where}: category must be a rubric category or {OTHER!r};"
+                    errors.append(f"{where}: category must be a rubric category or {OTHER!r};"
                                   " run `review.py rubric`")
                 if not isinstance(label, str) or not label.strip() or len(label) > LABEL_MAX:
-                    raise Invalid(f"{where}: needs a label of 1-{LABEL_MAX} characters")
+                    errors.append(f"{where}: needs a label of 1-{LABEL_MAX} characters")
                 if item.get("severity") not in SEVERITIES:
-                    raise Invalid(f"{where}: severity must be one of {'/'.join(SEVERITIES)}")
-                clean.update(category=category, label=label.strip().lower(),
-                             severity=item["severity"])
+                    errors.append(f"{where}: severity must be one of {'/'.join(SEVERITIES)}")
+                if clean and not errors:  # any error refuses the whole analysis
+                    clean.update(category=category, label=label.strip().lower(),
+                                 severity=item["severity"])
             out[key].append(clean)
-    causes = analysis["root_causes"]
+    causes = analysis.get("root_causes", [])
     if not isinstance(causes, list) or not all(
         isinstance(c, str) and c.strip() and len(c) <= NOTE_MAX for c in causes
     ):
-        raise Invalid(f"root_causes: must be a list of strings of 1-{NOTE_MAX} characters")
-    out["root_causes"] = [c.strip() for c in causes]
-    if not isinstance(analysis["recommendations"], list):
-        raise Invalid("recommendations: must be a list")
+        errors.append(f"root_causes: must be a list of strings of 1-{NOTE_MAX} characters")
+    else:
+        out["root_causes"] = [c.strip() for c in causes]
+    recs = analysis.get("recommendations", [])
+    if not isinstance(recs, list):
+        errors.append("recommendations: must be a list")
+        recs = []
     out["recommendations"] = []
-    for i, rec in enumerate(analysis["recommendations"]):
+    for i, rec in enumerate(recs):
         where = f"recommendations[{i}]"
         if not isinstance(rec, dict) or rec.get("target") not in TARGETS:
-            raise Invalid(f"{where}: target must be one of {'/'.join(TARGETS)}")
+            errors.append(f"{where}: target must be one of {'/'.join(TARGETS)}")
+            continue
         text, fix = rec.get("text"), rec.get("fix")
         if not isinstance(text, str) or not text.strip() or len(text) > NOTE_MAX:
-            raise Invalid(f"{where}: needs a text of 1-{NOTE_MAX} characters")
+            errors.append(f"{where}: needs a text of 1-{NOTE_MAX} characters")
         if not isinstance(fix, str) or not fix.strip() or len(fix) > QUOTE_MAX:
-            raise Invalid(f"{where}: needs a fix of 1-{QUOTE_MAX} characters naming where the"
+            errors.append(f"{where}: needs a fix of 1-{QUOTE_MAX} characters naming where the"
                           " change goes")
-        out["recommendations"].append(
-            {"target": rec["target"], "text": text.strip(), "fix": fix.strip()})
+        if not errors:
+            out["recommendations"].append(
+                {"target": rec["target"], "text": text.strip(), "fix": fix.strip()})
     if "delegation" in analysis:
-        out["delegation"] = validate_delegation(analysis["delegation"], conn, session_id, harness)
+        out["delegation"] = collect(validate_delegation, analysis["delegation"], conn,
+                                    session_id, harness)
+    if errors:
+        raise Invalid(*errors)
     return out
 
 
@@ -1795,19 +1821,29 @@ def begin_recording(args, skill: str, validate, noun: str):
         print(f"the {noun} is not valid JSON: {exc}", file=sys.stderr)
         return 2
     except Invalid as exc:
-        print(f"invalid {noun}: {exc}", file=sys.stderr)
+        for problem in exc.args:
+            print(f"invalid {noun}: {problem}", file=sys.stderr)
         return 2
     return fconn, args.run_id, harness, native_id, payload
 
 
 def cmd_record_analysis(args) -> int:
-    started = begin_recording(args, ANALYZE_SKILL, validate_analysis, "analysis")
+    """Its last stdout line is `record-analysis: ok <harness>/<id> run <run id>` or
+    `record-analysis: refused <session> run <run id>`, for a caller to match."""
+    try:
+        started = begin_recording(args, ANALYZE_SKILL, validate_analysis, "analysis")
+    except SystemExit as exc:  # no such run or session
+        print(exc, file=sys.stderr)
+        started = 1
     if isinstance(started, int):
+        if started:  # 0 is --new-run, whose stdout is the run id alone
+            print(f"record-analysis: refused {args.session} run {args.run_id}")
         return started
     fconn, run_id, harness, native_id, analysis = started
     gap = coverage_gap(fconn, run_id, harness, native_id)
     if gap:
         print(f"refused: {gap}", file=sys.stderr)
+        print(f"record-analysis: refused {args.session} run {run_id}")
         return 2
 
     fconn.execute(
@@ -1824,6 +1860,7 @@ def cmd_record_analysis(args) -> int:
     print(f"recorded analysis of {harness}/{native_id} in run {run_id}: "
           f"outcome={analysis['outcome']}, " + ", ".join(
               f"{len(analysis[k])} {k}" for k in EVIDENCE_LISTS))
+    print(f"record-analysis: ok {harness}/{native_id} run {run_id}")
     return 0
 
 
@@ -1964,16 +2001,14 @@ def cmd_analyzed(args) -> int:
     for ident in args.session:
         session = resolve_session(conn, ident)
         found = latest_analysis(fconn, session[1], session[2], args.run_id)
-        if args.run_id is not None:
-            missing += not found
-            print(f"{'analyzed' if found else 'NOT analyzed'} in run {args.run_id}: {session[2]}")
-        elif not found:
-            print(f"not analyzed: {session[2]}")
-        else:
-            print(f"Session {session[2]} was already analyzed (run {found[0]}, {found[1]}). View "
-                  f"it: review.py render {session[2]} --run-id {found[0]}. To analyze it again, "
-                  "re-run with --re-analyze.")
-    return 1 if missing else 0
+        if not found:
+            missing += 1
+            print(f"not analyzed: {session[2]}" + (f" in run {args.run_id}" if args.run_id else ""))
+            continue
+        print(f"Session {session[2]} was already analyzed (run {found[0]}, {found[1]}). View it: "
+              f"review.py render {session[2]} --run-id {found[0]}. To analyze it again, re-run "
+              "with --re-analyze.")
+    return 1 if missing and args.run_id is not None else 0
 
 
 def cell(text) -> str:
@@ -2448,7 +2483,7 @@ def main(argv: list[str] | None = None) -> int:
     an = sub.add_parser("analyzed", help="whether a session already has a recorded analysis")
     an.add_argument("session", nargs="+", help="native id or numeric id; several allowed")
     an.add_argument("--run-id", type=int,
-                    help="check this run only; exit 1 if any session lacks an analysis in it")
+                    help="only an analysis recorded in this run; exit 1 if any session lacks one")
     an.set_defaults(func=cmd_analyzed)
 
     rn = sub.add_parser("render", help="a recorded analysis as a markdown report")

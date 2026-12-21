@@ -1,20 +1,8 @@
 ---
 type: Best-Practice Rule
-title: Pass the colleague test
-description: Pass the colleague test.
-tags: [prompting]
-x-bp-when: api-prompts
+title: PROMPT-001 (retired)
+description: Retired with the PROMPT- family; read Anthropic's live prompting guide instead.
+status: deprecated
 ---
 
-**What.** A colleague with no context could follow the prompt: it states
-the task, the audience, the constraints and what done looks like.
-
-**Why.** The model has only what's in the prompt; context that lives in
-the author's head produces generic output.
-
-**How.** Hand the prompt to someone outside the project; every question
-they ask is a missing line.
-
-**When NOT to apply.** Never — any prompt sent to an API model without
-shared background depends entirely on explicit task, constraint, and
-completion criteria.
+Retired 2026-12-20 with the whole `PROMPT-` family: Claude API prompting guidance changes with each model, so read the live guide instead: https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices. The ID is never reused.

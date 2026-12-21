@@ -1,20 +1,8 @@
 ---
 type: Best-Practice Rule
-title: Say whether to act or advise
-description: Say whether to act or advise.
-tags: [prompting]
-x-bp-when: api-prompts
+title: PROMPT-012 (retired)
+description: Retired with the PROMPT- family; read Anthropic's live prompting guide instead.
+status: deprecated
 ---
 
-**What.** Make the request's mode explicit: "change this function", not
-"can you suggest changes".
-
-**Why.** Current models follow instructions precisely; "suggest" gets
-suggestions when you wanted edits, and vice versa.
-
-**How.** In a system prompt, say which is the default: "Make the changes
-directly unless the user asks for suggestions."
-
-**When NOT to apply.** Never — leaving action vs advice ambiguous causes
-models to either make unwanted edits or stop at suggestions when changes
-were expected.
+Retired 2026-12-20 with the whole `PROMPT-` family: Claude API prompting guidance changes with each model, so read the live guide instead: https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices. The ID is never reused.

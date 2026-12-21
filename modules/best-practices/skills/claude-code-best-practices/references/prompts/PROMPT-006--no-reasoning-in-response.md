@@ -1,22 +1,8 @@
 ---
 type: Best-Practice Rule
-title: Don't ask for reasoning in the response
-description: Don't ask for reasoning in the response; read summarized thinking.
-tags: [prompting, context-budget]
-x-bp-when: api-prompts
+title: PROMPT-006 (retired)
+description: Retired with the PROMPT- family; read Anthropic's live prompting guide instead.
+status: deprecated
 ---
 
-**What.** Don't instruct the model to reproduce its reasoning in the
-response. Read summarized thinking blocks instead.
-
-**Why.** On current models, prompts that push the model to write out its
-reasoning may be declined with the `reasoning_extraction` refusal
-category.
-
-**How.** Remove "show your reasoning step by step in the answer"; request
-thinking with `display: "summarized"` and read it from the thinking
-blocks. A short explanation of the answer is still fine.
-
-**When NOT to apply.** Never — asking current models to echo internal
-chain-of-thought risks `reasoning_extraction` refusals when summarized
-thinking blocks already provide safe visibility.
+Retired 2026-12-20 with the whole `PROMPT-` family: Claude API prompting guidance changes with each model, so read the live guide instead: https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices. The ID is never reused.

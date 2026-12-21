@@ -9,7 +9,7 @@ x-bp-when: hooks
 **What.** Allow specific command patterns rather than broad tools (`Bash`),
 deny sensitive paths across every file-reading tool (`Read`, `Grep`), pair
 with OS-level Bash sandboxing ([CC-085](CC-085--bash-sandboxing.md)) for autonomy, and use
-managed settings ([CC-087](CC-087--settings-precedence-permission-order.md)) for org-wide guardrails. Keep `.env*`
+managed settings for org-wide guardrails. Keep `.env*`
 untracked in git per
 [REPO-024](../../../repo-best-practices/references/hooks-and-bots/REPO-024--env-files-gitignore.md).
 
