@@ -49,8 +49,16 @@ raw/pi/host/settings/<ts>_<uuid>.jsonl
 raw/pi/host/default/<ts>_<uuid>.jsonl
 raw/dsh/host/sessions/<cwd-key>/<session-id>/session.jsonl.zstd
 raw/dsh/<volume-name>/sessions/<cwd-key>/<session-id>/session.jsonl.zstd
+task-outputs/<session>/<task>.output
 manifest.json
 ```
+
+`task-outputs/` holds Claude background-task output. Claude writes it under its temp
+directory (`…/<session>/tasks/<task>.output`), which a reboot or tmp cleanup deletes, and the
+transcript keeps only the notification naming it. When a host log is copied, export copies
+each output file the log names while it still exists, keeping the last 64 KiB. An agent
+task's output file is a symlink to its subagent log, which is exported anyway, so symlinks
+are skipped; dev-container sessions' outputs are not reachable from the host.
 
 Skipped at copy time: pi's `spill/`; dsh's `attachments/`, `spill/`, `session.lock`,
 `query.sqlite` and `*.decompressed.jsonl`.

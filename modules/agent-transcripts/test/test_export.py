@@ -380,3 +380,28 @@ def test_a_stale_export_temp_file_is_not_ingested(tmp_path):
     (dsh / "session.v3.jsonl.zstd.4242.tmp").write_bytes(b"\x28\xb5\x2f\xfd")
 
     assert tr.iter_raw_files(root) == []
+
+
+def test_claude_export_keeps_the_task_outputs_a_log_names(tmp_path, capsys, monkeypatch):
+    tasks = tmp_path / "tmp/claude-1000/-proj/sess/tasks"
+    tasks.mkdir(parents=True)
+    (tasks / "small.output").write_text("rc=0\n")
+    (tasks / "big.output").write_bytes(b"x" * (tr.TASK_OUTPUT_MAX + 10) + b"END")
+    (tmp_path / "secret.output").write_text("not a task file")  # not under tasks/: ignored
+    names = [tasks / "small.output", tasks / "big.output", tmp_path / "secret.output",
+             tasks / "gone.output"]
+    origin = tmp_path / "projects"
+    (origin / "slug").mkdir(parents=True)
+    (origin / "slug/sess.jsonl").write_text("".join(
+        json.dumps({"type": "user", "message": {"content": f"<output-file>{p}</output-file>"}}) + "\n"
+        for p in names))
+    dest = tmp_path / "cache"
+
+    tr.export_sources(dest, [_host_source("claude", origin, "projects")], dry_run=False)
+
+    assert "task_outputs=2" in capsys.readouterr().out
+    kept = dest / "task-outputs/sess"
+    assert sorted(p.name for p in kept.iterdir()) == ["big.output", "small.output"]
+    assert (kept / "small.output").read_text() == "rc=0\n"
+    big = (kept / "big.output").read_bytes()
+    assert big.startswith(b"[\xe2\x80\xa6 first 13 bytes cut") and big.endswith(b"END")

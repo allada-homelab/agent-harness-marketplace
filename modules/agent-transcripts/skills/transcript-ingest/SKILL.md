@@ -138,11 +138,15 @@ Options: `--dest DIR` overrides the cache root (default `$AGENT_TRANSCRIPT_DIR`,
   (`/rename`) wins over the generated one. A Claude message's `parent_native_id` skips the
   records that are not indexed (hook attachments, system lines), so `on_main_path` follows
   the whole conversation.
-  The other Claude `system` rows are a SessionStart hook's injected context: only the
-  `additionalContext` string (from a `hook_success` record's JSON stdout, or a
-  `hook_additional_context` record), one row per distinct text per session. The allowlist
-  is strict — every other attachment (including PostToolUse hooks, which repeat the tool
-  output) and any non-JSON hook stdout is skipped.
+  The other Claude `system` rows are hook context: only the `additionalContext` string
+  (from a `hook_success` record's JSON stdout, or a `hook_additional_context` record) of a
+  SessionStart hook (as it is, one row per distinct text per session), a UserPromptSubmit
+  or PreToolUse hook (`<hookName> hook additional context: <text>`, one row per firing), and
+  a Stop hook's summary (`Stop hook additional context: <text>`). The allowlist is strict —
+  every other attachment (including PostToolUse hooks, which can repeat the tool output) and
+  any non-JSON hook stdout is skipped. A `<task-notification>` row whose task output export
+  kept (see `references/export.md`) has that output appended as `<task-output>…</task-output>`.
+  `turn_ms` is set on a turn's last message: Claude's own `turn_duration` for the turn.
   `injected` is `1` for a message
   that is standing-instruction boilerplate — a `system` message, or any non-`tool_result`
   message whose normalized text appears in several distinct sessions (a standing instruction
@@ -150,7 +154,12 @@ Options: `--dest DIR` overrides the cache root (default `$AGENT_TRANSCRIPT_DIR`,
   automatically at the end. The `transcript-query` skill's `search.py --exclude-injected` drops
   these so a term search reflects what sessions actually did, not the instruction text that
   appears everywhere.
-- `tool_calls` — per message: `call_id`, `name`, `arguments`, the result message, `is_error`.
+- `tool_calls` — per message: `call_id`, `name`, `arguments`, the result message, `is_error`,
+  `duration_ms` and `background`. A call runs from its start (Claude's `call-started`
+  record, else its message's `ts`) to its result's `ts`; a `background` call (Claude's
+  `run_in_background`, or one a task notification names) runs until its task notification
+  instead, and has no `duration_ms` if none arrived. Only Claude marks `background`: a pi or
+  dsh call's duration is always call to result.
 - `messages_fts` — an FTS5 external-content index over `messages.text`, built by `fts` and
   extended by each incremental ingest (no triggers).
 - `meta` — `key`/`value` pairs recording what the generation was built with:
