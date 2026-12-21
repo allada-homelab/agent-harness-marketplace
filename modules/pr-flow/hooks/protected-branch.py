@@ -82,188 +82,139 @@ def _names_shell(line):
     return any(os.path.basename(w) in SHELLS for w in WORD_SPLIT.split(line))
 
 
-def _strip_heredocs(cmd):
-    """Drop heredoc bodies so literal text inside `<<EOF ... EOF` is never parsed as commands.
-
-    A body stays when its opening line names a shell (the body is that shell's script) and
-    when its delimiter never comes (it was no heredoc, and dropping the lines would hide them)."""
-    out = []
-    pending = []  # (strip_tabs, delim, keep) per heredoc still open
-    body = []
-    in_s = in_d = False  # carried across lines: a quoted string may span them
-    arith = 0  # paren depth inside `((...))`, where `<<` is a shift
-    for line in cmd.splitlines():
-        if pending:
-            strip_tabs, delim, keep = pending[0]
-            cand = line.lstrip("\t") if strip_tabs else line
-            if cand == delim:
-                pending.pop(0)
-                if keep:
-                    out.extend(body)
-                body = []
-            else:
-                body.append(line)
-            continue
-        out.append(line)
-        keep = None
-        i = 0
-        while i < len(line):
-            ch = line[i]
-            if in_s:
-                if ch == "'":
-                    in_s = False
-            elif in_d:
-                if ch == "\\" and i + 1 < len(line):
-                    i += 2
-                    continue
-                if ch == '"':
-                    in_d = False
-            else:
-                if ch == "\\" and i + 1 < len(line):
-                    i += 2
-                    continue
-                if ch == "'":
-                    in_s = True
-                elif ch == '"':
-                    in_d = True
-                elif ch == "#" and (i == 0 or line[i - 1] in (" ", "\t")):
-                    break
-                elif ch == "(":
-                    if arith:
-                        arith += 1
-                    elif line[i + 1:i + 2] == "(":
-                        arith = 2
-                        i += 2
-                        continue
-                elif ch == ")" and arith:
-                    arith -= 1
-                elif ch == "<" and not arith and i + 1 < len(line) and line[i + 1] == "<":
-                    if i + 2 < len(line) and line[i + 2] == "<":
-                        i += 3  # here-string <<<, not a heredoc
-                        continue
-                    j = i + 2
-                    strip_tabs = False
-                    if j < len(line) and line[j] == "-":
-                        strip_tabs = True
-                        j += 1
-                    m = HEREDOC_DELIM.match(line[j:])
-                    if m:
-                        delim = next(g for g in m.groups() if g is not None)
-                        if keep is None:
-                            keep = _names_shell(line)
-                        pending.append((strip_tabs, delim, keep))
-                        i = j + m.end()
-                        continue
-            i += 1
-    out.extend(body)
-    return "\n".join(out)
+def _find(s, sub, i):
+    """Index of the next `sub` at or after `i`, or the end of `s`."""
+    j = s.find(sub, i)
+    return len(s) if j < 0 else j
 
 
-def _iter_commands(cmd):
-    """Split a shell command into simple commands (lists of unquoted tokens) plus subshell markers."""
-    s = _strip_heredocs(cmd)
-    tokens = []
-    cur = []
-    in_tok = False
-    in_s = in_d = False
-    i = 0
+def _heredoc_bodies(s, i, pending):
+    """Skip the bodies of the heredocs opened on the line ending at `i`: (index after them, the
+    bodies to read as commands). One whose delimiter never comes was no heredoc, so the text
+    from there on stays in place."""
+    kept = []
+    for strip_tabs, delim, keep in pending:
+        m = re.compile("^" + ("\t*" if strip_tabs else "") + re.escape(delim) + "$", re.M).search(s, i)
+        if not m:
+            break
+        if keep:
+            kept.append(s[i:m.start()])
+        i = min(m.end() + 1, len(s))
+    pending.clear()
+    return i, kept
+
+
+def _lex(s, i=0, closer=None, pending=None):
+    """Yield the simple commands in `s[i:]` (lists of unquoted tokens) and a `("(",)` / `(")",)`
+    marker around each subshell and command substitution, up to an unquoted `closer`; return the
+    index after it.
+
+    One pass holds every quoting context: a command substitution starts a fresh one even inside
+    double quotes, and a heredoc body is skipped where it sits, so a quote character in either
+    never changes how the rest of the command reads. A body stays when its opening line names a
+    shell (it is that shell's script)."""
+    pending = [] if pending is None else pending  # (strip_tabs, delim, keep) per heredoc still open
+    tokens, cur = [], []
+    in_tok = in_d = False
+    depth = arith = 0  # open parens in this frame; how many of them are inside `((...))`
     n = len(s)
 
-    def flush_tok():
+    def end_tok():
         nonlocal in_tok
         if in_tok:
             tokens.append("".join(cur))
             cur.clear()
             in_tok = False
 
-    def flush_cmd():
-        flush_tok()
-        if tokens:
-            res = list(tokens)
-            tokens.clear()
-            return res
-        return None
+    def end_cmd():
+        end_tok()
+        done = list(tokens)
+        tokens.clear()
+        return [done] if done else []
 
     while i < n:
         ch = s[i]
-        if in_s:
-            if ch == "'":
-                in_s = False
-            else:
-                cur.append(ch)
-            i += 1
-            continue
-        if in_d:
-            if ch == "\\" and i + 1 < n:
-                nxt = s[i + 1]
-                if nxt == "\n":
-                    i += 2
-                    continue
-                if nxt in ('"', "\\"):
-                    cur.append(nxt)
-                else:
-                    cur.append("\\")
-                    cur.append(nxt)
-                i += 2
-                continue
-            if ch == '"':
-                in_d = False
-            else:
-                cur.append(ch)
-            i += 1
-            continue
-        # Unquoted
         if ch == "\\" and i + 1 < n:
             nxt = s[i + 1]
             if nxt != "\n":
-                cur.append(nxt)
+                cur.append(ch + nxt if in_d and nxt not in '"\\' else nxt)
                 in_tok = True
             i += 2
-            continue
-        if ch == "'":
-            in_s = True
+        elif ch == closer and not in_d and not depth:
+            yield from end_cmd()
+            return i + 1
+        elif ch == '"':
+            in_d = not in_d
             in_tok = True
             i += 1
-            continue
-        if ch == '"':
-            in_d = True
+        elif ch == "`" or (ch == "$" and s[i + 1:i + 2] == "(" and s[i + 2:i + 3] != "("):
+            # The substitution's commands run where this one does; the token only records that it
+            # holds something the shell expands, so a path built from it is never resolved.
+            cur.append("$()")
+            in_tok = True
+            yield ("(",)
+            i = yield from _lex(s, i + 1 + (ch == "$"), "`" if ch == "`" else ")", pending)
+            yield (")",)
+        elif in_d:
+            cur.append(ch)
+            i += 1
+        elif ch == "'":
+            j = _find(s, "'", i + 1)
+            cur.append(s[i + 1:j])
+            in_tok = True
+            i = j + 1
+        elif ch == "#" and not in_tok:
+            i = _find(s, "\n", i)
+        elif ch in " \t":
+            end_tok()
+            i += 1
+        elif ch == "\n":
+            yield from end_cmd()
+            i += 1
+            if pending:
+                i, kept = _heredoc_bodies(s, i, pending)
+                for body in kept:
+                    yield from _lex(body)
+        elif ch in ";|&":
+            yield from end_cmd()
+            i += 1
+        elif ch == "(":
+            yield from end_cmd()
+            yield ("(",)
+            depth += 1
+            if arith or s[i + 1:i + 2] == "(":
+                arith += 1
+            i += 1
+        elif ch == ")":
+            yield from end_cmd()
+            yield (")",)
+            depth = max(depth - 1, 0)
+            arith = max(arith - 1, 0)
+            i += 1
+        elif ch == "<" and s[i + 1:i + 2] == "<" and not arith:
+            here_string = s[i + 2:i + 3] == "<"  # `<<<` opens no heredoc
+            if not here_string:
+                eol = _find(s, "\n", i)
+                strip_tabs = s[i + 2:i + 3] == "-"
+                m = HEREDOC_DELIM.match(s[i + 2 + strip_tabs:eol])
+                if m:
+                    opening = s[s.rfind("\n", 0, i) + 1:eol]
+                    pending.append((strip_tabs, m.group(m.lastindex), _names_shell(opening)))
+            cur.append("<<<" if here_string else "<<")
+            in_tok = True
+            i += 2 + here_string
+        else:
+            cur.append(ch)
             in_tok = True
             i += 1
-            continue
-        if ch == "#" and not in_tok:
-            while i < n and s[i] != "\n":
-                i += 1
-            continue
-        if ch in (" ", "\t"):
-            flush_tok()
-            i += 1
-            continue
-        if ch in (";", "|", "&", "\n"):
-            c = flush_cmd()
-            if c is not None:
-                yield c
-            i += 1
-            continue
-        if ch in ("(", ")"):
-            c = flush_cmd()
-            if c is not None:
-                yield c
-            yield (ch,)
-            i += 1
-            continue
-        cur.append(ch)
-        in_tok = True
-        i += 1
-
-    c = flush_cmd()
-    if c is not None:
-        yield c
+    yield from end_cmd()
+    return n
 
 
 def _wrapper_len(tokens):
     """How many leading tokens are a keyword or wrapper (`then`, `timeout 60`, `env -i`) in front
     of the command that runs; 0 when `tokens` starts with the command itself."""
-    name = tokens[0]
+    name = os.path.basename(tokens[0])
     if name in PREFIX_WORDS:
         return 1
     if name not in WRAPPER_VAL_FLAGS:
@@ -278,7 +229,7 @@ def _iter_git_commands(cmd, initial_cwd):
     """Yield `(target_dir, verb, rest_tokens)` for each `git` invocation in `cmd`."""
     current_cwd = initial_cwd
     cwd_stack = []
-    for item in _iter_commands(cmd):
+    for item in _lex(cmd):
         if isinstance(item, tuple):
             if item[0] == "(":
                 cwd_stack.append(current_cwd)
@@ -322,7 +273,7 @@ def _iter_git_commands(cmd, initial_cwd):
         if tokens[0] == "eval":
             yield from _iter_git_commands(" ".join(tokens[1:]), current_cwd)
             continue
-        if tokens[0] != "git":
+        if os.path.basename(tokens[0]) != "git":
             continue
         target = None if repo_env else current_cwd
         i = 1
