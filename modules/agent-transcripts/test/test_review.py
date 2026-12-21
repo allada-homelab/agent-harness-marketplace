@@ -1911,6 +1911,22 @@ def test_mine_plan_queues_by_last_activity_and_skips_idle_short_and_live_session
     assert "1 no assistant turn" in out and "1 under 2 human turns" in out
 
 
+def test_mine_plan_queues_a_duplicate_native_id_once_from_its_lowest_id_copy(index, capsys):
+    """A session indexed twice (its raw transcript exists in two project copies) must not
+    crash mine_queue's UNIQUE(run, harness, native_id) key (repro: real index, 2026-12-20,
+    two duplicate pairs in a 12-day window). The lowest session id's copy is queued, as in
+    sweep."""
+    for turns in (3, 2):  # the first copy is the full one; the second a shorter fragment
+        s = index.session("dup", ended_at="2026-06-01T10:00:00Z")
+        for _ in range(turns):
+            index.user(s, "fix it"); index.assistant(s, "done")
+    index.close()
+
+    assert "queued 1 " in mine_plan(index, capsys)
+    assert fi.open_findings(index.root).execute(
+        "SELECT native_id, human_turns FROM mine_queue").fetchall() == [("dup", 3)]
+
+
 def test_mine_plan_window_is_days_back_from_now(index, capsys):
     mine_index(index)
 
