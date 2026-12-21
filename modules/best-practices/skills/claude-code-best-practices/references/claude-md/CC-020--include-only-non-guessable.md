@@ -4,6 +4,9 @@ title: Include what Claude can't guess; exclude what it can
 description: Include what Claude can't guess (commands, quirks, gotchas); exclude file-by-file summaries and what it can learn from code.
 tags: [context-budget, documentation]
 x-bp-when: claude-md
+generated: {by: "agent:claude-code", at: "2026-12-21T15:35:38.681963Z"}
+verified:
+  - {by: "agent:claude-code", at: "2026-12-21T15:35:38.681963Z", x-bp-against: "code.claude.com docs 2026-12-21"}
 ---
 
 **What.** Applying [CC-001](../instructions/CC-001--every-line-earns-place.md) specifically to
@@ -17,6 +20,12 @@ status notes.
 **Why.** The included categories are what Claude gets wrong without being
 told; the excluded categories go stale quickly while charging always-loaded
 context tokens on every turn.
+
+Source: https://code.claude.com/docs/en/best-practices#keep-claude-md-short
+> the file works best when it only holds what Claude couldn't work out from the code itself:
+
+Source: https://code.claude.com/docs/en/memory#my-claude-md-is-too-large
+> it cuts content Claude can derive from the codebase, such as directory layouts, dependency lists, and architecture overviews, and keeps pitfalls, rationale, and conventions that differ from tool defaults.
 
 **How.**
 

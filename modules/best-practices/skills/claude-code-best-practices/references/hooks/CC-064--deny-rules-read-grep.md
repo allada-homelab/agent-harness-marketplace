@@ -4,14 +4,15 @@ title: Narrow permissions and know tool boundaries
 description: Allow specific commands, deny sensitive paths with `Read`/`Edit` rules (which also reach Bash readers and Grep, but not interpreters), block reads and writes outside the working directory, and pair with Bash sandboxing.
 tags: [permissions, least-privilege]
 x-bp-when: hooks
-generated: {by: "process:rules-sweep", at: "2026-12-21T11:40:24.950462Z"}
+generated: {by: "agent:claude-code", at: "2026-12-21T15:37:04.155688Z"}
 verified:
   - {by: "process:rules-sweep", at: "2026-12-21T11:40:24.950462Z", x-bp-against: "claude-code 2.1.353 (fbe9d926ef10)"}
+  - {by: "agent:claude-code", at: "2026-12-21T15:37:04.155688Z", x-bp-against: "code.claude.com docs 2026-12-21"}
 ---
 
 **What.** Allow specific command patterns rather than broad tools (`Bash`),
-deny sensitive paths with `Read` / `Edit` rules (keep `Grep(...)` entries as
-belt-and-braces), pair
+deny sensitive paths with `Read` / `Edit` rules (a path-scoped `Grep(...)`,
+`Glob(...)` or `Write(...)` rule matches nothing), pair
 with OS-level Bash sandboxing ([CC-085](CC-085--bash-sandboxing.md)) for autonomy, and use
 managed settings for org-wide guardrails. Keep `.env*`
 untracked in git per
@@ -28,6 +29,13 @@ Source: https://github.com/anthropics/claude-code/blob/fbe9d926ef1009f0e584ff97c
 
 Source: https://github.com/anthropics/claude-code/blob/fbe9d926ef1009f0e584ff97c4c9126771349f2c/CHANGELOG.md
 > Fixed Windows permission rules never matching when spelled with backslashes (`~\`, `\\server\share`) or case-variant paths, and Read deny rules not hiding files from Glob/Grep results
+
+Claude Code checks file paths only against `Read` and `Edit` rules, so a
+`Grep(path)` entry is accepted but never matches:
+
+Source: https://code.claude.com/docs/en/permissions#path-rules-that-never-match
+
+> A `Grep(docs/**)` deny rule doesn't stop Grep from searching `docs`. Write the `Edit` or `Read` rule in its place
 
 The check still cannot see paths inside an interpreter (`python -c ...`),
 and upstream reverted checking lines the permission checker cannot analyze:
@@ -48,9 +56,7 @@ against arbitrary shell commands.
     "deny": [
       "Read(./.env)",
       "Read(./.env.*)",
-      "Grep(./.env*)",
-      "Read(./secrets/**)",
-      "Grep(./secrets/**)"
+      "Read(./secrets/**)"
     ]
   }
 }
