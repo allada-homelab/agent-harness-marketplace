@@ -9,7 +9,8 @@ applies the setup rules) and a stash command that can take another session's ent
 one stash stack every worktree shares.
 PostToolUse (Edit/Write): hints, once per session per repo, after a tracked file is edited
 there. PostToolUse (Bash): after any `git push`, says a push is not a result until `pr-flow
-watch` returns. Neither ever blocks.
+watch` returns; after a `pr-flow start` in a repo the session did not begin in, names that
+repo's agent files. Neither ever blocks.
 
 A repo whose convention is to change the protected branch directly opts out with
 `git config pr-flow.allowMainCheckout true`. Runs on Claude natively and on pi/dsh through
@@ -36,6 +37,7 @@ WRAPPER_VAL_FLAGS = {"env": {"-u", "--unset", "-C", "--chdir", "-S", "--split-st
 GIT_REPO_ENV = {"GIT_DIR", "GIT_WORK_TREE"}
 ENV_ASSIGN = re.compile(r"^[A-Za-z_]\w*=")
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
+STARTED = re.compile(r"^pr-flow: start ok (.+)$", re.M)
 WORD_SPLIT = re.compile(r"[\s;&|()]+")
 HEREDOC_DELIM = re.compile(r"""^\s*(?:'([^']+)'|"([^"]+)"|\\(\S+)|([^\s;&|<>()'"`]+))""")
 
@@ -361,9 +363,33 @@ def push_hint(ev):
             "push) and returns CI's verdict on it.")
 
 
+def start_hint(ev):
+    """A harness loads agent files only for the directory its session began in, so work that moves
+    to another repo has not seen the ones there."""
+    home = os.environ.get("CLAUDE_PROJECT_DIR")
+    said = ev.get("tool_response") or ""
+    if isinstance(said, dict):  # Claude's own shape; the pi and dsh runners send the text
+        said = said.get("stdout") or ""
+    m = STARTED.search(said)
+    if not home or not m or "pr-flow" not in (ev.get("tool_input") or {}).get("command", ""):
+        return None
+    wt = m[1]
+    here, there = (git(d, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout for d in (home, wt))
+    if here == there:
+        return None
+    # One of the two: AGENTS.md is often a symlink to CLAUDE.md.
+    steps = [f"read {wt}/{f}" for f in ("CLAUDE.md", "AGENTS.md") if os.path.isfile(f"{wt}/{f}")][:1]
+    if os.path.isfile(f"{wt}/.wiki/index.md"):
+        steps.append(f"grep {wt}/.wiki/index.md for the task's terms")
+    if not steps:
+        return None
+    return (f"pr-flow: this session began outside this repo, so its agent files are not loaded: "
+            f"{' and '.join(steps)} before editing.")
+
+
 def hint(ev):
     if ev.get("tool_name") == "Bash":
-        return push_hint(ev)
+        return "\n".join(filter(None, (push_hint(ev), start_hint(ev)))) or None
     if ev.get("tool_name") not in EDIT_TOOLS:
         return None
     ti = ev.get("tool_input") or {}

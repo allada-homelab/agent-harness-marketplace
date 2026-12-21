@@ -156,7 +156,9 @@ reports `teardown ok`. `teardown` run from a shell inside the worktree it would 
   `create`, and `apply <sha>` are allowed).
 - **`PostToolUse` (Edit/Write/NotebookEdit, Bash)**: hints once per session per repo when a
   tracked file is edited on a protected branch in the main checkout, and reminds after any
-  `git push` to run `pr-flow watch` before reporting the push.
+  `git push` to run `pr-flow watch` before reporting the push. After a `pr-flow start` in a repo
+  the session did not begin in (`CLAUDE_PROJECT_DIR`), it names the new worktree's `CLAUDE.md`
+  (else `AGENTS.md`) and `.wiki/index.md`, which the harness has not loaded.
 
 ## Tests
 
