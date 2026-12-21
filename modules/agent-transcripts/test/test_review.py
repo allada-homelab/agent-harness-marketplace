@@ -1895,6 +1895,16 @@ def test_read_names_the_output_style_in_the_header_and_hides_its_text(index, tmp
     assert "OUTPUT STYLE Terse Mode in effect" in out and "Answer in one line" not in out
 
 
+def test_read_shows_a_hook_hint_as_a_short_hook_line(index, tmp_path, capsys):
+    s = index.session("w6")
+    index.system(s, "PreToolUse:Bash hook additional context: capture the exit code " + "x" * 400)
+    index.close()
+
+    out = read(tmp_path, capsys, "w6")
+    assert "HOOK PreToolUse:Bash hook additional context: capture" in out
+    assert "SYSTEM PreToolUse" not in out
+
+
 @pytest.fixture
 def delegated(index, tmp_path, capsys):
     s = index.session("w4")

@@ -2360,3 +2360,118 @@ def test_a_subagent_starts_at_its_own_first_record_not_the_copied_parent_turn(tm
     assert _rows(conn, "SELECT started_at, ended_at FROM sessions WHERE native_id = 'agent-x'") == [
         ("2026-01-01T05:00:00.000Z", "2026-01-01T05:00:00.000Z")]
     conn.close()
+
+
+# ------------------------------------- call durations, turn durations, hook hints, task output
+
+
+def _at(uuid, parent, ts, rtype="user", content="hi", **extra) -> dict:
+    return {**_claude_rec(uuid, parent, rtype, content, **extra), "timestamp": ts}
+
+
+def _tool_use(call_id, **inp) -> list:
+    return [{"type": "tool_use", "id": call_id, "name": "Bash", "input": {"command": "x", **inp}}]
+
+
+def _tool_result(call_id, text="done") -> list:
+    return [{"type": "tool_result", "tool_use_id": call_id, "content": text}]
+
+
+def _notification(call_id, output_file=None) -> str:
+    out = f"<output-file>{output_file}</output-file>" if output_file else ""
+    return (f"<task-notification><task-id>t1</task-id><tool-use-id>{call_id}</tool-use-id>"
+            f"{out}<status>completed</status></task-notification>")
+
+
+def _calls(parsed) -> dict:
+    return {c.call_id: (c.duration_ms, c.background) for m in parsed.messages for c in m.tool_calls}
+
+
+def test_a_call_runs_from_its_call_started_record_to_its_result(tmp_path):
+    parsed = _parse_lines(tmp_path, [
+        _at("u", None, "2026-01-01T00:00:00.000Z", content="go"),
+        _at("a", "u", "2026-01-01T00:00:01.000Z", "assistant", _tool_use("c1")),
+        {"type": "call-started", "toolUseId": "c1", "timestamp": "2026-01-01T00:00:01.200Z"},
+        _at("r", "a", "2026-01-01T00:00:03.000Z", content=_tool_result("c1")),
+        _at("a2", "r", "2026-01-01T00:00:04.000Z", "assistant", _tool_use("c2")),
+        _at("r2", "a2", "2026-01-01T00:00:04.500Z", content=_tool_result("c2")),
+    ])
+    # c1 from its call-started record, c2 (no such record) from its message
+    assert _calls(parsed) == {"c1": (1800, False), "c2": (500, False)}
+
+
+def test_a_background_call_runs_until_its_task_notification(tmp_path):
+    parsed = _parse_lines(tmp_path, [
+        _at("u", None, "2026-01-01T00:00:00.000Z", content="go"),
+        _at("a", "u", "2026-01-01T00:00:01.000Z", "assistant",
+            _tool_use("bg", run_in_background=True) + _tool_use("lost", run_in_background=True)),
+        _at("r", "a", "2026-01-01T00:00:01.100Z", content=_tool_result("bg", "running in background")),
+        _at("r2", "r", "2026-01-01T00:00:01.100Z", content=_tool_result("lost", "running")),
+        # delivered with a preamble before the tag, as Claude sometimes writes it
+        _at("n", "r2", "2026-01-01T00:01:01.000Z",
+            content="[SYSTEM NOTIFICATION - NOT USER INPUT]\n" + _notification("bg"),
+            origin={"kind": "task-notification"}),
+    ])
+    # the launch acknowledgement is not the end; a task that never reported has no duration
+    assert _calls(parsed) == {"bg": (60000, True), "lost": (None, True)}
+
+
+def test_a_turn_duration_lands_on_the_turns_last_message(tmp_path):
+    parsed = _parse_lines(tmp_path, [
+        _at("u", None, "2026-01-01T00:00:00.000Z", content="go"),
+        _at("a", "u", "2026-01-01T00:00:05.000Z", "assistant", "done"),
+        {"type": "system", "subtype": "stop_hook_summary", "uuid": "s", "parentUuid": "a",
+         "timestamp": "2026-01-01T00:00:05.100Z", "hookAdditionalContext": ["cite evidence"]},
+        {"type": "system", "subtype": "turn_duration", "uuid": "t", "parentUuid": "s",
+         "durationMs": 5100, "timestamp": "2026-01-01T00:00:05.200Z"},
+    ])
+    # the Stop hook's row sits after the turn's last message; the duration skips it
+    assert [(m.native_id, m.role, m.turn_ms) for m in parsed.messages] == [
+        ("u", "user", None), ("a", "assistant", 5100), ("s", "system", None)]
+
+
+def _hook(uuid, parent, kind, event, tool_use, text, name=None) -> dict:
+    body = ({"stdout": json.dumps({"hookSpecificOutput": {"additionalContext": text}})}
+            if kind == "hook_success" else {"content": [text]})
+    return _hook_attachment(uuid, parent, {"type": kind, "hookEvent": event,
+                                           "hookName": name or event, "toolUseID": tool_use, **body})
+
+
+def test_prompt_and_pre_tool_hook_context_is_one_labelled_row_per_firing(tmp_path):
+    parsed = _parse_lines(tmp_path, [
+        _hook("p1", None, "hook_additional_context", "UserPromptSubmit", "hook-1", "answer first"),
+        _hook("h1", "p1", "hook_success", "PreToolUse", "c1", "capture rc", "PreToolUse:Bash"),
+        _hook("h2", "h1", "hook_additional_context", "PreToolUse", "c1", "capture rc", "PreToolUse:Bash"),
+        _hook("h3", "h2", "hook_additional_context", "PreToolUse", "c2", "capture rc", "PreToolUse:Bash"),
+        {"type": "system", "subtype": "stop_hook_summary", "uuid": "s", "parentUuid": "h3",
+         "timestamp": "2026-01-01T00:00:02.000Z", "hookAdditionalContext": ["cite evidence"]},
+    ])
+    assert [(m.role, m.injected, m.text) for m in parsed.messages] == [
+        ("system", True, "UserPromptSubmit hook additional context: answer first"),
+        ("system", True, "PreToolUse:Bash hook additional context: capture rc"),  # c1, twice written
+        ("system", True, "PreToolUse:Bash hook additional context: capture rc"),  # c2
+        ("system", True, "Stop hook additional context: cite evidence"),
+    ]
+
+
+def test_ingest_stores_durations_and_appends_an_exported_task_output(tmp_path):
+    root = tmp_path / "cache"
+    out = "/tmp/claude-1000/-proj/sess/tasks/bg1.output"
+    (root / "task-outputs/sess").mkdir(parents=True)
+    (root / "task-outputs/sess/bg1.output").write_text("build ok rc=0")
+    _write_lines(root / "raw/claude/host/projects/-proj/sess.jsonl", [
+        _at("u", None, "2026-01-01T00:00:00.000Z", content="go"),
+        _at("a", "u", "2026-01-01T00:00:01.000Z", "assistant", _tool_use("bg", run_in_background=True)),
+        _at("r", "a", "2026-01-01T00:00:01.100Z", content=_tool_result("bg", "running")),
+        _at("n", "r", "2026-01-01T00:00:11.000Z", content=_notification("bg", out),
+            origin={"kind": "task-notification"}),
+        _at("a2", "n", "2026-01-01T00:00:12.000Z", "assistant", "the build passed"),
+        {"type": "system", "subtype": "turn_duration", "uuid": "t", "parentUuid": "a2",
+         "durationMs": 12000, "timestamp": "2026-01-01T00:00:12.100Z"},
+    ])
+    errors, conn = _ingested(root)
+    assert errors == 0
+    assert _rows(conn, "SELECT name, duration_ms, background FROM tool_calls") == [("Bash", 10000, 1)]
+    note = _rows(conn, "SELECT text FROM messages WHERE native_id = 'n'")[0][0]
+    assert note.endswith("<task-output>\nbuild ok rc=0\n</task-output>")
+    assert _rows(conn, "SELECT native_id FROM messages WHERE turn_ms = 12000") == [("a2",)]

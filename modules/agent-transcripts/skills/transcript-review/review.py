@@ -1186,6 +1186,9 @@ def head_tail(text: str, limit: int) -> str:
     return f"{flat[:half]} …[{len(flat) - limit:,} of {len(flat):,} chars omitted]… {flat[-half:]}"
 
 
+HOOK_ROW = re.compile(r"\S+ hook additional context: ")
+
+
 def system_row(ord_: int, text: str, fallback_chars: int) -> tuple[str, str]:
     """(kind, line) for a system row, told apart by its opening (Claude's wording)."""
     if text.startswith("Base directory for this skill:"):
@@ -1207,6 +1210,8 @@ def system_row(ord_: int, text: str, fallback_chars: int) -> tuple[str, str]:
         return "peer", f"[{ord_}] PEER MESSAGE {capped(text, PEER_CHARS)}"
     if text.startswith("<task-notification>"):
         return "notify", f"[{ord_}] TASK NOTIFICATION {capped(text, HINT_CHARS)}"
+    if HOOK_ROW.match(text):  # a prompt, tool-call or Stop hook's hint (transcripts.HOOK_CONTEXT)
+        return "hook", f"[{ord_}] HOOK {capped(text, HINT_CHARS)}"
     if text.startswith("Output style: "):
         name = text.split("\n", 1)[0].removeprefix("Output style: ")
         return "style", f"[{ord_}] OUTPUT STYLE {name} in effect ({len(text):,} chars; expand to read it)"

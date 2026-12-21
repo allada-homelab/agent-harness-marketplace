@@ -322,12 +322,56 @@ def _skipped_member(harness: str, rel: Path) -> bool:
     return False
 
 
+# A Claude background task writes its output to `<tmp>/claude-<uid>/<project>/<session>/tasks/
+# <task>.output`, which a reboot or tmp cleanup deletes; the transcript keeps only the
+# notification naming it. Export copies each file a copied log names while it still exists,
+# as `task-outputs/<session>/<task>.output`, keeping only the last TASK_OUTPUT_MAX bytes.
+TASK_OUTPUTS = "task-outputs"
+TASK_OUTPUT_MAX = 64 * 1024
+OUTPUT_FILE = re.compile(r"<output-file>([^<]+)</output-file>")  # in a task notification
+
+
+def _task_output_key(name: str) -> Path | None:
+    """`<session>/<task>.output` for a Claude task output path, else None (any other path)."""
+    p = Path(name)
+    if not (p.is_absolute() and p.suffix == ".output" and len(p.parts) >= 4
+            and p.parent.name == "tasks" and ".." not in p.parts):
+        return None
+    return Path(p.parent.parent.name, p.name)
+
+
+def _copy_task_outputs(log: Path, dest_root: Path, start: int) -> int:
+    """Copy the task output files `log` names past byte `start` (a log only grows, so what an
+    earlier export scanned is skipped) into `task-outputs/`; returns how many."""
+    with log.open("rb") as fh:
+        fh.seek(start)
+        text = fh.read().decode(errors="replace")
+    copied = 0
+    for name in set(OUTPUT_FILE.findall(text)):
+        key = _task_output_key(name.strip())
+        src = Path(name.strip())
+        if key is None or src.is_symlink() or not src.is_file():
+            continue
+        st = src.stat()
+        with src.open("rb") as fh:
+            fh.seek(max(0, st.st_size - TASK_OUTPUT_MAX))
+            body = fh.read()
+        if st.st_size > TASK_OUTPUT_MAX:
+            body = f"[… first {st.st_size - TASK_OUTPUT_MAX:,} bytes cut …]\n".encode() + body
+        dest = dest_root / TASK_OUTPUTS / key
+        if should_copy(len(body), int(st.st_mtime), dest):
+            _write_member(dest, body, int(st.st_mtime))
+            copied += 1
+    return copied
+
+
 def _export_host(src: dict, dest_root: Path, dry_run: bool) -> dict:
     origin = Path(src["origin"])
     base = _source_root(dest_root, src)
     copied = skipped = 0
     if not origin.is_dir():
         return {"copied": copied, "skipped": skipped}
+    outputs = 0
     for f in sorted(origin.rglob("*")):
         if not f.is_file():
             continue
@@ -338,14 +382,19 @@ def _export_host(src: dict, dest_root: Path, dry_run: bool) -> dict:
         st = f.stat()
         if should_copy(st.st_size, int(st.st_mtime), dest):
             if not dry_run:
+                old = dest.stat().st_size if dest.exists() else 0
+                # rescan a little before the old end: the earlier copy may have cut a line mid-tag
+                scanned = max(0, old - 4096) if old <= st.st_size else 0
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 tmp = _tmp_path(dest)
                 shutil.copy2(f, tmp)  # copy2 preserves mtime
                 os.replace(tmp, dest)
+                if src["harness"] == "claude" and f.suffix == ".jsonl":
+                    outputs += _copy_task_outputs(f, dest_root, scanned)
             copied += 1
         else:
             skipped += 1
-    return {"copied": copied, "skipped": skipped}
+    return {"copied": copied, "skipped": skipped, "task_outputs": outputs}
 
 
 def _export_volume(src: dict, dest_root: Path, dry_run: bool, docker: str) -> dict:
@@ -447,9 +496,10 @@ def export_sources(
         else:
             counts = _export_volume(src, dest_root, dry_run, docker)
         suffix = " (dry run)" if dry_run else ""
+        outputs = f" task_outputs={counts['task_outputs']}" if counts.get("task_outputs") else ""
         print(
             f"{src['harness']}/{src['name']}/{src['subdir']} <- {src['origin']} "
-            f"copied={counts['copied']} unchanged={counts['skipped']}{suffix}"
+            f"copied={counts['copied']} unchanged={counts['skipped']}{outputs}{suffix}"
         )
         if dry_run:
             continue
@@ -488,7 +538,10 @@ def export_sources(
 # 12: a Claude output style's text is a `system` row.
 #     A resumed session's shorter prefix copy in another project directory is dropped.
 # 13: a subagent starts at its first record of its own, not the parent turns copied into it.
-PARSER_VERSION = 13
+# 14: tool calls carry duration_ms and background, a turn's last message its turn_ms; Claude
+#     UserPromptSubmit/PreToolUse/Stop hook context is a `system` row, and a background
+#     task's output file (exported to task-outputs/) is appended to its task notification.
+PARSER_VERSION = 14
 
 # Migrations keyed on PRAGMA user_version (SQLITE-008). MIGRATIONS[0] is the
 # schema as of 0.6.3, idempotent for a database that already has it.
@@ -581,6 +634,12 @@ MIGRATIONS: list[list[str]] = [
         " signals_version INTEGER NOT NULL, message_count INTEGER NOT NULL,"
         " ends_on_user INTEGER NOT NULL, correction TEXT)",
     ],
+    # v8: how long each tool call and each turn took (PARSER_VERSION 14 fills them).
+    [
+        "ALTER TABLE tool_calls ADD COLUMN duration_ms INTEGER",
+        "ALTER TABLE tool_calls ADD COLUMN background INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE messages ADD COLUMN turn_ms INTEGER",
+    ],
 ]
 
 
@@ -650,7 +709,8 @@ CREATE TABLE IF NOT EXISTS messages (
     norm_key         TEXT NOT NULL DEFAULT '',
     harness          TEXT NOT NULL DEFAULT '',
     cache_read_tokens  INTEGER,
-    cache_write_tokens INTEGER
+    cache_write_tokens INTEGER,
+    turn_ms            INTEGER
 );
 CREATE TABLE IF NOT EXISTS tool_calls (
     id                INTEGER PRIMARY KEY,
@@ -660,7 +720,9 @@ CREATE TABLE IF NOT EXISTS tool_calls (
     arguments         TEXT,
     result_message_id INTEGER REFERENCES messages(id) ON DELETE CASCADE,
     is_error          INTEGER,
-    harness           TEXT NOT NULL DEFAULT ''
+    harness           TEXT NOT NULL DEFAULT '',
+    duration_ms       INTEGER,
+    background        INTEGER NOT NULL DEFAULT 0
 );
 -- Result linking and cascade deletes look rows up by these; without them each
 -- UPDATE scans the table and a large file inserts in minutes instead of seconds.
@@ -698,6 +760,10 @@ class ToolCall:
     call_id: str
     name: str
     arguments: str  # JSON text
+    started_at: str | None = None  # when the harness started it, if it says; else its message's ts
+    ended_at: str | None = None  # a background task's completion; else its result's ts
+    background: bool = False
+    duration_ms: int | None = None  # set by _finalize
 
 
 @dataclass
@@ -716,6 +782,7 @@ class Message:
     injected: bool = False
     cache_read_tokens: int | None = None
     cache_write_tokens: int | None = None
+    turn_ms: int | None = None  # on a turn's last message: the harness's own turn duration
     tool_calls: list[ToolCall] = field(default_factory=list)  # assistant only
     results: list[tuple[str, bool]] = field(default_factory=list)  # tool_result only
 
@@ -844,8 +911,29 @@ def _mark_main_path(messages: list[Message]) -> None:
         cur = by_id.get(cur.parent_native_id) if cur.parent_native_id else None
 
 
+def _ms_between(start: str | None, end: str | None) -> int | None:
+    """Milliseconds from one stored timestamp to another; None when either is missing or bad."""
+    try:
+        delta = datetime.fromisoformat(end) - datetime.fromisoformat(start)
+    except (TypeError, ValueError):
+        return None
+    ms = round(delta.total_seconds() * 1000)
+    return ms if ms >= 0 else None
+
+
+def _set_durations(messages: list[Message]) -> None:
+    """Each call runs from its start (the harness's own start record, else its message) to its
+    end (a background task's completion, else its result; the last result naming it wins)."""
+    result_ts = {cid: m.ts for m in messages for cid, _ in m.results}
+    for m in messages:
+        for c in m.tool_calls:
+            end = c.ended_at or (None if c.background else result_ts.get(c.call_id))
+            c.duration_ms = _ms_between(c.started_at or m.ts, end)
+
+
 def _finalize(session: Session, messages: list[Message], shapes: Counter) -> ParsedFile:
-    """Session span, model and fingerprint derive from the messages."""
+    """Session span, model, fingerprint and call durations derive from the messages."""
+    _set_durations(messages)
     for m in messages:
         m.injected = m.injected or m.role == "system"  # annotate keeps exactly these
     if messages:
@@ -904,13 +992,33 @@ def _json_lines(path: Path) -> list[str]:
     return kept
 
 
-def _session_start_contexts(att) -> list[str]:
-    """The additionalContext strings a SessionStart hook injected, else [].
+# Hooks whose additionalContext is indexed. A strict allowlist: PostToolUse context can repeat
+# the whole tool output, and a hook's raw stdout/stderr is never indexed.
+_HOOK_CONTEXT_EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse")
 
-    A strict allowlist: other hook attachments (PostToolUse repeats the whole tool
-    output) and a hook's raw stdout/stderr are never indexed."""
-    if not isinstance(att, dict) or att.get("hookEvent") != "SessionStart":
+
+HOOK_CONTEXT = " hook additional context: "  # `<hook name> hook additional context: <text>`
+
+
+def _hook_contexts(att) -> list[tuple[tuple, str]]:
+    """(dedupe key, row text) for each additionalContext an allowlisted hook injected.
+
+    SessionStart text is the row as it is, once per session (each resume repeats it). Other
+    events fire per prompt or per call, so their text keeps Claude's own label
+    (`PreToolUse:Bash hook additional context: …`) and is kept once per firing: the same
+    firing is often written twice, as `hook_success` stdout and `hook_additional_context`."""
+    if not isinstance(att, dict) or att.get("hookEvent") not in _HOOK_CONTEXT_EVENTS:
         return []
+    event = att["hookEvent"]
+    texts = _context_strings(att)
+    if event == "SessionStart":
+        return [((None, t), t) for t in texts]
+    label = att.get("hookName") or event
+    return [((att.get("toolUseID"), t), f"{label}{HOOK_CONTEXT}{t}") for t in texts]
+
+
+def _context_strings(att: dict) -> list[str]:
+    """The additionalContext strings of one hook attachment."""
     found: list = []
     if att.get("type") == "hook_success":
         try:
@@ -960,17 +1068,63 @@ def _block_shapes(shapes: Counter, blocks) -> None:
                     shapes[f"block:{btype}>{kind}"] += 1
 
 
+def _nearest_emitted(parent: str | None, emitted, parent_of: dict[str, str | None]) -> str | None:
+    """`parent` or its nearest ancestor that is an indexed message, else None."""
+    seen = set()
+    while parent and parent not in emitted and parent not in seen:
+        seen.add(parent)  # a corrupt file's cycle must not hang the parse
+        parent = parent_of.get(parent)
+    return parent if parent in emitted else None
+
+
 def _resolve_parents(messages: list[Message], parent_of: dict[str, str | None]) -> None:
     """Point each message's parent at its nearest indexed ancestor: the record in between
     (a hook attachment, a model change) is not a message, and the tree walk would stop there."""
     emitted = {m.native_id for m in messages if m.native_id}
     for m in messages:
-        parent, seen = m.parent_native_id, set()
-        while parent and parent not in emitted and parent not in seen:
-            seen.add(parent)  # a corrupt file's cycle must not hang the parse
-            parent = parent_of.get(parent)
-        if parent in emitted:
+        parent = _nearest_emitted(m.parent_native_id, emitted, parent_of)
+        if parent is not None:
             m.parent_native_id = parent
+
+
+def _injected_row(rec: dict, ord_: int, text: str) -> Message:
+    """A `system` row for text the harness injected from a non-message record."""
+    return Message(
+        ord=ord_, native_id=rec.get("uuid"), parent_native_id=rec.get("parentUuid"),
+        on_main_path=False, role="system", ts=rec.get("timestamp"), text=text, model=None,
+        stop_reason=None, input_tokens=None, output_tokens=None, injected=True,
+    )
+
+
+_NOTIFY_TOOL_USE = re.compile(r"<tool-use-id>([^<]+)</tool-use-id>")
+
+
+def _is_notification(m: Message) -> bool:
+    """A task notification is an injected row; not every one opens with the tag."""
+    return m.role == "system" and "<task-notification>" in m.text
+
+
+def _claude_call_times(messages: list[Message], call_started: dict[str, str]) -> None:
+    """Start times from `call-started`; a background call ends at the task notification that
+    names it."""
+    calls = {c.call_id: c for m in messages for c in m.tool_calls}
+    for c in calls.values():
+        c.started_at = call_started.get(c.call_id)
+    for m in messages:
+        tool_use = _NOTIFY_TOOL_USE.search(m.text) if _is_notification(m) else None
+        call = calls.get(tool_use.group(1).strip()) if tool_use else None
+        if call is not None:
+            call.background, call.ended_at = True, m.ts
+
+
+def _append_task_outputs(messages: list[Message], root: Path) -> None:
+    """Append to each task notification the output file export kept for it, if any."""
+    for m in messages:
+        out = OUTPUT_FILE.search(m.text) if _is_notification(m) else None
+        key = _task_output_key(out.group(1).strip()) if out else None
+        kept = root / TASK_OUTPUTS / key if key else None
+        if kept is not None and kept.is_file():
+            m.text += f"\n\n<task-output>\n{kept.read_text(errors='replace')}\n</task-output>"
 
 
 def parse_claude(path: Path, relpath: str) -> ParsedFile:
@@ -991,7 +1145,9 @@ def parse_claude(path: Path, relpath: str) -> ParsedFile:
     messages: list[Message] = []
     shapes: Counter = Counter()
     rows_by_response: dict[str, list[Message]] = {}
-    contexts_seen: set[str] = set()  # hook_success and hook_additional_context repeat it
+    contexts_seen: set[tuple] = set()  # (firing, text): hook_success and hook_additional_context repeat it
+    call_started: dict[str, str] = {}  # tool_use id -> the harness's own start time
+    turn_ends: list[tuple[str | None, int]] = []  # (parent uuid, durationMs) per turn_duration
     # Every record's parent, indexed or not: a message's parent is often a hook attachment
     # or a system line, and the tree must be walked through those to reach the next message.
     parent_of: dict[str, str | None] = {}
@@ -1012,6 +1168,20 @@ def parse_claude(path: Path, relpath: str) -> ParsedFile:
         if rtype == "custom-title":
             custom_title = rec.get("customTitle") or custom_title
             continue
+        if rtype == "call-started":
+            if rec.get("toolUseId") and rec.get("timestamp"):
+                call_started.setdefault(rec["toolUseId"], rec["timestamp"])
+            continue
+        if rtype == "system" and sub == "turn_duration":
+            if isinstance(rec.get("durationMs"), int):
+                turn_ends.append((rec.get("parentUuid"), rec["durationMs"]))
+            continue
+        if rtype == "system" and sub == "stop_hook_summary":
+            for text in rec.get("hookAdditionalContext") or []:
+                if isinstance(text, str) and text.strip() and (rec.get("uuid"), text) not in contexts_seen:
+                    contexts_seen.add((rec.get("uuid"), text))
+                    messages.append(_injected_row(rec, len(messages), f"Stop{HOOK_CONTEXT}{text}"))
+            continue
         if rtype == "attachment" and isinstance(att, dict) and att.get("type") == "queued_command":
             # Typed (or delivered) while the agent was working: no user record of its own.
             text = _blocks_text(att.get("prompt"))
@@ -1026,26 +1196,11 @@ def parse_claude(path: Path, relpath: str) -> ParsedFile:
                 messages.append(queued[-1])
             continue
         if rtype == "attachment":
-            for text in _session_start_contexts(att) + _output_style_text(att):
-                if text in contexts_seen:
+            for key, text in _hook_contexts(att) + [((None, t), t) for t in _output_style_text(att)]:
+                if key in contexts_seen:
                     continue
-                contexts_seen.add(text)
-                messages.append(
-                    Message(
-                        ord=len(messages),
-                        native_id=rec.get("uuid"),
-                        parent_native_id=rec.get("parentUuid"),
-                        on_main_path=False,
-                        role="system",
-                        ts=rec.get("timestamp"),
-                        text=text,
-                        model=None,
-                        stop_reason=None,
-                        input_tokens=None,
-                        output_tokens=None,
-                        injected=True,
-                    )
-                )
+                contexts_seen.add(key)
+                messages.append(_injected_row(rec, len(messages), text))
             continue
         if rtype not in ("user", "assistant"):
             continue  # system, mode, attachment, … carry no conversation
@@ -1060,11 +1215,13 @@ def parse_claude(path: Path, relpath: str) -> ParsedFile:
             if not isinstance(b, dict):
                 continue
             if b.get("type") == "tool_use":
+                inp = b.get("input")
                 calls.append(
                     ToolCall(
                         call_id=b.get("id") or "",
                         name=b.get("name") or "",
-                        arguments=json.dumps(b.get("input"), sort_keys=True),
+                        arguments=json.dumps(inp, sort_keys=True),
+                        background=isinstance(inp, dict) and inp.get("run_in_background") is True,
                     )
                 )
             elif b.get("type") == "tool_result":
@@ -1132,6 +1289,15 @@ def parse_claude(path: Path, relpath: str) -> ParsedFile:
     for i, m in enumerate(messages):
         m.ord = i
     _resolve_parents(messages, parent_of)
+    _claude_call_times(messages, call_started)
+    if path.as_posix().endswith("/" + relpath):  # relpath is the file's path under the export root
+        _append_task_outputs(messages, path.parents[len(Path(relpath).parts) - 1])
+    # A turn ends on its last conversation message, not on a hook row written after it.
+    said = {m.native_id: m for m in messages if m.native_id and m.role != "system"}
+    for parent, ms in turn_ends:
+        last = said.get(_nearest_emitted(parent, said, parent_of))
+        if last is not None:
+            last.turn_ms = ms
     session.title = custom_title or session.title
     _mark_main_path(messages)
     return _finalize(session, messages, shapes)
@@ -1427,8 +1593,11 @@ COVERAGE: dict[str, dict[str, str]] = {
             "rec:attachment/queued_command", "block:text", "block:tool_use", "block:tool_result",
             "block:tool_result>str", "block:tool_result>text",
         ), _PARSED),
-        "rec:attachment/hook_success": "parsed: SessionStart additionalContext only",
-        "rec:attachment/hook_additional_context": "parsed: SessionStart additionalContext only",
+        **dict.fromkeys(("rec:attachment/hook_success", "rec:attachment/hook_additional_context"),
+                        "parsed: additionalContext of SessionStart, UserPromptSubmit and PreToolUse"),
+        "rec:system/stop_hook_summary": "parsed: hookAdditionalContext only",
+        "rec:system/turn_duration": "parsed: the turn's durationMs, on its last message",
+        "rec:call-started": "parsed: a tool call's start time",
         "rec:attachment/output_style_instructions": "parsed: the style's text, once per change",
         "rec:attachment/pdf_reference": "skip: uploaded-file reference; the user message carries the text",
         "block:thinking": _REASONING,
@@ -1449,7 +1618,6 @@ COVERAGE: dict[str, dict[str, str]] = {
             "worktree-state", "system", "system/agents_killed", "system/api_error", "system/away_summary",
             "system/bridge_status", "system/informational", "system/local_command",
             "system/model_fallback", "system/model_refusal_fallback", "system/scheduled_task_fire",
-            "system/stop_hook_summary", "system/turn_duration",
         )), _BOOKKEEPING),
         **dict.fromkeys((f"rec:attachment/{t}" for t in (
             "agent_listing_delta", "auto_mode", "auto_mode_exit", "bash_output_audience_note",
@@ -1649,8 +1817,8 @@ def _insert_parsed(conn, file_id: int, harness: str, parsed: ParsedFile) -> bool
         "INSERT INTO messages (id, session_id, ord, native_id, parent_native_id,"
         " on_main_path, role, ts, text, model, stop_reason, input_tokens,"
         " output_tokens, injected, norm_key, harness, cache_read_tokens,"
-        " cache_write_tokens)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        " cache_write_tokens, turn_ms)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         [
             (
                 first_id + i,
@@ -1671,16 +1839,18 @@ def _insert_parsed(conn, file_id: int, harness: str, parsed: ParsedFile) -> bool
                 harness,
                 m.cache_read_tokens,
                 m.cache_write_tokens,
+                m.turn_ms,
             )
             for i, m in enumerate(parsed.messages)
         ],
     )
     conn.executemany(
         "INSERT INTO tool_calls (message_id, call_id, name, arguments, harness,"
-        " result_message_id, is_error) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        " result_message_id, is_error, duration_ms, background)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         [
             (first_id + i, c.call_id, c.name, c.arguments, harness,
-             *results.get(c.call_id, (None, None)))
+             *results.get(c.call_id, (None, None)), c.duration_ms, int(c.background))
             for i, m in enumerate(parsed.messages)
             for c in m.tool_calls
         ],
