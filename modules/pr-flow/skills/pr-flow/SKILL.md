@@ -44,8 +44,13 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
 4. **Open** — `pr-flow open [--title <title>] --body-file <path|-> [--draft]
    [--simplify-skipped "<reason>"]`.
    A new PR's body must carry a `Verified by:` line naming the command(s) you
-   ran and what they returned (`Verified by: pytest -q (84 passed)`); `open`
-   refuses, before pushing, a body without one. Before `open` or a `gh pr
+   ran and what they returned (`Verified by: pytest -q (84 passed)`), and a
+   `Live:` line naming the entry point and scenario you exercised on the real
+   path (`Live: curl /v1/chat with a 72k prompt -> coherent reply`) or why not
+   (`Live: NOT run — <why>`; `Live: n/a — <why>` for a change with no runtime
+   path, such as docs or a wiki capture). A unit test, synthetic input, cached
+   state or a subset of consumers is `Verified by:`, not `Live:`. `open`
+   refuses, before pushing, a body without either line. Before `open` or a `gh pr
    edit` of the body, check each factual claim in the draft file (a number,
    version, setting, what a command showed) against its source, or run a
    verifier agent on the draft; drop or mark as inferred any claim you did not
@@ -133,7 +138,10 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
    a standing approval on specific paths (e.g. wiki-only PRs), use repeatable
    `pr-flow watch --merge-if-only <prefix>` (matches an exact file or directory
    prefix); any changed file outside those prefixes leaves the PR `green` and
-   unmerged. Either flag marks a draft ready first (`--merge-if-only` only
+   unmerged. So does a repo that deploys on merge: one carrying
+   `.agents/deploys-on-merge` (first line: what a merge deploys) at
+   `origin/<base>` or the PR head. A standing approval never covers a deploy;
+   report the green PR and merge with `--merge` only on the user's explicit go. Either flag marks a draft ready first (`--merge-if-only` only
    when every path is covered). Put a wiki capture in its own PR: `open`
    warns when a PR changes `.wiki/` beside other files.
 7. **Teardown & GC** — `pr-flow teardown [branch]` (from outside the worktree;

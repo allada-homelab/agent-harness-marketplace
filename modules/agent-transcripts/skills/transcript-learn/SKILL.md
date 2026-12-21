@@ -159,7 +159,8 @@ when green, neither), the run's command path, and this procedure:
    - End a fact that only a live run showed with `(seen YYYY-MM-DD)`, from `last_seen`.
    - Follow the repo's AGENTS.md / CLAUDE.md and run its checks.
 4. Open one pull request for the repo. Its body lists each lesson's statement, its home
-   and how many sessions taught it. Never put a quote, a session id, a transcript path or
+   and how many sessions taught it, plus the `Verified by:` and `Live:` lines `pr-flow
+   open` requires (`Live: n/a — agent docs only` when nothing runs). Never put a quote, a session id, a transcript path or
    anything else copied from a transcript in a commit, a file or the pull request: the repo
    may be public and the transcripts are private.
 5. Watch it until the checks are green. Merge only if the user allows it for this repo.
