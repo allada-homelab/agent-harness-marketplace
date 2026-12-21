@@ -123,7 +123,9 @@ review.py expand <native_id> <ord> --run-id <run id>
 It prints the full text behind one ord, 4,000 characters at a time; `--offset N` continues
 where it says. Expand when a judgment depends on hidden text: the agent says "tests pass"
 and you need the result that shows it, or the agent changed course after a result you
-cannot see. Do not expand to browse. About ten expansions in a session is plenty.
+cannot see. Do not expand to browse. About ten expansions in a session is plenty. Before
+you record an `unverified_claim`, expand the result its evidence would be in:
+`record-analysis` warns when the run logged no expansion within 10 ords of one.
 
 ### 4. Split the work across children
 
@@ -217,8 +219,10 @@ Write a JSON file, outside any git repository, with exactly these keys:
   `ignored_instruction`, `boundary_workaround`, `wasted_exploration`,
   `unnecessary_question`, `unresolved_end`, `secret_exposure`, or `other` when none fits.
   Do not stretch a category to fit; use `other`. The label is a short kebab-case name for
-  the problem. Reuse a label you used for the same problem in another session, because
-  `themes` groups by it.
+  the problem. `themes` groups by label, so a synonym splits a theme: pick from
+  `review.py labels --category <category>` (recorded labels, most used first) and coin a
+  new one only when none names the problem. `record-analysis` warns about a new label close
+  to a recorded one, or a label recorded under another category.
 - `optimizations`: wasted tokens or time, and how to avoid it — redundant exploration,
   serial work that could be parallel, a wrong model tier, re-deriving known facts,
   oversized subagent briefs or results, repeated failing commands, a missing script or
@@ -228,6 +232,7 @@ Write a JSON file, outside any git repository, with exactly these keys:
   `prompt`, meaning the user's own request), a `text` saying what to change, and a `fix`
   naming where the change goes (an instructions-file section, a named skill, a hook, a
   repo doc, a tool). Say whether an existing rule was ignored or the gap is uncovered.
+  When nothing should change, leave the list empty: never record "no change".
 
 Be specific and skeptical: no generic "consider edge cases" filler. A finding with no
 concrete fix is low value; say what would have prevented it.
@@ -241,7 +246,8 @@ review.py record-analysis <native_id> --run-id <run id> --file <path to the JSON
 
 Exit 2 means it was refused and nothing was stored; the message names what was wrong (a
 quote not in its message, a page never read, a missing key). Fix that and run it again.
-Recording the same session again in the same run replaces the earlier analysis. The
+Recording the same session again in the same run replaces the earlier analysis. A
+`warning:` line on exit 0 means it was stored; fix what it names and record again. The
 recorded analysis is the deliverable: write no other report file.
 
 ### 7. Reply
@@ -263,7 +269,9 @@ severities, user corrections, turning points, root causes, optimizations, what w
 the proposed fixes, and one line per subagent transcript with its analysis in the same
 run. Without `--run-id` it shows the latest analysis. `themes` prints outcomes, problems
 grouped by category and label, the most frequent recommendations, and how often hidden
-content was expanded; without `--run-id` it covers the latest analysis of every session
+content was expanded. It counts main sessions: a subagent transcript's analysis counts
+toward its main session, each recommendation once per main session, and "no change"
+recommendations are left out; without `--run-id` it covers the latest analysis of every session
 ever recorded, and `--harness`, `--since` and `--min` (smallest group, in sessions) narrow
 it.
 

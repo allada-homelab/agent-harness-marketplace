@@ -14,6 +14,7 @@ rolls the recorded findings up. The model never opens a raw transcript and never
 from __future__ import annotations
 
 import argparse
+import difflib
 import hashlib
 import json
 import os
@@ -1133,6 +1134,16 @@ GOAL_MAX, SUMMARY_MAX, NOTE_MAX, LABEL_MAX = 300, 1500, 500, 60
 EVIDENCE_LISTS = ("turning_points", "went_well", "went_badly", "optimizations")
 ANALYSIS_KEYS = ("goal", "outcome", "summary", *EVIDENCE_LISTS, "root_causes", "recommendations")
 SEVERITIES = ("high", "medium", "low")
+# A new label at least this close (difflib ratio) to a recorded one is probably its synonym.
+# At 0.8 the recorded labels pair e.g. foreground-poll-loop with foreground-wait-loop, with
+# some unrelated pairs too: cheap in a warning, which is all it drives.
+LABEL_SIMILAR = 0.8
+# The hidden result behind a claim usually sits a few calls before it: in a 76-session run,
+# 90 of 263 unverified_claim items had a logged expand within 10 ords, 30 at the exact ord.
+CLAIM_EXPAND_ORDS = 10
+# A recommendation that only says nothing should change (themes counted one 4 times).
+NO_CHANGE = re.compile(r"(?:^|[.;:]\s+)(?:no (?:further )?change(?: needed)?|none needed"
+                       r"|nothing to change)\s*(?:[.;:]|$)", re.I)
 
 
 def capped(text: str, limit: int, total: int | None = None) -> str:
@@ -1753,6 +1764,68 @@ def begin_recording(args, skill: str, validate, noun: str):
     return fconn, args.run_id, harness, native_id, payload
 
 
+def label_uses(fconn, skip: tuple | None = None) -> dict[str, Counter]:
+    """label -> Counter(category -> items) over every recorded analysis but `skip`'s
+    (run_id, harness, native_id), the one a re-record replaces."""
+    uses: dict[str, Counter] = {}
+    for run_id, harness, native_id, body in fconn.execute(
+            "SELECT run_id, harness, native_id, body FROM session_analyses"):
+        if (run_id, harness, native_id) != skip:
+            for item in json.loads(body).get("went_badly", []):
+                uses.setdefault(item["label"], Counter())[item["category"]] += 1
+    return uses
+
+
+def analysis_warnings(fconn, run_id: int, harness: str, native_id: str, analysis) -> list[str]:
+    """What a reader should look at again, without refusing the analysis: a label that splits
+    an existing theme, and an unverified_claim judged without opening any hidden result.
+    The second is not a refusal because `grep` is not logged and a claim can be unverified
+    from what the page shows (no test command was ever run)."""
+    uses = label_uses(fconn, (run_id, harness, native_id))
+    expanded = [o for (o,) in fconn.execute(
+        "SELECT ord FROM analysis_access WHERE run_id = ? AND harness = ? AND native_id = ?"
+        " AND kind = 'expand'", (run_id, harness, native_id))]
+    warnings = []
+    for i, item in enumerate(analysis["went_badly"]):
+        where, label, category = f"went_badly[{i}]", item["label"], item["category"]
+        if label in uses and category not in uses[label]:
+            elsewhere = ", ".join(f"{c} ({n})" for c, n in uses[label].most_common())
+            warnings.append(f"{where}: label {label!r} is recorded under {elsewhere}, not "
+                            f"{category}; use one category per label")
+        elif label not in uses:
+            close = sorted(((difflib.SequenceMatcher(None, label, other).ratio(), other)
+                            for other in uses), reverse=True)
+            close = [other for ratio, other in close[:3] if ratio >= LABEL_SIMILAR]
+            if close:
+                warnings.append(f"{where}: new label {label!r} is close to existing "
+                                f"{', '.join(close)}; reuse one if it is the same problem "
+                                "(`review.py labels`)")
+        if category == "unverified_claim" and not any(
+                abs(o - item["ord"]) <= CLAIM_EXPAND_ORDS for o in expanded):
+            warnings.append(f"{where}: unverified_claim at ord {item['ord']}, but run {run_id} "
+                            f"logged no expand within {CLAIM_EXPAND_ORDS} ords of it; if its "
+                            f"evidence could be in a hidden result, `expand {native_id} <ord> "
+                            f"--run-id {run_id}` before calling it unverified")
+    return warnings
+
+
+def cmd_labels(args) -> int:
+    """Recorded went_badly labels by use, so a reader of one session can reuse one."""
+    fconn = load_findings().open_findings(resolve_dest(args.dest), readonly=True)
+    rows = sorted(((n, label, category) for label, cats in label_uses(fconn).items()
+                   for category, n in cats.items()
+                   if not args.category or category == args.category),
+                  key=lambda r: (-r[0], r[1], r[2]))
+    if not rows:
+        print("no recorded labels" + (f" under {args.category}" if args.category else ""))
+        return 0
+    print(render_table(["label", "category", "items"],
+                       [[label, category, n] for n, label, category in rows[:args.limit]]))
+    if len(rows) > args.limit:
+        print(f"... {len(rows) - args.limit} more (raise --limit)")
+    return 0
+
+
 def cmd_record_analysis(args) -> int:
     started = begin_recording(args, ANALYZE_SKILL, validate_analysis, "analysis")
     if isinstance(started, int):
@@ -1762,6 +1835,7 @@ def cmd_record_analysis(args) -> int:
     if gap:
         print(f"refused: {gap}", file=sys.stderr)
         return 2
+    warnings = analysis_warnings(fconn, run_id, harness, native_id, analysis)
 
     fconn.execute(
         "DELETE FROM session_analyses WHERE run_id = ? AND harness = ? AND native_id = ?",
@@ -1777,7 +1851,23 @@ def cmd_record_analysis(args) -> int:
     print(f"recorded analysis of {harness}/{native_id} in run {run_id}: "
           f"outcome={analysis['outcome']}, " + ", ".join(
               f"{len(analysis[k])} {k}" for k in EVIDENCE_LISTS))
+    for warning in warnings:
+        print(f"warning: {warning} (recorded anyway; recording again replaces it)",
+              file=sys.stderr)
     return 0
+
+
+def root_session(conn, harness: str, native_id: str) -> str:
+    """The main session a subagent transcript descends from; a main session is its own."""
+    seen = {native_id}
+    while True:
+        row = conn.execute("SELECT parent_native_id FROM sessions WHERE harness = ? AND"
+                           " native_id = ? AND kind != 'main' ORDER BY id LIMIT 1",
+                           (harness, native_id)).fetchone()
+        if not row or not row[0] or row[0] in seen:
+            return native_id
+        native_id = row[0]
+        seen.add(native_id)
 
 
 def cmd_themes(args) -> int:
@@ -1800,37 +1890,41 @@ def cmd_themes(args) -> int:
         print("no recorded analyses in this scope")
         return 0
 
+    # A subagent transcript is part of its main session's story: count sessions by root, or
+    # eight sibling reviewers analyzed separately read as eight sessions sharing a problem.
+    roots = {key: (key[0], root_session(conn, *key)) for key in latest}
     runs = sorted({v[0] for v in latest.values()})
-    print(f"sessions analyzed: {len(latest)} (latest analysis of each, from run(s) "
-          f"{', '.join(map(str, runs))})\n")
-    outcomes = Counter(v[1] for v in latest.values())
-    print(render_table(["outcome", "sessions"], [[o, outcomes.get(o, 0)] for o in OUTCOMES]))
+    print(f"sessions analyzed: {len(set(roots.values()))} main sessions; {len(latest)} analyses, "
+          f"{sum(roots[k] != k for k in latest)} of them subagent transcripts (latest analysis "
+          f"of each, from run(s) {', '.join(map(str, runs))})\n")
+    outcomes = Counter(v[1] for k, v in latest.items() if roots[k] == k)
+    print(render_table(["outcome", "main sessions"],
+                       [[o, outcomes.get(o, 0)] for o in OUTCOMES]))
 
     groups: dict[tuple[str, str], set] = {}
     items: Counter = Counter()
     for key, (_run, _outcome, body) in latest.items():
         for item in body.get("went_badly", []):
             group = (item["category"], item["label"])
-            groups.setdefault(group, set()).add(key)
+            groups.setdefault(group, set()).add(roots[key])
             items[group] += 1
     rows = [[c, label, items[(c, label)], len(keys)]
             for (c, label), keys in sorted(groups.items(), key=lambda g: (-len(g[1]), g[0]))
             if len(keys) >= args.min]
-    print("\nwent badly, by category and label:")
+    print("\nwent badly, by category and label (sessions: main sessions):")
     print(render_table(["category", "label", "items", "sessions"], rows) if rows
           else f"  no group reached --min {args.min} sessions")
 
-    targets: Counter = Counter()
-    texts: Counter = Counter()
-    for _run, _outcome, body in latest.values():
-        for rec in body.get("recommendations", []):
-            targets[rec["target"]] += 1
-            texts[(rec["target"], normalize(rec["text"]))] += 1
+    recs = {(roots[key], rec["target"], normalize(rec["text"]))  # once per main session
+            for key, (_run, _outcome, body) in latest.items()
+            for rec in body.get("recommendations", []) if not NO_CHANGE.search(rec["text"])}
+    targets = Counter(target for _root, target, _text in recs)
+    texts = Counter((target, text) for _root, target, text in recs)
     if targets:
-        print("\nrecommendations by target:")
+        print("\nrecommendations by target (once per main session):")
         print(render_table(["target", "count"], [[t, targets[t]] for t in TARGETS if targets[t]]))
         print("\nmost frequent recommendations:")
-        print(render_table(["target", "count", "text"],
+        print(render_table(["target", "sessions", "text"],
                            [[t, n, text] for (t, text), n in texts.most_common(10)]))
 
     expansions = []
@@ -1839,7 +1933,7 @@ def cmd_themes(args) -> int:
             "SELECT count(*) FROM analysis_access WHERE run_id = ? AND harness = ?"
             " AND native_id = ? AND kind = 'expand'", (run_id, harness, native_id),
         ).fetchone()[0])
-    print(f"\nexpansions per analyzed session: mean {sum(expansions) / len(expansions):.1f}, "
+    print(f"\nexpansions per analysis: mean {sum(expansions) / len(expansions):.1f}, "
           f"max {max(expansions)}, none in {expansions.count(0)} of {len(expansions)}")
     return 0
 
@@ -1882,7 +1976,8 @@ def cmd_analysis_shape(args) -> int:
           "(an instructions-file section, a skill, a hook, a repo doc, a tool)")
     print(f"went_badly[].severity: {' | '.join(SEVERITIES)}")
     print(f"went_badly[].category: a rubric category (`review.py rubric`) or {OTHER!r}; "
-          f"label: a short kebab-case name for the problem, at most {LABEL_MAX} characters")
+          f"label: a short kebab-case name for the problem, at most {LABEL_MAX} characters; "
+          "reuse a recorded one (`review.py labels`)")
     print(f"every ord + quote: the quote at most {QUOTE_MAX} characters, copied verbatim from "
           "that message; a note of 1-500 characters")
     return 0
@@ -2353,6 +2448,11 @@ def main(argv: list[str] | None = None) -> int:
                     help="only analyses recorded in this run; repeat for several")
     th.add_argument("--min", type=int, default=1, help="smallest group shown, in sessions")
     th.set_defaults(func=cmd_themes)
+
+    lb = sub.add_parser("labels", help="recorded went_badly labels by use, to reuse one")
+    lb.add_argument("--category", choices=(*CATEGORIES, OTHER))
+    lb.add_argument("--limit", type=int, default=100)
+    lb.set_defaults(func=cmd_labels)
 
     sh = sub.add_parser("analysis-shape", help="print the analysis JSON shape")
     sh.set_defaults(func=cmd_analysis_shape)

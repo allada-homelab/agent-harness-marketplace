@@ -80,7 +80,8 @@ has an analysis is not read again unless `--re-analyze` is given: `analyzed` say
 which run it was analyzed. `render` prints one
 recorded analysis as a report, with a line for each of its subagent transcripts, and
 `themes` groups a run's analyses by outcome, problem category and label, and recommendation
-target. Its commands live in `transcript-review`'s script, which they share code with.
+target, counting a subagent transcript toward its main session; `labels` lists the recorded
+labels so a reader reuses one. Its commands live in `transcript-review`'s script, which they share code with.
 
 `corpus.py` finds where to start a read across sessions. `sizes` splits each session's
 characters into human turns, assistant prose, system rows and tool traffic, `anchors` lists
@@ -97,8 +98,8 @@ activity first, up to `--fanout` (default 10) at once, each with up to `--sub-fa
 (default 5) children. `corpus.py mine-plan` queues the run once in `findings.db` (sessions
 with at least two human turns and one assistant message, none active in the last hour, and
 none already analyzed in any run unless it was active again after its analysis or
-`--re-analyze` is given),
-`mine-next` claims the next sessions, and `mine-status` counts what is done, where done
+`--re-analyze` is given; sessions the sweep or review flagged go first),
+`mine-next` claims the next sessions with their flags and the ords to start from, and `mine-status` counts what is done, where done
 means the run recorded an analysis of the session, so a stopped run resumes where it left
 off. At the end `themes` rolls the run up and one synthesizer clusters the recorded
 analyses into recurring problems with fixes, asking before `transcript-learn` lands

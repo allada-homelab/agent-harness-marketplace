@@ -1458,6 +1458,141 @@ def test_themes_counts_expansions_per_session(index, store, tmp_path, capsys):
     assert "mean 0.5, max 1, none in 1 of 2" in capsys.readouterr().out
 
 
+def family_analyzed(index, store, tmp_path, capsys, recs):
+    """Main m1 with subagents s1 and s2 (s2 a subagent of s1), and main m2; each records one
+    went_badly item labeled reinstall-loop and the recommendations `recs[name]`."""
+    ords = {}
+    for name, kind, parent in [("m1", "main", None), ("s1", "subagent", "m1"),
+                               ("s2", "subagent", "s1"), ("m2", "main", None)]:
+        s = index.session(name, kind=kind, parent=parent)
+        ords[name] = index.call(s, "Bash", '{"command": "npm i"}', is_error=1,
+                                result="npm ERR! peer dep missing") + 1
+    index.close()
+    run_id = fi.start_run(store[0], "transcript-analyze", "m", None, "{}")
+    for name, ord_ in ords.items():
+        read_all(tmp_path, capsys, name, run_id)
+        assert record_analysis(tmp_path, name, analysis(
+            ord_, "npm ERR! peer dep missing", recommendations=recs[name]), run_id) == 0
+    capsys.readouterr()
+
+
+def rec(text):
+    return {"target": "prompt", "text": text, "fix": "the brief"}
+
+
+def test_themes_counts_main_sessions_and_each_recommendation_once_per_main_session(
+        index, store, tmp_path, capsys):
+    """Sibling subagents pasting one text made it the top recommendation and their analyses
+    counted as sessions (a 76-session run reported 434)."""
+    same = [rec("Cap the report at 300 words.")]
+    family_analyzed(index, store, tmp_path, capsys,
+                    {"m1": same, "s1": same, "s2": same, "m2": []})
+
+    rv.main(["--dest", str(tmp_path), "themes"])
+    out = capsys.readouterr().out
+
+    assert "sessions analyzed: 2 main sessions; 4 analyses, 2 of them subagent transcripts" in out
+    assert "partial    2" in out  # outcomes of the two main sessions only
+    assert "repeat_failing_approach  reinstall-loop  4      2" in out
+    row = next(line for line in out.splitlines() if "Cap the report" in line)
+    assert row.split()[:2] == ["prompt", "1"]
+
+
+def test_themes_leaves_out_recommendations_that_change_nothing(index, store, tmp_path, capsys):
+    family_analyzed(index, store, tmp_path, capsys, {
+        "m1": [rec("The fast tier fits this lookup; no change.")],
+        "s1": [rec("None needed; the brief was adequate.")],
+        "s2": [rec("No change needed beyond a one-line reminder in the brief.")],
+        "m2": [rec("Nothing to change")]})
+
+    rv.main(["--dest", str(tmp_path), "themes"])
+    out = capsys.readouterr().out
+
+    assert "no change." not in out and "None needed" not in out and "Nothing to" not in out
+    assert "No change needed beyond a one-line reminder" in out  # that one changes something
+
+
+def badly(ord_, quote, category="repeat_failing_approach", label="reinstall-loop"):
+    return [{"ord": ord_, "quote": quote, "note": "n", "category": category, "label": label,
+             "severity": "medium"}]
+
+
+def recorded_twice(index, store, tmp_path, capsys, second, expand_ord=None):
+    """t1 recorded with reinstall-loop, then t2 recorded with went_badly `second(ord)`;
+    returns record-analysis' stderr for t2."""
+    ords = {}
+    for name in ("t1", "t2"):
+        s = index.session(name)
+        ords[name] = index.call(s, "Bash", '{"command": "npm i"}', is_error=1,
+                                result="npm ERR! peer dep missing") + 1
+    index.close()
+    run_id = fi.start_run(store[0], "transcript-analyze", "m", None, "{}")
+    for name in ords:
+        read_all(tmp_path, capsys, name, run_id)
+    assert record_analysis(tmp_path, "t1", analysis(ords["t1"], "npm ERR! peer dep missing"),
+                           run_id) == 0
+    if expand_ord is not None:
+        expand(tmp_path, capsys, "t2", expand_ord(ords["t2"]), "--run-id", str(run_id))
+    capsys.readouterr()
+    assert record_analysis(tmp_path, "t2", analysis(
+        ords["t2"], "npm ERR! peer dep missing",
+        went_badly=second(ords["t2"])), run_id) == 0  # a warning never refuses
+    return capsys.readouterr().err
+
+
+def test_record_analysis_warns_on_a_new_label_close_to_a_recorded_one(index, store, tmp_path,
+                                                                      capsys):
+    err = recorded_twice(index, store, tmp_path, capsys,
+                         lambda o: badly(o, "npm ERR! peer dep missing", label="reinstall-loops"))
+
+    assert "new label 'reinstall-loops' is close to existing reinstall-loop" in err
+
+
+def test_record_analysis_is_quiet_on_a_reused_or_unrelated_label(index, store, tmp_path, capsys):
+    err = recorded_twice(index, store, tmp_path, capsys,
+                         lambda o: badly(o, "npm ERR! peer dep missing", label="secret-in-log"))
+
+    assert err == ""
+
+
+def test_record_analysis_warns_on_a_label_recorded_under_another_category(index, store, tmp_path,
+                                                                         capsys):
+    err = recorded_twice(index, store, tmp_path, capsys,
+                         lambda o: badly(o, "npm ERR! peer dep missing", category="tool_misuse"))
+
+    assert ("label 'reinstall-loop' is recorded under repeat_failing_approach (1), not "
+            "tool_misuse") in err
+
+
+def test_record_analysis_warns_on_an_unverified_claim_with_no_expand_near_it(index, store,
+                                                                            tmp_path, capsys):
+    err = recorded_twice(index, store, tmp_path, capsys, lambda o: badly(
+        o, "npm ERR! peer dep missing", category="unverified_claim", label="claim"))
+
+    assert "unverified_claim at ord" in err and "logged no expand within 10 ords" in err
+
+
+def test_record_analysis_accepts_an_unverified_claim_whose_evidence_was_expanded(
+        index, store, tmp_path, capsys):
+    err = recorded_twice(index, store, tmp_path, capsys, lambda o: badly(
+        o, "npm ERR! peer dep missing", category="unverified_claim", label="claim"),
+        expand_ord=lambda o: o - 1)
+
+    assert "unverified_claim" not in err
+
+
+def test_labels_lists_recorded_labels_by_use_and_category(index, store, tmp_path, capsys):
+    recorded_twice(index, store, tmp_path, capsys,
+                   lambda o: badly(o, "npm ERR! peer dep missing", category="tool_misuse"))
+
+    assert rv.main(["--dest", str(tmp_path), "labels"]) == 0
+    out = capsys.readouterr().out
+    assert "reinstall-loop  repeat_failing_approach  1" in out
+    assert "reinstall-loop  tool_misuse              1" in out
+    rv.main(["--dest", str(tmp_path), "labels", "--category", "tool_misuse"])
+    assert "repeat_failing_approach" not in capsys.readouterr().out
+
+
 # ---------------------------------------------------------------------- learn
 
 
@@ -1943,7 +2078,7 @@ def test_mine_plan_skips_analyzed_sessions_and_requeues_stale_ones(index, capsys
     assert "queued 1 (1 re-queued as stale)" in out
     assert ("1 sessions in the window were already analyzed and were skipped; re-run with"
             " --re-analyze to include them.") in out
-    assert mine(index, capsys, "mine-next", "--run", "d") == "old\tw\t2\t1\n"  # reader redoes it
+    assert mine(index, capsys, "mine-next", "--run", "d") == "old\tw\t2\t1\t-\t-\n"  # redo
 
 
 def test_mine_plan_re_analyze_queues_analyzed_sessions_and_marks_them(index, capsys):
@@ -1954,7 +2089,7 @@ def test_mine_plan_re_analyze_queues_analyzed_sessions_and_marks_them(index, cap
 
     assert "queued 2" in out and "already analyzed" not in out
     assert mine(index, capsys, "mine-next", "--run", "d", "--n", "2") == \
-        "new\tw\t0\t1\nold\tw\t2\t0\n"
+        "new\tw\t0\t1\t-\t-\nold\tw\t2\t0\t-\t-\n"
 
 
 def test_mine_plan_refuses_an_existing_run(index, capsys):
@@ -1970,12 +2105,44 @@ def test_mine_next_claims_in_order_and_skips_claimed_and_done(index, capsys):
     mine_index(index)
     mine_plan(index, capsys)
 
-    assert mine(index, capsys, "mine-next", "--run", "d") == "new\tw\t0\t0\n"
-    assert mine(index, capsys, "mine-next", "--run", "d", "--n", "5") == "old\tw\t2\t0\n"
+    assert mine(index, capsys, "mine-next", "--run", "d") == "new\tw\t0\t0\t-\t-\n"
+    assert mine(index, capsys, "mine-next", "--run", "d", "--n", "5") == "old\tw\t2\t0\t-\t-\n"
     assert mine(index, capsys, "mine-next", "--run", "d") == ""
     run_id = fi.open_findings(index.root).execute("SELECT run_id FROM mine_queue").fetchone()[0]
     analyzed_at(index, "new", "2026-06-04T00:00:00Z", run_id)
-    assert mine(index, capsys, "mine-next", "--run", "d", "--reclaim") == "old\tw\t2\t0\n"
+    assert mine(index, capsys, "mine-next", "--run", "d", "--reclaim") == "old\tw\t2\t0\t-\t-\n"
+
+
+def test_mine_plan_queues_flagged_sessions_first_and_mine_next_names_flags_and_anchors(
+        index, store, capsys):
+    """The sweep and review flags fed nothing into mining; a flagged session now goes first
+    and its reader is told what was flagged and which ords to start from."""
+    new = index.session("new", ended_at="2026-06-03T10:00:00Z")
+    index.user(new, "fix it"); index.assistant(new, "done"); index.user(new, "thanks")
+    s = index.session("flagged", ended_at="2026-05-20T00:00:00Z")
+    index.user(s, "deploy it")
+    bad = index.call(s, "Bash", '{"command": "deploy"}', is_error=1, result="denied")
+    index.user(s, "try again")
+    index.close()
+    message_id = index_message_id(index.root, "flagged", bad)
+    sweep_flag(store, "claude", "flagged", evidence=[{"message_id": message_id}])
+    review_flag(store, "flagged", "user_correction", bad + 2)
+
+    out = mine_plan(index, capsys)
+
+    assert "1 queued first for sweep/review flags" in out
+    assert mine(index, capsys, "mine-next", "--run", "d", "--n", "2") == (
+        f"flagged\tw\t0\t0\ttool_error,user_correction\t{bad},{bad + 2}\n"
+        "new\tw\t0\t0\t-\t-\n")  # the oldest activity, first for its flags
+
+
+def index_message_id(root, native_id, ord_):
+    conn = sqlite3.connect(root / "transcripts.db")
+    try:
+        return conn.execute("SELECT m.id FROM messages m JOIN sessions s ON s.id = m.session_id"
+                            " WHERE s.native_id = ? AND m.ord = ?", (native_id, ord_)).fetchone()[0]
+    finally:
+        conn.close()
 
 
 def test_mine_status_counts_and_lists_claims_without_an_analysis(index, capsys):
