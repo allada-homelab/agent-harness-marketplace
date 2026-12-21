@@ -66,7 +66,7 @@ Rules:
 - **Single-prefix, multi-topic layout is the standard.** Most domain
   skills use one prefix across topic directories (`PY-*` across
   `project-layout/`, `typing/`, `linting/`, ...; similarly `UVP-*`,
-  `GO-*`, `GRPC-*`, `QPKG-*`, `REPO-*`). Multi-prefix skills
+  `GO-*`, `GRPC-*`, `QPKG-*`, `REPO-*`, `SH-*`). Multi-prefix skills
   (`containers-best-practices`, `fastapi-best-practices`,
   `databases-best-practices`, `claude-code-best-practices`) are fine
   when sub-domains are clearly distinct.

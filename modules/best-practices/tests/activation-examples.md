@@ -234,6 +234,22 @@ Should NOT activate:
 - "Which ruff rules should I enable?" (→ python-best-practices).
 - "Cache uv in CI" (→ uv-best-practices).
 
+## shell-best-practices
+
+Should activate:
+
+- "Review this install.sh"
+- "Why does my script exit when `(( i++ ))` runs?"
+- "Set up ShellCheck and shfmt in CI for our scripts"
+- "Is `which` or `command -v` better here?"
+- "My bats test passes even though the command failed"
+- "What's SH-016?" (rule-ID match)
+
+Should NOT activate:
+
+- "Harden the `run:` steps in this GitHub Actions workflow" (→ repo-best-practices).
+- "Shrink this Dockerfile's RUN layers" (→ containers-best-practices).
+
 ## qpkg-best-practices
 
 Should activate:

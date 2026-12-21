@@ -138,7 +138,7 @@ modules:
       tool — as one self-contained file the user opens locally; design, dataviz and diagramming guidance
       plus a check-and-deliver flow.
 - name: best-practices
-  version: 0.25.0
+  version: 0.26.0
   kinds:
   - skills
   - dsh-plugin
@@ -147,8 +147,9 @@ modules:
   - pi
   - dsh
   description: Library of domain best-practices skills with stable, citable rule IDs (containers, uv,
-    Python, FastAPI, databases, repo hygiene, Go, gRPC, QNAP QPKG packaging, Claude Code configuration)
-    plus the best-practices-audit checklist-and-fix workflow and the authoring tools for adding rules.
+    Python, FastAPI, databases, repo hygiene, shell scripts, Go, gRPC, QNAP QPKG packaging, Claude Code
+    configuration) plus the best-practices-audit checklist-and-fix workflow and the authoring tools for
+    adding rules.
   skills:
   - name: best-practices-audit
     path: modules/best-practices/skills/best-practices-audit/SKILL.md
@@ -159,9 +160,9 @@ modules:
     tags: []
     command: true
     summary: Audit a repository against every best-practices rule skill (containers, uv, Python, FastAPI,
-      databases, repo hygiene, Go, gRPC, QPKG, Claude Code) with a fill-in checklist that gives each rule
-      pass, fix, review or n/a plus evidence, split across agents by topic file, gated by `rules.py checklist
-      --verify`; then offers each fix one at a time with per-finding approval.
+      databases, repo hygiene, shell, Go, gRPC, QPKG, Claude Code) with a fill-in checklist that gives
+      each rule pass, fix, review or n/a plus evidence, split across agents by topic file, gated by `rules.py
+      checklist --verify`; then offers each fix one at a time with per-finding approval.
   - name: claude-code-best-practices
     path: modules/best-practices/skills/claude-code-best-practices/SKILL.md
     harness:
@@ -285,6 +286,19 @@ modules:
       SHA pinning, OIDC, permissions, concurrency, timeout-minutes, runs-on, zizmor, actions.lock / gh-actions-lock),
       CodeQL, secret scanning push protection (gitleaks), Repository Rulesets, CODEOWNERS, .gitignore/.env
       hygiene, .gitattributes/.editorconfig, or justfile task-runner recipes.
+  - name: shell-best-practices
+    path: modules/best-practices/skills/shell-best-practices/SKILL.md
+    harness:
+    - claude
+    - dsh
+    - pi
+    tags: []
+    command: true
+    summary: Use when writing, reviewing or linting shell scripts — `.sh` and `.bash` files, files with
+      a `#!/bin/sh` or `#!/usr/bin/env bash` shebang, sourced shell libraries, `.bats` tests, `.shellcheckrc`,
+      ShellCheck directives, shfmt and `.editorconfig` shell settings — or when asked about quoting, `"$@"`,
+      arrays, `[[ ]]`, `set -e`, `PIPESTATUS`, `local`, `eval`, `command -v`, portability between bash
+      and POSIX sh, or bats-core tests.
   - name: uv-best-practices
     path: modules/best-practices/skills/uv-best-practices/SKILL.md
     harness:
