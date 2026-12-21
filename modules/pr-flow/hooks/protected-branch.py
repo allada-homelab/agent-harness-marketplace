@@ -55,10 +55,12 @@ def protected_main(d):
     if len(lines) != 4:
         return None
     top, git_dir, common_dir, branch = lines
-    if branch not in PROTECTED:
-        return None
     if git_dir != common_dir:
         return None  # linked worktree: a branch here is the agent's own
+    # The repo's default branch is protected whatever it is called.
+    if branch not in PROTECTED and git(
+            d, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").stdout.strip() != f"origin/{branch}":
+        return None
     if git(d, "config", "--bool", "pr-flow.allowMainCheckout").stdout.strip() == "true":
         return None
     return top, branch
