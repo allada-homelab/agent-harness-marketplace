@@ -82,8 +82,9 @@ corpus.py mine-next --run RUN --n N --brief
 
 It claims the next N sessions and prints each one's reader brief, filled from the run
 (paths, run id, reading mode, flags and anchor ords, the redo line, sub-fanout, instructions
-paths), after a `----- reader brief: <native_id>` line. Dispatch one reader per brief, in the
-background, with the brief verbatim as its prompt; never retype a session id. Without
+paths), after a `----- reader brief: <native_id>` line, then `brief file: <path>`, the same
+text on disk. Dispatch one reader per brief, in the background, with the prompt `Read <path>
+and follow it exactly.`; never retype a brief or a session id. Without
 `--brief` it prints one
 `native_id<TAB>project<TAB>subagent_count<TAB>redo<TAB>flags<TAB>anchors<TAB>mode<TAB>pages`
 line each. `flags` are the sweep's issue kinds and the review's present categories,
@@ -103,7 +104,7 @@ filler. If it fails either check, fix the brief or the settings, then dispatch t
 
 A reader replies with one line, `<native_id> rc=<code> <high>/<medium>/<low> <top finding>`;
 `rc` is its `analyzed … --run-id` check, and anything but 0 means it is not done. Whenever a
-reader returns, run `mine-next --run RUN --n 1 --brief` and dispatch the brief it prints,
+reader returns, run `mine-next --run RUN --n 1 --brief` and dispatch its brief file the same way,
 until it prints nothing and every reader has returned, or the user stops the run.
 A session is done when its analysis is recorded in this run. A reader that returns without
 recording one is retried once with `mine-next --reclaim --n 1 --brief` only after every other reader
