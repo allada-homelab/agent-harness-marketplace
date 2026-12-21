@@ -179,6 +179,7 @@ Frontmatter (the OKF keys plus this library's `x-bp-` profile keys):
 | `tags` | yes, 1–3 | Cross-cutting subjects that link rules across skills (`asyncio`, `secrets`, `supply-chain`). See "Tags". |
 | `x-bp-when` | no | The rule's applicability tag. See "Applicability". |
 | `x-bp-requires` | no | The rule's version floor. See "Version floors". |
+| `x-bp-optional` | no | `true` makes the rule optional by default: `rules.py checklist` leaves it out of an audit unless run with `--include-optional`. The only accepted value is `true`; a required rule omits the key. |
 | `status`, `superseded_by` | retired rules only | See "Retiring or consolidating a rule". |
 
 Notes:
@@ -499,7 +500,7 @@ Exits non-zero on:
 
 1. **Rule filename** — a file in a topic directory other than `index.md` that is not `<ID>--<slug>.md` (`^[A-Z]{2,7}-[0-9]{3,}`, then a lowercase kebab slug).
 2. **Rule ID collision** — the same ID in two files anywhere in the library. (A prefix used by two skills is a warning.)
-3. **Frontmatter** — missing or invalid YAML, a duplicate key, a grepped key (`type`, `title`, `description`, `tags`, `status`, `superseded_by`, `x-bp-when`, `x-bp-requires`) not written on one line, an unknown `x-bp-` key, `type` other than `Best-Practice Rule`, a missing `title` or `description`, or a `TODO` placeholder.
+3. **Frontmatter** — missing or invalid YAML, a duplicate key, a grepped key (`type`, `title`, `description`, `tags`, `status`, `superseded_by`, `x-bp-when`, `x-bp-requires`, `x-bp-optional`) not written on one line, an unknown `x-bp-` key, an `x-bp-optional` other than `true`, `type` other than `Best-Practice Rule`, a missing `title` or `description`, or a `TODO` placeholder.
 4. **Tags** — an active rule without 1–3 lowercase kebab-case tags. (A tag used by one rule only is a warning.)
 5. **`x-bp-requires` syntax** — a value that doesn't match the grammar in "Version floors".
 6. **`x-bp-when`** — a tag that is not a row of the skill's `## Applicability` table.

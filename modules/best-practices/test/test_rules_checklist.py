@@ -1,4 +1,5 @@
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -9,8 +10,8 @@ RULES = Path(__file__).resolve().parents[1] / "tools" / "rules.py"
 SKILL = "python-best-practices"
 
 
-def run(*args):
-    return subprocess.run([sys.executable, str(RULES), *args], text=True, capture_output=True)
+def run(*args, rules=RULES):
+    return subprocess.run([sys.executable, str(rules), *args], text=True, capture_output=True)
 
 
 def mark(path, status, evidence):
@@ -103,3 +104,45 @@ def test_refuses_unknown_skill(tmp_path):
     p = run("checklist", str(tmp_path / "cl"), "no-such-skill")
     assert p.returncode != 0
     assert "no rules in: no-such-skill" in p.stderr
+
+
+@pytest.fixture(scope="module")
+def flagged(tmp_path_factory):
+    """A copy of the library with PY-030 marked optional, and its rules.py."""
+    lib = tmp_path_factory.mktemp("lib")
+    for d in ("tools", "skills"):
+        shutil.copytree(RULES.parents[1] / d, lib / d)
+    for f in ("index.md", "CONVENTIONS.md"):
+        shutil.copy(RULES.parents[1] / f, lib / f)
+    rule = next((lib / "skills" / SKILL / "references").rglob("PY-030--*.md"))
+    rule.write_text(rule.read_text().replace("\n---\n", "\nx-bp-optional: true\n---\n", 1))
+    return lib / "tools" / "rules.py", rule
+
+
+def test_optional_rule_is_left_out_by_default(flagged, tmp_path):
+    rules, _ = flagged
+    p = run("checklist", str(tmp_path / "cl"), SKILL, rules=rules)
+    assert p.returncode == 0, p.stderr
+    assert "| PY-030 |" not in (tmp_path / "cl" / SKILL / "testing.md").read_text()
+    assert "1 rule(s) marked `x-bp-optional: true` are left out" in (tmp_path / "cl" / "00-overview.md").read_text()
+
+
+def test_include_optional_keeps_the_rule(flagged, tmp_path):
+    rules, _ = flagged
+    p = run("checklist", str(tmp_path / "cl"), SKILL, "--include-optional", rules=rules)
+    assert p.returncode == 0, p.stderr
+    assert "| PY-030 |" in (tmp_path / "cl" / SKILL / "testing.md").read_text()
+    assert "left out" not in (tmp_path / "cl" / "00-overview.md").read_text()
+
+
+def test_lint_accepts_true_and_rejects_other_values(flagged):
+    rules, rule = flagged
+    assert run("lint", rules=rules).returncode == 0
+    text = rule.read_text()
+    rule.write_text(text.replace("x-bp-optional: true", "x-bp-optional: yes-please"))
+    try:
+        p = run("lint", rules=rules)
+    finally:
+        rule.write_text(text)
+    assert p.returncode == 1
+    assert "x-bp-optional must be `true` (or omitted)" in p.stderr

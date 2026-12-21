@@ -153,7 +153,8 @@ this section. If a rule has no real exceptions, write "Never.
 Strict requirements:
 
 - **`type`, `title`, `description` and 1–3 `tags` are required**;
-  `x-bp-when` and `x-bp-requires` only when they apply.
+  `x-bp-when`, `x-bp-requires` and `x-bp-optional` only when they apply
+  (CONVENTIONS.md's frontmatter table says what each means).
 - **Every key on one line** (`tags: [a, b]`, never a block list) so
   `grep '^key: '` finds it; no key twice. Quote a value containing
   `: ` or starting with a backtick.
@@ -425,7 +426,7 @@ Exits non-zero on:
 
 1. **Rule filename** — a file in a topic directory, other than `index.md`, that is not `<ID>--<slug>.md`.
 2. **Rule ID collision** — one ID in two files anywhere in the library (a prefix shared by two skills is a warning).
-3. **Frontmatter** — invalid YAML, a duplicate key, a grepped key not on one line, an unknown `x-bp-` key, `type` other than `Best-Practice Rule`, a missing `title`/`description`, or a `TODO` placeholder.
+3. **Frontmatter** — invalid YAML, a duplicate key, a grepped key not on one line, an unknown `x-bp-` key, an `x-bp-optional` other than `true`, `type` other than `Best-Practice Rule`, a missing `title`/`description`, or a `TODO` placeholder.
 4. **Tags** — an active rule without 1–3 lowercase kebab-case tags (a tag only one rule uses is a warning).
 5. **`x-bp-requires` syntax** — a value that doesn't match the grammar above.
 6. **`x-bp-when`** — a tag that is not a row of the skill's `## Applicability` table.
