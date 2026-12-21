@@ -380,3 +380,32 @@ def test_guard_blocks_a_wrapped_stash_pop_in_any_worktree(repo):
 def test_guard_still_blocks_a_merge_that_is_not_fast_forward_only(repo):
     root, _ = repo
     assert guard(root, "git merge origin/main")[0] == 2
+
+
+@pytest.mark.parametrize("command", [
+    "/usr/bin/git commit -m x",                                     # git named by its path
+    "/usr/bin/env FOO=1 /usr/bin/git commit -m x",                  # and a wrapper named by its path
+    'echo "$(git commit -m x)"',                                    # a substitution inside double quotes
+    "echo `git commit -m x`",
+    'echo "$(echo "$1" | grep \'a"b\')"; git checkout -- README.md',   # quotes nested in a substitution
+    'echo "$(cat <<\'EOF\'\nan odd " quote\nEOF\n)"; git commit -m x',   # a quote in a heredoc body
+])
+def test_guard_reads_every_quoting_context_in_one_pass(repo, command):
+    root, _ = repo
+    rc, err = guard(root, command)
+    assert rc == 2 and "pr-flow start" in err
+
+
+def test_a_quoted_snippet_in_a_commit_message_is_not_read_as_commands(repo, tmp_path):
+    # The stash rule holds in every worktree, so a message quoting it used to block the commit.
+    root, _ = repo
+    wt = tmp_path / "wt"
+    git("worktree", "add", "-q", "-b", "feat/y", str(wt), cwd=root)
+    message = 'git commit -m "$(cat <<\'EOF\'\nquote the "old\ngit stash\nrule" here\nEOF\n)"'
+    assert guard(wt, message)[0] == 0
+
+
+def test_a_push_after_a_heredoc_with_a_quote_in_it_still_gets_the_hint(tmp_path):
+    command = 'git commit -q -m "$(cat <<\'EOF\'\nit\'s "odd\nEOF\n)" && git push'
+    assert "pr-flow -C <worktree> watch" in after_bash(tmp_path, command)
+
