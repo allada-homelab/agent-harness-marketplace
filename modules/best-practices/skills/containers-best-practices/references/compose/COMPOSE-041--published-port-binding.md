@@ -4,6 +4,9 @@ title: Publish only the ports the host needs, bound to `127.0.0.1` unless exposu
 description: Publish only ports the host needs; an unqualified `ports:` mapping binds 0.0.0.0 and bypasses the host firewall — bind dev-only ports to `127.0.0.1:HOST:CONTAINER` and don't publish backing services at all.
 tags: [network, least-privilege]
 x-bp-when: compose
+generated: {by: "process:rules-sweep", at: "2026-12-21T14:06:15.428062Z"}
+verified:
+  - {by: "process:rules-sweep", at: "2026-12-21T14:06:15.428062Z", x-bp-against: "docker/docs main@90c1b9e6bb98; uv 0.14.0; Engine 29.9.0; Compose 5.6.0"}
 ---
 
 **What.** Don't publish database, cache or queue ports: other services
@@ -35,8 +38,8 @@ services:
 
 The same applies to `docker run -p` in scripts.
 
-Cite: [compose reference — ports](https://docs.docker.com/reference/compose-file/services/#ports),
-[compose reference — expose](https://docs.docker.com/reference/compose-file/services/#expose).
+Cite: [compose reference — ports](https://docs.docker.com/reference/compose-file/workload-spec/#ports),
+[compose reference — expose](https://docs.docker.com/reference/compose-file/workload-spec/#expose).
 
 **When NOT to apply.** Services whose job is to accept outside traffic:
 the reverse proxy, a public API.

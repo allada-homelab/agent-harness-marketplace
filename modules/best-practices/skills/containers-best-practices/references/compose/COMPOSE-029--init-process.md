@@ -4,6 +4,9 @@ title: "Set `init: true` on services whose image has no init process"
 description: "Set `init: true` on services whose image runs the app as PID 1 without an init — signals get forwarded and zombies reaped; doesn't replace DOCKER-006 for images you build."
 tags: [signals, graceful-shutdown]
 x-bp-when: compose
+generated: {by: "process:rules-sweep", at: "2026-12-21T14:06:15.162495Z"}
+verified:
+  - {by: "process:rules-sweep", at: "2026-12-21T14:06:15.162495Z", x-bp-against: "docker/docs main@90c1b9e6bb98; uv 0.14.0; Engine 29.9.0; Compose 5.6.0"}
 ---
 
 **What.** When a long-lived service's image runs the app directly as
@@ -30,7 +33,7 @@ services:
     init: true
 ```
 
-Cite: [compose reference — init](https://docs.docker.com/reference/compose-file/services/#init).
+Cite: [compose reference — init](https://docs.docker.com/reference/compose-file/container-spec/#init).
 
 **When NOT to apply.** Images that already ship an init as their
 `ENTRYPOINT` (DOCKER-006 applied) — a second init adds nothing. It does

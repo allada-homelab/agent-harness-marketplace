@@ -36,14 +36,14 @@ Use when working with Dockerfiles, compose.yml, buildx, devcontainer.json, or .d
 
 * [SKILL.md](skills/containers-best-practices/SKILL.md) - when to apply it and how to find rules
 * [Buildx & cache backends](skills/containers-best-practices/references/buildx/index.md) - 16 rules (BUILDX-)
-* [docker-compose](skills/containers-best-practices/references/compose/index.md) - 39 rules (COMPOSE-)
+* [docker-compose](skills/containers-best-practices/references/compose/index.md) - 41 rules (COMPOSE-)
 * [Dev containers](skills/containers-best-practices/references/devcontainer/index.md) - 32 rules (DEVC-)
 * [Dockerfile authoring](skills/containers-best-practices/references/dockerfile/index.md) - 46 rules (DOCKER-)
 * [Go in containers](skills/containers-best-practices/references/go/index.md) - 6 rules (GOC-)
 * [Node.js, TypeScript, Bun & React](skills/containers-best-practices/references/node-js/index.md) - 9 rules (NODE-)
 * [Rust in containers](skills/containers-best-practices/references/rust/index.md) - 6 rules (RUST-)
 * [Security & build](skills/containers-best-practices/references/security-build/index.md) - 24 rules (SEC-)
-* [Python + uv](skills/containers-best-practices/references/uv-python/index.md) - 15 rules (UV-)
+* [Python + uv](skills/containers-best-practices/references/uv-python/index.md) - 16 rules (UV-)
 
 # databases-best-practices
 

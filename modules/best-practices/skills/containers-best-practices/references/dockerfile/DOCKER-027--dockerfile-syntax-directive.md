@@ -4,6 +4,9 @@ title: Pin `# syntax=docker/dockerfile:1` at the top of every Dockerfile
 description: Pin `# syntax=docker/dockerfile:1` at the top of every Dockerfile; don't pin an older minor like `:1.8`, except pin a full version when the file sets `# check=error=true`.
 tags: [pinning, compatibility]
 x-bp-when: dockerfile
+generated: {by: "process:rules-sweep", at: "2026-12-21T14:08:37.877669Z"}
+verified:
+  - {by: "process:rules-sweep", at: "2026-12-21T14:08:37.877669Z", x-bp-against: "docker/docs main@90c1b9e6bb98; uv 0.14.0; Docker Engine 29.9.0; buildx v0.38.0; Compose v5.6.0"}
 ---
 
 **What.** The very first line of every Dockerfile should be the syntax
@@ -52,6 +55,22 @@ every later flag (`--exclude`, `--parents`, `env=` secrets) and security
 fix. Pin a full version (or digest) only for a hard reproducibility
 requirement, or when the file sets `# check=error=true` (below), and bump
 it deliberately.
+
+Keep `1-labs` for the few flags the reference marks as unavailable in the
+stable syntax. At this pin those are `FROM --reset=<field>` and
+`LABEL --unset` / `ENV --unset` / `VOLUME --unset`. Source: https://github.com/docker/docs/blob/90c1b9e6bb9884162748baaccceb78117404dc0e/_vendor/github.com/moby/buildkit/frontend/dockerfile/docs/reference.md
+
+> Not yet available in stable syntax, use [`docker/dockerfile:1-labs`](#syntax)
+> version.
+
+`RUN --device` (BuildKit ≥0.20) is not one of them: it builds under `:1`, so
+a file on `1-labs` only for `--device` moves to `:1`. Observed on Docker
+Engine 29.9.0 / buildx v0.38.0: `RUN --device=vendor1.com/device` builds
+under `# syntax=docker/dockerfile:1` (this builder did not enforce the
+nonexistent CDI device); `FROM --reset=volume busybox` under `:1` fails with
+`dockerfile parse error on line 2: unknown flag: --reset` and builds under
+`:1-labs`. A reviewer can grep for `1-labs` and check that the file uses one
+of the labs-only flags.
 
 Docker's [Dockerfile overview](https://docs.docker.com/build/concepts/dockerfile/#dockerfile-syntax)
 says: "We recommend using `docker/dockerfile:1`, which always points to

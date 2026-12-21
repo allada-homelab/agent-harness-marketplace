@@ -4,6 +4,9 @@ title: Run init work as `pre_start` steps or a `service_completed_successfully` 
 description: "Run per-service setup (migrations, volume chown) as `pre_start` steps (Compose ≥5.3.0; skipped after success, rerun on definition change, failure or recreate); keep a `restart: \"no\"` one-shot gated by `service_completed_successfully` for setup several services share — it reruns on every `up`. Make both idempotent."
 tags: [migrations, configuration]
 x-bp-when: compose
+generated: {by: "process:rules-sweep", at: "2026-12-21T14:08:31.724651Z"}
+verified:
+  - {by: "process:rules-sweep", at: "2026-12-21T14:08:31.724651Z", x-bp-against: "docker/docs main@90c1b9e6bb98; uv 0.14.0; Docker Engine 29.9.0, Compose v5.6.0, buildx v0.38.0"}
 ---
 
 **What.** Setup that must finish before a service starts (migrations,
@@ -67,8 +70,22 @@ is; a seed script must use upserts or check for existing rows.
 ephemeral container (the service's image unless `image:` is set),
 after the service's `depends_on` conditions are met and before the
 service container starts. A non-zero exit stops the service and its
-dependents from starting. Steps join the service's networks and see its
-named volumes and bind mounts.
+dependents from starting. A step is a full container spec and inherits
+every attribute it doesn't declare from the service, including image,
+user, environment, volumes, networks, `cap_drop` and `read_only`.
+Re-declared attributes merge like override files (mappings merge, scalars
+replace, sequences append; `!override` and `!reset` are available). A step
+that must write where the service mounts read-only re-declares that mount
+read-write on the step; don't loosen the service's own mount.
+
+Source: https://github.com/docker/docs/blob/90c1b9e6bb9884162748baaccceb78117404dc0e/content/reference/compose-file/services.md
+
+> The step inherits every attribute it doesn't declare from the service.
+
+Observed on Compose v5.6.0: `config` showed a step inheriting `cap_drop:
+[ALL]`, `read_only`, the default network and the service image; its
+`user: root` replaced the service user; its `data:/data` mount merged
+without `read_only` while the service's own mount stayed read-only.
 
 ```yaml
 services:
@@ -98,13 +115,25 @@ v5.6.0 with a step that appends a line to a volume: one line after the
 first `up -d`, still one after a second `up -d` and a `restart`, two
 after `up -d --force-recreate`. So steps must still be idempotent.
 
-Limits: a step runs once for the service, not once per replica, and
-can't see per-instance mounts (`tmpfs`, anonymous volumes). On v5.6.0
+Limits: a step runs once for the whole service before any replica starts
+(`per_replica: false`, the default). On a scaled service it can't reach
+per-instance mounts (`tmpfs`, anonymous volumes), so data it shares with
+the service belongs in a named volume or bind mount. The reference
+documents `per_replica: true`, but Compose rejects it at `up`
+(v5.6.0: `pre_start[0]: per_replica is not yet supported; remove
+per_replica or set it to false`), as the init-containers how-to says;
+don't use it.
+
+Source: https://github.com/docker/docs/blob/90c1b9e6bb9884162748baaccceb78117404dc0e/content/manuals/compose/how-tos/init-containers.md
+
+> Per-replica execution (`per_replica: true`) is not yet supported.
+
+On v5.6.0
 its output appeared in neither the `up -d` output nor
 `docker compose logs`, so have a step print failures to somewhere you
 can read, or test it with a foreground `up`.
 
-Cite: [compose reference — depends_on](https://docs.docker.com/reference/compose-file/services/#depends_on),
+Cite: [compose reference — depends_on](https://docs.docker.com/reference/compose-file/workload-spec/#depends_on),
 [compose up](https://docs.docker.com/reference/cli/docker/compose/up/),
 [Init containers](https://docs.docker.com/compose/how-tos/init-containers/),
 [compose reference — pre_start](https://docs.docker.com/reference/compose-file/services/#pre_start),

@@ -29,6 +29,7 @@ is called out. The biggest cross-cuts:
 * [UV-012](UV-012--venv-anonymous-volume.md) - When bind-mounting a uv project for development (`-v .:/app`, compose `- .:/app`), add an anonymous volume `/app/.venv` after it so the image-built venv isn't hidden by the host's; after a rebuild run `docker compose up -V`. Prefer `develop.watch` with `ignore: .venv/` (COMPOSE-015); dev containers use DEVC-014.
 * [UV-013](UV-013--uv-run-pid1.md) - Never run `uv run` as production PID 1; put `/app/.venv/bin` on `PATH`, set `PYTHONUNBUFFERED=1` and `PYTHONDONTWRITEBYTECODE=1` at runtime (after build-time `UV_COMPILE_BYTECODE=1`), and invoke the app directly behind `tini`.
 * [UV-014](UV-014--shared-base-stage.md) - Share a single pinned `FROM ... AS base` stage across Python builder and runtime so copied `.venv` interpreter symlinks cannot drift across versions.
+* [UV-016](UV-016--uv-ca-store-per-stage.md) - Set `UV_TLS_CA_STORE=bundled` or `system` in every Dockerfile stage that runs uv against an index or a Python download; with `system`, install `ca-certificates` in that stage, since slim and distroless bases lack a system store. _(requires uv>=0.13.17)_
 
 ## When: `python-pip`
 

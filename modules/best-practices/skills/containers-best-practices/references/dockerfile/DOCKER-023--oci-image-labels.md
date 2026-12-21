@@ -4,6 +4,9 @@ title: Declare OCI image labels for traceability
 description: Declare OCI image labels (`org.opencontainers.image.source`, `.revision`, `.version`, `.created`, `.licenses`) for traceability; declare per-build ARGs after the last `RUN` so they don't bust its cache.
 tags: [documentation, supply-chain]
 x-bp-when: ci-build
+generated: {by: "process:rules-sweep", at: "2026-12-21T14:08:38.161163Z"}
+verified:
+  - {by: "process:rules-sweep", at: "2026-12-21T14:08:38.161163Z", x-bp-against: "docker/docs main@90c1b9e6bb98; uv 0.14.0; Docker Engine 29.9.0; buildx v0.38.0; Compose v5.6.0"}
 ---
 
 **What.** Production-bound images should declare the standard
@@ -94,6 +97,24 @@ time the action runs, so override that one label with the commit time:
   with:
     labels: ${{ steps.meta.outputs.labels }}
 ```
+
+With the `docker/github-builder` reusable workflow
+(`uses: docker/github-builder/.github/workflows/build.yml@...`), set
+`set-meta-labels: true` (and `set-meta-annotations: true` for OCI
+annotations). Source: https://github.com/docker/docs/blob/90c1b9e6bb9884162748baaccceb78117404dc0e/content/manuals/build/ci/github-actions/_index.md
+
+> The `set-meta-labels` and `set-meta-annotations` switches also apply generated
+> labels and annotations; both are disabled by default.
+
+Without them the image ships without the metadata-action OCI labels this
+rule requires, and nothing fails. Use `meta-labels` / `meta-annotations`
+(lists of custom values) to add or override single entries
+([manage tags and labels](https://docs.docker.com/build/ci/github-actions/manage-tags-labels/),
+[annotations](https://docs.docker.com/build/ci/github-actions/annotations/)).
+Observed in `docker/github-builder`'s `build.yml` at its current HEAD (not a
+pinned commit): `set-meta-labels` and `set-meta-annotations` are boolean
+inputs with `default: false`, and `meta-labels` / `meta-annotations` are
+string inputs. The workflow itself was not run.
 
 `docker/metadata-action` is the path of least resistance — it emits
 all the common OCI labels from the workflow's git context without

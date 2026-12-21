@@ -4,6 +4,9 @@ title: Set `pull_policy` explicitly for shared / production stacks
 description: Set `pull_policy` explicitly on shared / production stacks; the default `missing` silently runs stale images for mutable tags other than `latest` (which is always pulled). `daily` / `weekly` / `every_<duration>` sit in between.
 tags: [reproducibility, pinning]
 x-bp-when: compose
+generated: {by: "process:rules-sweep", at: "2026-12-21T14:06:14.887584Z"}
+verified:
+  - {by: "process:rules-sweep", at: "2026-12-21T14:06:14.887584Z", x-bp-against: "docker/docs main@90c1b9e6bb98; uv 0.14.0; Engine 29.9.0; Compose 5.6.0"}
 ---
 
 **What.** Compose's `pull_policy` controls when (or whether) Compose
@@ -37,7 +40,7 @@ services:
     pull_policy: missing
 ```
 
-Cite: [compose-file pull_policy](https://docs.docker.com/reference/compose-file/services/#pull_policy).
+Cite: [compose-file pull_policy](https://docs.docker.com/reference/compose-file/container-spec/#pull_policy).
 
 Valid values:
 

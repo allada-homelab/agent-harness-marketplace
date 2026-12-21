@@ -1,9 +1,13 @@
 ---
 type: Best-Practice Rule
 title: Use the compose `secrets:` block, not environment variables
-description: Use Compose's `secrets:` block (mounted as files under `/run/secrets/`) instead of `environment:` for any sensitive value — env vars leak via `docker inspect`, `/proc/<pid>/environ`, and logs. `file:` secrets are world-readable `0444` bind mounts; `uid`/`gid`/`mode` are ignored for them.
+description: Use Compose's `secrets:` block (mounted as files under `/run/secrets/`) instead of `environment:` for any sensitive value — env vars leak via `docker inspect`, `/proc/<pid>/environ`, and logs. `file:` secrets are bind mounts that keep the host file's own mode and owner; `uid`/`gid`/`mode` are ignored for them (with a Compose warning).
 tags: [secrets, configuration]
 x-bp-when: compose
+generated: {by: "process:rules-sweep", at: "2026-12-21T14:09:25.240322Z"}
+verified:
+  - {by: "process:rules-sweep", at: "2026-12-21T14:08:38.434074Z", x-bp-against: "docker/docs main@90c1b9e6bb98; uv 0.14.0; Docker Engine 29.9.0; buildx v0.38.0; Compose v5.6.0"}
+  - {by: "process:rules-sweep", at: "2026-12-21T14:09:25.240322Z", x-bp-against: "docker/docs main@90c1b9e6bb98; uv 0.14.0; Docker Engine 29.9.0; buildx v0.38.0; Compose v5.6.0"}
 ---
 
 **What.** For services that need credentials at runtime, declare them as
@@ -22,11 +26,19 @@ File-mounted secrets bypass all three: they don't appear in `docker
 inspect`, they're not in `/proc/<pid>/environ`, and they don't get
 trivially logged. They are **not** access-controlled inside the
 container, though: a `file:`-sourced secret is a bind mount of the host
-file, mounted with the default mode `0444` — readable by every user in
-the container — and Compose **silently ignores** `uid`, `gid` and `mode`
-for `file:` sources (they are only implemented for `environment:`
-sources). Treat the secret as readable by any process in the container,
-and keep the host file itself `0600`/`0400`.
+file, so the container sees the host file's own mode and owner. The `0444`
+default applies only where `mode` is honored, i.e. `environment:` sources.
+Compose ignores `uid`, `gid` and `mode` for `file:` sources, printing only
+a warning. Observed on Docker Compose v5.6.0 / Engine 29.9.0 with a host
+file at `600 1002:1002` and a secret requesting uid/gid `103`, mode `0440`:
+`docker compose config` printed `secrets.s.uid: uid is not supported outside
+Swarm mode and will be ignored` (likewise gid and mode), and inside the
+container `stat` showed `600 1002:1002`. (The Compose reference at the pinned
+commit still calls these keys "silently ignored"; the observation wins.) Treat the secret as readable by
+any process running as the file's owner, and keep the host file itself
+`0600`/`0400`. A non-root service user can then read it only if its uid
+owns the host file (or the host file's mode allows it); otherwise use an
+`environment:` source with `uid`/`mode`.
 
 **How.**
 
@@ -84,7 +96,7 @@ environment.
 The `secrets:` block also accepts:
 
 - `environment: VAR` — pull from compose's env at parse time (least secure of the three; OK for dev). The only source where the long-syntax `uid` / `gid` / `mode` take effect.
-- `file: ./path` — read from a host file; bind-mounted, `0444`, `uid`/`gid`/`mode` ignored.
+- `file: ./path` — read from a host file; bind-mounted with the host file's mode and owner, `uid`/`gid`/`mode` ignored with a Compose warning.
 - `external: true` — reference a secret managed outside compose. Swarm only: plain `docker compose up` without Swarm rejects it ("unsupported external secret"). Use it with `docker stack deploy`.
 
 Cite: [compose reference — services secrets](https://docs.docker.com/reference/compose-file/services/#secrets).
