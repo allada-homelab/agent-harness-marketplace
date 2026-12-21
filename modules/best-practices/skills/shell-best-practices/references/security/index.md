@@ -8,3 +8,4 @@ Inputs that a script must not let turn into options or code.
 
 * [SH-029](SH-029--dot-slash-globs.md) - Write a glob that expands into command arguments (`rm`, `mv`, `cp`, `chmod`, `tar`) as `./*` or `./*.ext`, or put `--` before it, so a file named `-rf` is a path and not an option.
 * [SH-030](SH-030--avoid-eval.md) - Do not use `eval`; build dynamic argument lists in arrays, assign computed variable names with `printf -v` only after checking the name is a plain identifier, and dispatch with `case`.
+* [SH-043](SH-043--mktemp-for-temp-files.md) - Create every temporary file or directory with `mktemp` (prefer one `mktemp -d "${TMPDIR:-/tmp}/name.XXXXXX"` directory per run), never a path built from `$$`, a fixed name or a timestamp.
