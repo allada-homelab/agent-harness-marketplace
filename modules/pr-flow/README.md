@@ -51,9 +51,6 @@ so parallel starts in one repo queue instead of failing on git's no-retry locks
   virtualenvs with `pyvenv.cfg`, preserving symlinks inside matched directories).
 - Records `--base` in `branch.<name>.pr-flow-base` so `open`, `watch`, and `teardown` stay
   consistent on non-default bases.
-- Run from a directory outside the repo (`pr-flow -C <repo> start …`), it names the worktree's
-  `CLAUDE.md` (else `AGENTS.md`) and `.wiki/index.md` on stderr, since a harness loads those only
-  for the directory its session started in. After `cd <repo> && …` it cannot tell, and says nothing.
 - Every fetch uses an explicit `+refs/heads/<b>:refs/remotes/origin/<b>` refspec so
   single-branch clones still populate tracking refs.
 
@@ -159,7 +156,9 @@ reports `teardown ok`. `teardown` run from a shell inside the worktree it would 
   `create`, and `apply <sha>` are allowed).
 - **`PostToolUse` (Edit/Write/NotebookEdit, Bash)**: hints once per session per repo when a
   tracked file is edited on a protected branch in the main checkout, and reminds after any
-  `git push` to run `pr-flow watch` before reporting the push.
+  `git push` to run `pr-flow watch` before reporting the push. After a `pr-flow start` in a repo
+  the session did not begin in (`CLAUDE_PROJECT_DIR`), it names the new worktree's `CLAUDE.md`
+  (else `AGENTS.md`) and `.wiki/index.md`, which the harness has not loaded.
 
 ## Tests
 

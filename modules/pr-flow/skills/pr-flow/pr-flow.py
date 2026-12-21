@@ -313,19 +313,6 @@ def _in_worktreeinclude(rel, include):
     return any(rel == inc or rel.is_relative_to(inc) for inc in include)
 
 
-def name_agent_files(caller_cwd, root, wt):
-    """A harness loads agent files only for the directory its session started in, so a caller outside
-    this repo has probably not seen the ones here."""
-    if not caller_cwd or any(caller_cwd.is_relative_to(p.resolve()) for p, _ in worktrees(root)):
-        return
-    # One of the two: AGENTS.md is often a symlink to CLAUDE.md.
-    steps = [f"read {wt / f}" for f in ("CLAUDE.md", "AGENTS.md") if (wt / f).is_file()][:1]
-    if (wt / ".wiki/index.md").is_file():
-        steps.append(f"grep {wt / '.wiki/index.md'}")
-    if steps:
-        warn(f"run from outside {root.name}: {' and '.join(steps)} before editing")
-
-
 def cmd_start(a):
     cwd = Path.cwd()
     ctx = repo_ctx(cwd)
@@ -357,7 +344,6 @@ def cmd_start(a):
         existing = worktree_for_branch(root, branch)
         if existing:
             warn(f"worktree for {branch} already exists")
-            name_agent_files(a.caller_cwd, root, existing)
             print(existing)
             return done("start", "ok", existing)
         fetch_tracking(base, root)
@@ -463,7 +449,6 @@ def cmd_start(a):
                 drop_stash(root, tag)
             except Fail as e:
                 warn(f"stash apply conflicted; entry '{tag}' kept for you to resolve: {e}")
-        name_agent_files(a.caller_cwd, root, wt)
         print(wt)
         return done("start", "ok", wt)
 

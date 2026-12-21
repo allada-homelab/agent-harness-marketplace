@@ -409,3 +409,57 @@ def test_a_push_after_a_heredoc_with_a_quote_in_it_still_gets_the_hint(tmp_path)
     command = 'git commit -q -m "$(cat <<\'EOF\'\nit\'s "odd\nEOF\n)" && git push'
     assert "pr-flow -C <worktree> watch" in after_bash(tmp_path, command)
 
+
+
+def started(tmp_path, wt, home, response=None, command="pr-flow -C /r start widget"):
+    """The hook after `pr-flow start` printed its verdict, in a session that began in `home`."""
+    said = f"{wt}\npr-flow: start ok {wt}\n"
+    ev = {"session_id": "s1", "cwd": str(tmp_path), "hook_event_name": "PostToolUse", "tool_name": "Bash",
+          "tool_input": {"command": command}, "tool_response": said if response is None else response(said)}
+    env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}
+    if home:
+        env["CLAUDE_PROJECT_DIR"] = str(home)
+    return hint_of(subprocess.run([sys.executable, str(HOOK)], input=json.dumps(ev), text=True,
+                                  capture_output=True, env=env))
+
+
+def linked_worktree(root, tmp_path, *files):
+    wt = tmp_path / "linked wt"
+    git("worktree", "add", "-q", "-b", "feat/widget", str(wt), cwd=root)
+    for name in files:
+        (wt / name).parent.mkdir(exist_ok=True)
+        (wt / name).write_text("x\n")
+    return wt
+
+
+@pytest.mark.parametrize("files, told", [
+    (["CLAUDE.md", "AGENTS.md", ".wiki/index.md"], "read {wt}/CLAUDE.md and grep {wt}/.wiki/index.md for"),
+    (["AGENTS.md"], "loaded: read {wt}/AGENTS.md before editing"),
+    ([".wiki/index.md"], "loaded: grep {wt}/.wiki/index.md for"),
+])
+def test_start_from_a_session_begun_elsewhere_names_the_repos_agent_files(repo, tmp_path, files, told):
+    root, _ = repo
+    wt = linked_worktree(root, tmp_path, *files)
+    assert told.format(wt=wt) in started(tmp_path, wt, home=tmp_path)
+
+
+def test_start_hint_survives_cd_and_reads_claudes_native_tool_response(repo, tmp_path):
+    # `cd <repo> && pr-flow start` in an earlier or the same command: only the session's own
+    # directory still says it began elsewhere. Claude sends {stdout, stderr}, the runners a string.
+    root, _ = repo
+    wt = linked_worktree(root, tmp_path, "CLAUDE.md")
+    hint = started(tmp_path, wt, home=tmp_path, command=f"cd {root} && pr-flow start widget | tail -1",
+                   response=lambda said: {"stdout": said.splitlines()[-1], "stderr": ""})
+    assert f"read {wt}/CLAUDE.md" in hint
+
+
+def test_start_hint_is_silent_when_the_session_already_loaded_the_repo(repo, tmp_path):
+    root, _ = repo
+    wt = linked_worktree(root, tmp_path, "CLAUDE.md")
+    assert started(tmp_path, wt, home=tmp_path)
+    for home in (root, wt, None):  # None: a harness that does not say where the session began
+        assert started(tmp_path, wt, home=home) is None, home
+    refused = lambda said: "pr-flow: uncommitted changes on main\n"  # noqa: E731
+    assert started(tmp_path, wt, home=tmp_path, response=refused) is None
+    (wt / "CLAUDE.md").unlink()
+    assert started(tmp_path, wt, home=tmp_path) is None  # nothing to read
