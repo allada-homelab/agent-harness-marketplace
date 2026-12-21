@@ -35,11 +35,13 @@ okf_version: "0.3"
 * [Test index built from SCHEMA fails migration with duplicate column](./test-index-user-version-zero-replays-migrations.md) - sqlite3 'duplicate column name: norm_key' in a test calling tr.build_fts or annotate: a SCHEMA-built index has user_version 0, so open_db replays MIGRATIONS; set the pragma.
 * [Transcript ingest FTS triggers dominate insert cost](./transcripts-fts-triggers-dominate-ingest.md) - transcripts.py ingest slowed to hours: per-row FTS5 triggers on messages cost ~100x the insert; v6 drops them and builds FTS in one pass — never reintroduce triggers, run `fts` when dirty.
 * [Untrusted worktree agent CLIs need more than a permission mode](./untrusted-worktree-agent-cli-isolation.md) - A permission mode alone does not isolate an agent CLI run on untrusted PR content; claude -p and codex exec need extra flags, and agy runs unisolated by decision.
+* [Workflow scripts cannot read per-agent token usage](./workflow-script-no-per-agent-usage.md) - A Claude Code Workflow script cannot read per-agent token usage: budget.spent() is turn-wide, so rules-sweep's output_tokens is a delta, not a run's cost.
 
 # Decision
 
 * [Dual-review posts only worth-raising findings](./dual-review-posts-only-worth-raising.md) - dual-agent-pr-review posts only blocking, non-blocking and unresolved findings as a pending draft; nits and not-worth-raising ones stay in final.md, since low tiers were noise.
 * [Repo-sweep ledger lives outside the checkout; sync clears the unit queue](./repo-sweep-ledger-outside-checkout.md) - repo-sweep ledger is a sqlite file under $XDG_STATE_HOME, not the repo, so parallel fix PRs never conflict; never run sync between a fixer finishing and repo-sweep pr, it drops the unit.
+* [rules-sweep --delta slices changelogs by release, not git diff](./rules-sweep-delta-slices-changelogs.md) - rules-sweep --delta reads a changelog source by release section, not git diff, because upstreams rotate old releases out; a diff shows thousands of false removals.
 
 # Runbook
 
