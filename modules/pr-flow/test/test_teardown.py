@@ -1,11 +1,10 @@
-import json
 import os
 import shutil
 import subprocess
 import time
 
 import pytest
-from pr_flow_testlib import git, run
+from pr_flow_testlib import gh_calls, git, run
 from test_watch import pr, check, last
 
 
@@ -309,7 +308,7 @@ def test_watch_merge_refuses_when_head_moved(repo):
     assert r.returncode == 2
     assert "head moved" in r.stderr
     assert wt.exists()
-    calls = [json.loads(l) for l in (wt / ".gh-log").read_text().splitlines()]
+    calls = gh_calls(wt)
     merge_call = next(c for c in calls if c[:2] == ["pr", "merge"])
     assert "--match-head-commit" in merge_call
     assert merge_call[merge_call.index("--match-head-commit") + 1] == head
@@ -337,7 +336,7 @@ def test_watch_without_merge_never_calls_merge(repo):
     wt = root / ".claude" / "worktrees" / "feat-n"
     r = run("watch", cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS")])]})
     assert r.returncode == 0
-    calls = [json.loads(l) for l in (wt / ".gh-log").read_text().splitlines()]
+    calls = gh_calls(wt)
     assert not any(c[:2] == ["pr", "merge"] for c in calls)
 
 
@@ -554,7 +553,7 @@ def pushed_pr_branch(repo, name, files):
 
 
 def merge_calls(wt):
-    return [c for c in (json.loads(l) for l in (wt / ".gh-log").read_text().splitlines()) if c[:2] == ["pr", "merge"]]
+    return [c for c in gh_calls(wt) if c[:2] == ["pr", "merge"]]
 
 
 def test_merge_if_only_merges_when_every_path_is_under_prefix(repo):
@@ -632,7 +631,7 @@ def test_merge_if_only_leaves_a_draft_in_a_deploying_repo_as_draft(repo):
     wt, head = pushed_pr_branch(repo, "depdraft", [".wiki/a.md"])
     r = run("-C", str(wt), "watch", "--merge-if-only", ".wiki/", cwd=root,
             replay={"pr_view": [pr(checks=[check("SUCCESS")], head=head, isDraft=True)]})
-    assert not any(c[:2] == ["pr", "ready"] for c in (json.loads(l) for l in (root / ".gh-log").read_text().splitlines()))
+    assert not any(c[:2] == ["pr", "ready"] for c in gh_calls(root))
     assert merge_calls(root) == []
 
 

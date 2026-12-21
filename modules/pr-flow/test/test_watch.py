@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from pr_flow_testlib import git, run
+from pr_flow_testlib import gh_calls, git, run
 
 
 def pr(state="OPEN", checks=(), mergeable="MERGEABLE", review="", head="h1", number=7,
@@ -31,10 +31,6 @@ def opened(repo):
 
 def last(r):
     return r.stdout.strip().splitlines()[-1]
-
-
-def gh_calls(wt):
-    return [json.loads(l) for l in (wt / ".gh-log").read_text().splitlines()]
 
 
 def commit(wt, path):
@@ -198,7 +194,7 @@ def test_no_checks_polls_within_grace_then_green_when_check_arrives(repo):
             replay={"pr_view": [pr(checks=[]), pr(checks=[]), pr(checks=[check("SUCCESS")])]})
     assert r.returncode == 0, r.stderr
     assert last(r) == "pr-flow: watch green https://github.com/o/r/pull/7"
-    calls = [json.loads(l) for l in (wt / ".gh-log").read_text().splitlines()]
+    calls = gh_calls(wt)
     assert sum(1 for c in calls if c[:2] == ["pr", "view"]) >= 3
 
 
@@ -221,7 +217,7 @@ def test_merge_refuses_on_grace_expired_green(repo):
     r = run("watch", "--merge", "--no-checks-grace", "0", cwd=wt, replay={"pr_view": [pr(checks=[])]})
     assert r.returncode == 0, r.stderr
     assert "refusing --merge" in r.stdout
-    calls = [json.loads(l) for l in (wt / ".gh-log").read_text().splitlines()]
+    calls = gh_calls(wt)
     assert not any(c[:2] == ["pr", "merge"] for c in calls)
 
 
@@ -295,7 +291,7 @@ def test_stale_pr_head_after_push_keeps_polling(repo):
             replay={"pr_view": [pr(checks=[check("SUCCESS")], head="stale"), pr(checks=[check("SUCCESS")], head=pushed)]})
     assert r.returncode == 0, r.stderr
     assert "stale" in r.stderr and pushed[:7] in r.stderr
-    calls = [json.loads(l) for l in (wt / ".gh-log").read_text().splitlines()]
+    calls = gh_calls(wt)
     assert sum(1 for c in calls if c[:2] == ["pr", "view"]) == 2
 
 
@@ -337,7 +333,7 @@ def test_stale_pr_head_past_grace_is_classified_but_merge_refuses(repo):
     assert r.returncode == 0, r.stderr
     assert "classifying it anyway" in r.stderr
     assert "refusing --merge" in r.stdout
-    calls = [json.loads(l) for l in (wt / ".gh-log").read_text().splitlines()]
+    calls = gh_calls(wt)
     assert not any(c[:2] == ["pr", "merge"] for c in calls)
 
 
@@ -430,7 +426,7 @@ def test_skipped_and_neutral_checks_count_as_passed(repo):
     r = run("watch", cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS"), check("SKIPPED"), check("NEUTRAL")])]})
     assert r.returncode == 0, r.stderr
     assert last(r) == "pr-flow: watch green https://github.com/o/r/pull/7"
-    calls = [json.loads(l) for l in (wt / ".gh-log").read_text().splitlines()]
+    calls = gh_calls(wt)
     assert sum(1 for c in calls if c[:2] == ["pr", "view"]) == 1
 
 
@@ -462,7 +458,7 @@ def test_no_runs_is_not_proof_when_a_workflow_runs_on_every_pr(repo):
     assert r.returncode == 0, r.stderr
     assert "no CI applies" not in r.stdout
     assert "refusing --merge" in r.stdout
-    calls = [json.loads(l) for l in (wt / ".gh-log").read_text().splitlines()]
+    calls = gh_calls(wt)
     assert not any(c[0] == "api" and "/actions/runs" in c[1] for c in calls)
 
 
@@ -485,7 +481,7 @@ def test_no_workflow_runs_but_not_clean_falls_back_to_unverified_grace(repo):
             replay={"pr_view": [pr(checks=[], mergeStateStatus="UNSTABLE")], "workflow_runs": 0})
     assert r.returncode == 0, r.stderr
     assert "no checks reported" in r.stdout and "refusing --merge" in r.stdout
-    calls = [json.loads(l) for l in (wt / ".gh-log").read_text().splitlines()]
+    calls = gh_calls(wt)
     assert not any(c[0] == "api" and "/actions/runs" in c[1] for c in calls)
 
 
@@ -613,7 +609,7 @@ def test_graphql_review_threads_paginates_across_pages(repo):
     r = run("watch", cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS")])], "graphql_responses": gql})
     assert r.returncode == 12
     assert "1 unresolved review thread(s)" in r.stdout
-    calls = [json.loads(l) for l in (wt / ".gh-log").read_text().splitlines()]
+    calls = gh_calls(wt)
     # Owner/repo parsed from pr["url"], so gh repo view was never needed!
     assert not any(c[:2] == ["repo", "view"] for c in calls)
     gql_calls = [c for c in calls if c[:2] == ["api", "graphql"]]
@@ -642,7 +638,7 @@ def test_workflow_runs_deferred_until_no_runs_confirm_elapsed(repo):
     r = run("watch", "--interval", "0", "--no-runs-confirm", "999", cwd=wt,
             replay={"pr_view": [pr(checks=[]), pr(checks=[check("SUCCESS")])], "workflow_runs": 0})
     assert r.returncode == 0, r.stderr
-    calls = [json.loads(l) for l in (wt / ".gh-log").read_text().splitlines()]
+    calls = gh_calls(wt)
     assert not any(c[0] == "api" and "/actions/runs" in c[1] for c in calls)
 
 

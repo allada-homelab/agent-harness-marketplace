@@ -1,11 +1,5 @@
-import json
-
 import pytest
-from pr_flow_testlib import git, run
-
-
-def gh_calls(root):
-    return [json.loads(l) for l in (root / ".gh-log").read_text().splitlines()]
+from pr_flow_testlib import gh_calls, git, run
 
 
 def body(wt, text="Why.\n\nVerified by: pytest -q (12 passed)\nLive: n/a — no runtime path\n"):

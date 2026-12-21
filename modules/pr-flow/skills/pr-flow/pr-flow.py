@@ -7,6 +7,7 @@ binaries so tests replay recorded answers. Final stdout line is a stable interfa
 """
 import argparse
 import fcntl
+import functools
 import glob
 import json
 import os
@@ -249,20 +250,24 @@ def copy_worktreeinclude(root, wt, rel_paths):
             shutil.copy2(src, dst)
 
 
-def stash_sha(root, tag):
-    for line in git("stash", "list", "--format=%H %gs", cwd=root).splitlines():
-        sha, subject = line.split(" ", 1)
+def _stash_entry(root, tag):
+    """(sha, stash@{n}) of the entry whose message ends with `tag`, or None."""
+    for line in git("stash", "list", "--format=%H %gd %gs", cwd=root).splitlines():
+        sha, ref, subject = line.split(" ", 2)
         if subject.endswith(tag):
-            return sha
+            return sha, ref
     return None
 
 
+def stash_sha(root, tag):
+    entry = _stash_entry(root, tag)
+    return entry and entry[0]
+
+
 def drop_stash(root, tag):
-    for line in git("stash", "list", "--format=%gd %gs", cwd=root).splitlines():
-        ref, subject = line.split(" ", 1)
-        if subject.endswith(tag):
-            git("stash", "drop", "-q", ref, cwd=root)
-            return
+    entry = _stash_entry(root, tag)
+    if entry:
+        git("stash", "drop", "-q", entry[1], cwd=root)
 
 
 def _resolve_carry_path(p, cwd, root_r):
@@ -401,14 +406,8 @@ def cmd_start(a):
             copy_worktreeinclude(root, wt, include)
         except (Fail, OSError) as e:
             if wt_created:
-                try:
-                    git("worktree", "remove", "--force", wt, cwd=root)
-                except Fail:
-                    pass
-                try:
-                    git("branch", "-D", branch, cwd=root)
-                except Fail:
-                    pass
+                git("worktree", "remove", "--force", wt, cwd=root, check=False)
+                git("branch", "-D", branch, cwd=root, check=False)
             # The carried work is only in the stash at this point: put it back where it came from
             # before failing, so a failed start is a no-op rather than a hidden stash entry.
             if tag:
@@ -511,9 +510,13 @@ def pushed_head(cwd, branch):
         return None
 
 
+def _repo_target(owner, repo):
+    """`owner/repo` for a gh api path; gh fills the literal placeholder from the current repo."""
+    return f"{owner}/{repo}" if owner and repo else "{owner}/{repo}"
+
+
 def _runs_endpoint(sha, per_page, owner=None, repo=None):
-    target = f"{owner}/{repo}" if owner and repo else "{owner}/{repo}"
-    return f"repos/{target}/actions/runs?head_sha={sha}&per_page={per_page}"
+    return f"repos/{_repo_target(owner, repo)}/actions/runs?head_sha={sha}&per_page={per_page}"
 
 
 def workflow_runs_for(cwd, sha, owner=None, repo=None):
@@ -642,7 +645,7 @@ def _matches(patterns, value):
     return hit
 
 
-def _event_runs(event, filters, changed, branch, base):
+def _event_runs(event, filters, list_changed, branch, base):
     keys = filters.keys()
     if event == "push" and {"tags", "tags-ignore"} & keys and not {"branches", "branches-ignore"} & keys:
         return False  # a tags-only push trigger never fires on a branch push
@@ -651,6 +654,9 @@ def _event_runs(event, filters, changed, branch, base):
         return False
     if "branches-ignore" in keys and _matches(filters["branches-ignore"], ref):
         return False
+    if not {"paths", "paths-ignore"} & keys:
+        return True
+    changed = list_changed()
     if changed is None:
         return True
     if "paths" in keys and not any(_matches(filters["paths"], p) for p in changed):
@@ -667,20 +673,21 @@ def ci_workflow(ctx, cwd, head, base):
     """
     root = Path(git("rev-parse", "--show-toplevel", cwd=cwd))
     files = sorted((root / ".github" / "workflows").glob("*.y*ml"))
-    changed = changed_paths(ctx, cwd, head) if files else None
+    # Listed only for a trigger with a path filter (it costs a fetch), and then once.
+    list_changed = functools.cache(lambda: changed_paths(ctx, cwd, head))
     for f in files:
         try:
             events = workflow_events(f.read_text())
         except OSError:
             return f.name
-        if any(_event_runs(e, flt, changed, ctx.branch, base) for e, flt in events.items()):
+        if any(_event_runs(e, flt, list_changed, ctx.branch, base) for e, flt in events.items()):
             return f.name
     return None
 
 
 def required_checks(cwd, base, owner=None, repo=None):
     """Check names branch protection or a ruleset requires on `base`; None when gh cannot say."""
-    target = f"{owner}/{repo}" if owner and repo else "{owner}/{repo}"
+    target = _repo_target(owner, repo)
     try:
         out = gh("api", f"repos/{target}/branches/{base}", "--jq",
                  ".protection.required_status_checks.contexts // [] | .[]", cwd=cwd)
@@ -716,14 +723,13 @@ def check_name(c):
     return c.get("name") or c.get("context")
 
 
-def run_id(c):
-    m = RUN_ID.search(c.get("detailsUrl") or "")
-    return int(m.group(1)) if m else 0
-
-
 def _run_job(c):
     m = RUN_ID.search(c.get("detailsUrl") or "")
     return (int(m.group(1)), int(m.group(2) or 0)) if m else (0, 0)
+
+
+def run_id(c):
+    return _run_job(c)[0]
 
 
 def live_checks(pr):
@@ -1422,17 +1428,12 @@ def cmd_watch(a):
                 print(f"PR is a draft; mark it ready with `gh pr ready {pr.get('url', '')}`, or watch its CI with "
                       "`pr-flow watch --draft`")
             else:
-                reasons = []
-                if threads["n"] > 0 or pr.get("reviewDecision") == "CHANGES_REQUESTED":
-                    reasons.append(f"{threads['n']} unresolved review thread(s) ({threads['outdated']} outdated, not counted); "
-                                   f"reviewDecision={pr.get('reviewDecision') or '-'}")
-                if pr.get("mergeStateStatus") == "BLOCKED":
-                    reasons.append("blocked by branch protection (approval or required check missing)")
-                if not reasons:
-                    reasons.append(f"{threads['n']} unresolved review thread(s) ({threads['outdated']} outdated, not counted); "
-                                   f"reviewDecision={pr.get('reviewDecision') or '-'}")
-                for r_line in reasons:
-                    print(r_line)
+                blocked = pr.get("mergeStateStatus") == "BLOCKED"
+                if threads["n"] > 0 or pr.get("reviewDecision") == "CHANGES_REQUESTED" or not blocked:
+                    print(f"{threads['n']} unresolved review thread(s) ({threads['outdated']} outdated, not counted); "
+                          f"reviewDecision={pr.get('reviewDecision') or '-'}")
+                if blocked:
+                    print("blocked by branch protection (approval or required check missing)")
         elif verdict == "conflict":
             print(f"conflicts with base; in the worktree: {sync_hint(ctx, cwd, branch_base(ctx.main_root, ctx.branch))}, "
                   "watch again")

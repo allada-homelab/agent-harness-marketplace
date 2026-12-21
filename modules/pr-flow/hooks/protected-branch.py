@@ -15,19 +15,18 @@ A repo whose convention is to change the protected branch directly opts out with
 `git config pr-flow.allowMainCheckout true`. Runs on Claude natively and on pi/dsh through
 their hook runners (same stdin shape).
 """
-import hashlib
 import json
 import os
 import re
-import subprocess
 import sys
-import tempfile
 
 PROTECTED = {"main", "master", "dev", "develop", "production", "release"}
 EDIT_TOOLS = {"Edit", "Write", "NotebookEdit"}
 MUTATING = {"commit", "checkout", "switch", "reset", "clean", "rebase", "merge", "cherry-pick", "revert",
             "restore", "am", "pull", "stash"}
-GIT_VAL_FLAGS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"}
+# Global flags that take a separate value; -C, -c, --git-dir and --work-tree are walked by name.
+GIT_VAL_FLAGS = {"--namespace", "--super-prefix", "--config-env"}
+STASH_READ = ("list", "show", "create")
 GIT_REPO_ENV = {"GIT_DIR", "GIT_WORK_TREE"}
 ENV_ASSIGN = re.compile(r"^[A-Za-z_]\w*=")
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
@@ -36,6 +35,7 @@ HEREDOC_DELIM = re.compile(r"""^\s*(?:'([^']+)'|"([^"]+)"|\\(\S+)|([^\s;&|<>()'"
 
 
 def git(d, *args):
+    import subprocess  # here and in hint(): most Bash calls this hook sees never need them
     return subprocess.run(["git", "-C", d, *args], capture_output=True, text=True, timeout=3)
 
 
@@ -335,7 +335,7 @@ def _stash_allowed(rest):
     if not rest:
         return False
     sub = rest[0]
-    if sub in ("list", "show", "create"):
+    if sub in STASH_READ:
         return True
     if sub == "apply":
         return any(not t.startswith("-") for t in rest[1:])
@@ -358,7 +358,7 @@ def block(ev):
                     "-m wip`); `git stash create`/`apply <sha>` do not set the working tree aside.")
         if verb not in MUTATING or (verb == "pull" and "--ff-only" in rest):
             continue
-        if verb == "stash" and rest and rest[0] in ("list", "show", "create"):
+        if verb == "stash" and rest and rest[0] in STASH_READ:
             continue
         hit = protected_main(target) if target else None
         if hit:
@@ -391,7 +391,7 @@ def hint(ev):
     if not fp:
         return None
     base = ev.get("cwd") or os.getcwd()
-    fp = os.path.abspath(fp if os.path.isabs(fp) else os.path.join(base, fp))
+    fp = os.path.abspath(os.path.join(base, fp))
     d = os.path.dirname(fp)
     hit = protected_main(d)
     if not hit:
@@ -399,6 +399,8 @@ def hint(ev):
     root, branch = hit
     if git(d, "ls-files", "--error-unmatch", "--", fp).returncode:
         return None  # untracked: .env, overlays, scratch
+    import hashlib
+    import tempfile
     sid = str(ev.get("session_id") or os.getppid())
     sid_hash = hashlib.sha256(sid.encode()).hexdigest()[:16]
     # Own 0700 dir per user: in shared /tmp another local user could pre-create the marker
