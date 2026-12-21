@@ -128,6 +128,19 @@ def findings_path(dest_root: Path) -> Path:
     return dest_root / "findings.db"
 
 
+def work_dir(dest_root: Path, run_id: int) -> Path:
+    """Where one run's readers keep notes, pages and analysis files: one subdir per session."""
+    return dest_root / "work" / f"run-{run_id}"
+
+
+def write_private(path: Path, text: str) -> None:
+    """Derived transcript data stays on device: never inside a git worktree."""
+    from transcripts import assert_outside_worktree  # noqa: PLC0415  transcript-ingest
+    assert_outside_worktree(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
 def now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -1129,7 +1142,10 @@ GIT_ACTION = re.compile(
     r"(git (?:-C \S+ )?(?:commit|push)[^&;|\n]{0,90}|pr-flow (?:-C \S+ )?(?:open|watch --merge)"
     r"|gh pr (?:create|merge)[^&;|\n]{0,40})")
 WHOLE = 10**12  # a cap no text reaches: `read` never cuts the final report
-PAGE_CHARS = 30000
+# Claude Code shows about 30,000 characters of Bash output inline and spills the rest to a
+# file. At 30,000 a page plus its header passed that on 132 of 557 pages of a real 76-session
+# run; at 26,000 none did (largest 28,891 chars).
+PAGE_CHARS = 26000
 EXPAND_CHARS = 4000
 OUTCOMES = ("completed", "partial", "abandoned", "failed", "unclear")
 TARGETS = ("doctrine", "skill", "tool", "harness", "prompt")
@@ -1138,6 +1154,11 @@ GOAL_MAX, SUMMARY_MAX, NOTE_MAX, LABEL_MAX = 300, 1500, 500, 60
 EVIDENCE_LISTS = ("turning_points", "went_well", "went_badly", "optimizations")
 ANALYSIS_KEYS = ("goal", "outcome", "summary", *EVIDENCE_LISTS, "root_causes", "recommendations")
 SEVERITIES = ("high", "medium", "low")
+# Optional: how the session delegated, judged from its own view of each brief and report, so
+# most subagent transcripts need no analysis of their own.
+DELEGATION_KINDS = ("weak_brief", "relied_unverified", "over_claim", "wasted_dispatch")
+BRIEF_QUALITIES = ("good", "mixed", "poor")
+OPTIONAL_ANALYSIS_KEYS = ("delegation",)
 # A new label this close (difflib ratio) to a recorded one is likely a synonym; it also pairs
 # some unrelated labels, which a warning can afford.
 LABEL_SIMILAR = 0.8
@@ -1537,6 +1558,9 @@ def cmd_read(args) -> int:
     dest = resolve_dest(args.dest)
     conn = connect(dest)
     session = resolve_session(conn, args.session)
+    if args.out and (args.run_id is None or args.index or args.all or args.around is not None):
+        print("--out writes one --page and needs --run-id", file=sys.stderr)
+        return 2
     harness, native_id = session[1], session[2]
     mode, pages, units = read_pages(conn, session, args)
 
@@ -1576,11 +1600,16 @@ def cmd_read(args) -> int:
         f"page {args.page}/{len(pages)} · ords {page[0].ord}–{page[-1].ord} · "
         f"`RESULT … ok N chars` is a hidden result: `review.py expand {native_id} <ord>` shows it"
     )
-    print("\n".join(header + [""] + [u.text for u in page]))
-    if args.page < len(pages):
-        print(f"\n(next: --page {args.page + 1})")
-    else:
-        print("\n(last page)")
+    text = "\n".join(header + [""] + [u.text for u in page])
+    more = f"(next: --page {args.page + 1})" if args.page < len(pages) else "(last page)"
+    if args.out:  # one file per page, in this session's own dir: never a name a sibling shares
+        path = work_dir(dest, args.run_id) / native_id / "pages" / f"p{args.page}.txt"
+        write_private(path, text + "\n")
+        print(f"page {args.page}/{len(pages)} of {native_id}: {len(text):,} chars written to "
+              f"{path}\n{more}")
+        return 0
+    print(text)
+    print(f"\n{more}")
     return 0
 
 
@@ -1670,9 +1699,10 @@ def validate_analysis(analysis, conn, session_id: int, harness: str) -> dict:
             errors.append(str(exc))
 
     missing = [k for k in ANALYSIS_KEYS if k not in analysis]
-    extra = [k for k in analysis if k not in ANALYSIS_KEYS]
+    extra = [k for k in analysis if k not in (*ANALYSIS_KEYS, *OPTIONAL_ANALYSIS_KEYS)]
     if missing or extra:
-        errors.append(f"keys must be exactly {', '.join(ANALYSIS_KEYS)}; missing: "
+        errors.append(f"keys must be {', '.join(ANALYSIS_KEYS)}, optionally "
+                      f"{', '.join(OPTIONAL_ANALYSIS_KEYS)}; missing: "
                       f"{', '.join(missing) or '-'}; unknown: {', '.join(extra) or '-'}")
     out = {"goal": collect(text_field, analysis, "goal", GOAL_MAX) if "goal" in analysis else None,
            "outcome": analysis.get("outcome"),
@@ -1729,9 +1759,29 @@ def validate_analysis(analysis, conn, session_id: int, harness: str) -> dict:
         if not errors:
             out["recommendations"].append(
                 {"target": rec["target"], "text": text.strip(), "fix": fix.strip()})
+    if "delegation" in analysis:
+        out["delegation"] = collect(validate_delegation, analysis["delegation"], conn,
+                                    session_id, harness)
     if errors:
         raise Invalid(*errors)
     return out
+
+
+def validate_delegation(section, conn, session_id: int, harness: str) -> dict:
+    if not isinstance(section, dict) or set(section) != {"brief_quality", "items"}:
+        raise Invalid("delegation: must be an object with exactly brief_quality and items")
+    if section["brief_quality"] not in BRIEF_QUALITIES:
+        raise Invalid(f"delegation.brief_quality must be one of {'/'.join(BRIEF_QUALITIES)}")
+    if not isinstance(section["items"], list):
+        raise Invalid("delegation.items: must be a list")
+    items = []
+    for i, item in enumerate(section["items"]):
+        where = f"delegation.items[{i}]"
+        clean = check_evidence(item, where, conn, session_id, harness)
+        if item.get("kind") not in DELEGATION_KINDS:
+            raise Invalid(f"{where}: kind must be one of {'/'.join(DELEGATION_KINDS)}")
+        items.append({**clean, "kind": item["kind"]})
+    return {"brief_quality": section["brief_quality"], "items": items}
 
 
 def coverage_gap(fconn, run_id: int, harness: str, native_id: str) -> str | None:
@@ -1998,16 +2048,27 @@ EXAMPLE_ANALYSIS = {
          "text": "After the same error twice, read the input that produced it before retrying.",
          "fix": "the user's standing instructions, Debugging section"},
     ],
+    "delegation": {
+        "brief_quality": "mixed",
+        "items": [
+            {"ord": 89, "quote": "Find out why npm install fails",
+             "note": "the brief left out the error text, so the subagent reran the install",
+             "kind": "weak_brief"},
+        ],
+    },
 }
 
 
 def cmd_analysis_shape(args) -> int:
-    print("analysis JSON — every key required, lists may be empty:\n")
+    print("analysis JSON — every key required but delegation, lists may be empty:\n")
     print(json.dumps(EXAMPLE_ANALYSIS, indent=2))
     print(f"\noutcome: {' | '.join(OUTCOMES)}")
     print(f"recommendations[].target: {' | '.join(TARGETS)}; fix: where the change goes "
           "(an instructions-file section, a skill, a hook, a repo doc, a tool)")
     print(f"went_badly[].severity: {' | '.join(SEVERITIES)}")
+    print(f"delegation (optional; give it when the session dispatched subagents): "
+          f"brief_quality {' | '.join(BRIEF_QUALITIES)}; items[].kind "
+          f"{' | '.join(DELEGATION_KINDS)}")
     print(f"went_badly[].category: a rubric category (`review.py rubric`) or {OTHER!r}; "
           f"label: a short kebab-case name for the problem, at most {LABEL_MAX} characters; "
           "reuse a recorded one (`review.py labels`)")
@@ -2026,18 +2087,22 @@ def latest_analysis(fconn, harness: str, native_id: str, run_id: int | None):
 
 
 def cmd_analyzed(args) -> int:
-    """transcript-analyze's first step: stop early when the session already has an analysis."""
+    """transcript-analyze's first step: stop early when the session already has an analysis.
+    With --run-id, a reader's hand-back gate: exit 1 unless every session has one in that run."""
     dest = resolve_dest(args.dest)
-    session = resolve_session(connect(dest), args.session)
-    found = latest_analysis(load_findings().open_findings(dest), session[1], session[2],
-                            args.run_id)
-    if not found:
-        print(f"not analyzed: {session[2]}" + (f" in run {args.run_id}" if args.run_id else ""))
-        return 0
-    print(f"Session {session[2]} was already analyzed (run {found[0]}, {found[1]}). View it: "
-          f"review.py render {session[2]} --run-id {found[0]}. To analyze it again, re-run "
-          "with --re-analyze.")
-    return 0
+    conn, fconn = connect(dest), load_findings().open_findings(dest)
+    missing = 0
+    for ident in args.session:
+        session = resolve_session(conn, ident)
+        found = latest_analysis(fconn, session[1], session[2], args.run_id)
+        if not found:
+            missing += 1
+            print(f"not analyzed: {session[2]}" + (f" in run {args.run_id}" if args.run_id else ""))
+            continue
+        print(f"Session {session[2]} was already analyzed (run {found[0]}, {found[1]}). View it: "
+              f"review.py render {session[2]} --run-id {found[0]}. To analyze it again, re-run "
+              "with --re-analyze.")
+    return 1 if missing and args.run_id is not None else 0
 
 
 def cell(text) -> str:
@@ -2083,6 +2148,9 @@ def cmd_render(args) -> int:
         ("Optimization opportunities",
          [cited(o) for o in a["optimizations"]] if "optimizations" in a else ["not recorded"]),
         ("What went well", [cited(w) for w in a["went_well"]]),
+        *([("Delegation", [f"briefs: {a['delegation']['brief_quality']}"]
+            + [f"{d['kind']} {cited(d)}" for d in a["delegation"]["items"]])]
+          if "delegation" in a else []),
         ("Proposed fixes", [f"{r['target']} → {r.get('fix', 'fix not recorded')}: {cell(r['text'])}"
                             for r in a["recommendations"]]),
     ]
@@ -2179,20 +2247,34 @@ def parse_maps(values: list[str] | None) -> list[tuple[str, str]]:
     return maps
 
 
-def learn_candidates(conn, fconn, *, harnesses, since, unlearned) -> list[dict]:
+def run_issues(fconn, run_id: int) -> dict[tuple[str, str], Counter]:
+    """One run's analyses: the high and medium issues in a lesson category, by category."""
+    out = {}
+    for harness, native_id, body in fconn.execute(
+            "SELECT harness, native_id, body FROM session_analyses WHERE run_id = ?", (run_id,)):
+        hits = Counter(b["category"] for b in json.loads(body)["went_badly"]
+                       if b["category"] in LESSON_CATEGORIES and b.get("severity") != "low")
+        if hits:
+            out[(harness, native_id)] = hits
+    return out
+
+
+def learn_candidates(conn, fconn, *, harnesses, since, unlearned, run_id=None) -> list[dict]:
     """Main sessions holding a lesson signal, best first: review findings in a lesson
-    category, a short user correction, an analysis that made recommendations."""
+    category, a short user correction, an analysis that made recommendations. With a run id
+    (a transcript-mine run), only that run's analyses, ranked by their lesson-category issues."""
     require_signals(conn)
+    issues = run_issues(fconn, run_id) if run_id is not None else None
     signals: dict[tuple[str, str], set] = {}
-    for harness, native_id, category in fconn.execute(
+    for harness, native_id, category in (() if issues is not None else fconn.execute(
         "SELECT DISTINCT harness, native_id, category FROM review_flags WHERE present = 1"
         " AND category IN (%s)" % ",".join("?" for _ in LESSON_CATEGORIES), LESSON_CATEGORIES,
-    ):
+    )):
         signals.setdefault((harness, native_id), set()).add(category)
-    for harness, native_id in fconn.execute(
+    for harness, native_id in (() if issues is not None else fconn.execute(
         "SELECT harness, native_id FROM session_analyses"
         " WHERE json_array_length(body, '$.recommendations') > 0"
-    ):
+    )):
         signals.setdefault((harness, native_id), set()).add("analysis")
     skip = set(fconn.execute("SELECT DISTINCT harness, native_id FROM session_lessons")
                ) if unlearned else set()
@@ -2203,13 +2285,16 @@ def learn_candidates(conn, fconn, *, harnesses, since, unlearned) -> list[dict]:
         " JOIN session_signals g ON g.session_id = s.id WHERE " + " AND ".join(where), params,
     ):
         key = (harness, native_id)
-        why: set[str] = set(signals.get(key, ()))
-        if correction is not None:
-            why.add("correction")
+        if issues is not None:  # a mine run: its own issue counts, not the index-wide signals
+            hits = issues.get(key, Counter())
+            why, score = set(hits), sum(hits.values())
+        else:
+            why = set(signals.get(key, ())) | ({"correction"} if correction is not None else set())
+            score = len(why)
         if not why or key in skip:
             continue
         out.append({"session_id": session_id, "harness": harness, "native_id": native_id,
-                    "cwd": cwd, "started_at": started_at, "score": len(why),
+                    "cwd": cwd, "started_at": started_at, "score": score,
                     "why": ",".join(sorted(why))})
     # Newest first within a score (two stable sorts): a recent lesson is likelier to still hold.
     out.sort(key=lambda r: r["started_at"] or "", reverse=True)
@@ -2226,7 +2311,7 @@ def cmd_learn_queue(args) -> int:
     rows = []
     # Attribution reads every tool call, so it runs only until the limit is filled.
     for row in learn_candidates(conn, fconn, harnesses=args.harness, since=args.since,
-                                unlearned=args.unlearned):
+                                unlearned=args.unlearned, run_id=args.run_id):
         repos = resolver.session_repos(conn, row.pop("session_id"), row.pop("cwd"))
         ranked = [slug for slug, _ in repos.most_common()]
         row["repo"] = ranked[0] if ranked else "-"
@@ -2455,6 +2540,9 @@ def main(argv: list[str] | None = None) -> int:
     rd.add_argument("--assistant-chars", type=int, default=8000)
     rd.add_argument("--args-chars", type=int, default=200)
     rd.add_argument("--run-id", type=int, help="log this page read for the coverage check")
+    rd.add_argument("--out", action="store_true",
+                    help="write the page to <cache>/work/run-<run id>/<session>/pages/pN.txt "
+                         "instead of printing it")
     rd.set_defaults(func=cmd_read)
 
     ex = sub.add_parser("expand", help="the full text behind one ord, paged")
@@ -2492,8 +2580,9 @@ def main(argv: list[str] | None = None) -> int:
     sh.set_defaults(func=cmd_analysis_shape)
 
     an = sub.add_parser("analyzed", help="whether a session already has a recorded analysis")
-    an.add_argument("session", help="native id or numeric id")
-    an.add_argument("--run-id", type=int, help="only an analysis recorded in this run")
+    an.add_argument("session", nargs="+", help="native id or numeric id; several allowed")
+    an.add_argument("--run-id", type=int,
+                    help="only an analysis recorded in this run; exit 1 if any session lacks one")
     an.set_defaults(func=cmd_analyzed)
 
     rn = sub.add_parser("render", help="a recorded analysis as a markdown report")
@@ -2511,6 +2600,9 @@ def main(argv: list[str] | None = None) -> int:
     lq.add_argument("--map", action="append", metavar="/FROM=TO",
                     help="rewrite a path prefix before attribution, e.g. a dev container's "
                          "/workspaces to the host directory holding the checkouts")
+    lq.add_argument("--run-id", type=int,
+                    help="only a transcript-mine run's analyzed sessions, ranked by their "
+                         "high and medium issues in a lesson category")
     lq.add_argument("--json", action="store_true", help="JSONL instead of a table")
     lq.set_defaults(func=cmd_learn_queue)
 
