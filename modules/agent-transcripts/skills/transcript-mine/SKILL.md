@@ -61,8 +61,8 @@ wait for it, then go on. When resuming, skip this step: the queue is fixed at pl
   [--re-analyze]`. `--instructions` names each of the user's standing agent instructions
   files (the global file their harness loads, and any file it includes); leave it out when
   there are none. It refuses a run name already used. It queues each
-  main session in the window with at least K human turns and one assistant message, newest
-  last activity first, applies the skip rule above, leaves out sessions active in the last
+  main session in the window with at least K human turns and one assistant message, the
+  sessions with the most sweep/review flags first, then newest last activity, applies the skip rule above, leaves out sessions active in the last
   hour (likely still running, this one included), starts the run in `findings.db` and prints
   its run id. Report its counts line, and relay its `… were already analyzed and were
   skipped; re-run with --re-analyze to include them.` line to the user exactly as printed.
@@ -81,10 +81,13 @@ corpus.py mine-next --run RUN --n N --brief
 ```
 
 It claims the next N sessions and prints each one's reader brief, filled from the run
-(paths, run id, reading mode, the redo line, sub-fanout, instructions paths), after a
-`----- reader brief: <native_id>` line. Dispatch one reader per brief, in the background,
-with the brief verbatim as its prompt; never retype a session id. Without `--brief` it
-prints one `native_id<TAB>project<TAB>subagent_count<TAB>redo<TAB>mode<TAB>pages` line each.
+(paths, run id, reading mode, flags and anchor ords, the redo line, sub-fanout, instructions
+paths), after a `----- reader brief: <native_id>` line. Dispatch one reader per brief, in the
+background, with the brief verbatim as its prompt; never retype a session id. Without
+`--brief` it prints one
+`native_id<TAB>project<TAB>subagent_count<TAB>redo<TAB>flags<TAB>anchors<TAB>mode<TAB>pages`
+line each. `flags` are the sweep's issue kinds and the review's present categories,
+`anchors` the ords they point at plus the user's corrections; `-` when none.
 
 `redo` is 1 when the session already has an analysis from another run (stale, or
 `--re-analyze`); its brief tells the reader to skip the `analyzed` check. `mode` is `outline`
