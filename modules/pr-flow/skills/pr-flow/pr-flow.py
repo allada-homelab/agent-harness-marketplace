@@ -37,8 +37,8 @@ class Fail(Exception):
 
 
 class _Retry(Exception):
-    """Internal: a transient gh failure inside classify()'s unresolved() callback. cmd_watch
-    catches this and treats it as 'keep polling' rather than a terminal verdict."""
+    """Internal: a transient gh failure (classify()'s unresolved() callback, a merge-queue read).
+    The caller's loop treats it as 'read again' rather than a terminal verdict."""
 
 
 class _Gone(Exception):
@@ -781,7 +781,7 @@ def unresolved_threads(cwd, number, owner=None, repo=None):
     outdated_n = 0
     cursor = None
     while True:
-        args = ["api", "graphql", "-f", f"query={THREADS_Q}", "-F", f"o={owner}", "-F", f"r={repo}",
+        args = ["api", "graphql", "-f", f"query={THREADS_Q}", "-f", f"o={owner}", "-f", f"r={repo}",
                 "-F", f"n={number}"]
         if cursor is not None:
             args += ["-f", f"c={cursor}"]
@@ -983,9 +983,20 @@ def do_merge(ctx, cwd, pr, deadline):
     else:
         # A PR GitHub holds in a merge queue (or for auto-merge) stays OPEN until the queue's
         # own CI passes; wait on it for what is left of watch's --timeout.
-        queued = None
+        queued, unread = None, 0
         while True:
-            last_state, q = merge_queue_state(cwd, pr)
+            try:
+                last_state, q = merge_queue_state(cwd, pr)
+                unread = 0
+            except _Retry as e:
+                # A PR waiting in the queue is not lost by one failed read of it.
+                unread += 1
+                warn(str(e))
+                if unread >= 5:
+                    raise Fail("merge requested, but the merge queue state could not be read 5 times in a row; "
+                               "not tearing down — watch again once gh answers")
+                time.sleep(15 * SLEEP_SCALE)
+                continue
             if last_state == "MERGED":
                 break
             if q in (None, "UNMERGEABLE"):
@@ -1010,15 +1021,14 @@ MERGE_QUEUE_Q = ("query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:
 def merge_queue_state(cwd, pr):
     """(PR state, why GitHub holds it): its merge-queue entry state (QUEUED, AWAITING_CHECKS,
     MERGEABLE, UNMERGEABLE, LOCKED), AUTO_MERGE when auto-merge is armed instead, or None when
-    GitHub holds it for neither (or gh cannot say)."""
+    GitHub holds it for neither. Raises _Retry when gh cannot say."""
     owner, repo = pr_owner_repo(pr)
     try:
-        out = json.loads(gh("api", "graphql", "-f", f"query={MERGE_QUEUE_Q}", "-F", f"o={owner}", "-F", f"r={repo}",
+        out = json.loads(gh("api", "graphql", "-f", f"query={MERGE_QUEUE_Q}", "-f", f"o={owner}", "-f", f"r={repo}",
                             "-F", f"n={pr['number']}", cwd=cwd))
         node = out["data"]["repository"]["pullRequest"]
     except (Fail, subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as e:
-        warn(f"could not read the merge queue state ({e})")
-        return None, None
+        raise _Retry(f"could not read the merge queue state ({e})") from e
     if node.get("isInMergeQueue"):
         return node.get("state"), (node.get("mergeQueueEntry") or {}).get("state") or "QUEUED"
     return node.get("state"), "AUTO_MERGE" if node.get("autoMergeRequest") else None

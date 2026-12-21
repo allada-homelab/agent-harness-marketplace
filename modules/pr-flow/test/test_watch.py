@@ -950,3 +950,14 @@ def test_watch_on_a_branch_without_a_pr_stops_after_three_polls(repo):
     assert r.returncode == 2
     assert "feat/w has no PR" in r.stderr and "pr-flow open" in r.stderr
     assert len(gh_calls(wt)) == 3
+
+
+def test_graphql_owner_and_repo_are_sent_as_strings(repo):
+    # gh turns a `-F` value that looks like a number or boolean into one, and the query wants strings
+    # (a repo named 2048, an owner named true).
+    _, wt = opened(repo)
+    r = run("watch", cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS")])]})
+    assert r.returncode == 0, r.stderr
+    call = next(c for c in gh_calls(wt) if c[:2] == ["api", "graphql"])
+    assert call[call.index("o=o") - 1] == "-f" and call[call.index("r=r") - 1] == "-f"
+    assert call[call.index("n=7") - 1] == "-F"

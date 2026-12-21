@@ -88,6 +88,9 @@ elif argv[:2] == ["api", "graphql"] and any("isInMergeQueue" in a for a in argv)
     answers = replay.get("merge_queue") or [{"state": "OPEN"}]
     cur = answers[0] if len(answers) == 1 else answers.pop(0)
     save()
+    if cur.get("__fail__"):
+        print("boom", file=sys.stderr)
+        sys.exit(1)
     print(json.dumps({"data": {"repository": {"pullRequest": cur}}}))
 elif argv[:2] == ["api", "graphql"]:
     gql_resps = replay.get("graphql_responses")
