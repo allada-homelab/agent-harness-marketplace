@@ -2475,3 +2475,113 @@ def test_ingest_stores_durations_and_appends_an_exported_task_output(tmp_path):
     note = _rows(conn, "SELECT text FROM messages WHERE native_id = 'n'")[0][0]
     assert note.endswith("<task-output>\nbuild ok rc=0\n</task-output>")
     assert _rows(conn, "SELECT native_id FROM messages WHERE turn_ms = 12000") == [("a2",)]
+
+
+def test_claude_side_records_become_events_once_each(tmp_path):
+    hooks = [{"command": "command hook 1", "durationMs": 66}, {"command": "command hook 2", "durationMs": 4100}]
+    request = {"type": "api-request", "id": "q1", "timestamp": "2026-01-01T00:00:00.500Z",
+               "querySource": "repl_main_thread", "params": {"model": "claude-opus-5-5"}}
+    pr = {"type": "pr-link", "prNumber": 5, "prRepository": "o/r",
+          "prUrl": "https://github.com/o/r/pull/5", "timestamp": "2026-01-01T00:00:03.000Z"}
+    parsed = _parse_lines(tmp_path, [
+        {"type": "permission-mode", "permissionMode": "default"},
+        _at("u", None, "2026-01-01T00:00:00.000Z", content="go"),
+        request, request,  # a resumed log repeats a record
+        {"type": "permission-mode", "permissionMode": "default"},
+        {"type": "permission-mode", "permissionMode": "auto"},
+        _at("a", "u", "2026-01-01T00:00:02.000Z", "assistant", "done"),
+        pr, {**pr, "timestamp": "2026-01-01T00:00:04.000Z"},
+        {"type": "system", "subtype": "stop_hook_summary", "uuid": "s", "parentUuid": "a",
+         "timestamp": "2026-01-01T00:00:05.000Z", "hookInfos": hooks, "hookAdditionalContext": []},
+        {"type": "system", "subtype": "model_fallback", "uuid": "f", "timestamp": "2026-01-01T00:00:06.000Z",
+         "originalModel": "claude-fable-5-1", "fallbackModel": "claude-sonnet-5"},
+        {"type": "system", "subtype": "api_error", "uuid": "e", "timestamp": "2026-01-01T00:00:07.000Z",
+         "error": {"message": "Connection error.", "formatted": "Unable to connect to API (ECONNRESET)",
+                   "connection": {"code": "ECONNRESET"}}},
+    ])
+    assert [(e.ts, e.kind, e.name, e.value, e.duration_ms) for e in parsed.events] == [
+        (None, "permission_mode", None, "default", None),  # before any timestamped record
+        ("2026-01-01T00:00:00.500Z", "api_request", "repl_main_thread", "claude-opus-5-5", None),
+        ("2026-01-01T00:00:00.500Z", "permission_mode", None, "auto", None),
+        ("2026-01-01T00:00:03.000Z", "pr_link", "o/r", "https://github.com/o/r/pull/5", None),
+        ("2026-01-01T00:00:05.000Z", "stop_hook", "command hook 1", None, 66),
+        ("2026-01-01T00:00:05.000Z", "stop_hook", "command hook 2", None, 4100),
+        ("2026-01-01T00:00:06.000Z", "model_fallback", "claude-fable-5-1", "claude-sonnet-5", None),
+        ("2026-01-01T00:00:07.000Z", "api_error", "ECONNRESET", "Unable to connect to API (ECONNRESET)", None),
+    ]
+    assert set(e.kind for e in parsed.events) <= set(tr.EVENT_KINDS)
+
+
+def test_ingest_appends_a_persisted_outputs_full_text_and_stores_events(tmp_path):
+    root = tmp_path / "cache"
+    project = root / "raw/claude/host/projects/-proj"
+    (project / "sess/tool-results").mkdir(parents=True)
+    (project / "sess/tool-results/b1.txt").write_text("line 1\n" + "x" * 3000 + "\nFAILED test_z")
+    preview = ("<persisted-output>\nOutput too large (3.0KB). Full output saved to: "
+               "/srv/agent/.claude/projects/-proj/sess/tool-results/b1.txt\n\n"
+               "Preview (first 2KB):\nline 1\n</persisted-output>")
+    _write_lines(project / "sess.jsonl", [
+        _at("u", None, "2026-01-01T00:00:00.000Z", content="go"),
+        {"type": "api-request", "id": "q1", "timestamp": "2026-01-01T00:00:00.500Z",
+         "querySource": "repl_main_thread", "params": {"model": "claude-opus-5-5"}},
+        _at("a", "u", "2026-01-01T00:00:01.000Z", "assistant", _tool_use("c1")),
+        _at("r", "a", "2026-01-01T00:00:02.000Z", content=_tool_result("c1", preview)),
+        # a path outside a tool-results dir is never read
+        _at("a2", "r", "2026-01-01T00:00:03.000Z", "assistant", _tool_use("c2")),
+        _at("r2", "a2", "2026-01-01T00:00:04.000Z", content=_tool_result(
+            "c2", "<persisted-output>\nFull output saved to: /etc/passwd\n</persisted-output>")),
+    ])
+    errors, conn = _ingested(root)
+    assert errors == 0
+    text = _rows(conn, "SELECT text FROM messages WHERE native_id = 'r'")[0][0]
+    assert text.startswith(preview) and text.endswith("FAILED test_z\n</full-output>")
+    assert "<full-output>" not in _rows(conn, "SELECT text FROM messages WHERE native_id = 'r2'")[0][0]
+    assert _rows(conn, "SELECT count(*) FROM messages_fts WHERE messages_fts MATCH 'test_z'") == [(1,)]
+    assert _rows(conn, "SELECT kind, name, value FROM events") == [
+        ("api_request", "repl_main_thread", "claude-opus-5-5")]
+
+
+def test_dsh_jobs_time_their_calls_and_approvals_and_retries_are_events(tmp_path):
+    side = [
+        {"type": "job/settled", "seq": 20, "time": 1700000004000, "data": {
+            "jobId": "bash-1", "kind": "bash", "startedAt": 1700000003100, "finishedAt": 1700000003600,
+            "toolCall": {"callId": "bash-fail"}, "status": "completed"}},
+        {"type": "approval/asked", "seq": 21, "time": 1700000010000, "data": {
+            "id": "ap1", "toolName": "bash", "callId": "bash-ok", "reason": "outside workspace"}},
+        {"type": "approval/decided", "seq": 22, "time": 1700000012500, "data": {"id": "ap1", "outcome": "rejected"}},
+        {"type": "approval/asked", "seq": 23, "time": 1700000013000, "data": {"id": "ap2", "toolName": "edit"}},
+        {"type": "llm/retry", "seq": 24, "time": 1700000014000, "data": {
+            "retry": 1, "failure": {"code": "SERVER", "message": "500: timeout"}}},
+    ]
+    root = tmp_path / "cache"
+    session = root / "raw/dsh/host/sessions/--tmp-proj--/session-7777"
+    session.mkdir(parents=True)
+    (session / "session.jsonl.zstd").write_bytes(
+        _frame([{**DSH_HEADER, "id": "session-7777"}]) + _frame(DSH_BASH_EXIT_CODE_TOOLS + side))
+    errors, conn = _ingested(root)
+    assert errors == 0
+    calls = dict(_rows(conn, "SELECT call_id, duration_ms FROM tool_calls"))
+    assert calls["bash-fail"] == 500  # the job's own start and finish, not message to result
+    assert calls["bash-ok"] == 4000  # no job: its message to its result, as before
+    assert _rows(conn, "SELECT ts, kind, name, value, duration_ms FROM events ORDER BY id") == [
+        (tr.to_iso(1700000010000), "approval", "bash", "rejected", 2500),
+        (tr.to_iso(1700000013000), "approval", "edit", None, None),
+        (tr.to_iso(1700000014000), "api_error", "SERVER", "500: timeout", None),
+    ]
+
+
+def test_a_v8_database_gains_the_events_table(tmp_path):
+    root = tmp_path / "cache"
+    root.mkdir()
+    conn = sqlite3.connect(root / "transcripts.db")
+    conn.execute("PRAGMA journal_mode=WAL")
+    for step in tr.MIGRATIONS[:8]:
+        for statement in step:
+            conn.execute(statement)
+    conn.execute("PRAGMA user_version = 8")
+    conn.commit()
+    conn.close()
+    conn = tr.open_db(root)
+    assert {r[1] for r in conn.execute("PRAGMA table_info(events)")} == {
+        "id", "session_id", "ts", "kind", "name", "value", "duration_ms"}
+    conn.close()

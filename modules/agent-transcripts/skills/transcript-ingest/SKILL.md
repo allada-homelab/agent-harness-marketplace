@@ -146,6 +146,9 @@ Options: `--dest DIR` overrides the cache root (default `$AGENT_TRANSCRIPT_DIR`,
   every other attachment (including PostToolUse hooks, which can repeat the tool output) and
   any non-JSON hook stdout is skipped. A `<task-notification>` row whose task output export
   kept (see `references/export.md`) has that output appended as `<task-output>…</task-output>`.
+  A Claude tool result cut to a `<persisted-output>` preview has the full text Claude saved
+  beside the log (`<session>/tool-results/<id>.txt`) appended as `<full-output>…</full-output>`,
+  its last 64 KiB when longer.
   `turn_ms` is set on a turn's last message: Claude's own `turn_duration` for the turn.
   `injected` is `1` for a message
   that is standing-instruction boilerplate — a `system` message, or any non-`tool_result`
@@ -158,8 +161,14 @@ Options: `--dest DIR` overrides the cache root (default `$AGENT_TRANSCRIPT_DIR`,
   `duration_ms` and `background`. A call runs from its start (Claude's `call-started`
   record, else its message's `ts`) to its result's `ts`; a `background` call (Claude's
   `run_in_background`, or one a task notification names) runs until its task notification
-  instead, and has no `duration_ms` if none arrived. Only Claude marks `background`: a pi or
-  dsh call's duration is always call to result.
+  instead, and has no `duration_ms` if none arrived. A dsh call that ran as a job runs from
+  the job's start to its finish (`job/settled`). Only Claude marks `background`.
+- `events` — what a session recorded beside the conversation: `ts`, `kind`, `name`, `value`,
+  `duration_ms`. `EVENT_KINDS` in `transcripts.py` says what each kind holds: Claude's
+  `api_request` (query source and requested model, per API request), `permission_mode` (per
+  change), `pr_link` (once per PR), `stop_hook` (each Stop hook's run time; Claude names hooks
+  only `command hook N`), `model_fallback` and `api_error`; dsh's `approval` (tool, outcome and
+  wait) and `api_error` (each `llm/retry`).
 - `messages_fts` — an FTS5 external-content index over `messages.text`, built by `fts` and
   extended by each incremental ingest (no triggers).
 - `meta` — `key`/`value` pairs recording what the generation was built with:

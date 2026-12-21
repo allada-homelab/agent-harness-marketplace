@@ -331,13 +331,29 @@ TASK_OUTPUT_MAX = 64 * 1024
 OUTPUT_FILE = re.compile(r"<output-file>([^<]+)</output-file>")  # in a task notification
 
 
+def _saved_file(name: str, folder: str, depth: int) -> Path | None:
+    """`name` when it is an absolute path to a file directly in a `folder` directory, at least
+    `depth` parts deep and with no `..`; else None. Guards every path a log names."""
+    p = Path(name)
+    ok = p.is_absolute() and len(p.parts) >= depth and p.parent.name == folder and ".." not in p.parts
+    return p if ok else None
+
+
 def _task_output_key(name: str) -> Path | None:
     """`<session>/<task>.output` for a Claude task output path, else None (any other path)."""
-    p = Path(name)
-    if not (p.is_absolute() and p.suffix == ".output" and len(p.parts) >= 4
-            and p.parent.name == "tasks" and ".." not in p.parts):
-        return None
-    return Path(p.parent.parent.name, p.name)
+    p = _saved_file(name, "tasks", 4)
+    return Path(p.parent.parent.name, p.name) if p and p.suffix == ".output" else None
+
+
+def _capped_tail(src: Path) -> bytes:
+    """The last TASK_OUTPUT_MAX bytes of `src`, behind a note of how much was cut."""
+    size = src.stat().st_size
+    with src.open("rb") as fh:
+        fh.seek(max(0, size - TASK_OUTPUT_MAX))
+        body = fh.read()
+    if size > TASK_OUTPUT_MAX:
+        body = f"[… first {size - TASK_OUTPUT_MAX:,} bytes cut …]\n".encode() + body
+    return body
 
 
 def _copy_task_outputs(log: Path, dest_root: Path, start: int) -> int:
@@ -353,11 +369,7 @@ def _copy_task_outputs(log: Path, dest_root: Path, start: int) -> int:
         if key is None or src.is_symlink() or not src.is_file():
             continue
         st = src.stat()
-        with src.open("rb") as fh:
-            fh.seek(max(0, st.st_size - TASK_OUTPUT_MAX))
-            body = fh.read()
-        if st.st_size > TASK_OUTPUT_MAX:
-            body = f"[… first {st.st_size - TASK_OUTPUT_MAX:,} bytes cut …]\n".encode() + body
+        body = _capped_tail(src)
         dest = dest_root / TASK_OUTPUTS / key
         if should_copy(len(body), int(st.st_mtime), dest):
             _write_member(dest, body, int(st.st_mtime))
@@ -541,7 +553,7 @@ def export_sources(
 # 14: tool calls carry duration_ms and background, a turn's last message its turn_ms; Claude
 #     UserPromptSubmit/PreToolUse/Stop hook context is a `system` row, and a background
 #     task's output file (exported to task-outputs/) is appended to its task notification.
-PARSER_VERSION = 14
+PARSER_VERSION = 15
 
 # Migrations keyed on PRAGMA user_version (SQLITE-008). MIGRATIONS[0] is the
 # schema as of 0.6.3, idempotent for a database that already has it.
@@ -639,6 +651,15 @@ MIGRATIONS: list[list[str]] = [
         "ALTER TABLE tool_calls ADD COLUMN duration_ms INTEGER",
         "ALTER TABLE tool_calls ADD COLUMN background INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE messages ADD COLUMN turn_ms INTEGER",
+    ],
+    # v9: what happened beside the conversation (API requests, PR links, hook runs, …).
+    [
+        "CREATE TABLE events ("
+        " id INTEGER PRIMARY KEY, session_id INTEGER NOT NULL"
+        " REFERENCES sessions(id) ON DELETE CASCADE, ts TEXT, kind TEXT NOT NULL,"
+        " name TEXT, value TEXT, duration_ms INTEGER)",
+        "CREATE INDEX events_session_id ON events(session_id)",
+        "CREATE INDEX events_kind ON events(kind)",
     ],
 ]
 
@@ -752,6 +773,17 @@ CREATE TABLE IF NOT EXISTS session_signals (
     ends_on_user    INTEGER NOT NULL,
     correction      TEXT
 );
+CREATE TABLE IF NOT EXISTS events (
+    id          INTEGER PRIMARY KEY,
+    session_id  INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    ts          TEXT,
+    kind        TEXT NOT NULL,
+    name        TEXT,
+    value       TEXT,
+    duration_ms INTEGER
+);
+CREATE INDEX IF NOT EXISTS events_session_id ON events(session_id);
+CREATE INDEX IF NOT EXISTS events_kind ON events(kind);
 """
 
 
@@ -802,10 +834,34 @@ class Session:
 
 
 @dataclass
+class Event:
+    """Something the harness recorded beside the conversation; `EVENT_KINDS` says what
+    `name`, `value` and `duration_ms` hold for each kind."""
+    ts: str | None
+    kind: str
+    name: str | None = None
+    value: str | None = None
+    duration_ms: int | None = None
+
+
+EVENT_KINDS = {
+    "api_request": "claude: name = querySource, value = the requested model",
+    "permission_mode": "claude: value = the mode, one event per change",
+    "pr_link": "claude: name = owner/repo, value = the PR URL, once per PR",
+    "stop_hook": "claude: name = Claude's own hook label (`command hook N`), duration_ms",
+    "model_fallback": "claude: name = the original model, value = the fallback model",
+    "api_error": "claude api_error / dsh llm/retry: name = status or code, value = message",
+    "approval": "dsh: name = the tool, value = the outcome (NULL if never decided),"
+                " duration_ms = asked to decided",
+}
+
+
+@dataclass
 class ParsedFile:
     session: Session
     messages: list[Message]
     shapes: Counter  # record/block shape -> count, for COVERAGE
+    events: list[Event] = field(default_factory=list)
 
 
 def open_db(dest_root: Path) -> sqlite3.Connection:
@@ -931,7 +987,8 @@ def _set_durations(messages: list[Message]) -> None:
             c.duration_ms = _ms_between(c.started_at or m.ts, end)
 
 
-def _finalize(session: Session, messages: list[Message], shapes: Counter) -> ParsedFile:
+def _finalize(session: Session, messages: list[Message], shapes: Counter,
+              events: list[Event]) -> ParsedFile:
     """Session span, model, fingerprint and call durations derive from the messages."""
     _set_durations(messages)
     for m in messages:
@@ -949,7 +1006,7 @@ def _finalize(session: Session, messages: list[Message], shapes: Counter) -> Par
     session.ended_at = stamps[-1] if stamps else None
     models = [m.model for m in messages if m.role == "assistant" and m.model]
     session.model = models[-1] if models else None
-    return ParsedFile(session=session, messages=messages, shapes=shapes)
+    return ParsedFile(session=session, messages=messages, shapes=shapes, events=events)
 
 
 def _json_lines(path: Path) -> list[str]:
@@ -1127,6 +1184,53 @@ def _append_task_outputs(messages: list[Message], root: Path) -> None:
             m.text += f"\n\n<task-output>\n{kept.read_text(errors='replace')}\n</task-output>"
 
 
+# Claude keeps a 2 KB preview of an oversized tool result in the log and the whole text in
+# `<project>/<session>/tool-results/<id>.txt` beside it, which export copies with the log.
+PERSISTED = re.compile(r"<persisted-output>.*?Full output saved to: (\S+)", re.S)
+FULL_OUTPUT = "full-output"
+
+
+def _persisted_key(name: str) -> Path | None:
+    """`<project>/<session>/tool-results/<file>` for a Claude persisted-output path, else None."""
+    p = _saved_file(name, "tool-results", 5)
+    return Path(*p.parts[-4:]) if p else None
+
+
+def _append_persisted_outputs(messages: list[Message], projects: Path) -> None:
+    """Append to each result Claude cut to a preview the full text kept beside the log."""
+    for m in messages:
+        found = (PERSISTED.search(m.text)
+                 if m.role == "tool_result" and "<persisted-output>" in m.text else None)
+        key = _persisted_key(found.group(1)) if found else None
+        kept = projects / key if key else None
+        if kept is not None and kept.is_file() and not kept.is_symlink():
+            text = _capped_tail(kept).decode(errors="replace")
+            m.text += f"\n\n<{FULL_OUTPUT}>\n{text}\n</{FULL_OUTPUT}>"
+
+
+def _claude_event(rec: dict, rtype, sub) -> list[Event]:
+    """The `events` rows one Claude record holds (see EVENT_KINDS)."""
+    ts = rec.get("timestamp")
+    if rtype == "api-request":
+        return [Event(ts, "api_request", rec.get("querySource"),
+                      (rec.get("params") or {}).get("model"))]
+    if rtype == "permission-mode":
+        return [Event(ts, "permission_mode", value=rec.get("permissionMode"))]
+    if rtype == "pr-link" and rec.get("prUrl"):
+        return [Event(ts, "pr_link", rec.get("prRepository"), rec["prUrl"])]
+    if rtype == "system" and sub == "stop_hook_summary":
+        return [Event(ts, "stop_hook", h.get("command"), duration_ms=h.get("durationMs"))
+                for h in rec.get("hookInfos") or [] if isinstance(h, dict)]
+    if rtype == "system" and sub == "model_fallback":
+        return [Event(ts, "model_fallback", rec.get("originalModel"), rec.get("fallbackModel"))]
+    if rtype == "system" and sub == "api_error":
+        err = rec.get("error") if isinstance(rec.get("error"), dict) else {}
+        code = err.get("status") or (err.get("connection") or {}).get("code")
+        return [Event(ts, "api_error", str(code) if code else None,
+                      err.get("formatted") or err.get("message"))]
+    return []
+
+
 def parse_claude(path: Path, relpath: str) -> ParsedFile:
     """One JSONL per session; `<session>/subagents/**/<name>.jsonl` are its subagents
     (Workflow agents sit at `subagents/workflows/<run>/agent-<id>.jsonl`)."""
@@ -1154,6 +1258,10 @@ def parse_claude(path: Path, relpath: str) -> ParsedFile:
     queued: list[Message] = []  # mid-turn prompts; dropped below when a user record repeats one
     turn_texts: list[str] = []
     custom_title = None
+    events: list[Event] = []
+    events_seen: set[tuple] = set()
+    mode = None  # the permission mode in effect
+    last_ts = None  # a permission-mode record carries no timestamp: it takes the last one seen
     for line in _json_lines(path):
         rec = json.loads(line)
         rtype = rec.get("type")
@@ -1162,6 +1270,20 @@ def parse_claude(path: Path, relpath: str) -> ParsedFile:
         shapes[f"rec:{rtype}/{sub}" if sub else f"rec:{rtype}"] += 1
         if rec.get("uuid"):
             parent_of[rec["uuid"]] = rec.get("parentUuid")
+        last_ts = rec.get("timestamp") or last_ts
+        for ev in _claude_event(rec, rtype, sub):
+            # A resumed log repeats records: a mode is kept once per change, a PR once, and any
+            # other event once per record (its id or uuid) and name.
+            if ev.kind == "permission_mode":
+                if ev.value == mode:
+                    continue
+                mode, ev.ts = ev.value, last_ts
+            else:
+                key = (ev.kind, ev.value if ev.kind == "pr_link" else (rec.get("id") or rec.get("uuid"), ev.name))
+                if key in events_seen:
+                    continue
+                events_seen.add(key)
+            events.append(ev)
         if rtype == "ai-title":
             session.title = rec.get("title")
             continue
@@ -1291,7 +1413,10 @@ def parse_claude(path: Path, relpath: str) -> ParsedFile:
     _resolve_parents(messages, parent_of)
     _claude_call_times(messages, call_started)
     if path.as_posix().endswith("/" + relpath):  # relpath is the file's path under the export root
-        _append_task_outputs(messages, path.parents[len(Path(relpath).parts) - 1])
+        root = path.parents[len(parts) - 1]
+        _append_task_outputs(messages, root)
+        if "projects" in parts:
+            _append_persisted_outputs(messages, root.joinpath(*parts[:parts.index("projects") + 1]))
     # A turn ends on its last conversation message, not on a hook row written after it.
     said = {m.native_id: m for m in messages if m.native_id and m.role != "system"}
     for parent, ms in turn_ends:
@@ -1300,7 +1425,7 @@ def parse_claude(path: Path, relpath: str) -> ParsedFile:
             last.turn_ms = ms
     session.title = custom_title or session.title
     _mark_main_path(messages)
-    return _finalize(session, messages, shapes)
+    return _finalize(session, messages, shapes, events)
 
 
 def parse_pi(path: Path, relpath: str) -> ParsedFile:
@@ -1382,7 +1507,7 @@ def parse_pi(path: Path, relpath: str) -> ParsedFile:
         )
     _resolve_parents(messages, parent_of)
     _mark_main_path(messages)
-    return _finalize(session, messages, shapes)
+    return _finalize(session, messages, shapes, [])
 
 
 def decode_zstd_lines(path: Path):
@@ -1413,7 +1538,10 @@ def decode_zstd_lines(path: Path):
 
 
 DSH_EVENTS = ("user/message", "assistant/message", "tool/call", "tool/result", "compaction/summary")
-_DSH_KEPT = {"session", "session/title", *DSH_EVENTS}
+# Rows read beside the conversation: a job's times time its tool call, and approvals and
+# provider retries are `events` rows.
+DSH_SIDE = ("job/settled", "approval/asked", "approval/decided", "llm/retry")
+_DSH_KEPT = {"session", "session/title", *DSH_EVENTS, *DSH_SIDE}
 # dsh writes `type` first: reading it off the prefix means chunk rows are never JSON-parsed.
 # A row that does not start this way is parsed in full instead, so key order is a fast
 # path, never a reason to drop a row.
@@ -1467,6 +1595,7 @@ def parse_dsh(path: Path, relpath: str) -> ParsedFile:
     for _, rec in rows:
         if rec.get("type") == "session/title":
             session.title = (rec.get("data") or {}).get("title")
+    jobs, side_events = _dsh_side(rows)
 
     events = [r for r in rows if r[1].get("type") in DSH_EVENTS]
     events.sort(key=lambda r: r[1].get("seq") or 0)
@@ -1572,7 +1701,37 @@ def parse_dsh(path: Path, relpath: str) -> ParsedFile:
         messages.append(message)
         if rtype == "assistant/message":
             last_assistant = message
-    return _finalize(session, messages, shapes)
+    for m in messages:
+        for c in m.tool_calls:
+            if c.call_id in jobs:
+                c.started_at, c.ended_at = jobs[c.call_id]
+    return _finalize(session, messages, shapes, side_events)
+
+
+def _dsh_side(rows) -> tuple[dict[str, tuple[str, str]], list[Event]]:
+    """Each job's (start, finish) by the tool call it ran, and the approval and retry events."""
+    jobs: dict[str, tuple[str, str]] = {}
+    events: list[Event] = []
+    asked: dict[str, Event] = {}
+    for _, rec in rows:
+        rtype, data = rec.get("type"), rec.get("data") or {}
+        if rtype not in DSH_SIDE:
+            continue
+        ts = to_iso(rec["time"]) if rec.get("time") else None
+        if rtype == "job/settled":
+            call_id = (data.get("toolCall") or {}).get("callId")
+            if call_id and data.get("startedAt") and data.get("finishedAt"):
+                jobs[call_id] = (to_iso(data["startedAt"]), to_iso(data["finishedAt"]))
+        elif rtype == "approval/asked":
+            ev = asked[data.get("id")] = Event(ts, "approval", data.get("toolName"))
+            events.append(ev)
+        elif rtype == "approval/decided" and data.get("id") in asked:
+            ev = asked[data["id"]]
+            ev.value, ev.duration_ms = data.get("outcome"), _ms_between(ev.ts, ts)
+        elif rtype == "llm/retry":
+            failure = data.get("failure") or {}
+            events.append(Event(ts, "api_error", failure.get("code"), failure.get("message")))
+    return jobs, events
 
 
 PARSERS = {"claude": parse_claude, "pi": parse_pi, "dsh": parse_dsh}
@@ -1595,7 +1754,11 @@ COVERAGE: dict[str, dict[str, str]] = {
         ), _PARSED),
         **dict.fromkeys(("rec:attachment/hook_success", "rec:attachment/hook_additional_context"),
                         "parsed: additionalContext of SessionStart, UserPromptSubmit and PreToolUse"),
-        "rec:system/stop_hook_summary": "parsed: hookAdditionalContext only",
+        "rec:system/stop_hook_summary": "parsed: hookAdditionalContext, and each hook's durationMs",
+        **dict.fromkeys(("rec:api-request", "rec:permission-mode", "rec:pr-link",
+                         "rec:system/model_fallback", "rec:system/api_error"),
+                        "parsed: an events row"),
+        "block:tool_result>document": "skip: document attachment, no text",
         "rec:system/turn_duration": "parsed: the turn's durationMs, on its last message",
         "rec:call-started": "parsed: a tool call's start time",
         "rec:attachment/output_style_instructions": "parsed: the style's text, once per change",
@@ -1610,17 +1773,18 @@ COVERAGE: dict[str, dict[str, str]] = {
         "rec:queue-operation": "skip: queue bookkeeping; the prompt is a user record or queued_command",
         "rec:system/compact_boundary": "skip: marker; the summary is the isCompactSummary record",
         **dict.fromkeys((f"rec:{t}" for t in (
-            "agent-name", "agent-setting", "api-request", "api-request-blob", "api-request-shape",
+            "agent-name", "agent-setting", "api-request-blob", "api-request-route", "api-request-shape",
             "artifact-autoreact-ledger", "artifact-comment-monitor", "atis-latch", "bridge-session",
-            "continued-in", "cost-state", "failed", "file-history-delta", "file-history-snapshot",
+            "continued-in", "cost-state", "data-flow-incomplete", "data-flow-records", "derived-from",
+            "failed", "file-history-delta", "file-history-snapshot",
             "fork-context-ref", "frame-link", "history-suppression", "last-prompt", "launched",
-            "mode", "permission-mode", "pr-link", "relocated", "result", "session-owner", "started", "tools-used",
-            "worktree-state", "system", "system/agents_killed", "system/api_error", "system/away_summary",
+            "mode", "relocated", "result", "session-owner", "started", "tools-used",
+            "worktree-state", "system", "system/agents_killed", "system/away_summary",
             "system/bridge_status", "system/informational", "system/local_command",
-            "system/model_fallback", "system/model_refusal_fallback", "system/scheduled_task_fire",
+            "system/model_refusal_fallback", "system/permission_retry", "system/scheduled_task_fire",
         )), _BOOKKEEPING),
         **dict.fromkeys((f"rec:attachment/{t}" for t in (
-            "agent_listing_delta", "auto_mode", "auto_mode_exit", "bash_output_audience_note",
+            "agent_listing_delta", "auto_mode", "auto_mode_exit", "auto_mode_rules", "bash_output_audience_note",
             "batching_reminder_sent", "command_permissions", "compact_file_reference",
             "credential_org", "critical_system_reminder", "date", "date_change", "deferred_tools_delta",
             "deferred_tools_record", "diagnostics", "dynamic_skill", "edited_text_file",
@@ -1630,7 +1794,7 @@ COVERAGE: dict[str, dict[str, str]] = {
             "model", "nested_memory", "opened_file_in_ide", "output_style",
             "plan_file_reference", "plan_mode", "plan_mode_exit",
             "plan_mode_reentry", "prompt_snapshot", "read_truncation_notice",
-            "remote_session_change", "selected_lines_in_ide", "session_context",
+            "remote_session_change", "routine_fire", "selected_lines_in_ide", "session_context",
             "session_cron_carry", "silent_turn_reminder", "skill_listing", "skill_mention",
             "structured_output", "task_reminder", "task_status", "thinking_drop",
             "thinking_stripped", "total_tokens_reminder", "ultra_effort_enter",
@@ -1649,6 +1813,11 @@ COVERAGE: dict[str, dict[str, str]] = {
     },
     "dsh": {
         **dict.fromkeys(tuple(f"rec:{t}" for t in _DSH_KEPT), _PARSED),
+        "rec:job/settled": "parsed: the job's start and finish time its tool call",
+        **dict.fromkeys(("rec:approval/asked", "rec:approval/decided", "rec:llm/retry"),
+                        "parsed: an events row"),
+        "rec:job/registered": "skip: job/settled repeats it with the finish time",
+        **dict.fromkeys(("rec:team/member", "rec:team/task"), _BOOKKEEPING),
         **dict.fromkeys(("block:text", "block:tool-result", "block:tool-result>text",
                          "block:toolResult"), _PARSED),
         **dict.fromkeys(("block:tool-call", "block:toolCall"),
@@ -1663,10 +1832,10 @@ COVERAGE: dict[str, dict[str, str]] = {
         **dict.fromkeys(("rec:system/message", "rec:developer/message", "rec:request/header",
                          "rec:request/context"), "skip: system prompt or provider request"),
         **dict.fromkeys((f"rec:{t}" for t in (
-            "agent-preset/selected", "approval/asked", "approval/decided", "approval/policy",
+            "agent-preset/selected", "approval/policy",
             "assistant/attempt", "command/done", "command/run", "compaction/end",
             "compaction/prune", "compaction/start", "deliverables/presented", "goal/change",
-            "job/registered", "job/settled", "llm/retry", "llm/retry-started",
+            "llm/retry-started",
             "model/selection", "permission/preset", "plan/mode", "sandbox/mode",
             "session/end-seed", "session/title-llm-request", "step/end", "step/start",
             "subagent/catalog", "subagent/descriptor", "subagent/model-selection-policy",
@@ -1854,6 +2023,11 @@ def _insert_parsed(conn, file_id: int, harness: str, parsed: ParsedFile) -> bool
             for i, m in enumerate(parsed.messages)
             for c in m.tool_calls
         ],
+    )
+    conn.executemany(
+        "INSERT INTO events (session_id, ts, kind, name, value, duration_ms)"
+        " VALUES (?, ?, ?, ?, ?, ?)",
+        [(session_id, e.ts, e.kind, e.name, e.value, e.duration_ms) for e in parsed.events],
     )
     return True
 

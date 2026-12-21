@@ -2483,3 +2483,19 @@ def test_a_failed_mine_plan_leaves_no_run_behind(index, capsys):
 
     assert conn.execute("SELECT count(*) FROM runs WHERE skill = 'transcript-mine'"
                         ).fetchone() == (0,)
+
+
+def test_read_marks_a_slow_call_and_lists_slow_calls_and_turns(index, tmp_path, capsys):
+    s = index.session("w7")
+    slow = index.call(s, "Bash", '{"command": "pytest"}', result="ok")
+    index.call(s, "Read", '{"file_path": "a.py"}', result="code")
+    index.conn.execute("UPDATE tool_calls SET duration_ms = 252000, background = 1 WHERE name = 'Bash'")
+    index.conn.execute("UPDATE tool_calls SET duration_ms = 900 WHERE name = 'Read'")
+    index.conn.execute("UPDATE messages SET turn_ms = 7500000 WHERE ord = ?", (slow,))
+    index.close()
+
+    out = read(tmp_path, capsys, "w7")
+    assert f"[{slow}] CALL Bash" in out and "[background, took 4m12s]" in out
+    assert "took 0s" not in out  # a fast call carries no mark
+    assert f"slowest calls: [{slow}] Bash 4m12s" in out
+    assert f"longest turns (ending at): [{slow}] 2h05m" in out

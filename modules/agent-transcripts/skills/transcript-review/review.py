@@ -1137,6 +1137,7 @@ GIST_CHARS = 700
 WRAP_CHARS = 1500  # file readers can cut longer lines; `--all` wraps, losing nothing
 FULL_BUDGET = 350_000  # --mode auto renders in full up to this many chars, else an outline
 LOOP_MIN = 3  # a scripted prompt seen this many times is a loop
+SLOW_MS = 60_000  # a call or turn this long is marked, and listed in the header
 SCRIPTED_MIN_CHARS = 200  # a non-command user turn this long and repeated is a template
 GIT_ACTION = re.compile(
     r"(git (?:-C \S+ )?(?:commit|push)[^&;|\n]{0,90}|pr-flow (?:-C \S+ )?(?:open|watch --merge)"
@@ -1220,6 +1221,21 @@ def system_row(ord_: int, text: str, fallback_chars: int) -> tuple[str, str]:
     return "other", f"[{ord_}] SYSTEM {capped(text, fallback_chars)}"
 
 
+def took(ms: int) -> str:
+    """A duration as `45s`, `4m12s` or `2h05m`."""
+    sec = ms // 1000
+    if sec >= 3600:
+        return f"{sec // 3600}h{sec % 3600 // 60:02d}m"
+    return f"{sec // 60}m{sec % 60:02d}s" if sec >= 60 else f"{sec}s"
+
+
+def slow_tag(ms: int | None, background) -> str:
+    """` [took 4m12s]` (or ` [background, took …]`) for a call of SLOW_MS or more, else ""."""
+    if ms is None or ms < SLOW_MS:
+        return ""
+    return f" [{'background, ' if background else ''}took {took(ms)}]"
+
+
 def arg_field(arguments: str | None, key: str) -> str:
     """One field of a call's JSON arguments, or the raw arguments when they are not JSON."""
     try:
@@ -1283,13 +1299,14 @@ def build_read_units(conn, session, *, user_chars, assistant_chars, args_chars) 
     links = subagent_links(conn, native_id)
     calls: dict[int, list] = {}
     results: dict[int, tuple] = {}
-    for call_id, message_id, name, arguments, is_error, result_id in conn.execute(
-        "SELECT t.id, t.message_id, t.name, t.arguments, t.is_error, t.result_message_id"
+    for call_id, message_id, name, arguments, is_error, result_id, ms, bg in conn.execute(
+        "SELECT t.id, t.message_id, t.name, t.arguments, t.is_error, t.result_message_id,"
+        " t.duration_ms, t.background"
         " FROM tool_calls t JOIN messages m ON m.id = t.message_id WHERE m.session_id = ?"
         " ORDER BY t.id",
         (session_id,),
     ):
-        calls.setdefault(message_id, []).append((call_id, name, arguments, is_error))
+        calls.setdefault(message_id, []).append((call_id, name, arguments, is_error, slow_tag(ms, bg)))
         if result_id is not None:
             results[result_id] = (name, is_error, message_id)
     ord_of = {row[0]: row[1] for row in messages}
@@ -1310,7 +1327,7 @@ def build_read_units(conn, session, *, user_chars, assistant_chars, args_chars) 
             elif text.strip():
                 prose = f"[{ord_}] ASSISTANT {head_tail(text, assistant_chars)}"
             tools = []
-            for call_id, name, arguments, is_error in calls.get(message_id, []):
+            for call_id, name, arguments, is_error, slow in calls.get(message_id, []):
                 if final_call and final_call[0] == call_id:
                     shown = normalize(final_call[1] or "")
                 elif name in DISPATCH_TOOLS:
@@ -1321,7 +1338,7 @@ def build_read_units(conn, session, *, user_chars, assistant_chars, args_chars) 
                         shown += f" ⤷ subagent {sub_id}: {digest}"
                 else:
                     shown = capped(arguments or "", args_chars)
-                tools.append((name, f"[{ord_}] CALL {name} {shown}{' ERR' if is_error else ''}"))
+                tools.append((name, f"[{ord_}] CALL {name} {shown}{' ERR' if is_error else ''}{slow}"))
             if prose or tools:
                 unit = Unit(([prose] if prose else []) + [line for _, line in tools], ord_=ord_)
                 unit.kind, unit.prose, unit.tools = "assistant", prose, tools
@@ -1456,6 +1473,13 @@ def session_facts(conn, session, units: list[Unit]) -> list[str]:
               for u in units if u.kind == "style"]
     n_subagents = conn.execute("SELECT count(*) FROM sessions WHERE parent_native_id = ?",
                                (native_id,)).fetchone()[0]
+    slow_calls = [f"[{o}] {n} {took(ms)}" for o, n, ms in conn.execute(
+        "SELECT m.ord, t.name, t.duration_ms FROM tool_calls t JOIN messages m ON m.id = t.message_id"
+        " WHERE m.session_id = ? AND t.duration_ms >= ? ORDER BY t.duration_ms DESC LIMIT 5",
+        (session_id, SLOW_MS))]
+    slow_turns = [f"[{o}] {took(ms)}" for o, ms in conn.execute(
+        "SELECT ord, turn_ms FROM messages WHERE session_id = ? AND turn_ms >= ?"
+        " ORDER BY turn_ms DESC LIMIT 5", (session_id, SLOW_MS))]
     facts = [f"last activity={last}  subagents={n_subagents}",
              "compactions at ords: " + (", ".join(compactions) or "none"),
              "commits / pushes / PR actions: " + ("; ".join(git[:25]) or "none")
@@ -1464,6 +1488,10 @@ def session_facts(conn, session, units: list[Unit]) -> list[str]:
         facts.append("output style (expand its ord for the text): " + "; ".join(styles))
     if looped:
         facts.append("repeated slash commands: " + "; ".join(looped))
+    if slow_calls:
+        facts.append("slowest calls: " + "; ".join(slow_calls))
+    if slow_turns:
+        facts.append("longest turns (ending at): " + "; ".join(slow_turns))
     return facts
 
 
