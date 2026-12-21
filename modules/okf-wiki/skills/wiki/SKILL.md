@@ -74,6 +74,14 @@ sources:
 - `tags` are lowercase-kebab topics that link a concept to its neighbours. Run `okf.py tags`
   first and reuse an existing tag over coining a variant; never tag the concept's type or the
   repository's name, which every concept here shares.
+- `triggers` (optional) names the call a concept matters at, so a hook shows its id and
+  description to the agent at that call, once per session: `commands` is literal text found
+  as whole words in a Bash command, `paths` is globs over the repo-relative path a Read, Edit
+  or Write touches (`*` also crosses `/`; quote a glob that starts with `*`):
+  `triggers: {commands: [lmcache, docker compose up], paths: [deploy/gpu/**]}`. Add them
+  when acting without the concept costs a failed run (a runbook step, a command a gotcha
+  predicts will fail), and keep them specific: `git` would fire on every session. Claude Code
+  only for now (pi and dsh drop PreToolUse context).
 - Cite claims with footnotes `[^s1]` that match a `sources[].id`. A source is a repo path, a
   `commit:<sha>`, a full PR or issue URL, or a short description of where it came from.
 - Link other concepts with relative links, `[<how it relates>](./<id>.md)`, and let the link

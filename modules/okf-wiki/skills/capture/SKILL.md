@@ -35,10 +35,14 @@ claim: <one sentence, the description to write>
 why: <the evidence you saw, each claim tagged "observed:" (a command, log, commit or file you read this session) or "inferred:" (a guess at a cause)>
 version: <for a third-party tool's gotcha: the version you observed it on>
 anchor: <path> :: <symbol>   (or: none: <reason>)
+triggers: {commands: [<command text>], paths: [<glob>]}   (optional: the call that should surface it)
 ```
 
 One scribe brief may carry several concepts in sequence: `okf:` and `root:` once, then a
 `mode`/`type`/`claim`/`why`/`anchor` block per concept, each written before the next.
+
+Add `triggers:` when the next agent would hit this at a specific command or path and pay
+for missing it there (the wiki contract's `triggers` rule).
 
 Tag honestly: the scribe keeps an inferred cause out of a gotcha, so write one only after
 you confirmed it (reproduce it, read the source), or leave the cause out. A number from one
@@ -78,7 +82,8 @@ ships in the same PR. A capture with no work branch to ride on (the work already
 goes up as its own PR, one per session rather than one per concept. Title it like the repo's
 recent merged PRs (`gh pr list --state merged --limit 5 --json title`), as an imperative
 lowercase subject such as `docs(wiki): add 3 concepts`: many repos lint PR titles, and a lint
-failure blocks the merge. Either way, stage the
+failure blocks the merge. `pr-flow open` needs `Verified by:` and `Live:` lines in its body:
+such as `Verified by: okf.py validate (ok)` and `Live: n/a — wiki only`. Either way, stage the
 `.wiki/index.md` that `stamp` (or `index`) regenerates, or the index
 drifts from the concept. When the user's instructions standing-approve wiki-only PRs, do not
 watch it yourself or wait for a per-PR yes: once `pr-flow open` prints the URL, hand it to

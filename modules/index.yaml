@@ -4,7 +4,7 @@
 # `tags` are for client-side exclusion. Regenerate: bin/render-index.py --write
 modules:
 - name: agent-transcripts
-  version: 0.23.2
+  version: 0.23.3
   kinds:
   - skills
   - dsh-plugin
@@ -456,7 +456,7 @@ modules:
       out the commit before a fix, re-implement it with pi-run from the issue alone, and grade the result
       against the merged change as ground truth (MATCH / PARTIAL / MISS).
 - name: okf-wiki
-  version: 0.3.11
+  version: 0.3.12
   kinds:
   - skills
   - dsh-plugin
@@ -552,7 +552,7 @@ modules:
     summary: Write an implementation plan that a less capable model (Sonnet, Haiku, a cheap subagent)
       will execute without the planner present.
 - name: pr-flow
-  version: 0.2.42
+  version: 0.2.43
   kinds:
   - skills
   - dsh-plugin
@@ -602,7 +602,7 @@ modules:
     command: true
     summary: Reverse-engineer a compiled target with REA (Reverse Engineer Anything).
 - name: repo-sweep
-  version: 0.1.1
+  version: 0.1.2
   kinds:
   - skills
   - dsh-plugin

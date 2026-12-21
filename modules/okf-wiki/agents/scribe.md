@@ -16,6 +16,7 @@ claim: <the one-sentence description>
 why: <reason and evidence; each claim tagged "observed:" or "inferred:">
 version: <third-party tool version the brief observed it on; optional>
 anchor: <path> :: <symbol>   (or: none: <reason>)
+triggers: {commands: [...], paths: [...]}   (optional)
 ```
 
 A brief may repeat the `mode`…`anchor` block for several concepts; do them one at a time, in
@@ -74,6 +75,7 @@ the brief gives none, leave the version out rather than writing a placeholder.
    peers in workspace-linked modules; add them to the root package.json, because hoisting
    skips links."), `tags` (reuse what `python3 <okf> tags` lists before coining one), `sources` (from the brief's evidence, with ids cited as `[^id]` in the
    body), each template section in a few tight sentences, and the `## Verify` anchor.
+   - When the brief gives `triggers:`, write it verbatim as the frontmatter `triggers` key.
    - Cite a source only for what it states: open each commit or PR (`git show`, `gh pr
      view`) and drop or re-cite any whose text lacks the claim.
    - Copy code, commands and error text verbatim from the file or log; never retype them.

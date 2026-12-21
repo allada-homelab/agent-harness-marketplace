@@ -55,7 +55,8 @@ so parallel starts in one repo queue instead of failing on git's no-retry locks
 ## Open, watching & merging
 
 `open` refuses, before pushing, a new PR whose body (`--body-file <path>`, or `-` for stdin)
-has no `Verified by:` line naming the command(s) run; reusing an open PR sets no body and
+has no `Verified by:` line naming the command(s) run, or no `Live:` line naming the entry point and
+scenario exercised on the real path (or `Live: NOT run — <why>` / `Live: n/a — <why>`); reusing an open PR sets no body and
 skips the check. Before pushing it also refuses a diff whose non-test part (`git diff --numstat
 origin/<base>...HEAD`, minus paths under `tests/`, `test/`, `__tests__/` and `test_*`, `*_test.*`,
 `*.spec.*`, `*.test.*` files) is over 50 added + deleted lines when HEAD's commit carries no
@@ -104,7 +105,9 @@ number or URL (`pr-flow watch 42`). On main without a PR named, it refuses and n
   waited on every 15s for what is left of `--timeout`; `UNMERGEABLE` in the queue fails, and running
   out of time exits `timeout` with the worktree kept. `--merge-if-only <prefix>`
   (repeatable) merges only when `git diff origin/<base>...<green head>` lists nothing outside
-  the given exact files or directories. After a merge the worktree is torn down, unless the
+  the given exact files or directories, and never in a repo that deploys on merge — one with
+  `.agents/deploys-on-merge` (first line: what a merge deploys) at `origin/<base>` or the PR head;
+  that PR ends `green` and unmerged, waiting for an explicit `--merge`. After a merge the worktree is torn down, unless the
   calling shell's cwd is inside it: then it is kept and the `pr-flow teardown <branch>` to run
   from the main checkout is printed.
 - **Sync hints**: conflict and behind-base hints tell the agent to rebase +

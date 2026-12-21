@@ -27,8 +27,8 @@ from pathlib import Path
 from urllib.parse import unquote
 
 TYPES = ("gotcha", "decision", "runbook", "convention", "architecture", "reference")
-KEY_ORDER = ("type", "resource", "title", "description", "tags", "status", "superseded_by", "generated",
-             "verified", "stale_after", "sources", "usage_window")
+KEY_ORDER = ("type", "resource", "title", "description", "tags", "triggers", "status", "superseded_by",
+             "generated", "verified", "stale_after", "sources", "usage_window")
 BUNDLE = ".wiki"
 OKF_VERSION = "0.3"
 SEGMENT_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
@@ -695,6 +695,33 @@ def resolve_ref(bundle: Path, base: Path, target: str) -> Path | None:
     return bundle / path.lstrip("/") if path.startswith("/") else base / path
 
 
+TRIGGER_KINDS = ("commands", "paths")
+
+
+def trigger_errors(v) -> list[str]:
+    """Why a `triggers` value is unusable: a mapping of `commands` (literal text matched as whole
+    words in a Bash command) and/or `paths` (globs matched against a repo-relative path)."""
+    if not isinstance(v, dict) or not v or set(v) - set(TRIGGER_KINDS):
+        return [f"`triggers` must be a mapping of {' and/or '.join(TRIGGER_KINDS)}"]
+    out = []
+    for kind, vals in v.items():
+        if not isinstance(vals, list) or not vals or not all(isinstance(x, str) and x.strip() for x in vals):
+            out.append(f"triggers.{kind} must be a non-empty list of strings")
+        elif kind == "paths":
+            out += [f"path trigger {x!r} must be repo-relative" for x in vals
+                    if x.startswith("/") or ".." in x.split("/")]
+    return out
+
+
+def trigger_table(concepts: list[Concept]) -> list[dict]:
+    """The triggers of every current concept that declares valid ones: what the PreToolUse
+    trigger hook (trigger-hint.py) matches each tool call against."""
+    return [{"id": c.id, "type": c.meta["type"], "description": str(c.meta.get("description") or ""),
+             **{k: [x.strip() for x in c.meta["triggers"].get(k, [])] for k in TRIGGER_KINDS}}
+            for c in _indexable(concepts)
+            if _current(c) and not _absent(c.meta.get("triggers")) and not trigger_errors(c.meta["triggers"])]
+
+
 def check_concept(c: Concept) -> list[Finding]:
     out: list[Finding] = []
 
@@ -744,6 +771,9 @@ def check_concept(c: Concept) -> list[Finding]:
             for e in entries:
                 if parse_ts(str(e["at"])) is None:
                     err(f"verified.at {e['at']!r} {TS_BAD}")
+    if "triggers" in m:
+        for e in trigger_errors(m["triggers"]):
+            err(e)
     if "stale_after" in m and parse_ts(str(m["stale_after"])) is None:
         err(f"stale_after {m['stale_after']!r} {TS_BAD}")
     src = m.get("sources", [])
