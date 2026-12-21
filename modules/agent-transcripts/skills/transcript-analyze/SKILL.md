@@ -40,8 +40,12 @@ review.py record-analysis --new-run --model <the model you are> \
   --agent <the harness you run in: claude, codex, hermes, agy, pi or dsh>
 ```
 
-Keep notes in a file outside any git repository, such as
-`<cache>/work/<name>/notes/<native_id>.md` under the transcript cache root. When the caller
+Keep every file you write in the session's own directory, `<cache>/work/run-<run id>/<native_id>/`
+under the transcript cache root (notes, the analysis JSON, pages from `read --out`); a child
+that owns sub id X uses `…/run-<run id>/X/`. Never a generic name in a shared directory: a
+sibling reader may be writing the same name. Write notes and JSON with your file-writing
+tool, never a shell heredoc: transcript text inside a shell command reads to hooks and
+monitors as something you did. When the caller
 names the user's standing instructions files (the global instructions their harness loads),
 judge the session against them and quote rule names in findings. They are today's version: a
 rule may postdate the session, and then it is not a violation.
@@ -67,8 +71,15 @@ redoes it. If it prints `not analyzed`, go on.
 review.py read <native_id> --index
 ```
 
-It prints the page table (about 30,000 characters a page), the session's compactions,
-commits and pushes, and its subagent transcripts with their message counts.
+It prints the page table (about 26,000 characters a page, so a page fits the shell's inline
+output), the session's compactions, commits and pushes, and its subagent transcripts with
+their message counts.
+
+**Outline mode.** When the caller says `--mode outline` (transcript-mine does for a session
+whose full render passes 350,000 characters), pass it on every `read`: every outline page is
+what you read, and the coverage check accepts it. Then open only the moments a judgment
+needs, with `read --around <ord>` (the full render of a window, not counted as a page) and
+`expand`, starting from the page 1 header's compactions and pushes and from the human turns.
 
 ### 2. Read every page, in order
 
@@ -77,7 +88,8 @@ review.py read <native_id> --page 1 --run-id <run id>
 ```
 
 Then `--page 2`, and so on to the last page. Always pass `--run-id`: the script logs each
-page you read, and refuses the analysis later if any page was skipped.
+page you read, and refuses the analysis later if any page was skipped. `--out` writes the
+page to `<cache>/work/run-<run id>/<native_id>/pages/pN.txt` instead of printing it.
 
 Each message starts with its ord, `[42]`:
 
@@ -129,20 +141,22 @@ cannot see. Do not expand to browse. About ten expansions in a session is plenty
 
 Use child agents, up to the number your caller allows (5 when it names none), for:
 
-- **the session's subagent transcripts** (step 1 lists them). A child analyzing one follows
-  this whole loop for that sub id, under the same run id, and records it with
-  `record-analysis <sub_id>`. One child may own several sub ids. Focus: was the brief
-  adequate, did it do what was asked, did it over-report or claim unverified results,
-  wasted exploration, wrong model tier. With more than 15 subagents, prioritize the ones
-  whose hand-back the parent relied on or that errored; say which you left out.
+- **a subagent transcript that needs its own analysis**: one that errored, or whose
+  unverified claim the parent acted on. Judge every other subagent in the parent's
+  `delegation` section (step 5) from the brief and report the parent's own pages show; most
+  sessions need no subagent analysis. A child analyzing one follows this whole loop for that
+  sub id, under the same run id, and records it with `record-analysis <sub_id>`. One child
+  may own several sub ids.
 - **page ranges of a session longer than four pages.** Each child reads its pages with
   `read --page N --run-id <run id>`, expands only what a judgment needs, and returns notes
   in the step 2 form (ords and verbatim quotes included). Do not read those pages yourself;
   to check one detail, use `expand` or `review.py grep <native_id> '<regex>'`.
 
-Run children in the **foreground**, several in one message so they run in parallel; never
-background them. A child sees none of your conversation: give it the path to this file, the
-ids or pages it owns, the run id, its notes path and the standing instructions paths. Also
+Dispatch children several in one message so they run in parallel. They may run in the
+background (on Claude Code a subagent's own children always do): wait for every one to
+return before you record or reply. A child sees none of your conversation: give it the path
+to this file, the ids or pages it owns, the run id, its own directory and the standing
+instructions paths. Also
 give it this line: "On macOS the shell may be bash 3.2: no heredoc inside `$(...)`, no `sed -i`
 without a suffix." End the brief with what done means. A sub-id child is done when
 `record-analysis` exited 0 for each id it owns. A page-range child is done when every page
@@ -157,7 +171,7 @@ you have no agent tool.
 
 ### 5. Write the analysis
 
-Write a JSON file, outside any git repository, with exactly these keys:
+Write a JSON file in the session's directory, with your file-writing tool, with these keys:
 
 ```json
 {
@@ -198,7 +212,18 @@ Write a JSON file, outside any git repository, with exactly these keys:
       "text": "After the same error twice, read the input that produced it before retrying.",
       "fix": "the user's standing instructions, Debugging section"
     }
-  ]
+  ],
+  "delegation": {
+    "brief_quality": "mixed",
+    "items": [
+      {
+        "ord": 89,
+        "quote": "Find out why npm install fails",
+        "note": "the brief left out the error text, so the subagent reran the install",
+        "kind": "weak_brief"
+      }
+    ]
+  }
 }
 ```
 
@@ -228,6 +253,12 @@ Write a JSON file, outside any git repository, with exactly these keys:
   `prompt`, meaning the user's own request), a `text` saying what to change, and a `fix`
   naming where the change goes (an instructions-file section, a named skill, a hook, a
   repo doc, a tool). Say whether an existing rule was ignored or the gap is uncovered.
+- `delegation`: only when the session dispatched subagents; leave the key out otherwise.
+  `brief_quality` is `good`, `mixed` or `poor` across its briefs. Each item quotes the
+  dispatch brief or the report as the parent's pages show it, with a `kind`: `weak_brief`
+  (missing context, goal or done-criteria), `relied_unverified` (the parent acted on a claim
+  it never checked), `over_claim` (the report claims more than its tool counts or result
+  support) or `wasted_dispatch` (a dispatch whose result went unused or duplicated work).
 
 Be specific and skeptical: no generic "consider edge cases" filler. A finding with no
 concrete fix is low value; say what would have prevented it.
@@ -246,10 +277,11 @@ recorded analysis is the deliverable: write no other report file.
 
 ### 7. Reply
 
-When a caller dispatched you, reply in at most six lines: the session id, the outcome,
-issue counts by severity, the top one or two findings, and the subagent transcripts
-analyzed and not analyzed. Otherwise show the user `review.py render <native_id> --run-id
-<run id>`.
+When a caller dispatched you, first wait for every child, then run
+`review.py analyzed <native_id> <each sub id you analyzed> --run-id <run id>`; it exits 1
+while any of them lacks an analysis in the run. Reply with one line:
+`<native_id> rc=<that exit code> <high>/<medium>/<low issue counts> <top finding, at most 120 chars>`.
+Otherwise show the user `review.py render <native_id> --run-id <run id>`.
 
 ## Reading what was recorded
 

@@ -30,6 +30,22 @@ request. Every command below is `../transcript-review/review.py`.
 
 ## Phase 1 — mine
 
+### From a transcript-mine run
+
+When a `transcript-mine` run already analyzed the sessions, start from it instead of
+re-reading them:
+
+```bash
+uv run --script ../transcript-review/review.py learn-queue --run-id <mine run id> --unlearned
+```
+
+It lists only that run's analyzed main sessions, ranked by their high and medium issues in
+a lesson category (`score`; `why` names the categories). For each row, `render <native_id>
+--run-id <mine run id>` replaces step 2's `view`: its issues, root causes and proposed fixes
+are the candidate lessons, and each issue's ord and quote are evidence `record-lessons`
+accepts as they are. Take the sessions behind the clusters the user confirmed first, then
+go on with step 3.
+
 ### 1. Get the queue
 
 ```bash
@@ -93,15 +109,21 @@ that makes the step hard to get wrong (`skill` or `hook`).
 
 ### 4. Record it
 
-```bash
-uv run --script ../transcript-review/review.py record-lessons <native_id> --run-id <run id> <<'EOF'
+Write the lessons with your file-writing tool, never a shell heredoc (transcript text inside
+a shell command reads to hooks and monitors as something you did), to
+`<cache>/work/run-<run id>/<native_id>/lessons.json` under the transcript cache root:
+
+```json
 {"lessons": [
   {"repo": "acme/widgets", "home": "rule", "label": "read-lockfile-first",
    "statement": "After a peer-dependency error, read the lockfile before reinstalling.",
    "ord": 91, "quote": "no, stop reinstalling and read the lockfile",
    "note": "the user had to stop a reinstall loop"}
 ]}
-EOF
+```
+
+```bash
+uv run --script ../transcript-review/review.py record-lessons <native_id> --run-id <run id> --file <that path>
 ```
 
 - `repo`: `owner/name`, or `global`.
@@ -114,8 +136,7 @@ EOF
   character for character from that message, and why it shows the lesson.
 
 `{"lessons": []}` records a session that taught nothing durable, so `--unlearned` skips it
-next time. Pass the JSON on stdin, never in a file inside a repo: it quotes private
-transcript text. Exit 2 means it was refused and nothing was stored; the message names the
+next time. Never put the file inside a repo: it quotes private transcript text. Exit 2 means it was refused and nothing was stored; the message names the
 entry. Fix it and run it again. Recording the same session again in the same run replaces
 its lessons.
 
