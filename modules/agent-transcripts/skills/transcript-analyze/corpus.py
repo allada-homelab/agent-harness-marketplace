@@ -18,10 +18,11 @@ merge paired with the last thing the human said before it. `review.py read <sess
 session that mentions it, oldest first, with its opening request and its commit and push count.
 
 `corpus.py mine-plan --run <name>` queues the transcript-mine run in findings.db: the main
-sessions active in the last `--days`, newest last activity first, leaving out any already
-analyzed unless it was active again after its analysis (or `--re-analyze`). `mine-next`
-claims the next queued sessions and `mine-status` counts them; a session is done when its run
-recorded an analysis.
+sessions active in the last `--days`, the most sweep/review flags first, then newest last
+activity, leaving out any already analyzed unless it was active again after its analysis (or
+`--re-analyze`). `mine-next` claims the next queued sessions, with their flags and the ords
+to start from, and `mine-status` counts them; a session is done when its run recorded an
+analysis.
 """
 
 from __future__ import annotations
@@ -37,8 +38,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "transcript-review"))
 from review import (  # noqa: E402  review.py also puts transcript-ingest on sys.path
-    GIT_ACTION, arg_field, capped, connect, git_actions, load_findings, now_iso, render_table,
-    resolve_dest)
+    GIT_ACTION, anchor_ords, arg_field, capped, connect, git_actions, load_findings, now_iso,
+    render_table, resolve_dest)
 from signals import SIGNAL_TEXT_MAX, correction_text, human_text  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "transcript-query"))
@@ -221,6 +222,17 @@ ANALYZED = ("EXISTS (SELECT 1 FROM session_analyses a WHERE a.run_id {} q.run_id
 DONE, REDO = ANALYZED.format("="), ANALYZED.format("!=")
 
 
+# What the sweep and the review already flagged in a session: sweep issue kinds, and review
+# categories judged present.
+FLAGS_SQL = ("SELECT kind FROM sweep_flags WHERE harness = :h AND native_id = :n"
+             " AND severity = 'issue' UNION SELECT category FROM review_flags"
+             " WHERE harness = :h AND native_id = :n AND present = 1 ORDER BY 1")
+
+
+def session_flags(fconn, harness: str, native_id: str) -> list[str]:
+    return [kind for (kind,) in fconn.execute(FLAGS_SQL, {"h": harness, "n": native_id})]
+
+
 def stamp(when: datetime) -> str:
     return when.strftime("%Y-%m-%dT%H:%M:%S")
 
@@ -255,10 +267,14 @@ def cmd_mine_plan(conn, args) -> int:
             continue
         stale += bool(seen)  # resumed after its analysis, so that analysis is out of date
         queue.append((harness, native_id, activity, project, human, n_sub, chars))
+    # Flagged sessions first, so a run stopped early has read the ones most likely to teach.
+    flags = {row[:2]: len(session_flags(fconn, *row[:2])) for row in queue}
+    queue.sort(key=lambda row: -flags[row[:2]])  # stable: newest first within a flag count
     window = "the whole history" if since is None else f"activity since {since}"
     print(f"mine-plan: {window}; queued {len(queue)} ({stale} re-queued as stale); skipped "
           + (", ".join(f"{n} {why}" for why, n in skipped.items()) or "none")
-          + f"; sessions active since {cutoff} left out")
+          + f"; sessions active since {cutoff} left out; "
+          + f"{sum(map(bool, flags.values()))} queued first for sweep/review flags")
     if done:
         print(f"{done} sessions in the window were already analyzed and were skipped; "
               "re-run with --re-analyze to include them.")
@@ -284,17 +300,24 @@ def mine_run(args):
     return fconn, row[0]
 
 
-def cmd_mine_next(args) -> int:
+def cmd_mine_next(conn, args) -> int:
     fconn, _ = mine_run(args)
     picked = fconn.execute(
-        f"SELECT q.id, q.native_id, q.project, q.subagent_count, {REDO} FROM mine_queue q"
+        f"SELECT q.id, q.harness, q.native_id, q.project, q.subagent_count, {REDO}"
+        f" FROM mine_queue q"
         f" WHERE q.run = ? AND NOT {DONE} AND (? OR q.claimed_at IS NULL)"
         f" ORDER BY q.position LIMIT ?", (args.run, args.reclaim, args.n)).fetchall()
     fconn.executemany("UPDATE mine_queue SET claimed_at = ? WHERE id = ?",
                       [(now_iso(), r[0]) for r in picked])
     fconn.commit()
-    for _id, native_id, project, n_sub, redo in picked:
-        print(f"{native_id}\t{project}\t{n_sub}\t{redo}")
+    dest = resolve_dest(args.dest)
+    for _id, harness, native_id, project, n_sub, redo in picked:
+        row = conn.execute("SELECT min(id) FROM sessions WHERE harness = ? AND native_id = ?",
+                           (harness, native_id)).fetchone()
+        anchors = anchor_ords(conn, dest, row[0], harness, native_id) if row[0] else []
+        print(f"{native_id}\t{project}\t{n_sub}\t{redo}\t"
+              f"{','.join(session_flags(fconn, harness, native_id)) or '-'}\t"
+              f"{','.join(map(str, anchors)) or '-'}")
     return 0
 
 
@@ -331,7 +354,8 @@ def main(argv: list[str] | None = None) -> int:
     t = sub.add_parser("thread", help="every session that mentions a PR, ticket or branch")
     t.add_argument("term", help="a PR number, ticket id, branch name or other phrase")
     t.add_argument("--limit", type=int, default=60)
-    mp = sub.add_parser("mine-plan", help="queue a transcript-mine run, newest activity first")
+    mp = sub.add_parser("mine-plan",
+                        help="queue a transcript-mine run, flagged then newest activity first")
     mp.add_argument("--run", required=True, help="the run's name")
     mp.add_argument("--model", required=True, help="the model the readers run on")
     mp.add_argument("--agent", required=True,
@@ -351,11 +375,11 @@ def main(argv: list[str] | None = None) -> int:
     ms = sub.add_parser("mine-status", help="queued, claimed and done counts")
     ms.add_argument("--run", required=True)
     args = ap.parse_args(argv)
-    if args.cmd in ("mine-next", "mine-status"):  # these read only findings.db
-        return {"mine-next": cmd_mine_next, "mine-status": cmd_mine_status}[args.cmd](args)
+    if args.cmd == "mine-status":  # reads only findings.db
+        return cmd_mine_status(args)
     conn = connect(resolve_dest(args.dest))
     return {"sizes": cmd_sizes, "anchors": cmd_anchors, "thread": cmd_thread,
-            "mine-plan": cmd_mine_plan}[args.cmd](conn, args)
+            "mine-plan": cmd_mine_plan, "mine-next": cmd_mine_next}[args.cmd](conn, args)
 
 
 if __name__ == "__main__":

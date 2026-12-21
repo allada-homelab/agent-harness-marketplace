@@ -57,8 +57,8 @@ wait for it, then go on. When resuming, skip this step: the queue is fixed at pl
 - **New run:** `corpus.py mine-plan --run RUN --days DAYS --model <the readers' model>
   --agent <the readers' harness: claude, codex, hermes, agy, pi or dsh>
   --min-human-turns K [--re-analyze]`. It refuses a run name already used. It queues each
-  main session in the window with at least K human turns and one assistant message, newest
-  last activity first, applies the skip rule above, leaves out sessions active in the last
+  main session in the window with at least K human turns and one assistant message, the
+  sessions with the most sweep/review flags first, then newest last activity, applies the skip rule above, leaves out sessions active in the last
   hour (likely still running, this one included), starts the run in `findings.db` and prints
   its run id. Report its counts line, and relay its `… were already analyzed and were
   skipped; re-run with --re-analyze to include them.` line to the user exactly as printed.
@@ -77,9 +77,10 @@ corpus.py mine-next --run RUN --n N
 ```
 
 It claims the next N sessions and prints one
-`native_id<TAB>project<TAB>subagent_count<TAB>redo` line each; `redo` is 1 when the session
-already has an analysis from another run (stale, or `--re-analyze`), so its reader must
-re-analyze it. Dispatch one reader per line, in the background, with this brief, filling every
+`native_id<TAB>project<TAB>subagent_count<TAB>redo<TAB>flags<TAB>anchors` line each; `redo` is
+1 when the session already has an analysis from another run (stale, or `--re-analyze`), so
+its reader must re-analyze it. `flags` are the sweep's issue kinds and the review's present
+categories, `anchors` the ords they point at plus the user's corrections; `-` when none. Dispatch one reader per line, in the background, with this brief, filling every
 `{…}`; paths are absolute, since a reader does not know where this skill lives:
 
 ```text
@@ -90,6 +91,7 @@ Analyze one past agent session, {native_id}, end to end. Follow {analyze_skill} 
 - {re_analyze}
 - review.py is {review_py}; run it as `uv run --script {review_py} <subcommand>`.
 - Notes: {work_dir}/notes/{native_id}.md (scratch, outside any git repo).
+- Flagged by the sweep and review: {flags}, at ords {anchors}. Judge each when you reach it.
 - Children: at most {sub_fanout}, in the foreground; a refused dispatch is work you do
   yourself.
 - The user's standing instructions: {instructions}.
@@ -102,6 +104,7 @@ Reply in at most six lines, per step 7.
 
 `{re_analyze}` is "Pass --re-analyze: this session is meant to be analyzed again." when
 `redo` is 1, and "Skip the session if it is already analyzed (step 0)." otherwise.
+`{flags}` and `{anchors}` are `mine-next`'s columns; drop that line when both are `-`.
 `{instructions}` is the paths of the user's standing agent instructions (the global
 instructions file their harness loads, and any file it includes), or "none".
 
