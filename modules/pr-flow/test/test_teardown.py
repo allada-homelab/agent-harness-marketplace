@@ -784,3 +784,21 @@ def test_teardown_takes_the_slug_start_was_given(repo):
     r = run("teardown", "w", cwd=root)
     assert r.returncode == 0, r.stderr
     assert not wt.exists()
+
+
+def test_teardown_keeps_the_remote_branch_that_open_prs_are_stacked_on(repo):
+    # GitHub closes a PR when its base branch is deleted by a push.
+    root, wt = merged_branch(repo)
+    r = run("teardown", "feat/w", cwd=root, replay={"stacked": {"feat/w": ["https://github.com/o/r/pull/9"]}})
+    assert r.returncode == 0, r.stderr
+    assert not wt.exists()
+    assert git("ls-remote", "origin", "refs/heads/feat/w", cwd=root)
+    assert "kept origin/feat/w" in r.stderr and "https://github.com/o/r/pull/9" in r.stderr
+    assert "gh pr edit <url> --base main" in r.stderr and "git push origin --delete feat/w" in r.stderr
+
+
+def test_teardown_deletes_the_remote_branch_when_nothing_is_stacked_on_it(repo):
+    root, _ = merged_branch(repo)
+    r = run("teardown", "feat/w", cwd=root, replay={})
+    assert r.returncode == 0, r.stderr
+    assert not git("ls-remote", "origin", "refs/heads/feat/w", cwd=root)
