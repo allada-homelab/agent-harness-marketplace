@@ -564,7 +564,7 @@ modules:
     summary: Write an implementation plan that a less capable model (Sonnet, Haiku, a cheap subagent)
       will execute without the planner present.
 - name: pr-flow
-  version: 0.2.53
+  version: 0.2.54
   kinds:
   - skills
   - dsh-plugin

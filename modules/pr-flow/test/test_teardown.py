@@ -190,9 +190,17 @@ def test_gc_dry_run_never_calls_devc(repo, tmp_path):
     assert not log.exists() and wt.exists()
 
 
-def test_teardown_from_inside_the_worktree_reexecs(repo):
-    _, wt = merged_branch(repo)
+def test_teardown_from_a_shell_inside_the_worktree_refuses_and_names_the_command(repo):
+    # Removing it would leave the caller's shell in a deleted directory.
+    root, wt = merged_branch(repo)
     r = run("teardown", cwd=wt)
+    assert r.returncode == 2 and wt.exists()
+    assert f"cd {root} && pr-flow teardown feat/w" in r.stderr
+
+
+def test_teardown_pointed_at_the_worktree_from_outside_it_removes_it(repo):
+    root, wt = merged_branch(repo)
+    r = run("-C", str(wt), "teardown", cwd=root)
     assert r.returncode == 0, r.stderr
     assert not wt.exists()
 
@@ -829,3 +837,24 @@ def test_teardown_never_stops_the_process_tree_it_runs_in(repo, tmp_path):
                        cwd=root, env=env, text=True, capture_output=True)
     assert "after rc=0" in r.stdout, r.stdout + r.stderr
     assert "pr-flow: teardown ok feat/w" in r.stdout and not wt.exists()
+
+
+def test_teardown_is_quiet_when_the_remote_branch_is_already_deleted(repo):
+    # GitHub's "delete branch on merge" got there first: the common case, not a warning.
+    root, _ = merged_branch(repo)
+    git("push", "-q", "origin", "--delete", "feat/w", cwd=root)
+    r = run("teardown", "feat/w", cwd=root, replay={"merged_branches": ["feat/w"]})
+    assert r.returncode == 0, r.stderr
+    assert "remote branch" not in r.stderr
+
+
+def test_teardown_says_why_a_remote_branch_could_not_be_deleted(repo):
+    root, origin = repo
+    merged_branch(repo)
+    hook = origin / "hooks" / "pre-receive"
+    hook.write_text("#!/bin/sh\necho deletes are locked >&2\nexit 1\n")
+    hook.chmod(0o755)
+    r = run("teardown", "feat/w", cwd=root, replay={})
+    assert r.returncode == 0, r.stderr
+    assert "could not delete remote branch feat/w" in r.stderr and "continuing" in r.stderr
+    assert git("ls-remote", "origin", "refs/heads/feat/w", cwd=root)

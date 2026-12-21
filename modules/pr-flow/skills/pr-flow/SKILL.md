@@ -134,7 +134,7 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
    (exit 2) if the head moved. A PR GitHub holds in a merge queue (or for
    auto-merge) after the merge call is waited on within `--timeout`. A `green` reached only because a wait timed out
    (no check ever reported) still exits 0 with `watch green`, but `--merge` does
-   not merge it and says so: merge by hand once there is evidence CI ran.
+   not merge it and says so: run it again once checks report; with no CI for the change, the merge is the user's by hand.
 6. **Merge only when told.** Use `pr-flow watch --merge` only when the user
    explicitly authorized merging this task ahead of time; silence means no. For
    a standing approval on specific paths (e.g. wiki-only PRs), use repeatable
@@ -146,7 +146,8 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
    report the green PR and merge with `--merge` only on the user's explicit go. Either flag marks a draft ready first (`--merge-if-only` only
    when every path is covered). Put a wiki capture in its own PR: `open`
    warns when a PR changes `.wiki/` beside other files.
-7. **Teardown & GC** — `pr-flow teardown [branch]` (from outside the worktree;
+7. **Teardown & GC** — `pr-flow teardown [branch]` (from outside the worktree: a shell inside it is
+   refused, exit 2, with the `cd <main> && pr-flow teardown <branch>` to run;
    name `<branch>` or the start slug from main) removes the worktree and deletes the branch
    locally **and on origin** once merged (ancestor of `origin/<base>` or a
    `MERGED` PR whose head matches the local branch). A never-pushed branch whose

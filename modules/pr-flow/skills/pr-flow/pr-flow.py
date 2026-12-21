@@ -147,6 +147,11 @@ def worktree_commands(root, verb):
     return "\n".join(cmds) or "(no worktree yet: pr-flow start <slug>)"
 
 
+def teardown_command(ctx, branch):
+    """What a shell sitting inside the worktree runs instead, so it never ends in a deleted directory."""
+    return f"cd {ctx.main_root} && pr-flow teardown {branch}"
+
+
 def worktree_for_branch(root, branch):
     for path, b in worktrees(root):
         if b == branch and path.resolve() != root.resolve():
@@ -1305,9 +1310,12 @@ def teardown(ctx, branch, dry_run=False, already_merged=False):
              f"then: git push origin --delete {branch}")
     else:
         try:
-            if subprocess.run([GIT, "push", "-q", "origin", "--delete", branch],
-                              cwd=root, capture_output=True, text=True, timeout=120).returncode:
-                warn(f"remote branch {branch} already gone or not deletable; continuing")
+            p = subprocess.run([GIT, "push", "-q", "origin", "--delete", branch], cwd=root, capture_output=True,
+                               text=True, timeout=120, env=dict(os.environ, LC_ALL="C"))
+            # Already deleted (GitHub's delete-on-merge) is the usual case and needs no line.
+            if p.returncode and "remote ref does not exist" not in p.stderr:
+                reason = (p.stderr.strip().splitlines() or ["no reason given"])[-1]
+                warn(f"could not delete remote branch {branch} ({reason}); continuing")
         except subprocess.TimeoutExpired:
             warn(f"remote branch {branch} delete timed out; continuing")
     # No `git worktree prune`: `remove` already dropped this record, and a global prune deletes
@@ -1514,7 +1522,8 @@ def cmd_watch(a):
     if verdict == "green" and (a.merge or a.merge_if_only):
         if grace_expired:
             print("this head's checks are unverified (none reported, or the PR head lagged the push); "
-                  "refusing --merge — merge by hand once you have evidence")
+                  "refusing --merge — once checks report on it, run pr-flow watch --merge again; if this "
+                  "change has no CI at all, the merge is the user's to make by hand")
         else:
             allowed = ", ".join(a.merge_if_only or [])
             outside = paths_outside(ctx, cwd, pr.get("headRefOid"), base, a.merge_if_only) if a.merge_if_only else []
@@ -1529,6 +1538,9 @@ def cmd_watch(a):
                       "(then: pr-flow watch --merge)")
             else:
                 verdict = do_merge(ctx, cwd, pr, deadline)
+    elif verdict == "green" and not grace_expired:
+        print("merge-ready. On the user's go, merge with `pr-flow watch --merge`, not `gh pr merge`: "
+              "it merges exactly this commit and tears the worktree down")
     if verdict == "merged" and (not ctx.is_main or worktree_for_branch(ctx.main_root, ctx.branch)):
         # Ruling 1: a PR merged by someone else may not yet be an ancestor of the base in
         # this worktree — teardown failing here must never turn a merged verdict into exit 2.
@@ -1540,8 +1552,8 @@ def cmd_watch(a):
         elif wt is not None and a.caller_cwd and a.caller_cwd.is_relative_to(wt.resolve()):
             # Removing it would leave the caller's shell in a deleted directory, so its next command
             # fails with a getcwd error that reads like a failed merge.
-            warn(f"merged; kept the worktree because your shell is inside it ({wt}). Tear it down with: "
-                 f"cd {ctx.main_root}, then pr-flow teardown {ctx.branch}")
+            warn(f"merged, but the worktree is still here because your shell is inside it ({wt}). "
+                 f"Finish with: {teardown_command(ctx, ctx.branch)}")
         else:
             try:
                 teardown(ctx, ctx.branch, already_merged=True)
@@ -1662,6 +1674,10 @@ def cmd_teardown(a):
         branch = f"feat/{branch}"
     if branch == "HEAD":
         raise Fail("HEAD is detached; name the branch: pr-flow teardown <branch>")
+    wt = worktree_for_branch(ctx.main_root, branch)
+    if wt is not None and a.caller_cwd and a.caller_cwd.is_relative_to(wt.resolve()):
+        raise Fail(f"your shell is inside the worktree this would remove ({wt}), which would leave it in a "
+                   f"deleted directory. Run: {teardown_command(ctx, branch)}")
     if not ctx.is_main:
         os.chdir(ctx.main_root)  # never end as a process whose cwd was just removed
     teardown(ctx, branch)
