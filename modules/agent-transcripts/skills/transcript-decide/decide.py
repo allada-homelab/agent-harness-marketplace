@@ -21,7 +21,6 @@ import argparse
 import hashlib
 import json
 import os
-import re
 import sys
 import time
 import urllib.error
@@ -40,11 +39,6 @@ TIMEOUT = 120  # a full batch of long states is ~10 s of compute; queueing behin
 RETRY_STATUSES = (429, 502, 503, 504)  # busy, loading after a swap, or the gateway lost the upstream
 RETRY_FOR = 180  # seconds: a cold start is ~35 s, a deploy longer
 FLOOR = 0.801  # a noul is decided only past this; inside the band the model sat near a coin flip
-# One request at a time, at most 16 states and ~2K tokens: the card is shared and another caller
-# waits out whatever forward of ours is running (measured: 4x32 rows in flight put 40 s of queue
-# on them, a 32K-char request ~5 s). Batching long states buys no throughput.
-STATES_PER_REQUEST = 16
-CHARS_PER_REQUEST = 8000
 PREV_CHARS, TURN_CHARS = 500, 4000
 REQUEST_CHARS, REPORT_CHARS = 2000, 6000  # with the caps every state stays far under the token limit
 
@@ -213,9 +207,8 @@ RENDER = {"turn": (human_turns, "main"), "session": (session_state, None)}
 # ------------------------------------------------------------------- client
 
 
-def post(url: str, body: dict) -> tuple[dict, str]:
-    """(body, Server-Timing) of one request, retrying only what a retry can fix: busy, loading,
-    unreachable. A high `queue` with a normal `forward` means another caller's backlog."""
+def post(url: str, body: dict) -> dict:
+    """The answer to one request, retrying only what a retry can fix: busy, loading, unreachable."""
     deadline = time.monotonic() + RETRY_FOR
     delay = 1.0
     while True:
@@ -223,7 +216,7 @@ def post(url: str, body: dict) -> tuple[dict, str]:
                                      {"Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
-                return json.load(r), r.headers.get("Server-Timing", "")
+                return json.load(r)
         except urllib.error.HTTPError as e:
             detail = e.read().decode("utf-8", "replace")[:500]
             if e.code not in RETRY_STATUSES or time.monotonic() > deadline:
@@ -235,22 +228,14 @@ def post(url: str, body: dict) -> tuple[dict, str]:
         delay = min(delay * 2, 16)
 
 
-def ask(url: str, questions: dict, states: list[str]) -> tuple[list[tuple[dict, str]], str]:
-    """(answers, revision) per state, in order, and the Server-Timing. The first state rides
-    top-level: the server refuses a `states` batch without one."""
-    body = {"model": MODEL, "state": states[0], "questions": questions,
-            "options": {"return_meta": True}}
-    if len(states) > 1:
-        body["states"] = {str(i): {"state": s, "questions": questions}
-                          for i, s in enumerate(states[1:], 1)}
-    resp, timing = post(url, body)
-    revision = (resp.get("meta") or {}).get("revision", "")
-    answers = [resp["answers"]] + [resp["states"][str(i)]["answers"] for i in range(1, len(states))]
-    for a in answers:
-        for qid, ans in a.items():
-            if "error" in ans:  # never expected on systemone, which fails the request instead
-                raise SystemExit(f"question {qid} failed: {ans}")
-    return [(a, revision) for a in answers], timing
+def ask(url: str, questions: dict, state: str) -> tuple[dict, str]:
+    """(answers, the model that gave them) for one state. The server takes one state per request
+    and refuses any key it does not know (seen 2026-12-21)."""
+    resp = post(url, {"model": MODEL, "state": state, "questions": questions})
+    for qid, ans in resp["answers"].items():
+        if "error" in ans:  # never expected on systemone, which fails the request instead
+            raise SystemExit(f"question {qid} failed: {ans}")
+    return resp["answers"], resp["model"]
 
 
 # ------------------------------------------------------------------- commands
@@ -293,34 +278,25 @@ def cmd_run(args) -> int:
         return 0
 
     run_id = review.load_findings().start_run(fconn, SKILL, MODEL, None, {"battery": args.battery, "url": url})
-    batches: list[list] = [[]]
-    for p in pending:
-        if batches[-1] and (len(batches[-1]) == STATES_PER_REQUEST
-                            or sum(len(b[3]) for b in batches[-1]) + len(p[3]) > CHARS_PER_REQUEST):
-            batches.append([])
-        batches[-1].append(p)
-    started, sent = time.monotonic(), 0
-    for batch in batches:
-        results, timing = ask(url, questions, [p[3] for p in batch])
-        for (harness, native_id, unit, _), (answers, revision) in zip(batch, results):
-            if args.battery == "session":  # one unit per session: a new one replaces the old
-                fconn.execute("DELETE FROM decision_answers WHERE battery = ? AND harness = ?"
-                              " AND native_id = ?", (args.battery, harness, native_id))
-            fconn.executemany(
-                "INSERT OR REPLACE INTO decision_answers (run_id, harness, native_id, battery,"
-                " battery_hash, unit, qid, value, label, probabilities, revision, created_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                [(run_id, harness, native_id, args.battery, bhash, unit, qid,
-                  a["noul"] if a["type"] == "noul" else a["confidence"], a.get("choice"),
-                  json.dumps(a["probabilities"]) if "probabilities" in a else None,
-                  revision, review.now_iso()) for qid, a in answers.items()],
-            )
+    started = time.monotonic()
+    for sent, (harness, native_id, unit, state) in enumerate(pending, 1):
+        answers, revision = ask(url, questions, state)
+        if args.battery == "session":  # one unit per session: a new one replaces the old
+            fconn.execute("DELETE FROM decision_answers WHERE battery = ? AND harness = ?"
+                          " AND native_id = ?", (args.battery, harness, native_id))
+        fconn.executemany(
+            "INSERT OR REPLACE INTO decision_answers (run_id, harness, native_id, battery,"
+            " battery_hash, unit, qid, value, label, probabilities, revision, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [(run_id, harness, native_id, args.battery, bhash, unit, qid,
+              a["noul"] if a["type"] == "noul" else a["confidence"], a.get("choice"),
+              json.dumps(a["probabilities"]) if "probabilities" in a else None,
+              revision, review.now_iso()) for qid, a in answers.items()],
+        )
         fconn.commit()
-        sent += len(batch)
-        queue = re.search(r"queue;dur=([0-9.]+)", timing)
-        print(f"  {sent}/{len(pending)} states, {time.monotonic() - started:.0f}s"
-              f" (server queue {float(queue[1]) if queue else 0:.0f} ms)", file=sys.stderr)
-    print(f"run {run_id}: {sent} states answered in {time.monotonic() - started:.0f}s; "
+        if sent % 50 == 0:
+            print(f"  {sent}/{len(pending)} states, {time.monotonic() - started:.0f}s", file=sys.stderr)
+    print(f"run {run_id}: {len(pending)} states answered in {time.monotonic() - started:.0f}s; "
           f"store {review.findings_path(dest)}")
     return 0
 
