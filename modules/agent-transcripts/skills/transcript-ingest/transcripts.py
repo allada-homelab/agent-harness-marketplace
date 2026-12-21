@@ -553,7 +553,7 @@ def export_sources(
 # 14: tool calls carry duration_ms and background, a turn's last message its turn_ms; Claude
 #     UserPromptSubmit/PreToolUse/Stop hook context is a `system` row, and a background
 #     task's output file (exported to task-outputs/) is appended to its task notification.
-PARSER_VERSION = 15
+PARSER_VERSION = 16
 
 # Migrations keyed on PRAGMA user_version (SQLITE-008). MIGRATIONS[0] is the
 # schema as of 0.6.3, idempotent for a database that already has it.
@@ -661,6 +661,10 @@ MIGRATIONS: list[list[str]] = [
         "CREATE INDEX events_session_id ON events(session_id)",
         "CREATE INDEX events_kind ON events(kind)",
     ],
+    # v10: the tool call that spawned a subagent, from Claude's `<agent>.meta.json`.
+    [
+        "ALTER TABLE sessions ADD COLUMN parent_call_id TEXT",
+    ],
 ]
 
 
@@ -710,7 +714,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     ended_at         TEXT,
     model            TEXT,
     title            TEXT,
-    fingerprint      TEXT NOT NULL DEFAULT ''
+    fingerprint      TEXT NOT NULL DEFAULT '',
+    parent_call_id   TEXT
 );
 CREATE TABLE IF NOT EXISTS messages (
     id               INTEGER PRIMARY KEY,
@@ -831,6 +836,7 @@ class Session:
     model: str | None = None
     title: str | None = None
     fingerprint: str = ""
+    parent_call_id: str | None = None  # the tool call that spawned this subagent, when known
 
 
 @dataclass
@@ -1245,6 +1251,14 @@ def parse_claude(path: Path, relpath: str) -> ParsedFile:
         # The session that owns `subagents/` is the directory just above it.
         idx = len(parts) - 1 - parts[::-1].index("subagents")
         session.parent_native_id = parts[idx - 1]
+        # Claude writes `<agent>.meta.json` beside the log, naming the Agent call that spawned it.
+        meta = path.with_name(path.stem + ".meta.json")
+        try:
+            data = json.loads(meta.read_text())
+        except (OSError, ValueError):
+            data = None  # older logs have none; review falls back to matching the brief
+        if isinstance(data, dict):
+            session.parent_call_id = data.get("toolUseId")
 
     messages: list[Message] = []
     shapes: Counter = Counter()
@@ -1950,8 +1964,8 @@ def _insert_parsed(conn, file_id: int, harness: str, parsed: ParsedFile) -> bool
         conn.execute("DELETE FROM sessions WHERE id = ?", (old_id,))
     cur = conn.execute(
         "INSERT INTO sessions (harness, native_id, file_id, cwd, project_key, kind,"
-        " parent_native_id, started_at, ended_at, model, title, fingerprint)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        " parent_native_id, started_at, ended_at, model, title, fingerprint, parent_call_id)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             harness,
             s.native_id,
@@ -1965,6 +1979,7 @@ def _insert_parsed(conn, file_id: int, harness: str, parsed: ParsedFile) -> bool
             s.model,
             s.title,
             s.fingerprint,
+            s.parent_call_id,
         ),
     )
     session_id = cur.lastrowid
