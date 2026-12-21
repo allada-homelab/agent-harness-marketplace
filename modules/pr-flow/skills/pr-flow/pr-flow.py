@@ -41,9 +41,18 @@ class _Retry(Exception):
     catches this and treats it as 'keep polling' rather than a terminal verdict."""
 
 
+class _Gone(Exception):
+    """The directory a command was to run in no longer exists: a worktree removed mid-run."""
+
+
 def sh(*args, cwd=None, check=True, timeout=600, input=None):
-    p = subprocess.run([str(a) for a in args], cwd=cwd, text=True, capture_output=True, timeout=timeout,
-                       input=input)
+    try:
+        p = subprocess.run([str(a) for a in args], cwd=cwd, text=True, capture_output=True, timeout=timeout,
+                           input=input)
+    except FileNotFoundError as e:
+        if cwd is None or str(e.filename) != str(cwd):
+            raise  # the program itself is missing
+        raise _Gone(cwd) from e
     if check and p.returncode:
         raise Fail(f"{' '.join(map(str, args))} failed (rc {p.returncode}): {p.stderr.strip() or p.stdout.strip()}")
     return p.stdout.rstrip("\r\n")
@@ -811,11 +820,12 @@ def human_gated(pr):
     return gates
 
 
-def classify(pr, unresolved, runs, required=None, draft_mode=False):
+def classify(pr, unresolved, runs, required=None, draft_mode=False, checks_settled=False):
     """Terminal verdict for a PR snapshot, or None to keep polling.
 
     `required`: check names branch protection requires (None when unknown); one not reported
-    yet is CI still to come, not a pass."""
+    yet is CI still to come, not a pass. `checks_settled`: cmd_watch has already waited out an
+    empty rollup, so no checks now means none are coming."""
     if pr.get("state") == "MERGED":
         return "merged"
     if pr.get("state") == "CLOSED":
@@ -840,19 +850,20 @@ def classify(pr, unresolved, runs, required=None, draft_mode=False):
         return "review"
     if unresolved() > 0:
         return "review"
+    if not checks and not checks_settled:
+        # No status checks have been reported for this head at all — could be a repo with no
+        # CI, or (far more often) the gap between `open`'s push and GitHub Actions registering
+        # its check runs. cmd_watch turns this into "keep polling for a grace window, then
+        # classify again with checks_settled" rather than trusting it on the first poll;
+        # classify() stays pure and just names the ambiguity. It comes before the verdicts
+        # below because each of them says CI is done ("CI is green; waiting on required review").
+        return "green-no-checks"
     if human_gated(pr):
         return AWAITING
     # mergeStateStatus BEHIND is left green here: every merge method lands the change on the
     # current base, so a head that's merely behind needs no action before merging.
     if pr.get("mergeStateStatus") == "BLOCKED":
         return "review"
-    if not checks:
-        # No status checks have been reported for this head at all — could be a repo with no
-        # CI, or (far more often) the gap between `open`'s push and GitHub Actions registering
-        # its check runs. cmd_watch turns this into "keep polling for a grace window, then
-        # green" rather than trusting it on the first poll; classify() stays pure and just
-        # names the ambiguity.
-        return "green-no-checks"
     return "green"
 
 
@@ -1302,9 +1313,20 @@ def cmd_watch(a):
     while True:
         try:
             pr = poll(cwd, a.pr)
+        except _Gone:
+            # The worktree was torn down under a running watch (another session, a second watch
+            # that merged first). The PR is what is being watched, so carry on by its URL.
+            if not pr.get("url"):
+                raise
+            warn(f"{cwd} was removed; watching {pr['url']} from {ctx.main_root}")
+            cwd, a.pr = ctx.main_root, pr["url"]
+            os.chdir(cwd)
+            continue
         except (Fail, subprocess.TimeoutExpired) as e:
             consecutive_fails += 1
             warn(f"poll failed ({consecutive_fails} consecutive): {e}")
+            if "no pull requests found" in str(e) and consecutive_fails >= 3:
+                raise Fail(f"{ctx.branch} has no PR (gh found none in 3 polls); open one with `pr-flow open`")
             if consecutive_fails >= 10:
                 raise Fail("gh failed 10 polls in a row; giving up")
             verdict = None
@@ -1355,12 +1377,15 @@ def cmd_watch(a):
             if readied:
                 gh("pr", "ready", pr.get("url") or str(pr["number"]), cwd=cwd)
                 print(f"marked draft PR {pr.get('url', '')} ready for review: its merge is authorized")
-            try:
-                verdict = None if stale or readied else classify(
-                    pr, unresolved, lambda: newest_runs(cwd, pr.get("headRefOid") or "", owner=owner, repo=repo),
-                    required, a.draft)
-            except _Retry:
-                verdict = None
+            def judge(checks_settled=False):
+                try:
+                    return classify(
+                        pr, unresolved, lambda: newest_runs(cwd, pr.get("headRefOid") or "", owner=owner, repo=repo),
+                        required, a.draft, checks_settled)
+                except _Retry:
+                    return None
+
+            verdict = None if stale or readied else judge()
 
             unknown_polls = unknown_polls + 1 if verdict == "mergeable-unknown" else 0
             if unknown_polls >= MAX_UNKNOWN_POLLS:
@@ -1386,17 +1411,19 @@ def cmd_watch(a):
                     no_checks_since = now
                 elapsed = now - no_checks_since
                 runs = None
+                merge_state = pr.get("mergeStateStatus")
                 if (not grace_expired and elapsed >= a.no_runs_confirm
-                        and pr.get("mergeStateStatus") == "CLEAN" and required == set()
+                        and merge_state in ("CLEAN", "BLOCKED") and required == set()
                         and ci_workflow(ctx, cwd, pr.get("headRefOid") or "", base) is None):
                     runs = workflow_runs_for(cwd, pr.get("headRefOid") or "", owner=owner, repo=repo)
                 if runs == 0 and elapsed >= a.no_runs_confirm:
+                    state = "mergeable" if merge_state == "CLEAN" else "held only by branch protection"
                     print(f"no workflow run exists for this head after {elapsed:.0f}s and GitHub reports it "
-                          "mergeable; no CI applies to this PR, treating as green")
-                    verdict = "green"
+                          f"{state}; no CI applies to this PR, treating as green")
+                    verdict = judge(checks_settled=True)
                 elif elapsed >= a.no_checks_grace:
                     print(f"no checks reported for this head after {elapsed:.0f}s; treating as green")
-                    verdict = "green"
+                    verdict = judge(checks_settled=True)
                     grace_expired = True
                 else:
                     verdict = None
@@ -1701,6 +1728,9 @@ def main(argv=None):
         return a.fn(a)
     except Fail as e:
         warn(str(e))
+        return 2
+    except _Gone as e:
+        warn(f"{e} was removed while pr-flow ran in it; run it again from the main checkout")
         return 2
 
 

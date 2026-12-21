@@ -2,6 +2,7 @@
 """A `gh` stand-in for pr-flow tests. Replays canned responses from FAKE_GH_REPLAY."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 
@@ -39,8 +40,12 @@ if argv[:2] == ["pr", "view"]:
         sys.exit(1)
     cur = views[0] if len(views) == 1 else views.pop(0)
     save()
+    if isinstance(cur, dict) and cur.get("__rmtree__"):
+        # __rmtree__: a directory that disappears during this read (a worktree torn down mid-watch).
+        shutil.rmtree(cur.pop("__rmtree__"))
     if isinstance(cur, dict) and cur.get("__fail__"):
-        print("boom", file=sys.stderr)
+        # __fail__: True for a generic failure, or the stderr text gh would print.
+        print("boom" if cur["__fail__"] is True else cur["__fail__"], file=sys.stderr)
         sys.exit(1)
     print(json.dumps(cur))
 elif argv[:2] == ["pr", "create"]:
