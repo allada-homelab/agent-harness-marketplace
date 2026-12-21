@@ -314,7 +314,9 @@ once, then reads the first group plus the groups whose tag matched.
 checklist: an overview row per skill and per tag (`applies` / `n/a`),
 then one row per rule (`pass` / `fix` / `review` / `n/a`, each with
 evidence); `rules.py checklist --verify` fails until every row that the
-overview did not mark `n/a` is filled.
+overview did not mark `n/a` is filled. With `--repo <dir>` it runs each
+`Detect` command there and marks the tag row from its output, so a cell
+that breaks the one-printing-command rule mis-marks every audit.
 
 Skills with separable repo shapes (`containers-best-practices`,
 `python-best-practices`, `uv-best-practices`, and others) define an

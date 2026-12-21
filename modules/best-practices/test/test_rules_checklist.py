@@ -216,3 +216,34 @@ def test_render_writes_the_checked_paragraph_and_lint_rejects_a_bad_pin(pinned):
     p = run("lint", rules=rules)
     assert p.returncode == 1
     assert "with a repo, checked is a release" in p.stderr
+
+
+def overview_row(out, group):
+    """The overview row for a tag (`workspace`) or the `every project` row."""
+    key = group if group == "every project" else f"`{group}`"
+    return next(ln for ln in (out / "00-overview.md").read_text().splitlines() if ln.startswith(f"| {key} |"))
+
+
+def test_repo_prefills_tag_rows_from_their_detect_commands(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "pyproject.toml").write_text('[project]\nname = "x"\n\n[tool.uv.workspace]\nmembers = ["pkgs/*"]\n')
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", "pyproject.toml"], check=True)
+    out = tmp_path / "cl"
+    p = run("checklist", str(out), "uv-best-practices", "--repo", str(repo))
+    assert p.returncode == 0, p.stderr
+    assert re.search(r"\| applies \| `pyproject.toml` \|$", overview_row(out, "workspace"))
+    assert overview_row(out, "scripts").endswith("| n/a | detect: no match |")
+    assert overview_row(out, "every project").endswith("| todo | |")  # a judgment, never prefilled
+    assert re.search(r"prefilled .*: \d+ applies, \d+ n/a, 0 left todo", p.stdout)
+
+
+def test_repo_leaves_a_failing_detect_todo_with_its_error(tmp_path):
+    plain = tmp_path / "not-a-repo"
+    plain.mkdir()
+    out = tmp_path / "cl"
+    p = run("checklist", str(out), "uv-best-practices", "--repo", str(plain))
+    assert p.returncode == 0, p.stderr
+    assert re.search(r"\| todo \| detect failed \(exit \d+\): .*not a git repository", overview_row(out, "workspace"))
+    assert verify(out).returncode == 1

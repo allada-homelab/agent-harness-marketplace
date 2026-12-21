@@ -17,9 +17,10 @@ profile; this script is the only thing that writes the generated parts.
                               create the next rule in <PREFIX> as a stub
   rules.py stamp <file>... --by <actor> [--changed] [--verified-against VERSIONS] [--source ID=URL]...
                               record OKF provenance (generated / verified / sources) with the real time
-  rules.py checklist <out-dir> [<skill>...] [--include-optional]
+  rules.py checklist <out-dir> [<skill>...] [--include-optional] [--repo <dir>]
                               write an audit checklist: 00-overview.md plus one file per topic;
-                              rules marked `x-bp-optional: true` are left out unless --include-optional
+                              rules marked `x-bp-optional: true` are left out unless --include-optional;
+                              --repo runs each Detect command there and prefills the tag rows
   rules.py pins [<skill>...]  compare each rule set's upstream.json with the latest upstream
                               release or branch head; exit 1 when any watched source moved
   rules.py checklist --verify <out-dir>
@@ -165,14 +166,21 @@ def applicability_rows(skill: str) -> list[list[str]]:
     return rows
 
 
+def detect_command(cell: str) -> str | None:
+    """The shell command in a Detect cell's one code span, `\\|` unescaped; None when it is not one span."""
+    m = re.fullmatch(r"(`+)(.+)\1", cell)
+    if not m or re.search(rf"(?<!`){m.group(1)}(?!`)", m.group(2)):
+        return None
+    return m.group(2).strip().replace("\\|", "|")
+
+
 def detect_problem(cell: str) -> str | None:
     """Why a Detect cell is not one command that prints when its tag applies; None when it is."""
     one = "must be one command in one code span (join alternatives with `||`)"
-    m = re.fullmatch(r"(`+)(.+)\1", cell)
-    if not m or re.search(rf"(?<!`){m.group(1)}(?!`)", m.group(2)):
+    if (cmd := detect_command(cell)) is None:
         return one
     try:
-        words = list(shlex.shlex(m.group(2).replace("\\|", "|"), posix=True, punctuation_chars=True))
+        words = list(shlex.shlex(cmd, posix=True, punctuation_chars=True))
     except ValueError as e:
         return f"does not parse as a shell command ({e})"
     if {";", "&", "&&"} & set(words):
@@ -713,7 +721,27 @@ def topic_title(t: Topic) -> str:
     return index_head(t.dir / "index.md", t).split("\n", 1)[0].removeprefix("# ").strip()
 
 
-def cmd_checklist(out: Path, skills: list[str], include_optional: bool) -> int:
+def prefill(detect: str, repo: Path) -> tuple[str, str]:
+    """Run a Detect cell in `repo`: the status and evidence for its overview row.
+
+    Output means the tag applies and no output means it does not (lint keeps every cell one printing
+    command). A command that errors stays `todo`, with the error as evidence, for the agent to settle.
+    """
+    if (cmd := detect_command(detect)) is None:
+        return TODO, "detect failed: the cell is not one command in one code span"
+    try:
+        p = subprocess.run(["sh", "-c", cmd], cwd=repo, capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        return TODO, "detect failed: timed out after 60s"
+    if found := p.stdout.splitlines():
+        return "applies", esc(f"`{found[0]}`" + (f" (+{len(found) - 1} more)" if len(found) > 1 else ""))
+    err = p.stderr.strip()
+    if p.returncode <= 1 and not err:
+        return "n/a", "detect: no match"
+    return TODO, esc(f"detect failed (exit {p.returncode}): {err.splitlines()[0] if err else 'no output'}")
+
+
+def cmd_checklist(out: Path, skills: list[str], include_optional: bool, repo: Path | None = None) -> int:
     by_skill = collections.defaultdict(list)
     left_out = collections.Counter()  # optional rules left out, per skill
     for t in topics():
@@ -729,6 +757,9 @@ def cmd_checklist(out: Path, skills: list[str], include_optional: bool) -> int:
     n_left = sum(left_out[s] for s in skills or left_out)
     if out.exists() and any(out.iterdir()):
         sys.exit(f"{out} is not empty; a checklist never overwrites one being filled in")
+    if repo and not repo.is_dir():
+        sys.exit(f"{repo}: not a directory")
+    prefilled = collections.Counter()
     lines = ["# Best-practices audit checklist", "", CHECKLIST_HOWTO, ""]
     if n_left:
         lines += [f"{n_left} rule(s) marked `x-bp-optional: true` are left out; rerun with --include-optional"
@@ -737,7 +768,10 @@ def cmd_checklist(out: Path, skills: list[str], include_optional: bool) -> int:
     for skill in skills or sorted(by_skill):
         lines += [f"## {skill}", "", "| Group | Applies when | Detect | Status | Evidence |", "|---|---|---|---|---|",
                   f"| {EVERY} | the repo has files this skill covers (its SKILL.md `When to apply`) | — | {TODO} | |"]
-        lines += [f"| `{tag}` | {when} | {detect} | {TODO} | |" for tag, when, detect in applicability_rows(skill)]
+        for tag, when, detect in applicability_rows(skill):
+            status, evidence = prefill(detect, repo) if repo else (TODO, "")
+            prefilled[status] += 1
+            lines.append(f"| `{tag}` | {when} | {detect} | {status} |" + (f" {evidence} |" if evidence else " |"))
         lines += ["", "| Topic file | Rules | Owner |", "|---|---|---|"]
         for t in by_skill[skill]:
             rel = f"{skill}/{t.name}.md"
@@ -757,6 +791,9 @@ def cmd_checklist(out: Path, skills: list[str], include_optional: bool) -> int:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text.rstrip() + "\n")
     print(f"wrote {len(files) - 1} topic files and {OVERVIEW} to {out}")
+    if repo:
+        print(f"prefilled the tag rows from {repo}: {prefilled['applies']} applies, {prefilled['n/a']} n/a,"
+              f" {prefilled[TODO]} left {TODO} (detect failed)")
     return 0
 
 
@@ -885,9 +922,16 @@ def main(argv: list[str]) -> int:
         return cmd_lint()
     if argv[:2] == ["checklist", "--verify"] and len(argv) == 3:
         return cmd_verify(Path(argv[2]))
-    if argv[:1] == ["checklist"] and len(argv) >= 2 and not argv[1].startswith("-"):
-        flag = "--include-optional"
-        return cmd_checklist(Path(argv[1]), [a for a in argv[2:] if a != flag], include_optional=flag in argv[2:])
+    if argv[:1] == ["checklist"]:
+        import argparse
+
+        ap = argparse.ArgumentParser(prog="rules.py checklist")
+        ap.add_argument("out", type=Path)
+        ap.add_argument("skills", nargs="*")
+        ap.add_argument("--include-optional", action="store_true")
+        ap.add_argument("--repo", type=Path, help="run each Detect command here and prefill the tag rows")
+        a = ap.parse_intermixed_args(argv[1:])
+        return cmd_checklist(a.out, a.skills, a.include_optional, a.repo)
     if argv[:1] == ["pins"]:
         return cmd_pins(argv[1:])
     if argv[:1] == ["new"] and len(argv) == 6:

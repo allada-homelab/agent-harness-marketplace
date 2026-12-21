@@ -33,10 +33,11 @@ Dockerfile for a uv-based Python project hits both containers and uv.
 
 What a `best-practices-audit` run does:
 
-1. writes a checklist with `tools/rules.py checklist`: `00-overview.md` has
-   a row per skill and per applicability tag (`applies` / `n/a`; an `n/a`
-   exempts the rules behind it), and each topic gets its own file with one
-   row per rule;
+1. writes a checklist with `tools/rules.py checklist --repo <repo>`:
+   `00-overview.md` has a row per skill and per applicability tag
+   (`applies` / `n/a`; an `n/a` exempts the rules behind it), the tag rows
+   already marked from their Detect commands' output, and each topic gets
+   its own file with one row per rule;
 2. marks every rule `pass`, `fix` (with a severity judged for this repo),
    `review` (a question for the user) or `n/a`, each with evidence —
    several agents can split the work by topic file;
