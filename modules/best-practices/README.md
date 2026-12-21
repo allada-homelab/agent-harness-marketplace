@@ -42,8 +42,9 @@ What a `best-practices-audit` run does:
 2. marks every rule `pass`, `fix` (with a severity judged for this repo),
    `review` (a question for the user) or `n/a`, each with evidence —
    several agents can split the work by topic file;
-3. finishes only when `tools/rules.py checklist --verify` exits 0, then
-   prints one report;
+3. finishes only when `tools/rules.py checklist --verify` exits 0, which
+   also records each rule's status outside the repository, then prints one
+   report;
 4. walks the `fix` rows in severity order, asking before each fix. It never
    autofixes, never deletes or moves files, and never runs builds or `docker`.
 
@@ -65,6 +66,7 @@ tools/rules.py new <skill> <topic> <PREFIX> <slug> "Title"    # writes the next 
 tools/rules.py render                                         # topic index.md files, root index.md, SKILL.md finding-rules blocks
 tools/rules.py lint                                           # filenames, IDs, frontmatter, tags, four-part body, dead links
 tools/rules.py quotes [<skill>...]                            # each Source: quote still appears at its URL (network)
+tools/rules.py results                                        # each rule's statuses across recorded audits (which rules never apply)
 tools/rules.py stamp <file>... --by <actor> [--changed] ...   # provenance: generated / verified / sources, with the real time
 ```
 

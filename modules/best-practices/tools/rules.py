@@ -24,7 +24,9 @@ profile; this script is the only thing that writes the generated parts.
   rules.py pins [<skill>...]  compare each rule set's upstream.json with the latest upstream
                               release or branch head; exit 1 when any watched source moved
   rules.py checklist --verify <out-dir>
-                              exit 1 unless every checklist row has a final status and evidence
+                              exit 1 unless every checklist row has a final status and evidence;
+                              on exit 0 record each rule's status in the results store
+  rules.py results            count each rule's statuses across the recorded audits
   rules.py quotes [<skill>...]
                               fetch each `Source:` URL and check the `>` quote under it still
                               appears there; exit 1 when any quote is missing
@@ -36,9 +38,11 @@ import collections
 import concurrent.futures
 import datetime
 import functools
+import hashlib
 import html
 import itertools
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -766,6 +770,15 @@ def prefill(detect: str, repo: Path) -> tuple[str, str]:
     return TODO, esc(f"detect failed (exit {p.returncode}): {err.splitlines()[0] if err else 'no output'}")
 
 
+def repo_identity(repo: Path) -> tuple[str, str]:
+    """The audited repo's origin URL (credentials dropped), or its path, and its HEAD commit."""
+    def git(*args: str) -> str:
+        p = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+        return p.stdout.strip() if p.returncode == 0 else ""
+    url = re.sub(r"^(\w+://)[^/@]*@", r"\1", git("remote", "get-url", "origin"))
+    return url or str(repo.resolve()), git("rev-parse", "HEAD")
+
+
 def cmd_checklist(out: Path, skills: list[str], include_optional: bool, repo: Path | None = None) -> int:
     by_skill = collections.defaultdict(list)
     left_out = collections.Counter()  # optional rules left out, per skill
@@ -786,6 +799,9 @@ def cmd_checklist(out: Path, skills: list[str], include_optional: bool, repo: Pa
         sys.exit(f"{repo}: not a directory")
     prefilled = collections.Counter()
     lines = ["# Best-practices audit checklist", "", CHECKLIST_HOWTO, ""]
+    if repo:
+        url, commit = repo_identity(repo)
+        lines += [f"Audited: {url}" + (f" at {commit}" if commit else ""), ""]
     if n_left:
         lines += [f"{n_left} rule(s) marked `x-bp-optional: true` are left out; rerun with --include-optional"
                   " to audit them too.", ""]
@@ -841,6 +857,7 @@ def cmd_verify(out: Path) -> int:
     problems: list[str] = []
     counts = collections.Counter()
     skipped: set[tuple[str, str]] = set()  # (skill, group heading) marked n/a in the overview
+    statuses: dict[str, str] = {}  # rule ID -> its status, or "skipped" under an n/a tag
     topic_files: list[tuple[str, Path]] = []
 
     def check(where: str, status: str, evidence: str, allowed: tuple[str, ...]) -> None:
@@ -875,15 +892,50 @@ def cmd_verify(out: Path) -> int:
                 problems.append(f"{path}:{n}: not a checklist row (write a | in a cell as \\|)")
             elif (skill, heading) in skipped:
                 counts["skipped"] += 1
+                statuses[row[0]] = "skipped"
             else:
                 check(f"{path}:{n} {row[0]}", row[2], row[3], RULE_STATUSES)
                 counts[row[2]] += 1
+                statuses[row[0]] = row[2]
 
     for p in problems:
         print(p, file=sys.stderr)
     summary = ", ".join(f"{counts[k]} {k}" for k in (*RULE_STATUSES, TODO, "skipped") if counts[k])
     print(f"{len(problems)} problem(s); rules: {summary or 'none'}")
-    return 1 if problems else 0
+    if problems:
+        return 1
+    audited = re.search(r"^Audited: (\S+)(?: at ([0-9a-f]+))?$", overview.read_text(), re.M)
+    record = {"checklist": str(out.resolve()), "repo": audited and audited.group(1),
+              "commit": audited and audited.group(2), "rules": statuses}
+    store = results_dir()
+    store.mkdir(parents=True, exist_ok=True)
+    path = store / f"{hashlib.sha256(record['checklist'].encode()).hexdigest()[:16]}.json"
+    path.write_text(json.dumps(record, indent=1) + "\n")  # re-verifying a checklist replaces its record
+    print(f"recorded {len(statuses)} rule result(s) in {path}")
+    return 0
+
+
+# ---------------------------------------------------------------- results
+
+def results_dir() -> Path:
+    """Where verified audits are recorded: outside every checkout, so audits of many repos add up."""
+    return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "best-practices" / "results"
+
+
+def cmd_results() -> int:
+    store = results_dir()
+    records = [json.loads(p.read_text()) for p in sorted(store.glob("*.json"))]
+    counts: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
+    for rec in records:
+        for rule, status in rec["rules"].items():
+            counts[rule][status] += 1
+    cols = (*RULE_STATUSES, "skipped")
+    repos = {rec["repo"] or rec["checklist"] for rec in records}
+    print(f"{len(records)} audit(s) of {len(repos)} repo(s) in {store}; rules most often n/a or skipped first")
+    print(f"{'rule':<12}{'audits':>7}" + "".join(f"{c:>8}" for c in cols))
+    for rule, c in sorted(counts.items(), key=lambda kv: (-(kv[1]["n/a"] + kv[1]["skipped"]) / kv[1].total(), kv[0])):
+        print(f"{rule:<12}{c.total():>7}" + "".join(f"{c[k]:>8}" for k in cols))
+    return 0
 
 
 # ---------------------------------------------------------------- pins
@@ -1018,6 +1070,8 @@ def main(argv: list[str]) -> int:
         ap.add_argument("--repo", type=Path, help="run each Detect command here and prefill the tag rows")
         a = ap.parse_intermixed_args(argv[1:])
         return cmd_checklist(a.out, a.skills, a.include_optional, a.repo)
+    if argv == ["results"]:
+        return cmd_results()
     if argv[:1] == ["pins"]:
         return cmd_pins(argv[1:])
     if argv[:1] == ["quotes"]:

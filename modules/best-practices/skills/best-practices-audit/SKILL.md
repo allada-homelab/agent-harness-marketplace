@@ -90,7 +90,9 @@ uv run --script ../../tools/rules.py checklist --verify <checklist-dir>
 ```
 
 It exits 1 and names every row still `todo`, with an unknown status, or
-without evidence. Fill those rows and run it again until it exits 0. Before
+without evidence. Fill those rows and run it again until it exits 0; the
+passing run records each rule's status outside the repository (its last
+line names the file). Before
 you trust a subagent's rows, open the evidence of a few of its `pass` rows
 and confirm it matches the repository.
 
