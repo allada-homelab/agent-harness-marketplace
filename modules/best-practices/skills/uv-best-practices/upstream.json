@@ -1,0 +1,17 @@
+{
+  "checked": "2026-11-30",
+  "sources": [
+    {
+      "name": "uv",
+      "repo": "https://github.com/astral-sh/uv",
+      "checked": "0.13.8"
+    },
+    {
+      "name": "`setup-uv`",
+      "repo": "https://github.com/astral-sh/setup-uv",
+      "tag_prefix": "v",
+      "checked": "9.0.0"
+    }
+  ],
+  "note": "The last full `rules-sweep` run (in the `best-practices-maintainer` module) read uv 0.13.7 (316c827) on 2026-11-03; a new sweep starts from the versions above."
+}

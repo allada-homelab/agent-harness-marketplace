@@ -77,8 +77,9 @@ PR. Read `meta-best-practices` and the module's `CONVENTIONS.md` first.
 - Write each new rule with `tools/rules.py new` and each changed one in its
   own `<ID>--<slug>.md`; retire a rule in place (`status: deprecated`), never
   by deleting its file.
-- Record each source's pinned ref and commit in the rule set's SKILL.md, so
-  the next sweep knows its base.
+- Record each source's pinned ref in the rule set's `upstream.json` (a release
+  as `1.2.3`, a branch as `main@<sha>`) and the date in its `checked`, then
+  run `tools/rules.py render`, so the next sweep knows its base.
 - Stamp provenance on every rule you wrote or confirmed, after editing it,
   with `tools/rules.py stamp` from `modules/best-practices/` (never by hand):
   - **`--by process:rules-sweep`** always.

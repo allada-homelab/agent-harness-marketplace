@@ -1,0 +1,25 @@
+{
+  "checked": "2026-11-30",
+  "sources": [
+    {
+      "name": "GitHub Actions secure-use docs"
+    },
+    {
+      "name": "Dependabot options reference"
+    },
+    {
+      "name": "`zizmor`"
+    },
+    {
+      "name": "`gitleaks`"
+    },
+    {
+      "name": "`just`"
+    },
+    {
+      "name": "ruff",
+      "repo": "https://github.com/astral-sh/ruff",
+      "checked": "0.17.3"
+    }
+  ]
+}

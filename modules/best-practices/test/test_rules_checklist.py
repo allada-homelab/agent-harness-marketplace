@@ -1,3 +1,4 @@
+import json
 import re
 import shutil
 import subprocess
@@ -169,3 +170,49 @@ def test_lint_rejects_a_detect_cell_that_is_not_one_printing_command(flagged, ce
         skill_md.write_text(text)
     assert p.returncode == 1
     assert message in p.stderr
+
+
+@pytest.fixture
+def pinned(tmp_path):
+    """A copy of the library whose uv set watches one local repo tagged v1.2.0 and v1.3.1."""
+    lib = tmp_path / "lib"
+    for d in ("tools", "skills"):
+        shutil.copytree(RULES.parents[1] / d, lib / d)
+    for f in ("index.md", "CONVENTIONS.md"):
+        shutil.copy(RULES.parents[1] / f, lib / f)
+    repo = tmp_path / "upstream"
+    git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True)
+    repo.mkdir()
+    git("init", "-q")
+    git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "one")
+    git("tag", "v1.2.0")
+    git("tag", "v1.3.1")
+    pins = lib / "skills" / "uv-best-practices" / "upstream.json"
+
+    def pin(checked):
+        pins.write_text(json.dumps({"checked": "2026-01-02", "sources": [
+            {"name": "tool", "repo": str(repo), "tag_prefix": "v", "checked": checked}, {"name": "a doc site"}]}))
+    return lib / "tools" / "rules.py", pin
+
+
+@pytest.mark.parametrize("checked, rc, status", [("1.2.0", 1, "moved"), ("1.3", 0, "current")])
+def test_pins_compares_each_pin_with_the_newest_release(pinned, checked, rc, status):
+    rules, pin = pinned
+    pin(checked)
+    p = run("pins", "uv-best-practices", rules=rules)
+    assert p.returncode == rc, p.stdout + p.stderr
+    assert re.search(rf"tool +{re.escape(checked)} +1\.3\.1 +{status}", p.stdout)
+    assert re.search(r"a doc site +not watched", p.stdout)
+
+
+def test_render_writes_the_checked_paragraph_and_lint_rejects_a_bad_pin(pinned):
+    rules, pin = pinned
+    pin("1.2.0")
+    assert run("render", "--check", rules=rules).returncode == 1
+    assert run("render", rules=rules).returncode == 0
+    skill_md = (rules.parents[1] / "skills" / "uv-best-practices" / "SKILL.md").read_text()
+    assert "Rules were last checked on 2026-01-02 against tool 1.2.0 and a doc site." in skill_md
+    pin("latest")
+    p = run("lint", rules=rules)
+    assert p.returncode == 1
+    assert "with a repo, checked is a release" in p.stderr

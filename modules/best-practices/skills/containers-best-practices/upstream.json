@@ -1,0 +1,37 @@
+{
+  "checked": "2026-11-03",
+  "sources": [
+    {
+      "name": "docker/docs",
+      "repo": "https://github.com/docker/docs",
+      "checked": "main@d40e4d2"
+    },
+    {
+      "name": "devcontainers/spec",
+      "repo": "https://github.com/devcontainers/spec",
+      "checked": "main@c95ffee"
+    },
+    {
+      "name": "uv",
+      "repo": "https://github.com/astral-sh/uv",
+      "checked": "0.13.7"
+    },
+    {
+      "name": "Docker Engine",
+      "checked": "29.9.0"
+    },
+    {
+      "name": "Buildx",
+      "repo": "https://github.com/docker/buildx",
+      "tag_prefix": "v",
+      "checked": "0.38.0"
+    },
+    {
+      "name": "Compose",
+      "repo": "https://github.com/docker/compose",
+      "tag_prefix": "v",
+      "checked": "5.6.0"
+    }
+  ],
+  "note": "That covers the core rules (`DOCKER-001`–`039`, `DEVC-*`, `COMPOSE-*`, `BUILDX-001`–`015`, `SEC-*`, `UV-001`–`012`): the docs were read by the `rules-sweep` command in the `best-practices-maintainer` module, with live runs on Docker Engine, Buildx and Compose. The language extensions (`DOCKER-040`–`049`, `BUILDX-016`, `UV-013`–`015`, `GOC-*`, `NODE-*`, `RUST-*`) and `./examples/` were added and live-verified against fixture builds on 2026-11-29."
+}
