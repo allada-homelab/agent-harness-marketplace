@@ -42,8 +42,8 @@ def verify(out):
 @pytest.fixture(autouse=True)
 def results_dir(tmp_path, monkeypatch):
     """Keep every verify's record out of the real results store."""
-    monkeypatch.setenv("BP_RESULTS_DIR", str(tmp_path / "results"))
-    return tmp_path / "results"
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    return tmp_path / "state" / "best-practices" / "results"
 
 
 @pytest.fixture
@@ -331,5 +331,5 @@ def test_results_counts_each_rules_statuses_across_audits(tmp_path, results_dir)
     rule, _ = first_rule(tmp_path / "a")
     p = run("results")
     assert p.returncode == 0, p.stderr
-    assert "2 audit(s)" in p.stdout
+    assert "2 audit(s) of 2 repo(s)" in p.stdout
     assert re.search(rf"^{rule}\s+2\s+1\s+0\s+0\s+1\s+0$", p.stdout, re.M)

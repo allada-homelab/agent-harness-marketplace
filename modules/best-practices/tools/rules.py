@@ -906,8 +906,7 @@ def cmd_verify(out: Path) -> int:
         return 1
     audited = re.search(r"^Audited: (\S+)(?: at ([0-9a-f]+))?$", overview.read_text(), re.M)
     record = {"checklist": str(out.resolve()), "repo": audited and audited.group(1),
-              "commit": audited and audited.group(2), "verified": datetime.datetime.now(datetime.UTC).isoformat(),
-              "rules": statuses}
+              "commit": audited and audited.group(2), "rules": statuses}
     store = results_dir()
     store.mkdir(parents=True, exist_ok=True)
     path = store / f"{hashlib.sha256(record['checklist'].encode()).hexdigest()[:16]}.json"
@@ -920,8 +919,6 @@ def cmd_verify(out: Path) -> int:
 
 def results_dir() -> Path:
     """Where verified audits are recorded: outside every checkout, so audits of many repos add up."""
-    if d := os.environ.get("BP_RESULTS_DIR"):
-        return Path(d)
     return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "best-practices" / "results"
 
 
@@ -933,7 +930,8 @@ def cmd_results() -> int:
         for rule, status in rec["rules"].items():
             counts[rule][status] += 1
     cols = (*RULE_STATUSES, "skipped")
-    print(f"{len(records)} audit(s) in {store}; rules most often n/a or skipped first")
+    repos = {rec["repo"] or rec["checklist"] for rec in records}
+    print(f"{len(records)} audit(s) of {len(repos)} repo(s) in {store}; rules most often n/a or skipped first")
     print(f"{'rule':<12}{'audits':>7}" + "".join(f"{c:>8}" for c in cols))
     for rule, c in sorted(counts.items(), key=lambda kv: (-(kv[1]["n/a"] + kv[1]["skipped"]) / kv[1].total(), kv[0])):
         print(f"{rule:<12}{c.total():>7}" + "".join(f"{c[k]:>8}" for k in cols))

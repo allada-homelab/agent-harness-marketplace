@@ -319,9 +319,9 @@ overview did not mark `n/a` is filled. With `--repo <dir>` it runs each
 that breaks the one-printing-command rule mis-marks every audit.
 A passing `--verify` records each rule's status, with the audited repo
 and commit that `--repo` wrote into the overview, in one JSON file per
-checklist under `$XDG_STATE_HOME/best-practices/results/` (or
-`BP_RESULTS_DIR`), outside every checkout; `rules.py results` counts each
-rule's statuses across those audits, the rules most often `n/a` first.
+checklist under `$XDG_STATE_HOME/best-practices/results/`, outside every
+checkout; `rules.py results` counts each rule's statuses across those
+audits, the rules most often `n/a` or skipped first.
 
 Skills with separable repo shapes (`containers-best-practices`,
 `python-best-practices`, `uv-best-practices`, and others) define an
