@@ -4,6 +4,9 @@ title: "Set `no-new-privileges` and `cap_drop: [ALL]` on production services"
 description: "Set `security_opt: [\"no-new-privileges:true\"]` and `cap_drop: [ALL]` (adding back only needed caps) on production services; `no-new-privileges`, `=true` and `:true` are equivalent spellings."
 tags: [least-privilege, permissions]
 x-bp-when: compose
+generated: {by: "process:rules-sweep", at: "2026-12-21T14:06:15.026875Z"}
+verified:
+  - {by: "process:rules-sweep", at: "2026-12-21T14:06:15.026875Z", x-bp-against: "docker/docs main@90c1b9e6bb98; uv 0.14.0; Engine 29.9.0; Compose 5.6.0"}
 ---
 
 **What.** Add the `no-new-privileges` security option and drop every
@@ -97,8 +100,8 @@ all three set `NoNewPrivs: 1` in a live check. This file uses the colon
 form as house style. Quote it so YAML doesn't read it as a key:value.
 Reviewers and best-practices-audit must accept all three spellings.
 
-Cite: [compose reference — security_opt](https://docs.docker.com/reference/compose-file/services/#security_opt),
-[compose reference — cap_drop](https://docs.docker.com/reference/compose-file/services/#cap_drop),
+Cite: [compose reference — security_opt](https://docs.docker.com/reference/compose-file/container-spec/#security_opt),
+[compose reference — cap_drop](https://docs.docker.com/reference/compose-file/container-spec/#cap_drop),
 [Docker security — kernel capabilities](https://docs.docker.com/engine/security/#linux-kernel-capabilities).
 
 **When NOT to apply.** Three real cases:

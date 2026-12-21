@@ -4,6 +4,9 @@ title: Don't put secrets in `ARG` or `ENV` names matching `*SECRET*` / `*TOKEN*`
 description: Flag `ARG`/`ENV` names matching `*SECRET*` / `*TOKEN*` / `*PASSWORD*` / `*KEY*` / `*CREDENTIAL*` — values get baked into image metadata visible via `docker history` / `docker inspect`.
 tags: [secrets, environment-variables]
 x-bp-when: dockerfile
+generated: {by: "process:rules-sweep", at: "2026-12-21T14:08:38.301178Z"}
+verified:
+  - {by: "process:rules-sweep", at: "2026-12-21T14:08:38.301178Z", x-bp-against: "docker/docs main@90c1b9e6bb98; uv 0.14.0; Docker Engine 29.9.0; buildx v0.38.0; Compose v5.6.0"}
 ---
 
 **What.** Scan Dockerfiles for `ARG` and `ENV` instructions whose names
@@ -22,9 +25,20 @@ the same names mechanically.
 **Why.** This is the dual to SEC-006 (use secret mounts for build-time
 credentials) and SEC-009 (use file-mounted secrets for runtime). The
 difference here: **it's not about the value, it's about the name**. Even
-if the value is empty / overridden later, the *presence* of a
+if the value is empty / overridden later, or removed with `ENV --unset`
+(`docker/dockerfile:1-labs` only), the *presence* of a
 secret-shaped ARG/ENV signals the wrong pattern was used somewhere — and
-in practice the value is usually populated:
+in practice the value is usually populated. `ENV --unset` drops the variable
+(and a same-named build arg) from the image config and later steps, but the
+reference says: Source: https://github.com/docker/docs/blob/90c1b9e6bb9884162748baaccceb78117404dc0e/_vendor/github.com/moby/buildkit/frontend/dockerfile/docs/reference.md
+
+> Values set by earlier instructions remain in the image history.
+
+Observed on Docker Engine 29.9.0 / buildx v0.38.0 (`1-labs`: `ARG TOKEN`,
+`ENV TOKEN=$TOKEN`, `RUN true`, `ENV --unset TOKEN`, built with a dummy
+value): `TOKEN` was gone from `Config.Env`, yet `docker history --no-trunc`
+showed the value on 3 lines. Docker's own `ENV --unset` example removes a
+path variable, so seeing it in a diff is not a fix for a secret. Examples:
 
 - `ARG NPM_TOKEN` + `docker build --build-arg NPM_TOKEN=$TOKEN` → token visible in `docker history` of every layer below the `ARG` line, forever.
 - `ENV DATABASE_PASSWORD=hunter2` → value visible in `docker inspect <container>`, `/proc/<pid>/environ`, and any framework that dumps env on crash (SEC-009 walks through this).
@@ -43,6 +57,8 @@ ARG DATABASE_PASSWORD=hunter2
 ENV API_KEY=sk-abc123
 ENV AWS_SECRET_ACCESS_KEY=$AWS_SECRET_ACCESS_KEY
 ENV JWT_SECRET
+# not a fix: the value stays in `docker history`
+ENV --unset NPM_TOKEN
 # path is OK but the name pattern reads as secret-shaped — verify
 ARG PRIVATE_KEY_PATH
 ```

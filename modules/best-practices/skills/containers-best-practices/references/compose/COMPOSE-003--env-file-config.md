@@ -4,6 +4,9 @@ title: Use `env_file` for non-secret, per-environment config
 description: "Use `env_file` for non-secret, per-environment config (credentials go to secrets, SEC-009); `environment:` beats `env_file` even when empty, later env files win, and optional files need `required: false`."
 tags: [environment-variables, configuration]
 x-bp-when: compose
+generated: {by: "process:rules-sweep", at: "2026-12-21T14:06:14.746691Z"}
+verified:
+  - {by: "process:rules-sweep", at: "2026-12-21T14:06:14.746691Z", x-bp-against: "docker/docs main@90c1b9e6bb98; uv 0.14.0; Engine 29.9.0; Compose 5.6.0"}
 ---
 
 **What.** Put non-secret configuration that changes between environments
@@ -59,7 +62,7 @@ DB_HOST=postgres
 
 Cite: [Set environment variables](https://docs.docker.com/compose/how-tos/environment-variables/set-environment-variables/),
 [environment variable precedence](https://docs.docker.com/compose/how-tos/environment-variables/envvars-precedence/),
-[compose reference — env_file](https://docs.docker.com/reference/compose-file/services/#env_file).
+[compose reference — env_file](https://docs.docker.com/reference/compose-file/container-spec/#env_file).
 
 **When NOT to apply.** A single stable, non-secret value can stay inline
 in `environment:`; it reads better than a separate file. An image that

@@ -1,6 +1,6 @@
 {
   "name": "best-practices",
-  "version": "0.29.1",
+  "version": "0.30.0",
   "description": "Library of domain best-practices skills with stable, citable rule IDs (containers, uv, Python, FastAPI, databases, repo hygiene, shell scripts, Go, gRPC, QNAP QPKG packaging, Claude Code configuration) plus the best-practices-audit checklist-and-fix workflow and the authoring tools for adding rules.",
   "author": { "name": "David Allada", "email": "davidanilallada@gmail.com" },
   "license": "MIT"

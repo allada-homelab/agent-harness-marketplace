@@ -4,6 +4,9 @@ title: "Set `\"init\": true` at the devcontainer.json level for proper PID 1"
 description: "Set `\"init\": true` at the devcontainer.json level (it also reaches Compose configs; `services.<x>.init: true` is an alternative) so signals + zombie reaping work — not `runArgs --init`, which Compose configs silently ignore; same DOCKER-006 rationale, at the dev-container layer."
 tags: [signals, graceful-shutdown]
 x-bp-when: devcontainer
+generated: {by: "process:rules-sweep", at: "2026-12-21T14:06:15.738149Z"}
+verified:
+  - {by: "process:rules-sweep", at: "2026-12-21T14:06:15.738149Z", x-bp-against: "docker/docs main@90c1b9e6bb98; uv 0.14.0; Engine 29.9.0; Compose 5.6.0"}
 ---
 
 **What.** The dev container spec supports a top-level `"init": true`
@@ -45,7 +48,7 @@ services:
 
 Cite: [containers.dev — init](https://containers.dev/implementors/json_reference/),
 [spec — `init`](https://github.com/devcontainers/spec/blob/c95ffeed1d059abfe9ffbe79762dc2fa4e7c2421/docs/specs/devcontainerjson-reference.md?plain=1#L23),
-[compose reference — services.init](https://docs.docker.com/reference/compose-file/services/#init).
+[compose reference — services.init](https://docs.docker.com/reference/compose-file/container-spec/#init).
 
 **When NOT to apply.** When the image's entrypoint already runs a real
 init process (`tini`, `dumb-init`, `s6-overlay`) and you've verified it

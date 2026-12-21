@@ -39,7 +39,7 @@ before claiming defaults — BuildKit features evolve.
 
 ## When: `compose`
 
-* [SEC-009](SEC-009--compose-secrets-block.md) - Use Compose's `secrets:` block (mounted as files under `/run/secrets/`) instead of `environment:` for any sensitive value — env vars leak via `docker inspect`, `/proc/<pid>/environ`, and logs. `file:` secrets are world-readable `0444` bind mounts; `uid`/`gid`/`mode` are ignored for them.
+* [SEC-009](SEC-009--compose-secrets-block.md) - Use Compose's `secrets:` block (mounted as files under `/run/secrets/`) instead of `environment:` for any sensitive value — env vars leak via `docker inspect`, `/proc/<pid>/environ`, and logs. `file:` secrets are bind mounts that keep the host file's own mode and owner; `uid`/`gid`/`mode` are ignored for them (with a Compose warning).
 
 ## When: `ci-build`
 

@@ -4,6 +4,9 @@ title: Pick named volumes vs bind mounts deliberately
 description: "Pick named volumes vs bind mounts deliberately; start relative bind sources with `./`, and use long syntax with `create_host_path: false` when a missing source must be an error rather than a new root-owned directory."
 tags: [volumes, filesystem]
 x-bp-when: compose
+generated: {by: "process:rules-sweep", at: "2026-12-21T14:06:14.605449Z"}
+verified:
+  - {by: "process:rules-sweep", at: "2026-12-21T14:06:14.605449Z", x-bp-against: "docker/docs main@90c1b9e6bb98; uv 0.14.0; Engine 29.9.0; Compose 5.6.0"}
 ---
 
 **What.** Two distinct mount types:
@@ -64,7 +67,7 @@ Two short-syntax traps for bind mounts (both checked on Compose v5.6.0):
           create_host_path: false   # missing file is an error, not a new directory
 ```
 
-Cite: [compose reference — volumes](https://docs.docker.com/reference/compose-file/services/#volumes).
+Cite: [compose reference — volumes](https://docs.docker.com/reference/compose-file/container-spec/#volumes).
 
 **When NOT to apply.** When you genuinely need to inspect database files
 from the host (rare and usually a smell — use a DB client instead).
