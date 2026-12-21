@@ -16,8 +16,8 @@ def asked(monkeypatch):
     """Replace the model: every noul answers 0.9, every choice its first option. Records the states."""
     states_seen: list[str] = []
 
-    def fake_ask(url, questions, states):
-        states_seen.extend(states)
+    def fake_ask(url, questions, state):
+        states_seen.append(state)
         answers = {}
         for qid, q in questions.items():
             if q["type"] == "noul":
@@ -27,7 +27,7 @@ def asked(monkeypatch):
                 answers[qid] = {"type": "choice", "choice": first, "confidence": 0.8,
                                 "probabilities": {k: (0.9 if k == first else 0.1 / (len(q["criteria"]) - 1))
                                                   for k in q["criteria"]}}
-        return [(answers, "rev1") for _ in states], "queue;dur=0.2"
+        return answers, "rev1"
 
     monkeypatch.setattr(dc, "ask", fake_ask)
     monkeypatch.setenv("DECISION_URL", "http://decision.test")
@@ -146,20 +146,17 @@ def test_rollup_splits_nouls_into_yes_no_unsure(index, tmp_path, asked, capsys):
     assert "new_task 1" in out
 
 
-def test_ask_puts_the_first_state_top_level_and_maps_the_rest_back_in_order(monkeypatch):
-    sent = {}
+def test_ask_sends_one_state_and_only_the_keys_the_server_takes(monkeypatch):
+    sent = []
 
     def fake_post(url, body):
-        sent.update(body)
-        a = lambda p: {"q": {"type": "noul", "noul": p}}  # noqa: E731
-        return {"answers": a(0.1), "states": {"1": {"answers": a(0.2)}, "2": {"answers": a(0.3)}},
-                "meta": {"revision": "r"}}, "queue;dur=0.2"
+        sent.append(body)
+        return {"answers": {"q": {"type": "noul", "noul": 0.1}}, "model": "m-1"}
 
     monkeypatch.setattr(dc, "post", fake_post)
-    out, _ = dc.ask("http://x", {"q": {"type": "noul"}}, ["s0", "s1", "s2"])
-    assert sent["state"] == "s0" and sent["model"] == dc.MODEL
-    assert {k: v["state"] for k, v in sent["states"].items()} == {"1": "s1", "2": "s2"}
-    assert [a["q"]["noul"] for a, _ in out] == [0.1, 0.2, 0.3]
+    questions = {"q": {"type": "noul"}}
+    assert dc.ask("http://x", questions, "s0") == ({"q": {"type": "noul", "noul": 0.1}}, "m-1")
+    assert sent == [{"model": dc.MODEL, "state": "s0", "questions": questions}]
 
 
 def test_battery_hash_changes_when_a_question_changes(monkeypatch):
@@ -170,17 +167,17 @@ def test_battery_hash_changes_when_a_question_changes(monkeypatch):
     assert dc.battery_hash("turn") != before
 
 
-def test_requests_are_packed_by_size_so_long_states_go_a_few_at_a_time(index, tmp_path, asked, monkeypatch):
-    calls = []
-    fake = dc.ask
-    monkeypatch.setattr(dc, "ask", lambda url, q, states: calls.append(len(states)) or fake(url, q, states))
-    monkeypatch.setattr(dc, "CHARS_PER_REQUEST", 2500)
+def test_an_interrupted_run_keeps_what_was_answered(index, tmp_path, asked, monkeypatch):
+    answer = dc.ask
+    monkeypatch.setattr(dc, "ask", lambda url, q, state: answer(url, q, state) if len(asked) < 2
+                        else (_ for _ in ()).throw(SystemExit("server gone")))
     s = index.session("a")
-    for _ in range(3):
-        index.user(s, "x" * 1000)
+    for text in ("one", "two", "three"):
+        index.user(s, text)
     index.close()
-    run(tmp_path, "--battery", "turn")
-    assert calls == [2, 1]  # each state renders to ~1,050 chars: two fit under 2,500, a third does not
+    with pytest.raises(SystemExit):
+        run(tmp_path, "--battery", "turn")
+    assert len({r[1] for r in answers(tmp_path, "turn")}) == 2
 
 
 def test_session_state_reads_a_structured_output_report_not_the_line_before_it(index, tmp_path, asked):
