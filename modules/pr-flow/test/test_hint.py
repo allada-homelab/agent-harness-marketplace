@@ -10,14 +10,23 @@ from pr_flow_testlib import git
 HOOK = Path(__file__).resolve().parents[1] / "hooks" / "protected-branch.py"
 
 
-def fire(tmp_path, file_path, session="s1", tool="Edit"):
-    ev = {"session_id": session, "cwd": str(tmp_path), "hook_event_name": "PostToolUse", "tool_name": tool,
-          "tool_input": {"file_path": str(file_path)}, "tool_response": ""}
-    env = dict(os.environ, TMPDIR=str(tmp_path / "tmp"))
-    (tmp_path / "tmp").mkdir(exist_ok=True)
-    p = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(ev), env=env, text=True, capture_output=True)
+def run_hook(event, ev_cwd, tool, tool_input, session="s1", **kw):
+    ev = {"session_id": session, "cwd": str(ev_cwd), "hook_event_name": event, "tool_name": tool,
+          "tool_input": tool_input}
+    if event == "PostToolUse":
+        ev["tool_response"] = ""
+    return subprocess.run([sys.executable, str(HOOK)], input=json.dumps(ev), text=True, capture_output=True, **kw)
+
+
+def hint_of(p):
     assert p.returncode == 0, p.stderr
     return json.loads(p.stdout)["hookSpecificOutput"]["additionalContext"] if p.stdout.strip() else None
+
+
+def fire(tmp_path, file_path, session="s1", tool="Edit"):
+    (tmp_path / "tmp").mkdir(exist_ok=True)
+    return hint_of(run_hook("PostToolUse", tmp_path, tool, {"file_path": str(file_path)}, session,
+                            env=dict(os.environ, TMPDIR=str(tmp_path / "tmp"))))
 
 
 def test_hints_once_for_tracked_file_on_main(repo, tmp_path):
@@ -73,14 +82,9 @@ def fire_from(proc_cwd, ev_cwd, file_path, session="s1", tool="Edit"):
     own `cwd` field is ev_cwd — proves a relative file_path resolves against ev["cwd"],
     not the hook process's own working directory (pi may send relative paths; Claude
     sends absolute ones, so this only bites non-Claude runners)."""
-    ev = {"session_id": session, "cwd": str(ev_cwd), "hook_event_name": "PostToolUse", "tool_name": tool,
-          "tool_input": {"file_path": str(file_path)}, "tool_response": ""}
-    env = dict(os.environ, TMPDIR=str(proc_cwd / "tmp"))
     (proc_cwd / "tmp").mkdir(exist_ok=True)
-    p = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(ev), cwd=proc_cwd, env=env,
-                        text=True, capture_output=True)
-    assert p.returncode == 0, p.stderr
-    return json.loads(p.stdout)["hookSpecificOutput"]["additionalContext"] if p.stdout.strip() else None
+    return hint_of(run_hook("PostToolUse", ev_cwd, tool, {"file_path": str(file_path)}, session,
+                            cwd=proc_cwd, env=dict(os.environ, TMPDIR=str(proc_cwd / "tmp"))))
 
 
 def test_relative_file_path_resolves_against_event_cwd(repo, tmp_path):
@@ -104,9 +108,7 @@ def test_marker_lives_in_a_private_per_user_dir(repo, tmp_path):
 
 
 def guard(cwd, command):
-    ev = {"session_id": "s1", "cwd": str(cwd), "hook_event_name": "PreToolUse", "tool_name": "Bash",
-          "tool_input": {"command": command}}
-    p = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(ev), text=True, capture_output=True)
+    p = run_hook("PreToolUse", cwd, "Bash", {"command": command})
     assert p.stdout == ""
     return p.returncode, p.stderr
 
@@ -195,11 +197,7 @@ def test_guard_blocks_bare_worktree_add_anywhere(repo, tmp_path, cwd_is_main):
 
 
 def after_bash(cwd, command):
-    ev = {"session_id": "s1", "cwd": str(cwd), "hook_event_name": "PostToolUse", "tool_name": "Bash",
-          "tool_input": {"command": command}, "tool_response": ""}
-    p = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(ev), text=True, capture_output=True)
-    assert p.returncode == 0, p.stderr
-    return json.loads(p.stdout)["hookSpecificOutput"]["additionalContext"] if p.stdout.strip() else None
+    return hint_of(run_hook("PostToolUse", cwd, "Bash", {"command": command}))
 
 
 @pytest.mark.parametrize("command", ["git push", "git -C /w push -u origin feat/x", "git commit -qm x && git push"])

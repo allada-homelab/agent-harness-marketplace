@@ -13,6 +13,11 @@ def git(*args, cwd, input=None):
                           input=input).stdout.strip()
 
 
+def gh_calls(cwd):
+    """The argv of every fake-gh call a `run(..., cwd=cwd, replay=...)` made."""
+    return [json.loads(l) for l in (cwd / ".gh-log").read_text().splitlines()]
+
+
 def _base_env():
     # PR_FLOW_DEVC names no executable by default, so teardown never reaches a real devc/docker.
     # LOCAL_WORKSPACE_FOLDER is dropped so a run inside a dev container tests the host behavior.
