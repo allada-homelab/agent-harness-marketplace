@@ -596,6 +596,55 @@ def test_merge_if_only_exact_file_does_not_match_a_lookalike_file(repo):
     assert merge_calls(wt) == []
 
 
+def mark_deploys_on_merge(root, line="production stack via the CI webhook"):
+    """Land .agents/deploys-on-merge on origin/main from the main checkout."""
+    (root / ".agents").mkdir(exist_ok=True)
+    (root / ".agents" / "deploys-on-merge").write_text(line + "\n")
+    git("add", ".agents/deploys-on-merge", cwd=root)
+    git("commit", "-q", "-m", "marker", cwd=root)
+    git("push", "-q", "origin", "main", cwd=root)
+
+
+def test_merge_if_only_never_merges_a_repo_whose_base_deploys_on_merge(repo):
+    # The marker lands on the base after the branch was cut, so the worktree does not have it.
+    wt, head = pushed_pr_branch(repo, "dep", [".wiki/a.md"])
+    mark_deploys_on_merge(repo[0])
+    assert not (wt / ".agents" / "deploys-on-merge").exists()
+    r = run("watch", "--merge-if-only", ".wiki/", cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS")], head=head)]})
+    assert r.returncode == 0, r.stderr
+    assert last(r).startswith("pr-flow: watch green")
+    assert "deploys on merge" in r.stdout and "production stack via the CI webhook" in r.stdout
+    assert "explicit go" in r.stdout
+    assert merge_calls(wt) == [] and wt.exists()
+
+
+def test_merge_if_only_honors_a_marker_the_pr_itself_adds(repo):
+    wt, head = pushed_pr_branch(repo, "depadd", [".wiki/a.md", ".agents/deploys-on-merge"])
+    r = run("watch", "--merge-if-only", ".wiki/", "--merge-if-only", ".agents/", cwd=wt,
+            replay={"pr_view": [pr(checks=[check("SUCCESS")], head=head)]})
+    assert last(r).startswith("pr-flow: watch green") and "deploys on merge" in r.stdout
+    assert merge_calls(wt) == []
+
+
+def test_merge_if_only_leaves_a_draft_in_a_deploying_repo_as_draft(repo):
+    root, _ = repo
+    mark_deploys_on_merge(root)
+    wt, head = pushed_pr_branch(repo, "depdraft", [".wiki/a.md"])
+    r = run("-C", str(wt), "watch", "--merge-if-only", ".wiki/", cwd=root,
+            replay={"pr_view": [pr(checks=[check("SUCCESS")], head=head, isDraft=True)]})
+    assert not any(c[:2] == ["pr", "ready"] for c in (json.loads(l) for l in (root / ".gh-log").read_text().splitlines()))
+    assert merge_calls(root) == []
+
+
+def test_explicit_merge_still_merges_a_repo_that_deploys_on_merge(repo):
+    root, _ = repo
+    mark_deploys_on_merge(root)
+    wt, head = pushed_pr_branch(repo, "depgo", [".wiki/a.md"])
+    r = run("watch", "--merge", cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS")], head=head)]})
+    assert r.returncode == 0, r.stderr
+    assert last(r).startswith("pr-flow: watch merged")
+
+
 def test_merge_and_merge_if_only_are_exclusive(repo):
     root, _ = repo
     r = run("watch", "--merge", "--merge-if-only", ".wiki/", cwd=root)

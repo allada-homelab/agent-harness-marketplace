@@ -34,7 +34,8 @@ wiki-pr: <verdict> <pr URL>
 ```
 
 `merged` means pr-flow merged the PR and tore the worktree down. `green` means it is green
-but did not merge: say the first path outside the prefix, or why `--merge` refused. On
+but did not merge: say the first path outside the prefix, that the repo deploys on merge, or
+why `--merge` refused. On
 `review`, add one line per unresolved review thread, bot or human: `- <author>: <first line
 of the comment>` (from the watch output, else read them with `gh`; never reply or resolve).
 

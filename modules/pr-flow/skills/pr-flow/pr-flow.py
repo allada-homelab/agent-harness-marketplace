@@ -1030,6 +1030,24 @@ def paths_outside(ctx, cwd, head, prefixes):
     return [p for p in changed if not any(p == r or p.startswith(r + "/") for r in roots)]
 
 
+# A repo whose merge to its default branch deploys (CI redeploys production on push) says so
+# here; its first line names what a merge deploys. --merge-if-only never merges such a repo.
+DEPLOY_MARKER = ".agents/deploys-on-merge"
+
+
+def deploys_on_merge(cwd, base, head):
+    """What a merge deploys, per DEPLOY_MARKER at origin/<base> or at the PR head; None without one.
+
+    Read from git, not the working tree: the base is what the merge lands on, and a worktree can
+    lag it. Call after changed_paths, which fetches the base."""
+    for ref in filter(None, (f"origin/{base}", head)):
+        p = subprocess.run([GIT, "show", f"{ref}:{DEPLOY_MARKER}"], cwd=cwd, text=True, capture_output=True,
+                           timeout=30)
+        if p.returncode == 0:
+            return next((line.strip() for line in p.stdout.splitlines() if line.strip()), "a deploy")
+    return None
+
+
 def pr_merged_on_github(root, branch):
     """True/False from `gh pr list --state all`, None when gh cannot answer.
 
@@ -1320,7 +1338,8 @@ def cmd_watch(a):
             # A merge the user authorized covers leaving draft; without this the watch ends on "PR is
             # a draft" and needs a second round. Re-polled before classifying, as GitHub updates it.
             readied = bool(pr.get("isDraft") and pr.get("state") == "OPEN" and (a.merge or (
-                a.merge_if_only and paths_outside(ctx, cwd, pr.get("headRefOid"), a.merge_if_only) == [])))
+                a.merge_if_only and paths_outside(ctx, cwd, pr.get("headRefOid"), a.merge_if_only) == []
+                and deploys_on_merge(cwd, base, pr.get("headRefOid")) is None)))
             if readied:
                 gh("pr", "ready", pr.get("url") or str(pr["number"]), cwd=cwd)
                 print(f"marked draft PR {pr.get('url', '')} ready for review: its merge is authorized")
@@ -1439,6 +1458,10 @@ def cmd_watch(a):
             elif outside:
                 print(f"PR changes {len(outside)} path(s) outside {allowed} (e.g. {outside[0]}); "
                       "not merging — it needs the user's approval")
+            elif a.merge_if_only and (deploys := deploys_on_merge(cwd, base, pr.get("headRefOid"))) is not None:
+                print(f"this repo deploys on merge ({DEPLOY_MARKER}: {deploys}); a standing approval "
+                      "(--merge-if-only) does not cover a deploy — not merging; it needs the user's explicit go "
+                      "(then: pr-flow watch --merge)")
             else:
                 verdict = do_merge(ctx, cwd, pr, deadline)
     if verdict == "merged" and (not ctx.is_main or worktree_for_branch(ctx.main_root, ctx.branch)):
@@ -1462,8 +1485,16 @@ def cmd_watch(a):
     return done("watch", verdict, pr.get("url", ""))
 
 
-# A PR states how it was checked, so a reviewer can rerun it and a missing check is visible.
-VERIFIED_BY = re.compile(r"^[ \t>*_-]*Verified by:[*_]*[ \t]*(?:[\w`./]|(?=\n\s*\S))", re.M)
+def _body_line(label):
+    """A `<label>:` line with content on it, or on the lines right after it."""
+    return re.compile(rf"^[ \t>*_-]*{label}:[*_]*[ \t]*(?:[\w`./]|(?=\n\s*\S))", re.M)
+
+
+# A PR states how it was checked, so a reviewer can rerun it and a missing check is visible —
+# and, apart from that, whether the real entry point was exercised, so a unit test or a
+# synthetic input cannot pass for a live run.
+VERIFIED_BY = _body_line("Verified by")
+LIVE = _body_line("Live")
 # A non-test diff over SIMPLIFY_LINES needs a /simplify pass first, marked by a `Simplified:` trailer on HEAD.
 SIMPLIFY_LINES = 50
 TEST_PATH = re.compile(r"(^|/)(tests?|__tests__)/|(^|/)test_[^/]*$|_test\.[^/]*$|\.(spec|test)\.[^/]*$")
@@ -1527,6 +1558,12 @@ def cmd_open(a):
             raise Fail("the PR body needs a `Verified by:` line naming the command(s) you ran and what they "
                        "returned (e.g. `Verified by: pytest -q (84 passed)`); write it to a file and pass "
                        "--body-file <path> (or - for stdin)")
+        if not LIVE.search(body):
+            raise Fail("the PR body needs a `Live:` line beside `Verified by:`, naming the entry point and scenario "
+                       "you exercised on the real path (e.g. `Live: curl /v1/chat with a 72k prompt -> coherent "
+                       "reply`), or saying why not: `Live: NOT run — <why>`, or `Live: n/a — <why>` for a change "
+                       "with no runtime path (docs, wiki); a unit test or synthetic input is `Verified by:`, not "
+                       "`Live:`")
         if a.simplify_skipped:
             body = body.rstrip("\n") + f"\n\nSimplify skipped: {a.simplify_skipped}\n"
     if a.simplify_skipped:
