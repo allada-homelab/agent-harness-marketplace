@@ -2248,6 +2248,8 @@ REPO_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
 LABEL_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 LESSON_KEYS = ("repo", "home", "label", "statement", "ord", "quote", "note")
 LESSON_STATUSES = ("applied", "duplicate", "stale", "rejected")
+# Outcomes that say the repo carries the lesson, so a later session showing it is a repeat.
+CARRIED_STATUSES = ("applied", "duplicate")
 # Review categories that point at something the repo's agent knowledge could have prevented.
 LESSON_CATEGORIES = ("user_correction", "repeat_failing_approach", "ignored_instruction",
                      "wasted_exploration", "unnecessary_question", "tool_contract_friction",
@@ -2454,13 +2456,14 @@ def cmd_record_lessons(args) -> int:
 
 
 def lesson_clusters(conn, fconn) -> list[dict]:
-    """Every session's latest lessons grouped by (repo, label), with the newest outcome."""
+    """Every session's latest lessons grouped by (repo, label), with the newest outcome and
+    how many sessions started after it and still showed the lesson (`repeats`)."""
     latest = {(harness, native_id): json.loads(body) for harness, native_id, body in
               fconn.execute("SELECT harness, native_id, body FROM session_lessons WHERE id IN"
                             " (SELECT max(id) FROM session_lessons GROUP BY harness, native_id)")}
-    outcomes = {(repo, label): (status, pr_url) for repo, label, status, pr_url
-                in fconn.execute("SELECT repo, label, status, pr_url FROM lesson_outcomes"
-                                 " ORDER BY id")}
+    outcomes = {(repo, label): outcome for repo, label, *outcome
+                in fconn.execute("SELECT repo, label, status, pr_url, created_at"
+                                 " FROM lesson_outcomes ORDER BY id")}
     meta = session_meta(conn, set(latest))
     clusters: dict[tuple[str, str], dict] = {}
     for (harness, native_id), lessons in latest.items():
@@ -2473,11 +2476,13 @@ def lesson_clusters(conn, fconn) -> list[dict]:
                                     ("home", "statement", "ord", "quote", "note")}})
     out = []
     for key, c in clusters.items():
-        status, pr_url = outcomes.get(key, (None, None))
+        status, pr_url, since = outcomes.get(key, (None, None, None))
         c.update(sessions=len({(x["harness"], x["native_id"]) for x in c["lessons"]}),
                  homes=dict(Counter(x["home"] for x in c["lessons"])),
                  last_seen=max((x["seen"][:10] for x in c["lessons"] if x["seen"]), default=None),
-                 status=status, pr_url=pr_url)
+                 status=status, pr_url=pr_url,
+                 repeats=sum((x["seen"] or "") > since for x in c["lessons"])
+                 if status in CARRIED_STATUSES else 0)
         out.append(c)
     out.sort(key=lambda c: (c["repo"], -c["sessions"], c["label"]))
     return out
@@ -2488,6 +2493,7 @@ def cmd_lessons(args) -> int:
     clusters = [
         c for c in lesson_clusters(connect(dest), load_findings().open_findings(dest))
         if (not args.repo or c["repo"] in args.repo) and (not args.open or c["status"] is None)
+        and (not args.repeated or c["repeats"])
     ]
     if args.json:
         for c in clusters:
@@ -2497,10 +2503,10 @@ def cmd_lessons(args) -> int:
         print("no lessons in this scope")
         return 0
     print(render_table(
-        ["repo", "label", "sessions", "last_seen", "homes", "status", "statement"],
+        ["repo", "label", "sessions", "last_seen", "homes", "status", "repeats", "statement"],
         [[c["repo"], c["label"], c["sessions"], c["last_seen"],
           ",".join(f"{h}×{n}" if n > 1 else h for h, n in c["homes"].items()),
-          c["status"] or "open", one_line(c["lessons"][-1]["statement"], 80)]
+          c["status"] or "open", c["repeats"], one_line(c["lessons"][-1]["statement"], 80)]
          for c in clusters],
     ))
     for c in clusters:
@@ -2687,6 +2693,8 @@ def main(argv: list[str] | None = None) -> int:
     ls = sub.add_parser("lessons", help="recorded lessons grouped by repo and label")
     ls.add_argument("--repo", action="append", help="only this owner/name (or 'global')")
     ls.add_argument("--open", action="store_true", help="only lessons with no outcome yet")
+    ls.add_argument("--repeated", action="store_true",
+                    help="only lessons a session showed again after they were applied")
     ls.add_argument("--json", action="store_true", help="JSONL, one lesson group per line")
     ls.set_defaults(func=cmd_lessons)
 

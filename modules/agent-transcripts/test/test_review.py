@@ -1635,8 +1635,8 @@ def record_lessons(tmp_path, session, lessons, run_id):
                     str(run_id), "--file", str(path)])
 
 
-def corrected_session(index, name):
-    s = index.session(name)
+def corrected_session(index, name, **session):
+    s = index.session(name, **session)
     index.user(s, "fix the install")
     return index.user(s, "no, read the lockfile")
 
@@ -1798,6 +1798,41 @@ def test_lesson_status_closes_a_lesson_for_open(index, store, tmp_path, capsys):
     capsys.readouterr()
     assert lessons(tmp_path, capsys, "--open") == []
     assert lessons(tmp_path, capsys)[0]["pr_url"] == url
+
+
+def lesson_outcome(store, status, created_at):
+    store[0].execute(
+        "INSERT INTO lesson_outcomes (repo, label, status, created_at)"
+        " VALUES ('acme/widgets', 'read-lockfile-first', ?, ?)", (status, created_at))
+    store[0].commit()
+
+
+@pytest.mark.parametrize("status, repeats", [
+    ("applied", 1), ("duplicate", 1), ("rejected", 0), ("stale", 0)])
+def test_lessons_repeated_lists_a_lesson_seen_again_after_its_fix(
+        index, store, tmp_path, capsys, status, repeats):
+    ords = {name: corrected_session(index, name, started_at=f"2026-01-{day}T00:00:00.000Z")
+            for name, day in (("before", "01"), ("after", "20"))}
+    index.close()
+    run_id = learn_run(store)
+    for name, ord_ in ords.items():
+        record_lessons(tmp_path, name, [lesson(ord_)], run_id)
+    lesson_outcome(store, status, "2026-01-10T00:00:00Z")
+    capsys.readouterr()
+
+    assert [c["repeats"] for c in lessons(tmp_path, capsys)] == [repeats]
+    assert len(lessons(tmp_path, capsys, "--repeated")) == repeats
+
+
+def test_a_second_fix_restarts_the_repeat_count(index, store, tmp_path, capsys):
+    ord_ = corrected_session(index, "again", started_at="2026-01-20T00:00:00.000Z")
+    index.close()
+    record_lessons(tmp_path, "again", [lesson(ord_)], learn_run(store))
+    lesson_outcome(store, "applied", "2026-01-10T00:00:00Z")
+    lesson_outcome(store, "applied", "2026-02-01T00:00:00Z")
+    capsys.readouterr()
+
+    assert lessons(tmp_path, capsys, "--repeated") == []
 
 
 def test_lesson_status_refuses_an_unknown_lesson(index, store, tmp_path, capsys):
