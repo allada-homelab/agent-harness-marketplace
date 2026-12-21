@@ -2207,7 +2207,8 @@ def test_mine_status_ids_and_top_read_the_runs_analyses(index, capsys):
     conn = fi.open_findings(index.root)
     run_id = conn.execute("SELECT run_id FROM mine_queue").fetchone()[0]
     bad = [{"severity": "low", "label": "slow", "note": "took long"},
-           {"severity": "high", "label": "pushed-unasked", "note": "pushed without a go"}]
+           {"severity": "high", "label": "pushed-unasked", "note": "pushed without a go"},
+           {"label": "old-record", "note": "recorded before severity existed"}]
     conn.execute("INSERT INTO session_analyses (run_id, harness, native_id, goal, outcome,"
                  " summary, body, created_at) VALUES (?, 'claude', 'old', 'g', 'partial', 's',"
                  " ?, 'now')", (run_id, json.dumps({"went_badly": bad})))
@@ -2215,7 +2216,9 @@ def test_mine_status_ids_and_top_read_the_runs_analyses(index, capsys):
 
     assert mine(index, capsys, "mine-status", "--run", "d", "--ids") == "old\n"
     top = mine(index, capsys, "mine-status", "--run", "d", "--top", "5")
-    assert "old      partial  1/0/1  pushed-unasked: pushed without a go" in top
+    assert "old      partial  1/0/2  pushed-unasked: pushed without a go" in top
+
+
 def test_record_analysis_lists_every_problem_in_one_refusal(index, store, tmp_path, capsys):
     bad = analyzed_session(index)
     run_id = fi.start_run(store[0], "transcript-analyze", "m", None, "{}")

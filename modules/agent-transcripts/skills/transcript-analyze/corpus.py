@@ -38,7 +38,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "transcript-review"))
 from review import (  # noqa: E402  review.py also puts transcript-ingest on sys.path
-    GIT_ACTION, PAGE_CHARS, arg_field, capped, connect, git_actions, load_findings, now_iso,
+    GIT_ACTION, PAGE_CHARS, SEVERITIES, arg_field, capped, connect, git_actions, load_findings, now_iso,
     paginate, read_units, render_table, resolve_dest, resolve_session, work_dir, write_private)
 from signals import SIGNAL_TEXT_MAX, correction_text, human_text  # noqa: E402
 
@@ -281,7 +281,7 @@ HERE = Path(__file__).resolve().parent
 READER_BRIEF = """\
 Analyze one past agent session, {native_id}, end to end. Follow {analyze_skill} exactly
 (read it first): sections "The loop", "Reading what was recorded" and "Hard rules".
-- Run id: {run_id}. Pass --run-id {run_id} on every read, expand, record-analysis and analyzed.
+- Run id: {run_id}. Pass --run-id {run_id} on every read, expand and record-analysis.
 - {redo}
 - Reading mode: {mode}, {pages} pages. Pass --mode {mode} on every read.{outline}
 - Subagent transcripts: {subagents}. Judge them in the analysis's delegation section from this
@@ -310,7 +310,11 @@ OUTLINE_LINE = ("\n  The full render is too long to read whole: read every outli
 
 
 def reading_mode(conn, harness: str, native_id: str) -> tuple[str, int]:
-    """(mode, pages) a reader gets from `read --mode auto`: full unless it is too long."""
+    """(mode, pages) a reader gets from `read --mode auto`: full unless it is too long.
+
+    The auto threshold (review.py FULL_BUDGET, 350,000 chars) held on a real 76-session run
+    (2026-12-20): the 7 sessions past it held 319 of the run's 624 pages and outline to 126;
+    a 10-page cut would outline 4 more sessions to save only 28 more pages."""
     db_id = conn.execute("SELECT min(id) FROM sessions WHERE harness = ? AND native_id = ?",
                          (harness, native_id)).fetchone()[0]
     mode, shown, _ = read_units(conn, resolve_session(conn, str(db_id)), mode="auto")
@@ -319,13 +323,13 @@ def reading_mode(conn, harness: str, native_id: str) -> tuple[str, int]:
 
 def reader_brief(dest: Path, run_id: int, settings: dict, native_id: str, n_sub: int,
                  redo: int, mode: str, pages: int) -> str:
+    work = work_dir(dest, run_id)
     return READER_BRIEF.format(
         native_id=native_id, run_id=run_id, analyze_skill=HERE / "SKILL.md",
         review_py=HERE.parent / "transcript-review" / "review.py",
         redo=REDO_LINE if redo else FRESH_LINE.format(native_id=native_id),
         mode=mode, pages=pages, outline=OUTLINE_LINE if mode == "outline" else "",
-        subagents=n_sub or "none", work_dir=work_dir(dest, run_id),
-        session_dir=work_dir(dest, run_id) / native_id,
+        subagents=n_sub or "none", work_dir=work, session_dir=work / native_id,
         sub_fanout=settings.get("sub_fanout", 5),
         instructions=", ".join(settings.get("instructions") or []) or "none")
 
@@ -355,34 +359,34 @@ def cmd_mine_next(args) -> int:
     return 0
 
 
-def issue_counts(analysis: dict) -> tuple[collections.Counter, str]:
-    """(issues by severity, the most severe issue as `label: note`)."""
+def issue_counts(analysis: dict) -> tuple[tuple[int, ...], str]:
+    """(issue counts high, medium, low; the most severe issue as `label: note`)."""
     bad = analysis.get("went_badly", [])
-    top = min(bad, key=lambda b: ("high", "medium", "low").index(b.get("severity", "low")),
-              default=None)
-    return (collections.Counter(b.get("severity", "low") for b in bad),
-            f"{top['label']}: {top['note']}" if top else "no issues")
+    severity = [b.get("severity", "low") for b in bad]  # older records predate severity
+    counts = collections.Counter(severity)
+    top = min(zip(severity, bad), key=lambda p: SEVERITIES.index(p[0]), default=None)
+    return (tuple(counts[s] for s in SEVERITIES),
+            f"{top[1]['label']}: {top[1]['note']}" if top else "no issues")
 
 
 def cmd_mine_status(args) -> int:
     fconn, run_id = mine_run(args)
     if args.ids or args.top:
         found = fconn.execute(
-            "SELECT q.native_id, a.outcome, a.body FROM mine_queue q JOIN session_analyses a"
-            " ON a.run_id = q.run_id AND a.harness = q.harness AND a.native_id = q.native_id"
-            " WHERE q.run = ? ORDER BY q.position", (args.run,)).fetchall()
+            f"SELECT q.native_id, a.outcome, {'NULL' if args.ids else 'a.body'} FROM mine_queue q"
+            " JOIN session_analyses a ON a.run_id = q.run_id AND a.harness = q.harness"
+            " AND a.native_id = q.native_id WHERE q.run = ? ORDER BY q.position",
+            (args.run,)).fetchall()
         if args.ids:
             print("\n".join(native_id for native_id, _, _ in found))
             return 0
-        rows = []
-        for native_id, outcome, body in found:
-            counts, top = issue_counts(json.loads(body))
-            rows.append(((counts["high"], counts["medium"], counts["low"]),
-                         [native_id, outcome, "/".join(map(str, (counts["high"],
-                          counts["medium"], counts["low"]))), capped(top, 120)]))
-        rows.sort(key=lambda r: r[0], reverse=True)
+        rows = [(native_id, outcome, *issue_counts(json.loads(body)))
+                for native_id, outcome, body in found]
+        rows.sort(key=lambda r: r[2], reverse=True)
         print(render_table(["session", "outcome", "H/M/L", "top finding"],
-                           [r[1] for r in rows[:args.top]]) if rows else "no analyses yet")
+                           [[n, o, "/".join(map(str, c)), capped(top, 120)]
+                            for n, o, c, top in rows[:args.top]])
+              if rows else "no analyses yet")
         return 0
     rows = fconn.execute(f"SELECT q.native_id, q.claimed_at IS NOT NULL, {DONE} FROM mine_queue q"
                          " WHERE q.run = ? ORDER BY q.position", (args.run,)).fetchall()

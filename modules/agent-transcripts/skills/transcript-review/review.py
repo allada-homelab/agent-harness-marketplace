@@ -1157,6 +1157,7 @@ SEVERITIES = ("high", "medium", "low")
 # most subagent transcripts need no analysis of their own.
 DELEGATION_KINDS = ("weak_brief", "relied_unverified", "over_claim", "wasted_dispatch")
 BRIEF_QUALITIES = ("good", "mixed", "poor")
+OPTIONAL_ANALYSIS_KEYS = ("delegation",)
 
 
 def capped(text: str, limit: int, total: int | None = None) -> str:
@@ -1689,9 +1690,10 @@ def validate_analysis(analysis, conn, session_id: int, harness: str) -> dict:
             errors.append(str(exc))
 
     missing = [k for k in ANALYSIS_KEYS if k not in analysis]
-    extra = [k for k in analysis if k not in (*ANALYSIS_KEYS, "delegation")]
+    extra = [k for k in analysis if k not in (*ANALYSIS_KEYS, *OPTIONAL_ANALYSIS_KEYS)]
     if missing or extra:
-        errors.append(f"keys must be exactly {', '.join(ANALYSIS_KEYS)}; missing: "
+        errors.append(f"keys must be {', '.join(ANALYSIS_KEYS)}, optionally "
+                      f"{', '.join(OPTIONAL_ANALYSIS_KEYS)}; missing: "
                       f"{', '.join(missing) or '-'}; unknown: {', '.join(extra) or '-'}")
     out = {"goal": collect(text_field, analysis, "goal", GOAL_MAX) if "goal" in analysis else None,
            "outcome": analysis.get("outcome"),
@@ -2170,17 +2172,17 @@ def learn_candidates(conn, fconn, *, harnesses, since, unlearned, run_id=None) -
     category, a short user correction, an analysis that made recommendations. With a run id
     (a transcript-mine run), only that run's analyses, ranked by their lesson-category issues."""
     require_signals(conn)
-    issues = run_issues(fconn, run_id) if run_id is not None else {}
+    issues = run_issues(fconn, run_id) if run_id is not None else None
     signals: dict[tuple[str, str], set] = {}
-    for harness, native_id, category in fconn.execute(
+    for harness, native_id, category in (() if issues is not None else fconn.execute(
         "SELECT DISTINCT harness, native_id, category FROM review_flags WHERE present = 1"
         " AND category IN (%s)" % ",".join("?" for _ in LESSON_CATEGORIES), LESSON_CATEGORIES,
-    ):
+    )):
         signals.setdefault((harness, native_id), set()).add(category)
-    for harness, native_id in fconn.execute(
+    for harness, native_id in (() if issues is not None else fconn.execute(
         "SELECT harness, native_id FROM session_analyses"
         " WHERE json_array_length(body, '$.recommendations') > 0"
-    ):
+    )):
         signals.setdefault((harness, native_id), set()).add("analysis")
     skip = set(fconn.execute("SELECT DISTINCT harness, native_id FROM session_lessons")
                ) if unlearned else set()
@@ -2191,12 +2193,12 @@ def learn_candidates(conn, fconn, *, harnesses, since, unlearned, run_id=None) -
         " JOIN session_signals g ON g.session_id = s.id WHERE " + " AND ".join(where), params,
     ):
         key = (harness, native_id)
-        why: set[str] = set(signals.get(key, ()))
-        if correction is not None:
-            why.add("correction")
-        score = len(why)
-        if run_id is not None:
-            why, score = set(issues.get(key, ())), sum(issues.get(key, Counter()).values())
+        if issues is not None:  # a mine run: its own issue counts, not the index-wide signals
+            hits = issues.get(key, Counter())
+            why, score = set(hits), sum(hits.values())
+        else:
+            why = set(signals.get(key, ())) | ({"correction"} if correction is not None else set())
+            score = len(why)
         if not why or key in skip:
             continue
         out.append({"session_id": session_id, "harness": harness, "native_id": native_id,

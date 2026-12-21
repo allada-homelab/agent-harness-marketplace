@@ -88,9 +88,8 @@ prints one `native_id<TAB>project<TAB>subagent_count<TAB>redo<TAB>mode<TAB>pages
 
 `redo` is 1 when the session already has an analysis from another run (stale, or
 `--re-analyze`); its brief tells the reader to skip the `analyzed` check. `mode` is `outline`
-when the session's full render passes 350,000 characters (`read --mode auto`'s threshold): in
-the 2026-12-20 run, 7 of 76 sessions passed it and held 319 of its 624 pages, and their
-outlines are 126 pages. The analyze skill's "Outline mode" says how such a session is read.
+when the session's full render passes 350,000 characters (`read --mode auto`'s threshold);
+the analyze skill's "Outline mode" says how such a session is read.
 
 **Pilot first.** On a new run, claim and dispatch one session (`--n 1`) and wait for that
 reader before you dispatch any others. Check its work: `mine-status` counts its analysis,
