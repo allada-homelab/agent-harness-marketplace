@@ -43,7 +43,9 @@ beside the runners (link above); this file is the contract itself.
 - The event JSON is written to the handler's **stdin**.
 - Exit `0`: proceed. Stdout is parsed as JSON if it parses; a
   `hookSpecificOutput` object is honored (below); any other text is ignored.
-- Exit `2`: **block**. Stderr is the reason shown to the model.
+- Exit `2`: **block**. Stderr is the reason shown to the model. pi and dsh honor it on
+  `PreToolUse` and `Stop`, and drop a block from `PostToolUse` or `UserPromptSubmit`:
+  use `additionalContext` there.
 - Any other exit, a crash, or a timeout: the handler **failed**. Runners fail
   **open and loud** — the action proceeds, one line goes to `process.stderr`.
 
@@ -51,11 +53,11 @@ Common stdin fields: `session_id`, `cwd`, `hook_event_name`. Per event:
 
 | Event | Extra stdin fields | Honored stdout |
 |---|---|---|
-| `SessionStart` | `source: "startup"` | `hookSpecificOutput.additionalContext` |
+| `SessionStart` | `source`: `startup`, `resume`, `clear` or `fork` (dsh always sends `startup`) | `hookSpecificOutput.additionalContext` |
 | `UserPromptSubmit` | `prompt` | `hookSpecificOutput.additionalContext` |
-| `PreToolUse` | `tool_name`, `tool_input` | `hookSpecificOutput.permissionDecision: "deny"` + `permissionDecisionReason`; `hookSpecificOutput.updatedInput` (rewrite) |
+| `PreToolUse` | `tool_name`, `tool_input` | `hookSpecificOutput.permissionDecision: "deny"` + `permissionDecisionReason`; `hookSpecificOutput.updatedInput` (rewrite); `hookSpecificOutput.additionalContext` (Claude and pi; dsh drops it) |
 | `PostToolUse` | `tool_name`, `tool_input`, `tool_response` | `hookSpecificOutput.additionalContext` |
-| `Stop` | `stop_hook_active` | top-level `{"decision": "block", "reason": "…"}` |
+| `Stop` | `stop_hook_active`, `last_assistant_message` (not on dsh) | top-level `{"decision": "block", "reason": "…"}` |
 
 `tool_input` is the Claude shape: `Bash → {command, run_in_background?}`
 (the flag is present only when the call set it; pi's bash has no background
@@ -75,9 +77,9 @@ serialized as JSON.
 |---|---|---|---|
 | `SessionStart` | `session_start` | `session/created` | full |
 | `UserPromptSubmit` | `before_agent_start` (inject a message) | `systemPrompt.context` provider evaluated per assembly | full |
-| `PreToolUse` | `tool_call` (block or rewrite) | `tools/pre-execute` (deny; **rewrite becomes a deny whose reason carries the intended input**) | **degraded on dsh: no rewrite** |
+| `PreToolUse` | `tool_call` (block or rewrite; context is added to that call's result) | `tools/pre-execute` (deny; **rewrite becomes a deny whose reason carries the intended input**) | **degraded on dsh: no rewrite, no context** |
 | `PostToolUse` | `tool_result` | `tools/post-execute` | full |
-| `Stop` | `agent_settled` — observe; a `block` becomes `sendUserMessage(reason)` | `agent/turn-stopping` — `agent.steer(reason)` makes refusal real | **degraded on pi** |
+| `Stop` | `agent_before_settle` (pi 0.87+): the reason joins the conversation and pi makes one more request | `agent/turn-stopping`: the reason is queued as a follow-up turn | full; pi stops honoring blocks after 8 in one run |
 
 dsh 0.1.1 freezes `exec.arguments` before the pre-execute waterfall and its
 `PreToolDecision` has no rewrite variant, so a hook's `updatedInput` cannot be
