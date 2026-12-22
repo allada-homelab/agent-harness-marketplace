@@ -80,8 +80,8 @@ sources:
   or Write touches (`*` also crosses `/`; quote a glob that starts with `*`):
   `triggers: {commands: [lmcache, docker compose up], paths: [deploy/gpu/**]}`. Add them
   when acting without the concept costs a failed run (a runbook step, a command a gotcha
-  predicts will fail), and keep them specific: `git` would fire on every session. Claude Code
-  only for now (pi and dsh drop PreToolUse context).
+  predicts will fail), and keep them specific: `git` would fire on every session. They
+  show on Claude Code and pi; dsh drops PreToolUse context.
 - Cite claims with footnotes `[^s1]` that match a `sources[].id`. A source is a repo path, a
   `commit:<sha>`, a full PR or issue URL, or a short description of where it came from.
 - Link other concepts with relative links, `[<how it relates>](./<id>.md)`, and let the link
