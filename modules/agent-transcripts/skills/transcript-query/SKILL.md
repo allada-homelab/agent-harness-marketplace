@@ -286,13 +286,25 @@ Each was confirmed against a real index; get one wrong and a count or a judgment
   `SELECT name, arguments FROM tool_calls WHERE message_id = ?`, or
   `../transcript-review/review.py expand <session> <ord>`.
 - **A background subagent's result is not its report.** The `Agent` call's result says the
-  agent was launched; the report arrives later as a `system` row. The subagent's own session
-  has `parent_native_id` set to the parent and its first user message equal to the call's
-  `prompt` argument, which is how to join them.
+  agent was launched; the report arrives later as a `system` row. Join a call to the
+  subagent's own session on `parent_call_id = tool_calls.call_id`; where that is `NULL`, its
+  first user message equals the call's `prompt` argument.
+- **`parent_native_id` is the main session, not the agent that dispatched.** Claude files a
+  worker's own subagents beside the worker, under the main session (767 of 4,150 subagents in
+  one index, seen 2026-12-22). The session that made the `parent_call_id` call is the real
+  parent. A forked subagent's log also holds copies of the main session's calls, so when both
+  hold the call, the main session made it.
+- **A continued session repeats the end of the one before it.** Claude copies the latest
+  messages, their ids, token counts and tool calls included, into the new file (up to 470
+  messages, seen 2026-12-22). A sum over both sessions counts them twice: count each
+  `messages.native_id` once. `../transcript-review/review.py read <session> --index` names the
+  session it continues and the last copied ord.
 - **Scripted sessions can be half of a window.** Headless review rounds and scheduled jobs
   open with a long template, which counts as user text, so they top any "most user text"
   ranking (121 of 245 recent main sessions in one index, seen 2026-11-16). Tell them apart
-  by a shared long opening, not by the `injected` flag.
+  by a shared long opening, not by the `injected` flag. A reviewer that `dual-agent-pr-review`
+  started has an exact mark: its only user turn names a `/dual-review/runs/` directory (791 of
+  1,897 main sessions in one index, seen 2026-12-22).
 
 ## Full-text search
 

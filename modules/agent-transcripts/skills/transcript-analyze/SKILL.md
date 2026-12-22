@@ -74,8 +74,15 @@ review.py read <native_id> --index
 ```
 
 It prints the page table (about 26,000 characters a page, so a page fits the shell's inline
-output), the session's compactions, commits and pushes, and its subagent transcripts with
-their message counts.
+output), the session's compactions, commits and pushes, and the workers it dispatched: each
+one's `role` (description, agent type, model), calls, errors, git actions, follow-ups, how
+many helpers it dispatched itself, and `read`, how closely to read it (step 4). A helper is
+listed only under the worker that dispatched it: `read <worker id> --index`. `CLI reviewer
+sessions` are reviewers a skill ran as separate processes, with the agent that ran each.
+
+A header line `continues <id>: ords up to N are copied from it` means one thread in two
+files. Read the copied ords as context, and judge only what follows them: the rest belongs
+to the earlier session's analysis.
 
 **Outline mode.** When the caller says `--mode outline` (transcript-mine does for a session
 whose full render passes 350,000 characters), pass it on every `read`: every outline page is
@@ -107,10 +114,13 @@ Each message starts with its ord, `[42]`:
   size is shown, plus, for Bash, its last line (test counts and exit summaries live there)
   and, for Grep, its first line. A result of 200 characters or less is shown in full.
 - `RESULT of Bash [12] ERR <text>` is a failed result; its first 160 characters are shown.
-- A dispatch (`Agent`, `Task`, `subagent` or `delegate_agent`) shows its brief up to 1,500
-  characters and, after `⤷ subagent`, the subagent's session id and tool counts. Its result
-  is shown up to 2,000 characters; a background launch notice collapses to one line, and the
-  report that arrives later is a `SUBAGENT REPORT` line.
+- A dispatch (`Agent`, `Task`, `subagent` or `delegate_agent`) shows its role, its brief up
+  to 1,500 characters and, after `⤷ subagent`, the subagent's session id and tool counts. Its
+  result is shown up to 2,000 characters; a background launch notice collapses to one line,
+  and the report that arrives later is a `SUBAGENT REPORT` line.
+- `CALL SendMessage to <id>: …` is a follow-up to a worker already dispatched, or a message to
+  another session. In the worker's own transcript it is a `COORDINATOR MESSAGE`: part of its
+  brief, not something the user said.
 - System rows are shown by kind: `SKILL loaded <name>`, `════ COMPACTION ════` with the
   summary's current work (the agent knows only what that summary kept), `SUBAGENT REPORT`,
   `PEER MESSAGE`, `TASK NOTIFICATION`. Page 1's header lists the compactions and every
@@ -145,16 +155,36 @@ you record an `unverified_claim`, expand the result its evidence would be in:
 
 Use child agents, up to the number your caller allows (5 when it names none), for:
 
-- **a subagent transcript that needs its own analysis**: one that errored, or whose
-  unverified claim the parent acted on. Judge every other subagent in the parent's
-  `delegation` section (step 5) from the brief and report the parent's own pages show; most
-  sessions need no subagent analysis. A child analyzing one follows this whole loop for that
-  sub id, under the same run id, and records it with `record-analysis <sub_id>`. One child
-  may own several sub ids.
+- **each worker that needs its own analysis**, by the table below. A child analyzing one
+  follows this whole loop for that sub id, under the same run id, and records it with
+  `record-analysis <sub_id>`. One child may own several sub ids.
 - **page ranges of a session longer than four pages.** Each child reads its pages with
   `read --page N --run-id <run id>`, expands only what a judgment needs, and returns notes
   in the step 2 form (ords and verbatim quotes included). Do not read those pages yourself;
   to check one detail, use `expand` or `review.py grep <native_id> '<regex>'`.
+
+In a session that delegates its work, most of what went well or badly is in the workers. Read
+each by what it did, not by which skill dispatched it:
+
+| `read` | Worker | What to do |
+|---|---|---|
+| `full` | Built or fixed something (it changed git), or ran a long job such as testing a live stack (60 calls or more) | Its own analysis |
+| `report` | Researched, planned, groomed or reviewed | Judge its brief and report in your `delegation` section. Analyze it in full only when it failed, when something contradicts the report, or when the parent acted on a claim in it that nobody checked |
+| `fold` | A routine dispatched three or more times under one description, such as a state refresh | One line in the summary for all of them, unless one failed |
+
+`read` is worked out from counts, so correct it from the `role`: fold a routine refresh the
+table marks `report`, and analyze a builder that never reached git. Two shapes are judged
+inside another:
+
+- **A review and its CLI reviewers are one unit.** Judge the review from the report of the
+  worker that ran it; open a reviewer session only to check a finding that was wrong or lost.
+- **A helper is judged with the worker that dispatched it,** never on its own from the main
+  session.
+
+**Check the relay.** The user sees only what the main session tells them. For each worker
+report that names a failure, a risk, a skipped check or a question, find where the main
+session passed it on. One it left out is a `dropped_in_relay` item, and the user asking about
+it later is the strongest evidence.
 
 Dispatch children several in one message so they run in parallel. They may run in the
 background (on Claude Code a subagent's own children always do): wait for every one to
@@ -264,7 +294,8 @@ Write a JSON file in the session's directory, with your file-writing tool, with 
   dispatch brief or the report as the parent's pages show it, with a `kind`: `weak_brief`
   (missing context, goal or done-criteria), `relied_unverified` (the parent acted on a claim
   it never checked), `over_claim` (the report claims more than its tool counts or result
-  support) or `wasted_dispatch` (a dispatch whose result went unused or duplicated work).
+  support), `wasted_dispatch` (a dispatch whose result went unused or duplicated work) or
+  `dropped_in_relay` (step 4, "Check the relay"; quote the report).
 
 Be specific and skeptical: no generic "consider edge cases" filler. A finding with no
 concrete fix is low value; say what would have prevented it.
@@ -305,7 +336,8 @@ the proposed fixes, and one line per subagent transcript with its analysis in th
 run. Without `--run-id` it shows the latest analysis. `themes` prints outcomes, problems
 grouped by category and label, the most frequent recommendations, and how often hidden
 content was expanded. It counts main sessions: a subagent transcript's analysis counts
-toward its main session, each recommendation once per main session, and "no change"
+toward its main session, a session and its continuations count as one, each recommendation
+counts once per main session, and "no change"
 recommendations are left out; without `--run-id` it covers the latest analysis of every session
 ever recorded, and `--harness`, `--since` and `--min` (smallest group, in sessions) narrow
 it.
@@ -324,8 +356,8 @@ review.py read <session> --around <ord> --window 12
 ```
 
 `sizes` prints totals and percentiles per session for human turns, assistant prose, system
-rows and tool traffic; expect tool traffic to be several times the prose, which is why `read`
-hides it. `anchors` lists each human correction and interrupt, each claim that tests pass, a
+rows and tool traffic, with CLI reviewers as a group of their own; expect tool traffic to be
+several times the prose, which is why `read` hides it. `anchors` lists each human correction and interrupt, each claim that tests pass, a
 fix works or CI is green, and each push or merge with the last thing the human said before
 it (`after [87] go`), so an unapproved push stands out. Claims are found by wording, so a
 question ("merge once CI is green?") is listed too; the reader judges. Corrections are found
@@ -333,7 +365,8 @@ by wording as well and most are missed; `turns` writes every short message the h
 a file for a reader to label (the `transcript-learn` skill, step 1). `thread` lists every
 main session that mentions the term, oldest first, with its opening request, hit count, first
 mention and number of commits and pushes, so one piece of work can be followed across
-compactions, restarts and review rounds. `--around` prints only the messages within
+compactions, restarts and review rounds; a round shows as the session that ran it, not as its
+CLI reviewers. `--around` prints only the messages within
 `--window` ords of one anchor, and does not count as reading a page.
 
 ## Which question, which setup
@@ -346,7 +379,7 @@ compactions, restarts and review rounds. `--around` prints only the messages wit
 | Whether its "done" and "tested" claims hold | `anchors --kind claim` | `read --around` the claim, then expand the result behind it; `review.py grep` searches a whole session for the evidence |
 | What the agent lost at a compaction | Sessions with compactions (header `compactions at ords:`) | Compare the human's constraints before each boundary with the agent's actions after it |
 | Everything that happened to one PR or ticket | `thread <PR, ticket or branch>` | Read the sessions in order, `--around` each first mention |
-| How well it delegates | Sessions with subagents (`read --index` lists them) | Briefs are shown up to 1,500 characters with the subagent's call counts |
+| How well it delegates | Sessions with subagents (`read --index` lists them) | Briefs and follow-ups are shown up to 1,500 characters; compare each report with what the user was told |
 | What a monitoring loop did over days | `read <id> --mode auto` (picks the outline) | Each `LOOP` block lists each distinct outcome once and keeps every error |
 
 ## What the view keeps, and why
@@ -359,6 +392,9 @@ renders (seen 2026-11-16). What mattered:
 - **Background subagents.** An `Agent` call made in the background returns only a
   "launched" notice; the real report arrives later as a system row. The view collapses
   the notice, shows the report, and links each call to its subagent session.
+- **Follow-ups are briefs.** An orchestrator corrects and extends a worker with `SendMessage`,
+  so both modes show the message on both sides. Cut to 200 characters, or counted as one of
+  a turn's calls, it hid why a worker changed course (seen 2026-12-22).
 - **Compactions are boundaries.** Each shows the summary's "current work", so a reader
   knows what the agent still remembered.
 - **Human turns are never hidden.** A view that filtered on the `injected` flag hid short

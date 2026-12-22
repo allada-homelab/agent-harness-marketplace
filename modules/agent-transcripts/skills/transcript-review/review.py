@@ -22,7 +22,8 @@ import re
 import sqlite3
 import subprocess
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -240,9 +241,19 @@ def require_signals(conn) -> None:
         )
 
 
+# A reviewer that the dual-agent-pr-review skill ran as a CLI is indexed as a main session. Its
+# only human turn is the skill's prompt, which names the run's directory; a session where the
+# user pasted such a path has more turns than that one.
+REVIEW_RUNS = "/dual-review/runs/"
+REVIEW_RUN = re.compile(re.escape(REVIEW_RUNS) + r"([\w.-]+)")
+CLI_REVIEWER = (f"(SELECT count(*) = 1 AND max(text) LIKE '%{REVIEW_RUNS}%' FROM (SELECT text"
+                " FROM messages WHERE session_id = s.id AND role = 'user' LIMIT 2))")
+USER_SESSION = f"s.kind = 'main' AND NOT {CLI_REVIEWER}"  # over `sessions s`
+
+
 def main_session_filter(since, harnesses) -> tuple[list[str], list]:
     """WHERE clauses and params over `sessions s` shared by both queues."""
-    where, params = ["s.kind = 'main'"], []
+    where, params = [USER_SESSION], []
     if since:
         where.append("s.started_at >= ?")
         params.append(since)
@@ -1139,6 +1150,7 @@ ANALYZE_SKILL = "transcript-analyze"
 # A dispatch call's result is the subagent's report — the one result a whole-session read
 # cannot do without.
 DISPATCH_TOOLS = ("Agent", "Task", "subagent", "delegate_agent")
+FOLLOW_UP_TOOL = "SendMessage"  # Claude's: resumes or redirects a worker already dispatched
 DISPATCH_RESULT_CHARS = 2000
 ERROR_RESULT_CHARS = 160
 SMALL_RESULT_CHARS = 200  # a result this short costs less to show than to expand
@@ -1151,6 +1163,11 @@ WRAP_CHARS = 1500  # file readers can cut longer lines; `--all` wraps, losing no
 FULL_BUDGET = 350_000  # --mode auto renders in full up to this many chars, else an outline
 LOOP_MIN = 3  # a scripted prompt seen this many times is a loop
 SLOW_MS = 60_000  # a call or turn this long is marked, and listed in the header
+# How closely to read a worker, from what it did. Over the 150 workers of three orchestrator
+# sessions (2026-12-22), "changed git or made this many calls" picked 36 of the 37 that built,
+# fixed or tested something and 2 of the other 113; any cut-off from 60 to 70 picks the same.
+FULL_READ_CALLS = 60
+ROUTINE_MIN = 3  # one description dispatched this often is a routine, such as a state refresh
 SCRIPTED_MIN_CHARS = 200  # a non-command user turn this long and repeated is a template
 GIT_ACTION = re.compile(
     r"(git (?:-C \S+ )?(?:commit|push)[^&;|\n]{0,90}|pr-flow (?:-C \S+ )?(?:open|watch --merge)"
@@ -1170,7 +1187,8 @@ ANALYSIS_KEYS = ("goal", "outcome", "summary", *EVIDENCE_LISTS, "root_causes", "
 SEVERITIES = ("high", "medium", "low")
 # Optional: how the session delegated, judged from its own view of each brief and report, so
 # most subagent transcripts need no analysis of their own.
-DELEGATION_KINDS = ("weak_brief", "relied_unverified", "over_claim", "wasted_dispatch")
+DELEGATION_KINDS = ("weak_brief", "relied_unverified", "over_claim", "wasted_dispatch",
+                    "dropped_in_relay")
 BRIEF_QUALITIES = ("good", "mixed", "poor")
 OPTIONAL_ANALYSIS_KEYS = ("delegation",)
 # A new label this close (difflib ratio) to a recorded one is likely a synonym; it also pairs
@@ -1257,36 +1275,154 @@ def arg_field(arguments: str | None, key: str) -> str:
         return arguments or ""
 
 
-def subagents(conn, native_id: str) -> list[tuple[str, str, int]]:
-    """(native id, started_at, message count) of each subagent transcript of a session."""
-    return conn.execute(
-        "SELECT c.native_id, c.started_at, count(m.id) FROM sessions c"
-        " LEFT JOIN messages m ON m.session_id = c.id"
-        " WHERE c.parent_native_id = ? AND c.kind != 'main'"
-        " GROUP BY c.id ORDER BY c.started_at, c.native_id", (native_id,)).fetchall()
-
-
 def brief_key(brief: str) -> str:
     return normalize(brief)[:200]
 
 
-def subagent_links(conn, native_id: str) -> dict[str, tuple[str, str]]:
-    """Spawning call id or, when the harness did not record it, brief_key(brief) → (subagent
-    native id, call digest). A subagent's first user turn is its brief; parallel agents' briefs
-    can share an opening, so the call id is used whenever it is known."""
-    rows = conn.execute(
-        "SELECT s.native_id, s.parent_call_id, CASE WHEN s.parent_call_id IS NULL THEN"
-        " (SELECT text FROM messages WHERE session_id = s.id AND role = 'user'"
-        " ORDER BY ord LIMIT 1) END, (SELECT group_concat(name || ':' || coalesce(is_error, 0))"
-        " FROM tool_calls t JOIN messages m ON m.id = t.message_id WHERE m.session_id = s.id)"
-        " FROM sessions s WHERE s.parent_native_id = ?", (native_id,)).fetchall()
-    links = {}
-    for sub_id, call_id, brief, calls in rows:
-        names = Counter(c.rsplit(":", 1)[0] for c in (calls or "").split(",") if c)
-        errors = sum(c.endswith(":1") for c in (calls or "").split(","))
-        tools = ", ".join(f"{k} {v}" for k, v in names.most_common(4))
-        links[call_id or brief_key(brief)] = (sub_id, f"{sum(names.values())} calls ({tools}), {errors} errors")
-    return links
+@dataclass
+class Worker:
+    """A subagent transcript, as seen from the session that dispatched it."""
+
+    native_id: str
+    call_id: str | None  # the dispatch that spawned it; found by its brief when not recorded
+    role: str  # the dispatch's description, agent type and model
+    tools: Counter
+    errors: int
+    git: int  # calls that commit, push, or open or merge a PR
+    follow_ups: int
+    helpers: int  # subagents it dispatched itself
+    read: str  # full, report or fold
+
+    @property
+    def digest(self) -> str:
+        top = ", ".join(f"{name} {n}" for name, n in self.tools.most_common(4))
+        return f"{self.tools.total()} calls ({top}), {self.errors} errors"
+
+
+def dispatch_role(arguments: str) -> str:
+    """`Fix the build (implementer, opus)`, from whichever of those the dispatch named."""
+    if not (arguments or "").startswith("{"):
+        return ""
+    description, *how = (arg_field(arguments, k) for k in ("description", "subagent_type", "model"))
+    how = ", ".join(filter(None, how))
+    return f"{description} ({how})".strip() if how else description
+
+
+def follow_up(arguments: str) -> tuple[str, str]:
+    """(who, message) of a follow-up call; a worker is named by its id without `agent-`."""
+    who = arg_field(arguments, "recipient") or arg_field(arguments, "to")
+    return who.removeprefix("agent-"), str(arg_field(arguments, "message"))
+
+
+def workers(conn, session) -> list[Worker]:
+    """The subagents this session dispatched itself, oldest first.
+
+    Claude files every subagent under the main session, whichever agent dispatched it, so
+    `parent_native_id` cannot tell a worker from a worker's helper: the spawning call can. A
+    forked worker's log opens with a copy of the main session's calls, so the main session
+    owns any call that both hold."""
+    session_id, harness, me = session[:3]
+    top = root_session(conn, harness, me)
+    top_id = session_id if top == me else conn.execute(
+        "SELECT min(id) FROM sessions WHERE harness = ? AND native_id = ?",
+        (harness, top)).fetchone()[0]
+    family = conn.execute(
+        "SELECT id, native_id, parent_native_id, parent_call_id FROM sessions"
+        " WHERE harness = ? AND kind != 'main' AND parent_native_id IN (?, ?)"
+        " ORDER BY started_at, native_id", (harness, me, top)).fetchall()
+    if not family:
+        return []
+    ids = {top_id, session_id, *(row[0] for row in family)}
+    calls: dict[int, list] = {i: [] for i in ids}
+    for owner, *call in conn.execute(
+            "SELECT m.session_id, t.call_id, t.name, t.arguments, t.is_error FROM tool_calls t"
+            " JOIN messages m ON m.id = t.message_id WHERE m.session_id IN (%s) ORDER BY t.id"
+            % ",".join("?" * len(ids)), list(ids)):
+        calls[owner].append(call)
+    spawned_by = {call_id: owner for owner in sorted(ids, key=lambda i: i == top_id)
+                  for call_id, name, *_ in calls[owner] if name in DISPATCH_TOOLS}
+    dispatched = {call_id: args for call_id, name, args, _ in calls[session_id]
+                  if name in DISPATCH_TOOLS}
+    by_brief = {brief_key(arg_field(args, "prompt")): c for c, args in dispatched.items()}
+    routine = Counter(arg_field(args, "description") for args in dispatched.values())
+    told = Counter(follow_up(args)[0] for _, name, args, is_error in calls[session_id]
+                   if name == FOLLOW_UP_TOOL and not is_error)
+    helpers = Counter(spawned_by.get(call_id) for *_, call_id in family)
+    out = []
+    for db_id, native_id, parent, call_id in family:
+        if spawned_by.get(call_id, session_id if parent == me else None) != session_id:
+            continue
+        if call_id is None:
+            brief = conn.execute("SELECT text FROM messages WHERE session_id = ? AND role = 'user'"
+                                 " ORDER BY ord LIMIT 1", (db_id,)).fetchone()
+            call_id = by_brief.get(brief_key(brief[0])) if brief else None
+        args = dispatched.get(call_id, "")
+        made = calls[db_id]
+        git = sum(bool(git_found(a)) for _, name, a, _ in made if name.lower() == "bash")
+        if git or len(made) >= FULL_READ_CALLS:
+            read = "full"
+        elif args and routine[arg_field(args, "description")] >= ROUTINE_MIN:
+            read = "fold"
+        else:
+            read = "report"
+        out.append(Worker(
+            native_id=native_id, call_id=call_id, role=dispatch_role(args),
+            tools=Counter(name for _, name, *_ in made), errors=sum(bool(e) for *_, e in made),
+            git=git, follow_ups=told[native_id.removeprefix("agent-")], helpers=helpers[db_id],
+            read=read))
+    return out
+
+
+def cli_reviewers(conn, session, found: list[Worker]) -> list[tuple[str, str]]:
+    """(reviewer's session id, the agent that ran it) for each CLI reviewer this session or one
+    of its workers ran: that agent's calls name the reviewer's run, and it was active when the
+    reviewer started. A worker is tried first, since its parent may read the run later."""
+    session_id, harness, me = session[:3]
+    agents = [me, *(w.native_id for w in found)]
+    ran: dict[str, list[tuple]] = defaultdict(list)  # run -> (agent, started, ended) that names it
+    for *agent, args in conn.execute(
+            "SELECT s.native_id, s.started_at, coalesce(s.ended_at, ''), t.arguments FROM sessions s"
+            " JOIN messages m ON m.session_id = s.id JOIN tool_calls t ON t.message_id = m.id"
+            " WHERE s.harness = ? AND s.native_id IN (%s) AND t.arguments LIKE ?"
+            " ORDER BY s.id = ?, s.started_at, s.native_id" % ",".join("?" * len(agents)),
+            (harness, *agents, f"%{REVIEW_RUNS}%", session_id)):
+        for run in REVIEW_RUN.findall(args):
+            ran[run].append(agent)
+    if not ran:
+        return []
+    out = []
+    for native_id, at, prompt in conn.execute(
+            "SELECT s.native_id, s.started_at, (SELECT text FROM messages WHERE session_id = s.id"
+            " AND role = 'user') FROM sessions s WHERE s.harness = ? AND s.kind = 'main'"
+            " AND s.started_at BETWEEN ? AND (SELECT ended_at FROM sessions WHERE id = ?)"
+            f" AND {CLI_REVIEWER} ORDER BY s.started_at", (harness, session[6], session_id)):
+        run = REVIEW_RUN.search(prompt).group(1)
+        out += [(native_id, a) for a, start, end in ran[run] if start <= at <= end][:1]
+    return out
+
+
+def continued_from(conn, harness: str, native_id: str) -> tuple[str, int] | None:
+    """(the earlier main session this one continues, the last ord copied from it), or None.
+
+    Claude opens a continued session with a copy of the earlier one's latest messages, ids
+    included, so the first message here is also a message there. `norm_key` is what is indexed."""
+    row = conn.execute(
+        "SELECT o.native_id, o.id, n.id FROM sessions n"
+        " JOIN messages f ON f.id = (SELECT id FROM messages WHERE session_id = n.id"
+        "   AND native_id IS NOT NULL AND norm_key != '' ORDER BY ord LIMIT 1)"
+        " JOIN messages c ON c.norm_key = f.norm_key AND c.native_id = f.native_id"
+        " JOIN sessions o ON o.id = c.session_id AND o.harness = n.harness AND o.kind = 'main'"
+        "   AND o.native_id != n.native_id"
+        " WHERE n.harness = ? AND n.native_id = ? AND n.kind = 'main'"
+        "   AND (o.started_at, o.ended_at) < (n.started_at, n.ended_at)"
+        " ORDER BY o.started_at DESC, o.ended_at DESC LIMIT 1", (harness, native_id)).fetchone()
+    if row is None:
+        return None
+    earlier, earlier_id, session_id = row
+    last = conn.execute(
+        "SELECT max(ord) FROM messages WHERE session_id = ? AND native_id IN"
+        " (SELECT native_id FROM messages WHERE session_id = ?)", (session_id, earlier_id)).fetchone()[0]
+    return earlier, last
 
 
 def result_body(name, text: str, tail: str, length: int, is_error) -> str:
@@ -1306,16 +1442,35 @@ def result_body(name, text: str, tail: str, length: int, is_error) -> str:
     return f"ok {length or 0:,} chars"
 
 
+COORDINATOR_PREFIX = re.compile(r"The coordinator sent a message while you were working:\s*")
+
+
+def coordinator_messages(conn, session) -> set[str]:
+    """brief_key of each follow-up sent to this worker. Claude delivers one either behind
+    COORDINATOR_PREFIX or bare, and a bare one reads like any other system row."""
+    if session[5] == "main":
+        return set()
+    _id, harness, native_id = session[:3]
+    sent = conn.execute(
+        "SELECT t.arguments FROM tool_calls t JOIN messages m ON m.id = t.message_id"
+        " WHERE t.name = ? AND m.session_id IN (SELECT id FROM sessions WHERE harness = ?"
+        " AND ? IN (native_id, parent_native_id))",
+        (FOLLOW_UP_TOOL, harness, root_session(conn, harness, native_id)))
+    return {brief_key(message) for who, message in (follow_up(a) for (a,) in sent)
+            if who == native_id.removeprefix("agent-")}
+
+
 def build_read_units(conn, session, *, user_chars, assistant_chars, args_chars) -> list[Unit]:
     """Every message in ord order, one Unit each, with ordinary tool results hidden."""
-    session_id, harness, native_id = session[0], session[1], session[2]
+    session_id, harness = session[0], session[1]
     messages = conn.execute(
         "SELECT id, ord, role, CASE WHEN role = 'tool_result' THEN substr(text, 1, ?)"
         " ELSE text END, length(text), CASE WHEN role = 'tool_result' THEN substr(text, -400)"
         " END FROM messages WHERE session_id = ? ORDER BY ord, id",
         (DISPATCH_RESULT_CHARS + 1, session_id),
     ).fetchall()
-    links = subagent_links(conn, native_id)
+    links = {w.call_id: w for w in workers(conn, session)}
+    coordinator = coordinator_messages(conn, session)
     calls: dict[int, list] = {}
     results: dict[int, tuple] = {}
     for call_id, message_id, name, arguments, is_error, result_id, ms, bg, native in conn.execute(
@@ -1352,10 +1507,13 @@ def build_read_units(conn, session, *, user_chars, assistant_chars, args_chars) 
                     shown = normalize(final_call[1] or "")
                 elif name in DISPATCH_TOOLS:
                     brief = arg_field(arguments, "prompt") or arguments or ""
-                    shown = capped(brief, BRIEF_CHARS)
-                    link = links.get(native) or links.get(brief_key(brief))
-                    if link:
-                        shown += f" ⤷ subagent {link[0]}: {link[1]}"
+                    role = dispatch_role(arguments)
+                    shown = (f"{role}: " if role else "") + capped(brief, BRIEF_CHARS)
+                    if worker := links.get(native):
+                        shown += f" ⤷ subagent {worker.native_id}: {worker.digest}"
+                elif name == FOLLOW_UP_TOOL:
+                    who, message = follow_up(arguments)
+                    shown = f"to {who}: {capped(message, BRIEF_CHARS)}"
                 else:
                     shown = capped(arguments or "", args_chars)
                 tools.append((name, f"[{ord_}] CALL {name} {shown}{' ERR' if is_error else ''}{slow}"))
@@ -1374,8 +1532,12 @@ def build_read_units(conn, session, *, user_chars, assistant_chars, args_chars) 
             unit.kind = "error" if is_error else "result"
             units.append(unit)
         elif text.strip():
-            kind, line = (system_row(ord_, text, assistant_chars) if role == "system" else
-                          ("other", f"[{ord_}] {role.upper()} {capped(text, assistant_chars)}"))
+            if role != "system":
+                kind, line = "other", f"[{ord_}] {role.upper()} {capped(text, assistant_chars)}"
+            elif brief_key(COORDINATOR_PREFIX.sub("", text)) in coordinator:
+                kind, line = "coordinator", f"[{ord_}] COORDINATOR MESSAGE {capped(text, BRIEF_CHARS)}"
+            else:
+                kind, line = system_row(ord_, text, assistant_chars)
             unit = Unit([line], ord_=ord_)
             unit.kind = kind
             units.append(unit)
@@ -1389,8 +1551,8 @@ def is_scripted(body: str) -> bool:
 
 def outline(units: list[Unit]) -> list[Unit]:
     """One block per human turn: the turn in full, the work after it as tool counts plus its
-    errors, reports and dispatches, and the agent's last message. Runs of scripted turns
-    (repeated three or more times) fold into one block listing each distinct outcome once."""
+    errors, reports, dispatches and follow-ups, and the agent's last message. Runs of scripted
+    turns (repeated three or more times) fold into one block listing each distinct outcome once."""
     groups: list[tuple[Unit | None, list[Unit]]] = [(None, [])]
     for unit in units:
         if unit.kind == "user":
@@ -1453,10 +1615,11 @@ def work_block(work: list[Unit]) -> list[Unit]:
     if len(errors) > 5:
         lines.append(f"    … {len(errors) - 5} more errors")
     for u in work:
-        if u.kind in ("compaction", "report"):
+        if u.kind in ("compaction", "report", "coordinator"):
             lines += u.lines
         lines += [line for name, line in u.tools
-                  if name in FINAL_REPORT_TOOLS or (name in DISPATCH_TOOLS and not u.final)]
+                  if name in FINAL_REPORT_TOOLS
+                  or (name in (*DISPATCH_TOOLS, FOLLOW_UP_TOOL) and not u.final)]
     prose = [u.prose for u in work if u.prose]
     if len(prose) > 1:
         lines.append(f"    ({len(prose) - 1} earlier assistant messages omitted;"
@@ -1468,13 +1631,18 @@ def work_block(work: list[Unit]) -> list[Unit]:
     return [unit]
 
 
+def git_found(arguments: str) -> list[str]:
+    """The commits, pushes and PR actions in one shell call."""
+    return GIT_ACTION.findall(arg_field(arguments, "command"))
+
+
 def git_actions(conn, session_id: int) -> list[tuple[int, list[str]]]:
     """(ord, actions) for each shell call that commits, pushes or opens or merges a PR."""
     out = []
     for ord_, args in conn.execute(
             "SELECT m.ord, t.arguments FROM tool_calls t JOIN messages m ON m.id = t.message_id"
             " WHERE m.session_id = ? AND lower(t.name) = 'bash' ORDER BY m.ord", (session_id,)):
-        found = GIT_ACTION.findall(arg_field(args, "command"))
+        found = git_found(args)
         if found:
             out.append((ord_, list(dict.fromkeys(f.strip() for f in found))))
     return out
@@ -1482,7 +1650,7 @@ def git_actions(conn, session_id: int) -> list[tuple[int, list[str]]]:
 
 def session_facts(conn, session, units: list[Unit]) -> list[str]:
     """Header lines a reader orients by: span, compactions, commits and pushes, loops."""
-    session_id, native_id = session[0], session[2]
+    session_id = session[0]
     last = conn.execute("SELECT max(ts) FROM messages WHERE session_id = ?",
                         (session_id,)).fetchone()[0]
     git = [f"[{ord_}] " + " + ".join(found) for ord_, found in git_actions(conn, session_id)]
@@ -1491,8 +1659,8 @@ def session_facts(conn, session, units: list[Unit]) -> list[str]:
     compactions = [str(u.ord) for u in units if u.kind == "compaction"]
     styles = [re.sub(r"^\[\d+\] OUTPUT STYLE (.*) in effect \(.*", rf"\1 [{u.ord}]", u.lines[0])
               for u in units if u.kind == "style"]
-    n_subagents = conn.execute("SELECT count(*) FROM sessions WHERE parent_native_id = ?",
-                               (native_id,)).fetchone()[0]
+    found = workers(conn, session)
+    helpers = sum(w.helpers for w in found)
     slow_calls = [f"[{o}] {n} {took(ms)}" for o, n, ms in conn.execute(
         "SELECT m.ord, t.name, t.duration_ms FROM tool_calls t JOIN messages m ON m.id = t.message_id"
         " WHERE m.session_id = ? AND t.duration_ms >= ? ORDER BY t.duration_ms DESC LIMIT 5",
@@ -1500,10 +1668,13 @@ def session_facts(conn, session, units: list[Unit]) -> list[str]:
     slow_turns = [f"[{o}] {took(ms)}" for o, ms in conn.execute(
         "SELECT ord, turn_ms FROM messages WHERE session_id = ? AND turn_ms >= ?"
         " ORDER BY turn_ms DESC LIMIT 5", (session_id, SLOW_MS))]
-    facts = [f"last activity={last}  subagents={n_subagents}",
+    facts = [f"last activity={last}  subagents={len(found)}"
+             + (f" (and {helpers} of their own)" if helpers else ""),
              "compactions at ords: " + (", ".join(compactions) or "none"),
              "commits / pushes / PR actions: " + ("; ".join(git[:25]) or "none")
              + (f"; … {len(git) - 25} more" if len(git) > 25 else "")]
+    if earlier := continued_from(conn, session[1], session[2]):
+        facts.insert(0, f"continues {earlier[0]}: ords up to {earlier[1]} are copied from it")
     if styles:
         facts.append("output style (expand its ord for the text): " + "; ".join(styles))
     if looped:
@@ -1638,10 +1809,15 @@ def cmd_read(args) -> int:
         print("\n".join(header) + "\n")
         print(render_table(["page", "ords", "messages", "chars"], rows) if rows
               else "no messages")
-        subs = subagents(conn, native_id)
-        if subs:
-            print("\nsubagent transcripts:\n" + render_table(["subagent", "started", "messages"],
-                                                             [list(r) for r in subs]))
+        found = workers(conn, session)
+        if found:
+            print("\nsubagent transcripts:\n" + render_table(
+                ["subagent", "read", "calls", "errors", "git", "follow-ups", "helpers", "role"],
+                [[w.native_id, w.read, w.tools.total(), w.errors, w.git, w.follow_ups, w.helpers,
+                  w.role] for w in found]))
+        if reviewers := cli_reviewers(conn, session, found):
+            print("\nCLI reviewer sessions:\n" + render_table(["session", "run by"],
+                                                              [list(r) for r in reviewers]))
         return 0
     if not 1 <= args.page <= max(len(pages), 1) or not pages:
         print(f"no page {args.page}; this session has {len(pages)} page(s)", file=sys.stderr)
@@ -2006,6 +2182,14 @@ def root_session(conn, harness: str, native_id: str) -> str:
         seen.add(native_id)
 
 
+def thread_start(conn, harness: str, native_id: str) -> tuple[str, int]:
+    """(first main session of the thread this one continues, continuations from it to here)."""
+    steps = 0
+    while earlier := continued_from(conn, harness, native_id):
+        native_id, steps = earlier[0], steps + 1
+    return native_id, steps
+
+
 def cmd_themes(args) -> int:
     dest = resolve_dest(args.dest)
     fconn = load_findings().open_findings(dest, readonly=True)
@@ -2027,13 +2211,18 @@ def cmd_themes(args) -> int:
         return 0
 
     # A subagent transcript is part of its main session's story: count sessions by root, or
-    # eight sibling reviewers analyzed separately read as eight sessions sharing a problem.
-    roots = {key: (key[0], root_session(conn, *key)) for key in latest}
+    # eight sibling reviewers analyzed separately read as eight sessions sharing a problem. A
+    # session and its continuations are one thread, which ended the way the last of them did.
+    mains = {key: (key[0], root_session(conn, *key)) for key in latest}
+    threads = {main: thread_start(conn, *main) for main in set(mains.values())}
+    roots = {key: (key[0], threads[main][0]) for key, main in mains.items()}
+    ended = {roots[k]: latest[k][1] for k in sorted(
+        (k for k in latest if mains[k] == k), key=lambda k: threads[k][1])}
     runs = sorted({v[0] for v in latest.values()})
     print(f"sessions analyzed: {len(set(roots.values()))} main sessions; {len(latest)} analyses, "
-          f"{sum(roots[k] != k for k in latest)} of them subagent transcripts (latest analysis "
+          f"{sum(mains[k] != k for k in latest)} of them subagent transcripts (latest analysis "
           f"of each, from run(s) {', '.join(map(str, runs))})\n")
-    outcomes = Counter(v[1] for k, v in latest.items() if roots[k] == k)
+    outcomes = Counter(ended.values())
     print(render_table(["outcome", "main sessions"],
                        [[o, outcomes.get(o, 0)] for o in OUTCOMES]))
 
@@ -2225,10 +2414,10 @@ def cmd_render(args) -> int:
     ]
     for title, lines in sections:
         out += ["", f"## {title}", *(f"- {line}" for line in lines or ["none"])]
-    subs = subagents(conn, native_id)
+    subs = [w.native_id for w in workers(conn, session)]
     if subs:
         out += ["", "## Subagent transcripts"]
-        for sub_id, _started, _n in subs:
+        for sub_id in subs:
             sub = latest_analysis(fconn, harness, sub_id, run_id)
             out.append(f"- {sub_id}: " + (f"{sub[2]['outcome']}, {len(sub[2]['went_badly'])}"
                        f" issues — {cell(sub[2]['goal'])}" if sub else "not analyzed in this run"))

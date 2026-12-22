@@ -51,7 +51,8 @@ skill sees what only reading can find — a failing approach retried unchanged, 
 against its contract, the user having to interrupt, work claimed done with nothing in the
 session showing it. Its script does everything mechanical. `queue` picks candidates (sessions
 the sweep flagged heavily, sessions whose last turn is the user's, sessions holding a short
-correction, plus a seeded random sample as a control), `view` renders exactly one session
+correction, plus a seeded random sample as a control, and never a CLI reviewer that
+`dual-agent-pr-review` started), `view` renders exactly one session
 capped to a character budget with every injected harness block — system reminders, task
 notifications, hook output, runtime-context snapshots — replaced by a `[stripped: …]` marker
 and every line labelled with its message ord, and `record` validates the verdict: all
@@ -65,23 +66,27 @@ accumulated, by category, tool, project or week.
 
 ## The analysis
 
-`transcript-analyze` reads a whole session instead of a budgeted view of it, for the
-questions a rubric cannot answer: what the session set out to do, where it turned, why it
-ended the way it did, and what to change. Tool results are 53–75% of a session's
-characters, so `read` hides them, showing each as its size, except a short result, a failed
-result's first 160 characters and a subagent's report. It caps call arguments at 200 characters and
-splits the rest into pages of about 26,000 characters, preferring to break at a user turn.
-`expand` shows any hidden text on demand. A session longer than four pages, and the
-session's subagent transcripts, are split across child agents. The analysis records each
-issue with a severity, each optimization and each recommendation with where its fix goes.
-`record-analysis` refuses an analysis unless the run logged a read of every page and every
-cited quote occurs in its message; `findings.db` is the only output. A session that already
-has an analysis is not read again unless `--re-analyze` is given: `analyzed` says when and in
-which run it was analyzed. `render` prints one
-recorded analysis as a report, with a line for each of its subagent transcripts, and
-`themes` groups a run's analyses by outcome, problem category and label, and recommendation
-target, counting a subagent transcript toward its main session; `labels` lists the recorded
-labels so a reader reuses one. Its commands live in `transcript-review`'s script, which they share code with.
+`transcript-analyze` reads a whole session instead of a budgeted view of it, for the questions
+a rubric cannot answer: what the session set out to do, where it turned, why it ended the way
+it did, and what to change. Tool results are 53–75% of a session's characters, so `read` hides
+them, showing each as its size, except a short result, a failed result's first 160 characters
+and a subagent's report. It caps call arguments at 200 characters (a brief, or a follow-up to
+a worker, at 1,500) and splits the rest into pages of about 26,000 characters, preferring to
+break at a user turn. `expand` shows any hidden text on demand. A session longer than four
+pages, and the session's subagent transcripts, are split across child agents. `read --index`
+lists each worker a session dispatched, under the agent that really dispatched it, with its
+role and how closely to read it: one that built, fixed or tested something is analyzed in
+full, one that researched or reviewed is judged from its brief and report, and a repeated
+routine is folded into one line. The analysis records each issue with a severity, each
+optimization and each recommendation with where its fix goes. `record-analysis` refuses an
+analysis unless the run logged a read of every page and every cited quote occurs in its
+message; `findings.db` is the only output. A session that already has an analysis is not read
+again unless `--re-analyze` is given: `analyzed` says when and in which run it was analyzed.
+`render` prints one recorded analysis as a report, with a line for each of its subagent
+transcripts, and `themes` groups a run's analyses by outcome, problem category and label, and
+recommendation target, counting a subagent transcript toward its main session and a continued
+session toward the one it continues; `labels` lists the recorded labels so a reader reuses
+one. Its commands live in `transcript-review`'s script, which they share code with.
 
 `corpus.py` finds where to start a read across sessions. `sizes` splits each session's
 characters into human turns, assistant prose, system rows and tool traffic, `anchors` lists
@@ -103,7 +108,7 @@ none already analyzed in any run unless it was active again after its analysis o
 the session's flags and the ords to start from, and an outline reading mode for a session
 too long to read whole), and `mine-status` counts what is done, where done means the run
 recorded an analysis of the session, so a stopped run resumes where it left off. Readers
-judge a session's subagents in its analysis's `delegation` section and reply in one line.
+treat each worker as `read --index` marks it, and reply in one line.
 At the end `themes` rolls the run up and one synthesizer clusters the recorded
 analyses into recurring problems with fixes, asking before `transcript-learn` lands
 anything.
