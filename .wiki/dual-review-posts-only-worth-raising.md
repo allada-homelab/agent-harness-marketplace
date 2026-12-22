@@ -10,7 +10,7 @@ verified:
   - {by: okf-wiki/opus, at: 2026-10-21T12:27:53Z, commit: 14857723fa51}
 sources:
   - {id: pr115, resource: https://github.com/allada-homelab/agent-harness-marketplace/pull/115}
-  - {id: audit, resource: "Outcome audit 2026-10-21: 63 comments delivered on 12 PRs (teamlumos lumos/ai-agents/infra), outcomes checked against later commits and replies"}
+  - {id: audit, resource: "Outcome audit 2026-10-21: 63 comments delivered on 12 PRs in three private repos, outcomes checked against later commits and replies"}
 ---
 
 # Dual-review posts only worth-raising findings
@@ -25,7 +25,7 @@ The audit found Blocking comments were reliable: 10 of 10 were significant [^aud
 
 ## Rejected alternatives
 
-- Dropping the upward "broken is blocking" calibration: it is what keeps Blocking at 10 of 10. One real bug was still labelled a nit on lumos#42138 [^audit].
+- Dropping the upward "broken is blocking" calibration: it is what keeps Blocking at 10 of 10. One real bug was still labelled a nit on one of the audited PRs [^audit].
 - Posting nits in the review body: the body is a short index and must not carry findings.
 - Keeping a direct submit path: the user asked for drafts always.
 

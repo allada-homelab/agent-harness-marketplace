@@ -14,7 +14,7 @@ sources:
 
 ## Symptom
 
-`pr-flow watch` exits `checks-failed` (rc 10) on a PR whose jobs all passed — the rollup holds a CANCELLED run followed by a SUCCESS run of the same workflow job. Seen on a lumos PR where every ai-agents job had a CANCELLED run and a later SUCCESS run for the same head.[^s1]
+`pr-flow watch` exits `checks-failed` (rc 10) on a PR whose jobs all passed — the rollup holds a CANCELLED run followed by a SUCCESS run of the same workflow job. Seen on a PR in a private repo where every job had a CANCELLED run and a later SUCCESS run for the same head.[^s1]
 
 ## What fails
 
