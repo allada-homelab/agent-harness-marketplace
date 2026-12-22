@@ -40,6 +40,10 @@ refused, never queued. Do not retry a refused dispatch: start the next reader on
 returns and frees a slot. Readers do refused child work themselves, and wait for every child
 before they return, so a returned reader has freed its children's slots too.
 
+A session that delegated its work costs more to read: each worker that `read --index` marks
+`full` gets its own analysis from one of the reader's children. One orchestrator session held
+18 of them (seen 2026-12-22).
+
 Echo the settings you resolved before step 1. `corpus.py` is
 `uv run --script ../transcript-analyze/corpus.py` and `review.py` is
 `uv run --script ../transcript-review/review.py`.

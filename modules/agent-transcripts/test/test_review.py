@@ -1,4 +1,5 @@
 import json
+import re
 import sqlite3
 import subprocess
 import sys
@@ -36,12 +37,12 @@ class Index:
         self.ords: dict[int, int] = {}
 
     def session(self, native_id, harness="claude", started_at="2026-06-01T00:00:00Z",
-                kind="main", project_key="w", parent=None, ended_at=None):
+                kind="main", project_key="w", parent=None, ended_at=None, call_id=None):
         cur = self.conn.execute(
             "INSERT INTO sessions (harness, native_id, file_id, cwd, project_key, kind,"
-            " parent_native_id, started_at, ended_at, model)"
-            " VALUES (?, ?, 1, '/w', ?, ?, ?, ?, ?, 'test-model')",
-            (harness, native_id, project_key, kind, parent, started_at, ended_at),
+            " parent_native_id, started_at, ended_at, parent_call_id, model)"
+            " VALUES (?, ?, 1, '/w', ?, ?, ?, ?, ?, ?, 'test-model')",
+            (harness, native_id, project_key, kind, parent, started_at, ended_at, call_id),
         )
         self.ords[cur.lastrowid] = 0
         return cur.lastrowid
@@ -2660,3 +2661,195 @@ def test_review_refuses_an_index_older_than_its_columns_with_a_clear_message(tmp
     conn.close()
     with pytest.raises(SystemExit, match="sessions.parent_call_id missing"):
         rv.connect(tmp_path)
+
+
+# ------------------------------------------------------- workers, by what they did
+
+
+def spawn(index, parent, root, name, prompt="Do it.", calls=1, command="ls", when=(None, None),
+          **dispatch):
+    """`parent` dispatches `name`, which makes `calls` shell calls. Claude files every subagent
+    under the main session `root`, whichever agent dispatched it."""
+    index.call(parent, "Agent", json.dumps({"prompt": prompt, **dispatch}), result="done")
+    call_id = index.conn.execute("SELECT call_id FROM tool_calls ORDER BY id DESC").fetchone()[0]
+    sub = index.session(name, kind="subagent", parent=root, call_id=call_id, started_at=when[0],
+                        ended_at=when[1])
+    index.user(sub, prompt)
+    for _ in range(calls):
+        index.call(sub, "Bash", json.dumps({"command": command}), result="ok")
+    return sub
+
+
+def index_rows(out, title="subagent transcripts:"):
+    """{first cell: the row's other cells} of one table `read --index` prints."""
+    lines = out.split(title + "\n", 1)[1].split("\n\n", 1)[0].splitlines()[1:]
+    return {cells[0]: cells[1:] for cells in (re.split(r"\s{2,}", line.strip()) for line in lines)}
+
+
+def test_read_lists_a_helper_under_the_worker_that_dispatched_it(index, tmp_path, capsys):
+    main = index.session("m1")
+    worker = spawn(index, main, "m1", "agent-w", description="Health check")
+    spawn(index, worker, "m1", "agent-h1", description="Read traces A")
+    spawn(index, worker, "m1", "agent-h2", description="Read traces B")
+    index.close()
+
+    top = read(tmp_path, capsys, "m1", "--index")
+    assert "subagents=1 (and 2 of their own)" in top
+    assert list(index_rows(top)) == ["agent-w"] and index_rows(top)["agent-w"][5] == "2"
+    nested = read(tmp_path, capsys, "agent-w", "--index")
+    assert "subagents=2\n" in nested and list(index_rows(nested)) == ["agent-h1", "agent-h2"]
+    assert "⤷ subagent agent-h1: 1 calls" in read(tmp_path, capsys, "agent-w")
+
+
+def test_a_forked_worker_does_not_own_the_calls_copied_into_its_log(index, tmp_path, capsys):
+    main = index.session("m2")
+    spawn(index, main, "m2", "agent-w", description="Build it")
+    fork = index.session("agent-fork", kind="subagent", parent="m2")
+    copied, _ = index._message(fork, "assistant", "")
+    index.conn.execute("INSERT INTO tool_calls (message_id, call_id, name, arguments)"
+                       " SELECT ?, call_id, name, arguments FROM tool_calls WHERE name = 'Agent'",
+                       (copied,))
+    index.close()
+
+    assert "agent-w" in index_rows(read(tmp_path, capsys, "m2", "--index"))
+    assert "subagents=0" in read(tmp_path, capsys, "agent-fork", "--index")
+
+
+@pytest.mark.parametrize("did, dispatched, expected", [
+    ({"command": "git commit -m x"}, 1, "full"),
+    ({"calls": rv.FULL_READ_CALLS}, 1, "full"),
+    ({"calls": rv.FULL_READ_CALLS - 1}, 1, "report"),
+    ({}, rv.ROUTINE_MIN - 1, "report"),
+    ({}, rv.ROUTINE_MIN, "fold"),
+    ({"command": "git push"}, rv.ROUTINE_MIN, "full"),
+])
+def test_read_index_says_how_closely_to_read_a_worker(index, tmp_path, capsys, did, dispatched,
+                                                      expected):
+    main = index.session("m3")
+    for n in range(dispatched):
+        spawn(index, main, "m3", f"agent-{n}", description="Same job", **did)
+    index.close()
+
+    rows = index_rows(read(tmp_path, capsys, "m3", "--index"))
+    assert [row[0] for row in rows.values()] == [expected] * dispatched
+
+
+def test_read_names_a_workers_role(index, tmp_path, capsys):
+    main = index.session("m4")
+    spawn(index, main, "m4", "agent-w", prompt="Fix the gate.", description="Fix the build",
+          subagent_type="implementer", model="opus")
+    index.close()
+
+    assert index_rows(read(tmp_path, capsys, "m4", "--index"))["agent-w"][-1] == (
+        "Fix the build (implementer, opus)")
+    assert ("CALL Agent Fix the build (implementer, opus): Fix the gate. ⤷ subagent agent-w"
+            in read(tmp_path, capsys, "m4"))
+
+
+@pytest.mark.parametrize("mode", ["full", "outline"])
+@pytest.mark.parametrize("prefix", ["", "The coordinator sent a message while you were working:\n"])
+def test_read_shows_a_follow_up_on_both_sides(index, tmp_path, capsys, mode, prefix):
+    main = index.session("m5")
+    index.user(main, "ship it")
+    worker = spawn(index, main, "m5", "agent-w1", description="Build it")
+    message = "Rebase first. " + "x" * 400 + " Then push."
+    index.call(main, "SendMessage", json.dumps({"recipient": "w1", "message": message}))
+    index.call(main, "SendMessage", json.dumps({"recipient": "w1", "message": "denied"}),
+               is_error=1)
+    index.system(worker, prefix + message)
+    index.system(worker, "Some other harness text")
+    index.close()
+
+    parent = read(tmp_path, capsys, "m5", "--mode", mode)
+    assert "CALL SendMessage to w1: Rebase first." in parent and "Then push." in parent
+    assert index_rows(read(tmp_path, capsys, "m5", "--index"))["agent-w1"][4] == "1"
+    child = read(tmp_path, capsys, "agent-w1", "--mode", mode)
+    assert child.count("COORDINATOR MESSAGE") == 1 and "Then push." in child
+
+
+RUN = "Review it. Your materials are in /x/dual-review/runs/{}/diff.patch"
+
+
+def cli_reviewer(index, name, run, started_at):
+    s = index.session(name, started_at=started_at)
+    index.user(s, RUN.format(run))
+    index.assistant(s, "no findings")
+
+
+def test_queues_leave_out_cli_reviewers_but_not_a_session_that_quotes_a_run(index, store, tmp_path,
+                                                                            capsys):
+    cli_reviewer(index, "reviewer", "r1", "2026-06-01T00:00:00Z")
+    quoting = index.session("quoting")
+    index.user(quoting, RUN.format("r1"))
+    index.assistant(quoting, "done")
+    index.user(quoting, "thanks")
+    index.assistant(quoting, "bye")
+    index.close()
+
+    assert [r["native_id"] for r in queue(tmp_path, capsys, "--sample", "1")] == ["quoting"]
+
+
+def test_corpus_commands_set_cli_reviewers_apart(index, capsys):
+    cli_reviewer(index, "reviewer", "pr77-r1", "2026-06-01T00:00:00Z")
+    author = index.session("author")
+    index.user(author, "review pr77 please")
+    index.assistant(author, "done")
+    index.close()
+    tr.build_fts(index.root)
+
+    thread = mine(index, capsys, "thread", "pr77")
+    assert "author" in thread and "reviewer" not in thread
+    sizes = mine(index, capsys, "sizes")
+    assert "--- cli-reviewer: 1 sessions" in sizes and "--- main: 1 sessions" in sizes
+    assert "queued 1 " in mine_plan(index, capsys, "--min-human-turns", "1")
+
+
+def test_read_index_names_the_agent_that_ran_each_cli_reviewer(index, tmp_path, capsys):
+    main = index.session("m6", started_at="2026-06-01T00:00:00Z", ended_at="2026-06-01T09:00:00Z")
+    spawn(index, main, "m6", "agent-w", description="Dual review",
+          command="dual_review.sh /x/dual-review/runs/r1",
+          when=("2026-06-01T01:00:00Z", "2026-06-01T02:00:00Z"))
+    for run in ("r1", "r2"):  # the main session reads r1's findings later, and runs r2 itself
+        index.call(main, "Bash", json.dumps({"command": f"cat /x/dual-review/runs/{run}/out.md"}))
+    cli_reviewer(index, "by-worker", "r1", "2026-06-01T01:30:00Z")
+    cli_reviewer(index, "by-main", "r2", "2026-06-01T03:00:00Z")
+    cli_reviewer(index, "someone-elses", "r3", "2026-06-01T03:00:00Z")
+    index.close()
+
+    assert index_rows(read(tmp_path, capsys, "m6", "--index"), "CLI reviewer sessions:") == {
+        "by-worker": ["agent-w"], "by-main": ["m6"]}
+
+
+def continued_pair(index):
+    """`later` opens with a copy of `earlier`'s last two messages, then goes on."""
+    for name, day, rows in (("earlier", 1, "abc"), ("later", 2, "bcd")):
+        s = index.session(name, started_at=f"2026-06-0{day}T00:00:00Z",
+                          ended_at=f"2026-06-0{day}T09:00:00Z")
+        for text in rows:
+            message_id, _ = index._message(s, "user", f"turn {text}")
+            index.conn.execute("UPDATE messages SET native_id = ?, norm_key = ? WHERE id = ?",
+                               (f"uuid-{text}", tr._norm_key(f"turn {text}"), message_id))
+
+
+def test_read_says_which_session_a_continued_one_continues(index, tmp_path, capsys):
+    continued_pair(index)
+    index.close()
+
+    assert "continues earlier: ords up to 2 are copied from it" in read(tmp_path, capsys, "later")
+    assert "continues" not in read(tmp_path, capsys, "earlier")
+
+
+def test_themes_counts_a_continued_thread_once_with_its_last_outcome(index, store, tmp_path, capsys):
+    continued_pair(index)
+    index.close()
+    run_id = fi.start_run(store[0], "transcript-analyze", "m", None, "{}")
+    for name, outcome in (("later", "completed"), ("earlier", "partial")):
+        read_all(tmp_path, capsys, name, run_id)
+        assert record_analysis(tmp_path, name, analysis(2, "turn", outcome=outcome), run_id) == 0
+    capsys.readouterr()
+
+    assert rv.main(["--dest", str(tmp_path), "themes"]) == 0
+    out = capsys.readouterr().out
+    assert "1 main sessions; 2 analyses, 0 of them subagent transcripts" in out
+    assert re.search(r"completed +1\b", out) and re.search(r"partial +0\b", out)
+    assert re.search(r"reinstall-loop +2 +1\b", out)  # two items, one thread
