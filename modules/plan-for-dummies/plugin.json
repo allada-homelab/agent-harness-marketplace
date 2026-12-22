@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "plan-for-dummies",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Write an implementation plan that a less capable model (Sonnet, Haiku, a cheap subagent) will execute without the planner present.",
   "author": {
     "name": "David Allada",
