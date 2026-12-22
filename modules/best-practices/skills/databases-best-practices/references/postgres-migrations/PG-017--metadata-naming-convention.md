@@ -4,6 +4,9 @@ title: Configure a deterministic `MetaData(naming_convention=...)` on SQLAlchemy
 description: Define a deterministic `MetaData(naming_convention=...)` on SQLAlchemy `DeclarativeBase` so Alembic names every constraint predictably.
 tags: [schema, migrations]
 x-bp-when: sqlalchemy
+generated: {by: "process:defect-fix", at: "2026-12-21T13:29:12.335678Z"}
+verified:
+  - {by: "process:defect-fix", at: "2026-12-21T13:29:12.335678Z", x-bp-against: "Alembic 1.20.1 docs (2026-12-21)"}
 ---
 
 **What.** Define one explicit `NAMING_CONVENTION` dictionary covering
@@ -22,8 +25,8 @@ constraint names can differ across environments or Postgres versions.
 
 Source: <https://alembic.sqlalchemy.org/en/latest/naming.html>
 
-> The importance of naming constraints can be summarized as: if you ever need to drop or alter a constraint in a migration, you need to know its exact name ahead of time.
-> — Alembic docs (summary)
+> The name above is not something that Alembic or SQLAlchemy created; user_order_user_account_id_fkey is a naming scheme used internally by Postgresql to name constraints that are otherwise not named. … The solution to having to look up names is to make your own names.
+> — Alembic docs
 
 **How.**
 

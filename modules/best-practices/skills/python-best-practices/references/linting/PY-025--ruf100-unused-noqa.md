@@ -1,13 +1,19 @@
 ---
 type: Best-Practice Rule
-title: Enable `RUF100` to flag unused `noqa` directives
-description: Enable `RUF100` to flag unused `noqa` directives so suppression comments don't accumulate as dead weight.
+title: Enable `RUF100` (`unused-suppression-comment`) to flag unused suppression comments
+description: "Enable `RUF100` (`unused-suppression-comment`) to flag unused `noqa`, `ruff: ignore` and range suppression comments so they don't accumulate as dead weight."
 tags: [linting]
 x-bp-when: ruff
+generated: {by: "process:rules-sweep", at: "2026-12-21T11:31:40.909732Z"}
+verified:
+  - {by: "process:rules-sweep", at: "2026-12-21T11:31:40.909732Z", x-bp-against: "ruff 0.17.8 (9c57bfb5156c)"}
 ---
 
-**What.** `RUF100` errors on `# noqa: CODE` comments where the
-referenced rule no longer fires on that line. Add it to your rule
+**What.** `RUF100` (`unused-suppression-comment`) errors on
+suppression comments whose referenced rule no longer fires: `# noqa:
+CODE`, `# ruff: ignore[CODE]` and `# ruff: disable[CODE]` ranges (PY-088).
+Observed on ruff 0.17.8: one file reported `Unused `noqa` directive` for
+the first and `Unused suppression` for the other two. Add it to your rule
 selection:
 
 ```toml
@@ -17,6 +23,10 @@ select = [..., "RUF100"]
 
 (It's included in the broader `RUF` family from PY-021's
 recommended config, so if you selected `"RUF"`, you already have it.)
+
+Source: https://github.com/astral-sh/ruff/blob/9c57bfb5156c57d704518ceee4fbbc39545a5ace/docs/linter.md
+> Ruff implements a special rule, [`unused-suppression-comment`](https://docs.astral.sh/ruff/rules/unused-suppression-comment/),
+> under the `RUF100` code, to enforce that your suppressions are "valid"
 
 **Why.** Suppression comments are deadweight if not pruned:
 

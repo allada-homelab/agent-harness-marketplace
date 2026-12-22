@@ -10,6 +10,8 @@ argument-hint: "[--fanout N]"
 Arguments, if any: $ARGUMENTS (on some harnesses they arrive as text after this skill
 instead). Read-only until the user agrees to a fix. Let `<okf>` be the absolute path of
 `../wiki/okf.py`.
+Not running as Claude (pi, dsh or another open-weights model)? Also read `../wiki/open-models.md` now and
+follow it; where it is stricter than this file, it wins.
 
 1. `python3 <okf> todo` (for errors, STALE, UNVERIFIED, UNANCHORED), `python3 <okf> validate`
    (for warnings), and `python3 <okf> fresh` (for TOUCHED counts). Do not stop early if `todo`

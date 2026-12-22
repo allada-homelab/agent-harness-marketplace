@@ -70,7 +70,7 @@ questions a rubric cannot answer: what the session set out to do, where it turne
 ended the way it did, and what to change. Tool results are 53–75% of a session's
 characters, so `read` hides them, showing each as its size, except a short result, a failed
 result's first 160 characters and a subagent's report. It caps call arguments at 200 characters and
-splits the rest into pages of about 30,000 characters, preferring to break at a user turn.
+splits the rest into pages of about 26,000 characters, preferring to break at a user turn.
 `expand` shows any hidden text on demand. A session longer than four pages, and the
 session's subagent transcripts, are split across child agents. The analysis records each
 issue with a severity, each optimization and each recommendation with where its fix goes.
@@ -80,7 +80,8 @@ has an analysis is not read again unless `--re-analyze` is given: `analyzed` say
 which run it was analyzed. `render` prints one
 recorded analysis as a report, with a line for each of its subagent transcripts, and
 `themes` groups a run's analyses by outcome, problem category and label, and recommendation
-target. Its commands live in `transcript-review`'s script, which they share code with.
+target, counting a subagent transcript toward its main session; `labels` lists the recorded
+labels so a reader reuses one. Its commands live in `transcript-review`'s script, which they share code with.
 
 `corpus.py` finds where to start a read across sessions. `sizes` splits each session's
 characters into human turns, assistant prose, system rows and tool traffic, `anchors` lists
@@ -97,10 +98,13 @@ activity first, up to `--fanout` (default 10) at once, each with up to `--sub-fa
 (default 5) children. `corpus.py mine-plan` queues the run once in `findings.db` (sessions
 with at least two human turns and one assistant message, none active in the last hour, and
 none already analyzed in any run unless it was active again after its analysis or
-`--re-analyze` is given),
-`mine-next` claims the next sessions, and `mine-status` counts what is done, where done
-means the run recorded an analysis of the session, so a stopped run resumes where it left
-off. At the end `themes` rolls the run up and one synthesizer clusters the recorded
+`--re-analyze` is given; sessions the sweep or review flagged go first),
+`mine-next --brief` claims the next sessions and prints each reader's filled brief (with
+the session's flags and the ords to start from, and an outline reading mode for a session
+too long to read whole), and `mine-status` counts what is done, where done means the run
+recorded an analysis of the session, so a stopped run resumes where it left off. Readers
+judge a session's subagents in its analysis's `delegation` section and reply in one line.
+At the end `themes` rolls the run up and one synthesizer clusters the recorded
 analyses into recurring problems with fixes, asking before `transcript-learn` lands
 anything.
 
@@ -117,8 +121,9 @@ a worktree path counts for its main checkout and `--map` rewrites a container pr
 `lessons` groups lessons by repo and label, so the number of sessions behind a lesson is
 its evidence. Applying is one agent per repo: it re-checks each lesson against the default
 branch, writes the ones that still hold, opens one pull request with lesson statements only
-— never transcript text — and records the outcome with `lesson-status`, so a lesson is
-never applied twice. Its commands live in `transcript-review`'s script.
+— never transcript text — and records the outcome with `lesson-status`, so a lesson is not
+applied again unless it comes back: `lessons --repeated` lists those a later session still
+showed, which need a stronger home. Its commands live in `transcript-review`'s script.
 
 ## The decision labels
 

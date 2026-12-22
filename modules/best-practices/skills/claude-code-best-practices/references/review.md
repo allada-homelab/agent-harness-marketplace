@@ -10,8 +10,8 @@
 - 5. Apply fixes
 <!-- /toc -->
 
-The procedure for auditing configuration and prompts against the `CC-`
-and `PROMPT-` rules. Report only findings that would change Claude's
+The procedure for auditing Claude Code configuration against the `CC-`
+rules. Report only findings that would change Claude's
 behavior, reliability, safety, or context cost.
 
 ## 1. Find the targets
@@ -21,19 +21,18 @@ everything below that exists, in the project and in `~/.claude`:
 
 | Artifact | Where to look | Rules |
 |---|---|---|
-| Memory files | `CLAUDE.md`, `CLAUDE.local.md`, nested `**/CLAUDE.md`, `~/.claude/CLAUDE.md`, `AGENTS.md`, `.claude/AGENTS.md` | CC-019..CC-024, CC-080..CC-081 |
-| Rules | `.claude/rules/**/*.md`, `~/.claude/rules/**/*.md` | CC-025..CC-028 |
+| Memory files | `CLAUDE.md`, `CLAUDE.local.md`, nested `**/CLAUDE.md`, `~/.claude/CLAUDE.md`, `AGENTS.md`, `.claude/AGENTS.md` | CC-019..CC-021, CC-023..CC-024, CC-081 |
+| Rules | `.claude/rules/**/*.md`, `~/.claude/rules/**/*.md` | CC-025..CC-027 |
 | Skills and commands | `.claude/skills/*/` (whole folder), `~/.claude/skills/*/`, `.claude/commands/**/*.md`, plugin `skills/` | CC-029..CC-042, CC-044..CC-050 |
-| Subagents | `.claude/agents/*.md`, `~/.claude/agents/*.md`, plugin `agents/`, `.claude/agent-memory/` | CC-051..CC-057, CC-083, CC-086 |
-| Hooks, sandboxing, and permissions | `hooks`, `permissions`, `sandbox`, `skillOverrides` in `.claude/settings.json`, `.claude/settings.local.json`, `~/.claude/settings.json`; plugin `hooks/hooks.json`; `hooks:` in skill or agent frontmatter | CC-058..CC-065, CC-084..CC-085, CC-087 |
-| Output styles | `.claude/output-styles/`, `~/.claude/output-styles/` | CC-066..CC-067 |
-| Plugins and marketplaces | `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, the plugin's component folders | CC-068..CC-075 |
-| MCP config and servers | `.mcp.json`, `mcp.json`, custom MCP server instructions / tool descriptions | CC-076..CC-079, CC-082 |
-| Prompts in application code | grep for `system=`, `system_prompt`, `SYSTEM_PROMPT`, `messages.create`, `messages.stream`, `output_config`, `prompts/`, `*.prompt.md`, `*.prompt.txt` | PROMPT-001..PROMPT-028 |
+| Subagents | `.claude/agents/*.md`, `~/.claude/agents/*.md`, plugin `agents/`, `.claude/agent-memory/` | CC-051..CC-054, CC-056..CC-057, CC-083, CC-086 |
+| Hooks, sandboxing, and permissions | `hooks`, `permissions`, `sandbox`, `skillOverrides` in `.claude/settings.json`, `.claude/settings.local.json`, `~/.claude/settings.json`; plugin `hooks/hooks.json`; `hooks:` in skill or agent frontmatter | CC-058, CC-060..CC-065, CC-084..CC-085 |
+| Output styles | `.claude/output-styles/`, `~/.claude/output-styles/` | CC-066 |
+| Plugins and marketplaces | `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, the plugin's component folders | CC-068..CC-069, CC-071, CC-073..CC-075 |
+| MCP config and servers | `.mcp.json`, `mcp.json`, custom MCP server instructions / tool descriptions | CC-076, CC-078..CC-079, CC-082 |
 
-`CC-001..CC-010` (all instructions) and `CC-011..CC-014`, `CC-016`, `CC-018`
-(choosing the mechanism) apply to every artifact (`CC-015`, `CC-017`, and
-`CC-043` are retired).
+`CC-001..CC-010` (all instructions) and `CC-012..CC-014`, `CC-016`, `CC-018`
+(choosing the mechanism) apply to every artifact (`CC-011`, `CC-015`, `CC-017`
+and `CC-043` are retired).
 
 Skip `~/.claude/skills/synced/` (synced from claude.ai and overwritten on
 the next sync) and `~/.claude/plugins/` (the installed plugin cache). If
@@ -55,7 +54,7 @@ handful of files you did not write, review inline.
 
 For every artifact:
 
-1. **Apply its rules**, plus `CC-001..CC-014`, `CC-016`, `CC-018`.
+1. **Apply its rules**, plus `CC-001..CC-010`, `CC-012..CC-014`, `CC-016`, `CC-018`.
 2. **Measure instead of estimating.** `wc -l` for line counts; count
    characters for `name` and `description`.
 3. **Check the mechanics:** frontmatter starts on line 1 and parses;
@@ -70,8 +69,8 @@ For every artifact:
 5. **Look across artifacts:** the same instruction duplicated in files
    that load together; instructions that contradict each other (`CC-009`);
    skill descriptions that overlap so much Claude can't choose (`CC-032`);
-   instructions in the wrong mechanism (`CC-011..CC-018`); settings/MCP
-   scope overrides (`CC-079`, `CC-087`).
+   instructions in the wrong mechanism (`CC-012..CC-018`); MCP
+   scope overrides (`CC-079`).
 
 ## 3. Calibration and severity
 
@@ -95,14 +94,11 @@ Severity (matches `CONVENTIONS.md`):
   (`CC-047`), secrets in a file (`CC-010`, `CC-079`), hook shell injection
   (`CC-061`), prose-only security prohibition (`CC-013`), `Read(./.env)`
   relying on tool deny without `Grep`/sandbox protection (`CC-064`, `CC-085`),
-  side-effecting skill missing `disable-model-invocation: true` (`CC-034`),
-  or API `400`-triggering parameters (`PROMPT-003`, `PROMPT-004`, `PROMPT-021`,
-  `PROMPT-028`).
+  or a side-effecting skill missing `disable-model-invocation: true` (`CC-034`).
 - **medium** — context bloat, cache busting, mis-triggering, or a likely
   reliability/performance regression. Examples: `CLAUDE.md` over 200 lines
   (`CC-019`), vague or overlapping skill description (`CC-032`), unscoped
-  rule that should be path-scoped (`CC-025`), missing prompt caching or
-  prefix mutation (`PROMPT-010`, `PROMPT-025`), missing `maxTurns` /
+  rule that should be path-scoped (`CC-025`), missing `maxTurns` /
   `isolation: worktree` on parallel writers (`CC-086`), or slow unfiltered
   hooks (`CC-060`, `CC-084`).
 - **low** — quality-of-life, clarity, or hygiene improvement where the

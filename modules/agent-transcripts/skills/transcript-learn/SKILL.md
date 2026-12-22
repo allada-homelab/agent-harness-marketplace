@@ -19,7 +19,8 @@ request. Every command below is `../transcript-review/review.py`.
 - Start one run and keep its id for every session in this batch:
 
   ```bash
-  uv run --script ../transcript-review/review.py record-lessons --new-run --model <the model you are>
+  uv run --script ../transcript-review/review.py record-lessons --new-run --model <the model you are> \
+    --agent <the harness you run in: claude, codex, hermes, agy, pi or dsh>
   ```
 
 - Read the user's own instructions for two things: which repos you may open pull requests
@@ -29,6 +30,26 @@ request. Every command below is `../transcript-review/review.py`.
 
 ## Phase 1 — mine
 
+### From a transcript-mine run
+
+When a `transcript-mine` run already analyzed the sessions, start from it instead of
+re-reading them:
+
+```bash
+uv run --script ../transcript-review/review.py learn-queue --run-id <mine run id> --unlearned
+```
+
+It lists only that run's analyzed main sessions, ranked by their high and medium issues in
+a lesson category (`score`; `why` names the categories). For each row, `render <native_id>
+--run-id <mine run id>` replaces step 2's `view`: its issues, root causes and proposed fixes
+are the candidate lessons, and each issue's ord and quote are evidence `record-lessons`
+accepts as they are. Take the sessions behind the clusters the user confirmed first, then
+go on with step 3.
+
+Readers work in parallel and cannot see each other's labels, so one problem can carry
+several names. Group the run's issues by cause before you count sessions, and record one
+lesson label per problem.
+
 ### 1. Get the queue
 
 ```bash
@@ -36,9 +57,8 @@ uv run --script ../transcript-review/review.py learn-queue --unlearned --limit 2
 ```
 
 Each row is a session with a lesson signal: review findings in a category a repo could
-have prevented (a correction, a retried failing approach, an ignored instruction, wasted
-exploration, an unnecessary question, tool friction or misuse), a short user correction,
-or an analysis that made recommendations. `score` counts the distinct signals.
+have prevented (every category but `secret_exposure` and `unresolved_end`), a short user
+correction, or an analysis that made recommendations. `score` counts the distinct signals.
 
 `repo` is worked out from what the session touched — file paths, `cd` and `git -C`
 targets, the working directory — and named `owner/name` after the checkout's `origin`. A
@@ -49,6 +69,25 @@ repos too. Sessions run in a dev container name container paths: add
 owner/name` keeps one repo's sessions.
 
 The queue is a ranking. Mine the first few rows, not the whole list.
+
+**Its `correction` marker misses most corrections.** It matches a few words ("no,",
+"wrong", "again"), and most corrections use none of them: over 287 typed messages it found
+1 of the 7 that two independent readers both called a correction, and 6 of its 9 matches
+were neither a correction nor a reported fault (seen 2026-12-21). When the user's own
+corrections matter, have a reader find them:
+
+```bash
+uv run --script ../transcript-analyze/corpus.py turns --since <date>
+```
+
+It writes each short message the user typed, with the end of the agent message before it,
+to one file and prints only the path. Give that path to one child agent (Sonnet on Claude
+Code, `large-default` on any other harness) to read whole, not to search with a pattern. It
+returns the `n` of each message where the user says the agent did, assumed or skipped
+something wrong, including one phrased as a question ("don't we already have X?"), and the
+`n` of each report that something the agent built does not work. That took about 110,000
+tokens for the 287 messages. Readers also return some that are only hints, so open each hit
+with `review.py read <session> --around <ord>` before it counts as evidence.
 
 ### 2. View one session
 
@@ -86,25 +125,37 @@ Pick the narrowest home that fits:
 | `skill` | a repeatable procedure, especially one with several steps or easy to get wrong | `.agents/skills/<name>/SKILL.md` plus a script beside it |
 | `hook` | it must be enforced, not remembered, or it bundles several skills | a repo hook or a repo-scoped plugin |
 | `rule` | every session in the repo must follow it | `AGENTS.md` / `CLAUDE.md` |
+| `tool` | the repo's own script or code caused it (a swallowed error, a missing option) | that script, with a test beside it |
 
 When the session ignored text the repo already has, more text will not help: choose a home
-that makes the step hard to get wrong (`skill` or `hook`).
+that makes the step hard to get wrong (`skill`, `hook` or `tool`).
+
+Before you record a lesson, look at the repo's default branch (`git fetch`, then `git grep
+<term> origin/<default>`): the fix may have landed since the session. When a rule is already
+there, `git log -S '<its words>'` gives the date it was added. Added after the session, the
+session is no evidence that the rule was ignored.
 
 ### 4. Record it
 
-```bash
-uv run --script ../transcript-review/review.py record-lessons <native_id> --run-id <run id> <<'EOF'
+Write the lessons with your file-writing tool, never a shell heredoc (transcript text inside
+a shell command reads to hooks and monitors as something you did), to
+`<cache>/work/run-<run id>/<native_id>/lessons.json` under the transcript cache root:
+
+```json
 {"lessons": [
   {"repo": "acme/widgets", "home": "rule", "label": "read-lockfile-first",
    "statement": "After a peer-dependency error, read the lockfile before reinstalling.",
    "ord": 91, "quote": "no, stop reinstalling and read the lockfile",
    "note": "the user had to stop a reinstall loop"}
 ]}
-EOF
+```
+
+```bash
+uv run --script ../transcript-review/review.py record-lessons <native_id> --run-id <run id> --file <that path>
 ```
 
 - `repo`: `owner/name`, or `global`.
-- `home`: `wiki`, `skill`, `hook` or `rule`.
+- `home`: `wiki`, `skill`, `hook`, `rule` or `tool`.
 - `label`: a kebab-case name for the lesson, at most 60 characters. Run
   `lessons --repo <repo>` first and reuse the label of a lesson already recorded for the
   same thing: `lessons` groups sessions by it, and the count is the evidence.
@@ -113,8 +164,7 @@ EOF
   character for character from that message, and why it shows the lesson.
 
 `{"lessons": []}` records a session that taught nothing durable, so `--unlearned` skips it
-next time. Pass the JSON on stdin, never in a file inside a repo: it quotes private
-transcript text. Exit 2 means it was refused and nothing was stored; the message names the
+next time. Never put the file inside a repo: it quotes private transcript text. Exit 2 means it was refused and nothing was stored; the message names the
 entry. Fix it and run it again. Recording the same session again in the same run replaces
 its lessons.
 
@@ -133,13 +183,23 @@ was last seen. Apply the bar the user's instructions set. Without one, apply a l
 in two or more sessions, or in one session where the user corrected the agent outright or
 it cost real debugging; leave the rest open, since a later run may add evidence.
 
+```bash
+uv run --script ../transcript-review/review.py lessons --repeated
+```
+
+These were applied, and `repeats` sessions that started later showed them again. Apply each
+one again whatever its count, somewhere stronger than the text that did not work: a `rule`
+or `wiki` lesson becomes a `skill` or `hook`. If the pull request was not merged and
+installed when those sessions ran, the fix was never tried: leave the lesson as it is.
+
 ### 6. One agent per repo, in parallel
 
 Dispatch one child agent per repo with lessons to apply, all in one message: Opus on
 Claude Code, `large-default` on any other harness. A child sees
 none of your conversation, so its brief holds: the repo, the output of
-`lessons --repo <repo> --open --json`, what the user allows there (pull request, merge
-when green, neither), the run's command path, and this procedure:
+`lessons --repo <repo> --open --json` and `lessons --repo <repo> --repeated --json`, what
+the user allows there (pull request, merge when green, neither), the run's command path, and
+this procedure:
 
 1. Find the repo's checkout on this machine; ask the parent if there is none. Work on a
    new branch off the latest default branch, using the repo's branch-and-pull-request
@@ -158,7 +218,8 @@ when green, neither), the run's command path, and this procedure:
    - End a fact that only a live run showed with `(seen YYYY-MM-DD)`, from `last_seen`.
    - Follow the repo's AGENTS.md / CLAUDE.md and run its checks.
 4. Open one pull request for the repo. Its body lists each lesson's statement, its home
-   and how many sessions taught it. Never put a quote, a session id, a transcript path or
+   and how many sessions taught it, plus the `Verified by:` and `Live:` lines `pr-flow
+   open` requires (`Live: n/a — agent docs only` when nothing runs). Never put a quote, a session id, a transcript path or
    anything else copied from a transcript in a commit, a file or the pull request: the repo
    may be public and the transcripts are private.
 5. Watch it until the checks are green. Merge only if the user allows it for this repo.

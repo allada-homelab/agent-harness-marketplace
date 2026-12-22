@@ -1,6 +1,6 @@
 ---
 name: transcript-decide
-description: Label agent sessions with an optional decision model — fixed batteries of yes/no and choice questions about every human turn (correction, approval, frustration) and every session's request and final report (claimed outcome, tests claimed, shipped, open items, task kind) — and store the probabilities in the findings database. Use when the user asks to "label", "tag", "categorize" or "run the decision model over" transcripts, or wants correction rates, task kinds or claimed outcomes across sessions. Optional; skips cleanly when no decision model is configured.
+description: Label agent sessions with an optional decision model — fixed batteries of yes/no and choice questions about every human turn (correction, approval, frustration) and every session's request and final report (claimed outcome, tests claimed, shipped, open items, task kind) — and store the probabilities in the findings database. Use when the user asks to "label", "tag", "categorize" or "run the decision model over" transcripts, or wants task kinds or claimed outcomes across sessions. Not for finding corrections (transcript-learn does that). Optional; skips cleanly when no decision model is configured.
 tags: [observability]
 ---
 
@@ -58,11 +58,14 @@ agreement, not truth. No review category means a claimed outcome, so `session` h
 signal. Check a threshold against hand-labelled examples before relying on it, and recalibrate
 whenever a battery changes.
 
-Measured on hand labels when these batteries shipped: `corrects_agent` was right 0.60 of the time
-at 0.8 and 0.75 at 0.95 (40 turns). It also fires on reported failures, new constraints and the
-user changing their own mind, so use it to order turns for review, with 0.95 as the cut, never
-as a count of corrections. On 30 sessions `claimed_outcome` agreed 27 times and
-`claims_tests_passed` at 0.8 caught 8 of 10 with 2 false alarms.
+**Do not use this to find corrections.** On 287 typed messages holding 7 that two independent
+readers called corrections, `corrects_agent` found none at any cut from 0.3 up, and `intent`
+labelled none of them `correction` (2026-12-21, on the model the server ran that day). Have a
+reader label the messages instead (the `transcript-learn` skill, step 1).
+
+The other questions were measured only when these batteries shipped, and the model behind the
+server may have changed since: on 30 sessions `claimed_outcome` agreed with hand labels 27 times
+and `claims_tests_passed` at 0.8 caught 8 of 10 with 2 false alarms.
 
 For anything else, query `decision_answers` in `findings.db` with the transcript-query skill's
 tools: one row per question per unit, `value` is P(yes) for a yes/no question and the

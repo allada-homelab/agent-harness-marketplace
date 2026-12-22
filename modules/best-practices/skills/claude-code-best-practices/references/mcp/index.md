@@ -7,10 +7,15 @@ Covers MCP server configuration (`.mcp.json`) and MCP server authoring.
 ## When: `mcp`
 
 * [CC-076](CC-076--prefer-installed-cli.md) - Prefer an installed CLI where it covers the need.
-* [CC-077](CC-077--disconnect-unused-servers.md) - Disconnect unused MCP servers; check per-tool cost with `/context all`.
 * [CC-078](CC-078--pair-mcp-with-skill.md) - Pair each MCP server with a skill that teaches how to use it.
 * [CC-079](CC-079--mcp-json-env-expansion.md) - Use `${VAR}` expansion for secrets in committed `.mcp.json` and remember MCP scopes override rather than merge.
+* [CC-092](CC-092--mcp-json-mcpservers-key.md) - Put every server of a committed `.mcp.json` under a top-level `mcpServers` object; any other shape loads no servers.
+* [CC-093](CC-093--mcpjson-server-allowlists.md) - List `.mcp.json` servers in `enabledMcpjsonServers` / `disabledMcpjsonServers` as an array of their exact keys, matching case and separators.
 
 ## When: `mcp-author`
 
 * [CC-082](CC-082--mcp-description-length.md) - MCP server authors: keep server instructions and tool descriptions short with critical text first; Claude Code cuts them at 4,096 characters (16,384 via tool search).
+
+## Retired (IDs never reused)
+
+* [CC-077](CC-077--disconnect-unused-servers.md) - Retired; it advised on which MCP servers a user keeps connected, which the live Claude Code docs keep current.

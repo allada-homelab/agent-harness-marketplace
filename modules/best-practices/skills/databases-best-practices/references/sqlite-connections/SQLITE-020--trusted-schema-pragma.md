@@ -4,6 +4,13 @@ title: Turn `PRAGMA trusted_schema` OFF on every connection that opens a file fr
 description: Run `PRAGMA trusted_schema = OFF` (and Python 3.12+ `SQLITE_DBCONFIG_DEFENSIVE`) on connections opening untrusted files or registering custom SQL functions.
 tags: [least-privilege, input-validation]
 x-bp-when: sqlite
+x-bp-requires: python>=3.12
+generated: {by: "process:defect-fix", at: "2026-12-21T04:33:37.613666Z"}
+verified:
+  - {by: "process:defect-fix", at: "2026-12-21T04:33:37.613666Z", x-bp-against: "CPython v3.15.3 docs: Connection.setconfig and connect(autocommit=) versionadded 3.12"}
+sources:
+  - {id: "cpython-sqlite3", resource: "https://github.com/python/cpython/blob/3c3c05ec04b6/Doc/library/sqlite3.rst"}
+  - {id: "sqlite-trusted-schema", resource: "https://sqlite.org/pragma.html#pragma_trusted_schema"}
 ---
 
 **What.** Run `PRAGMA trusted_schema = OFF` right after `connect()`, before

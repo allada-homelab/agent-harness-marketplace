@@ -1,10 +1,10 @@
-import json
 import os
 import shutil
+import subprocess
 import time
 
 import pytest
-from pr_flow_testlib import git, run
+from pr_flow_testlib import gh_calls, git, run
 from test_watch import pr, check, last
 
 
@@ -33,6 +33,41 @@ def test_teardown_removes_worktree_branch_and_state(repo):
     assert "feat/w" not in git("branch", "--list", cwd=root)
     assert not (root / ".git" / "pr-flow" / "feat%2Fw.json").exists()
     assert last(r) == "pr-flow: teardown ok feat/w"
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def test_teardown_stops_detached_processes_running_from_the_worktree(repo):
+    root, wt = merged_branch(repo)
+    spawn = 'exec -a "$1/.direnv/bin/inv" sleep 300'
+    detached = int(subprocess.run(["bash", "-c", spawn + ' >/dev/null 2>&1 & echo $!', "_", str(wt)],
+                                  capture_output=True, text=True, check=True).stdout)
+    owned = subprocess.Popen(["bash", "-c", spawn, "_", str(wt)])
+    try:
+        deadline = time.monotonic() + 5
+        while (ppid := subprocess.run(["ps", "-o", "ppid=", "-p", str(detached)], capture_output=True,
+                                      text=True).stdout.strip()) != "1" and time.monotonic() < deadline:
+            time.sleep(0.05)
+        if ppid != "1":
+            pytest.skip("orphans are not reparented to pid 1 on this host")
+        r = run("teardown", "feat/w", cwd=root)
+        assert r.returncode == 0, r.stderr
+        assert not alive(detached)
+        assert f"stopping {detached}" in r.stderr
+        assert owned.poll() is None
+    finally:
+        for pid in (detached, owned.pid):
+            try:
+                os.kill(pid, 9)
+            except ProcessLookupError:
+                pass
+        owned.wait()
 
 
 def test_teardown_checks_the_default_branch_when_the_recorded_base_is_gone(repo):
@@ -155,9 +190,17 @@ def test_gc_dry_run_never_calls_devc(repo, tmp_path):
     assert not log.exists() and wt.exists()
 
 
-def test_teardown_from_inside_the_worktree_reexecs(repo):
-    _, wt = merged_branch(repo)
+def test_teardown_from_a_shell_inside_the_worktree_refuses_and_names_the_command(repo):
+    # Removing it would leave the caller's shell in a deleted directory.
+    root, wt = merged_branch(repo)
     r = run("teardown", cwd=wt)
+    assert r.returncode == 2 and wt.exists()
+    assert f"cd {root} && pr-flow teardown feat/w" in r.stderr
+
+
+def test_teardown_pointed_at_the_worktree_from_outside_it_removes_it(repo):
+    root, wt = merged_branch(repo)
+    r = run("-C", str(wt), "teardown", cwd=root)
     assert r.returncode == 0, r.stderr
     assert not wt.exists()
 
@@ -273,7 +316,7 @@ def test_watch_merge_refuses_when_head_moved(repo):
     assert r.returncode == 2
     assert "head moved" in r.stderr
     assert wt.exists()
-    calls = [json.loads(l) for l in (wt / ".gh-log").read_text().splitlines()]
+    calls = gh_calls(wt)
     merge_call = next(c for c in calls if c[:2] == ["pr", "merge"])
     assert "--match-head-commit" in merge_call
     assert merge_call[merge_call.index("--match-head-commit") + 1] == head
@@ -301,7 +344,7 @@ def test_watch_without_merge_never_calls_merge(repo):
     wt = root / ".claude" / "worktrees" / "feat-n"
     r = run("watch", cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS")])]})
     assert r.returncode == 0
-    calls = [json.loads(l) for l in (wt / ".gh-log").read_text().splitlines()]
+    calls = gh_calls(wt)
     assert not any(c[:2] == ["pr", "merge"] for c in calls)
 
 
@@ -354,6 +397,92 @@ def test_watch_merge_tolerates_post_merge_read_lag(repo):
     assert r.returncode == 0, r.stderr
     assert last(r).startswith("pr-flow: watch merged")
     assert not wt.exists()
+
+
+def queued(entry=None, auto=False):
+    return {"state": "OPEN", "isInMergeQueue": bool(entry), "mergeQueueEntry": entry and {"state": entry},
+            "autoMergeRequest": {"enabledAt": "t"} if auto else None}
+
+
+@pytest.mark.parametrize("queue, timeout, rc, out", [
+    ([queued("AWAITING_CHECKS"), queued("MERGEABLE"), {"state": "MERGED"}], "3600", 0,
+     "in the merge queue (AWAITING_CHECKS)"),
+    ([queued(auto=True), {"state": "MERGED"}], "3600", 0, "in the merge queue (AUTO_MERGE)"),
+    ([queued("QUEUED")], "0", 14, "still waiting in the merge queue"),
+    ([queued("UNMERGEABLE")], "3600", 2, "UNMERGEABLE"),
+    ([queued()], "3600", 2, "after 5 reads"),
+    # One failed read of the queue is not the queue letting go of the PR.
+    ([queued("QUEUED"), {"__fail__": True}, queued("QUEUED"), {"state": "MERGED"}], "3600", 0,
+     "could not read the merge queue state"),
+    ([queued("QUEUED"), {"__fail__": True}], "3600", 2, "5 times in a row"),
+])
+def test_watch_merge_waits_while_the_pr_is_in_a_merge_queue(repo, queue, timeout, rc, out):
+    root, wt = merged_branch(repo, "mq")
+    head = git("rev-parse", "HEAD", cwd=wt)
+    r = run("-C", str(wt), "watch", "--merge", "--timeout", timeout, cwd=root,
+            replay={"pr_view": [pr(checks=[check("SUCCESS")], head=head)], "merge_lag": 8, "merge_queue": queue})
+    assert r.returncode == rc, r.stderr
+    assert out in r.stdout + r.stderr
+    assert wt.exists() == (rc != 0)
+
+
+@pytest.mark.parametrize("on_origin, rc", [(False, 0), (True, 2)])
+def test_teardown_of_a_branch_already_torn_down_is_ok(repo, on_origin, rc):
+    # `watch --merge` tore it down on merge; a teardown after it must not call the PR unmerged,
+    # but a branch origin still has is not proven merged by anything local.
+    root, _ = merged_branch(repo)
+    assert run("teardown", "feat/w", cwd=root).returncode == 0
+    if on_origin:
+        git("push", "-q", "origin", "HEAD:refs/heads/feat/w", cwd=root)
+    r = run("teardown", "feat/w", cwd=root, replay={})
+    assert r.returncode == rc, r.stderr
+    assert ("already torn down" in r.stderr) == (rc == 0)
+
+
+def unpushed_e2e_branch(repo, conflict=False):
+    """A PR branch with main merged in locally for an e2e run, never pushed: its only commit
+    origin lacks is that merge, hand-resolved when `conflict`."""
+    root, _ = repo
+    pushed_pr_branch(repo, "pr", ["f.txt"])
+    (root / ("f.txt" if conflict else "m.txt")).write_text("main\n")
+    git("add", "-A", cwd=root)
+    git("commit", "-q", "-m", "main moves on", cwd=root)
+    git("push", "-q", "origin", "main", cwd=root)
+    assert run("start", "e2e", cwd=root).returncode == 0
+    wt = root / ".claude" / "worktrees" / "feat-e2e"
+    git("reset", "-q", "--hard", "origin/feat/pr", cwd=wt)
+    subprocess.run(["git", "merge", "-q", "--no-edit", "origin/main"], cwd=wt, capture_output=True)
+    if conflict:
+        (wt / "f.txt").write_text("resolved by hand\n")
+        git("add", "f.txt", cwd=wt)
+        git("commit", "-q", "--no-edit", cwd=wt)
+    return root, wt
+
+
+@pytest.mark.parametrize("conflict, local_commit, rc", [
+    (False, False, 0),  # a clean local merge of two pushed heads holds nothing new
+    (True, False, 2),   # a hand-resolved conflict exists nowhere else
+    (False, True, 2),   # nor does a commit made on top
+])
+def test_teardown_of_an_unpushed_branch_needs_every_commit_on_origin(repo, conflict, local_commit, rc):
+    root, wt = unpushed_e2e_branch(repo, conflict)
+    if local_commit:
+        (wt / "local.txt").write_text("x\n")
+        git("add", "local.txt", cwd=wt)
+        git("commit", "-q", "-m", "local only", cwd=wt)
+    r = run("teardown", "feat/e2e", cwd=root, replay={})
+    assert r.returncode == rc, r.stderr
+    assert wt.exists() == bool(rc)
+    if rc:
+        assert "not merged" in r.stderr
+
+
+def test_teardown_never_counts_a_pushed_unmerged_branch_as_held_by_origin(repo):
+    # Its commits are on origin only as the branch itself, which teardown would delete.
+    root, _ = repo
+    wt, _ = pushed_pr_branch(repo, "pushed", ["p.txt"])
+    r = run("teardown", "feat/pushed", cwd=root, replay={})
+    assert r.returncode == 2 and wt.exists()
 
 
 def squash_merged_branch(repo, name="sq"):
@@ -436,7 +565,7 @@ def pushed_pr_branch(repo, name, files):
 
 
 def merge_calls(wt):
-    return [c for c in (json.loads(l) for l in (wt / ".gh-log").read_text().splitlines()) if c[:2] == ["pr", "merge"]]
+    return [c for c in gh_calls(wt) if c[:2] == ["pr", "merge"]]
 
 
 def test_merge_if_only_merges_when_every_path_is_under_prefix(repo):
@@ -478,6 +607,55 @@ def test_merge_if_only_exact_file_does_not_match_a_lookalike_file(repo):
     assert merge_calls(wt) == []
 
 
+def mark_deploys_on_merge(root, line="production stack via the CI webhook"):
+    """Land .agents/deploys-on-merge on origin/main from the main checkout."""
+    (root / ".agents").mkdir(exist_ok=True)
+    (root / ".agents" / "deploys-on-merge").write_text(line + "\n")
+    git("add", ".agents/deploys-on-merge", cwd=root)
+    git("commit", "-q", "-m", "marker", cwd=root)
+    git("push", "-q", "origin", "main", cwd=root)
+
+
+def test_merge_if_only_never_merges_a_repo_whose_base_deploys_on_merge(repo):
+    # The marker lands on the base after the branch was cut, so the worktree does not have it.
+    wt, head = pushed_pr_branch(repo, "dep", [".wiki/a.md"])
+    mark_deploys_on_merge(repo[0])
+    assert not (wt / ".agents" / "deploys-on-merge").exists()
+    r = run("watch", "--merge-if-only", ".wiki/", cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS")], head=head)]})
+    assert r.returncode == 0, r.stderr
+    assert last(r).startswith("pr-flow: watch green")
+    assert "deploys on merge" in r.stdout and "production stack via the CI webhook" in r.stdout
+    assert "explicit go" in r.stdout
+    assert merge_calls(wt) == [] and wt.exists()
+
+
+def test_merge_if_only_honors_a_marker_the_pr_itself_adds(repo):
+    wt, head = pushed_pr_branch(repo, "depadd", [".wiki/a.md", ".agents/deploys-on-merge"])
+    r = run("watch", "--merge-if-only", ".wiki/", "--merge-if-only", ".agents/", cwd=wt,
+            replay={"pr_view": [pr(checks=[check("SUCCESS")], head=head)]})
+    assert last(r).startswith("pr-flow: watch green") and "deploys on merge" in r.stdout
+    assert merge_calls(wt) == []
+
+
+def test_merge_if_only_leaves_a_draft_in_a_deploying_repo_as_draft(repo):
+    root, _ = repo
+    mark_deploys_on_merge(root)
+    wt, head = pushed_pr_branch(repo, "depdraft", [".wiki/a.md"])
+    r = run("-C", str(wt), "watch", "--merge-if-only", ".wiki/", cwd=root,
+            replay={"pr_view": [pr(checks=[check("SUCCESS")], head=head, isDraft=True)]})
+    assert not any(c[:2] == ["pr", "ready"] for c in gh_calls(root))
+    assert merge_calls(root) == []
+
+
+def test_explicit_merge_still_merges_a_repo_that_deploys_on_merge(repo):
+    root, _ = repo
+    mark_deploys_on_merge(root)
+    wt, head = pushed_pr_branch(repo, "depgo", [".wiki/a.md"])
+    r = run("watch", "--merge", cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS")], head=head)]})
+    assert r.returncode == 0, r.stderr
+    assert last(r).startswith("pr-flow: watch merged")
+
+
 def test_merge_and_merge_if_only_are_exclusive(repo):
     root, _ = repo
     r = run("watch", "--merge", "--merge-if-only", ".wiki/", cwd=root)
@@ -512,12 +690,19 @@ def test_teardown_refuses_detached_head_without_branch_arg(repo):
     assert "detached" in r.stderr and wt.exists()
 
 
-def test_gc_from_inside_swept_worktree_chdirs_to_root(repo):
+def test_gc_keeps_the_worktree_the_callers_shell_is_in_and_names_the_teardown(repo):
     root, wt = merged_branch(repo, "gcself")
     r = run("gc", cwd=wt, replay={"merged_branches": ["feat/gcself"]})
     assert r.returncode == 0, r.stderr
-    assert not wt.exists()
-    assert "swept: feat/gcself" in r.stdout
+    assert wt.exists() and "kept:  feat/gcself" in r.stdout
+    assert f"cd {root} && pr-flow teardown feat/gcself" in r.stderr
+
+
+def test_gc_pointed_at_a_worktree_from_outside_it_sweeps_it(repo):
+    root, wt = merged_branch(repo, "gcself")
+    r = run("-C", str(wt), "gc", cwd=root, replay={"merged_branches": ["feat/gcself"]})
+    assert r.returncode == 0, r.stderr
+    assert not wt.exists() and "swept: feat/gcself" in r.stdout
 
 
 def test_watch_merge_recovers_from_transient_post_merge_poll_errors(repo):
@@ -618,3 +803,65 @@ def test_teardown_takes_the_slug_start_was_given(repo):
     r = run("teardown", "w", cwd=root)
     assert r.returncode == 0, r.stderr
     assert not wt.exists()
+
+
+def test_teardown_keeps_the_remote_branch_that_open_prs_are_stacked_on(repo):
+    # GitHub closes a PR when its base branch is deleted by a push.
+    root, wt = merged_branch(repo)
+    r = run("teardown", "feat/w", cwd=root, replay={"stacked": {"feat/w": ["https://github.com/o/r/pull/9"]}})
+    assert r.returncode == 0, r.stderr
+    assert not wt.exists()
+    assert git("ls-remote", "origin", "refs/heads/feat/w", cwd=root)
+    assert "kept origin/feat/w" in r.stderr and "https://github.com/o/r/pull/9" in r.stderr
+    assert "gh pr edit <url> --base main" in r.stderr and "git push origin --delete feat/w" in r.stderr
+
+
+def test_teardown_deletes_the_remote_branch_when_nothing_is_stacked_on_it(repo):
+    root, _ = merged_branch(repo)
+    r = run("teardown", "feat/w", cwd=root, replay={})
+    assert r.returncode == 0, r.stderr
+    assert not git("ls-remote", "origin", "refs/heads/feat/w", cwd=root)
+
+
+def test_teardown_never_stops_the_process_tree_it_runs_in(repo, tmp_path):
+    # `timeout 3600 pr-flow -C <worktree> watch --merge`, detached: the wrapper has parent pid 1 and
+    # names the worktree, and pr-flow is its child. A fake `ps` reports the shell that launches
+    # pr-flow here as exactly that.
+    from pr_flow_testlib import SCRIPT, _base_env
+    import sys
+    root, wt = merged_branch(repo)
+    real_ps = shutil.which("ps")
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    (fake_bin / "ps").write_text(
+        "#!/bin/sh\n"
+        f"shell=$({real_ps} -o ppid= -p $PPID | tr -d ' ')\n"
+        f"echo \"$shell 1 timeout 3600 pr-flow -C {wt} watch --merge\"\n"
+        "echo \"$PPID $shell python pr-flow.py\"\n")
+    (fake_bin / "ps").chmod(0o755)
+    env = dict(_base_env(), PATH=f"{fake_bin}{os.pathsep}{os.environ['PATH']}")
+    r = subprocess.run(["bash", "-c", f'"{sys.executable}" "{SCRIPT}" teardown feat/w; echo "after rc=$?"'],
+                       cwd=root, env=env, text=True, capture_output=True)
+    assert "after rc=0" in r.stdout, r.stdout + r.stderr
+    assert "pr-flow: teardown ok feat/w" in r.stdout and not wt.exists()
+
+
+def test_teardown_is_quiet_when_the_remote_branch_is_already_deleted(repo):
+    # GitHub's "delete branch on merge" got there first: the common case, not a warning.
+    root, _ = merged_branch(repo)
+    git("push", "-q", "origin", "--delete", "feat/w", cwd=root)
+    r = run("teardown", "feat/w", cwd=root, replay={"merged_branches": ["feat/w"]})
+    assert r.returncode == 0, r.stderr
+    assert "remote branch" not in r.stderr
+
+
+def test_teardown_says_why_a_remote_branch_could_not_be_deleted(repo):
+    root, origin = repo
+    merged_branch(repo)
+    hook = origin / "hooks" / "pre-receive"
+    hook.write_text("#!/bin/sh\necho deletes are locked >&2\nexit 1\n")
+    hook.chmod(0o755)
+    r = run("teardown", "feat/w", cwd=root, replay={})
+    assert r.returncode == 0, r.stderr
+    assert "could not delete remote branch feat/w" in r.stderr and "continuing" in r.stderr
+    assert git("ls-remote", "origin", "refs/heads/feat/w", cwd=root)

@@ -4,6 +4,10 @@ title: Use SQLAlchemy 2.0 `DeclarativeBase`, `Mapped[T]` / `mapped_column()`, an
 description: Use SQLAlchemy 2.0 `DeclarativeBase`, `Mapped[T]` / `mapped_column()`, and 2.0 `select()`; never legacy `session.query()` or `declarative_base()`.
 tags: [typing, deprecation, sql]
 x-bp-when: sqlalchemy
+generated: {by: "agent:claude-code", at: "2026-12-21T13:29:58.032844Z"}
+verified:
+  - {by: "process:defect-fix", at: "2026-12-21T13:29:13.041170Z", x-bp-against: "SQLAlchemy 2.0 docs (2026-12-21)"}
+  - {by: "agent:claude-code", at: "2026-12-21T13:29:58.032844Z", x-bp-against: "SQLAlchemy 2.0 and PostgreSQL 18 docs (2026-12-21)"}
 ---
 
 **What.** Define ORM models by subclassing `sqlalchemy.orm.DeclarativeBase`
@@ -23,8 +27,13 @@ and keeps sync and async query code identical.
 
 Source: <https://docs.sqlalchemy.org/en/20/orm/declarative_tables.html>
 
-> SQLAlchemy 2.0 introduces `Mapped` and `mapped_column()` so PEP 484 type checkers natively infer both instance attribute types and SQL expression types without plugins.
-> — SQLAlchemy 2.0 docs (summary)
+> The mapped_column() construct in modern Python is normally augmented by the use of PEP 484 Python type annotations, where it is capable of deriving its column-configuration information from type annotations associated with the attribute as declared in the Declarative mapped class.
+> — SQLAlchemy 2.0 docs
+
+Source: <https://docs.sqlalchemy.org/en/20/changelog/whatsnew_20.html>
+
+> The prominence of Python typing is significant not only so that type checkers like mypy can run without plugins; more significantly it allows IDEs like vscode and pycharm to take a much more active role in assisting with the composition of a SQLAlchemy application.
+> — SQLAlchemy 2.0 docs, What's New
 
 **How.**
 

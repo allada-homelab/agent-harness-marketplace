@@ -70,7 +70,7 @@ no row is dropped, with one stderr line, so the child's capability set is exact.
 | Standing cost | one Agent schema | tool inactive until a module skill is invoked or `/agents` | one schema plus a catalog line per agent | pi ~0 while inactive |
 | Background / continuable children | yes | no | yes — `run_in_background: true` when the provider is continuable (the default `spawn` provider is) | **degraded on pi** |
 | `maxTurns`, `skills`, `memory`, `permissionMode`, `isolation` | native | ignored | ignored | **degraded** |
-| Concurrency | harness | 4 in flight, per-child timeout | provider's | pi capped |
+| Concurrency | harness | 64 in flight, per-child timeout | provider's | pi capped |
 
 ## Forked skills
 

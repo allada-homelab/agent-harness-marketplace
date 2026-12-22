@@ -4,6 +4,9 @@ title: Build Dockerfiles to be read-only rootfs ready
 description: "Make Dockerfiles read-only rootfs ready (paired with SEC-031): pre-compile bytecode/assets at build time, redirect temp/pid/cache paths to `/tmp`, and avoid runtime rootfs writes."
 tags: [least-privilege, filesystem]
 x-bp-when: dockerfile
+generated: {by: "process:rules-sweep", at: "2026-12-21T14:53:59.197219Z"}
+verified:
+  - {by: "process:rules-sweep", at: "2026-12-21T14:53:59.197219Z", x-bp-against: "nginx-unprivileged@2c14cd91735f; Docker Engine 29.9.0"}
 ---
 
 **What.** Design the image so the container runs cleanly with
@@ -29,7 +32,7 @@ ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
 ```
 
-For Nginx (`nginxinc/nginx-unprivileged`), redirect `client_body_temp_path`,
+For Nginx (`nginx/nginx-unprivileged`, see NODE-006), redirect `client_body_temp_path`,
 `proxy_temp_path`, `fastcgi_temp_path`, `uwsgi_temp_path`, `scgi_temp_path`,
 and `pid` under `/tmp` and document the required `tmpfs` mounts (`/tmp`,
 `/var/cache/nginx`, `/var/run`).

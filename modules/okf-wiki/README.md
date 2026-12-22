@@ -10,6 +10,9 @@ learns in the background on cheap models.
   questions inline: it greps `.wiki/index.md`, reads the hits and cites `concept:<id>`.
 - **Edit:** a PreToolUse hint (`skills/wiki/edit-hint.py`, a standalone script, about 30 ms) lists the
   concepts that name a path the first time the session edits it.
+- **Act:** a concept's optional `triggers` frontmatter surfaces it once per session at a
+  matching Bash command or file path (`skills/wiki/trigger-hint.py`; Claude Code only, rule in
+  the wiki contract).
 - **Write:** the injected rule and a Stop-hook nudge (at most once per branch per session,
   when the session's own commits or edits change more than `.wiki/` or version pins — not
   for a pull or a merge of the default branch) prompt the agent to `capture` durable

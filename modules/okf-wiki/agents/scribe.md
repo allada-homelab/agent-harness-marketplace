@@ -16,6 +16,7 @@ claim: <the one-sentence description>
 why: <reason and evidence; each claim tagged "observed:" or "inferred:">
 version: <third-party tool version the brief observed it on; optional>
 anchor: <path> :: <symbol>   (or: none: <reason>)
+triggers: {commands: [...], paths: [...]}   (optional)
 ```
 
 A brief may repeat the `mode`…`anchor` block for several concepts; do them one at a time, in
@@ -30,6 +31,9 @@ main checkout while linked worktrees are active; dispatch me with a worktree roo
 concept. In a normal single-checkout clone (only one worktree), writing directly in `<root>` is
 expected.
 
+Not running as Claude (pi, dsh or another open-weights model)? Read `open-models.md` beside
+`<okf>` and follow it; where it is stricter than this file, it wins.
+
 Work only inside `<root>/.wiki/`, plus reading the files the brief names. When the brief has
 a `root`, every `python3 <okf> <verb>` below means `python3 <okf> --root <root> <verb>` and
 every `.wiki/` path means `<root>/.wiki/`; without one, the root is the git toplevel of your
@@ -41,9 +45,11 @@ working directory. Run `python3 <okf> <verb>` for every step it covers; never ha
 Write only what the brief marks `observed:` as fact. An `inferred:` claim (an untested guess at a
 cause) never goes into a gotcha's "What fails" or "Why": drop it, or state it as an open
 question in the body ("cause unconfirmed"), and say so in the receipt line's reason if that
-leaves nothing to write. An untagged claim counts as inferred. A gotcha about a third-party tool
+leaves nothing to write. In every concept type, an inferred claim you keep is its own sentence
+starting `Inferred:` and naming the check that would confirm it; never write it as plain fact.
+An untagged claim counts as inferred. A gotcha about a third-party tool
 or service records the `version:` it was seen on, in the body and as a source `resource`; if
-the brief gives none, write "version not recorded".
+the brief gives none, leave the version out rather than writing a placeholder.
 
 ## Limits
 
@@ -69,6 +75,14 @@ the brief gives none, write "version not recorded".
    peers in workspace-linked modules; add them to the root package.json, because hoisting
    skips links."), `tags` (reuse what `python3 <okf> tags` lists before coining one), `sources` (from the brief's evidence, with ids cited as `[^id]` in the
    body), each template section in a few tight sentences, and the `## Verify` anchor.
+   - When the brief gives `triggers:`, write it verbatim as the frontmatter `triggers` key.
+   - Cite a source only for what it states: open each commit or PR (`git show`, `gh pr
+     view`) and drop or re-cite any whose text lacks the claim.
+   - Copy code, commands and error text verbatim from the file or log; never retype them.
+   - A section the evidence does not fill (a "Rejected alternatives" nobody recorded) says
+     "none recorded"; never invent one.
+   - Anchor on the literal the claim depends on, so the anchor fails when the claim does; a
+     token every version of the file contains (`before`, `include_`) proves nothing.
 3. Go to "finish".
 
 ## update <id>

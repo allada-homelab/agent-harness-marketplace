@@ -1,0 +1,46 @@
+{
+  "checked": "2026-12-21",
+  "sources": [
+    {
+      "name": "Google Shell Style Guide",
+      "repo": "https://github.com/google/styleguide",
+      "checked": "gh-pages@c0dac57"
+    },
+    {
+      "name": "ShellCheck wiki",
+      "repo": "https://github.com/koalaman/shellcheck.wiki",
+      "checked": "master@b71ce56"
+    },
+    {
+      "name": "ShellCheck",
+      "repo": "https://github.com/koalaman/shellcheck",
+      "tag_prefix": "v",
+      "checked": "0.12.0"
+    },
+    {
+      "name": "shfmt",
+      "repo": "https://github.com/mvdan/sh",
+      "tag_prefix": "v",
+      "checked": "3.15.0"
+    },
+    {
+      "name": "bats-core",
+      "repo": "https://github.com/bats-core/bats-core",
+      "tag_prefix": "v",
+      "checked": "1.14.0"
+    },
+    {
+      "name": "GNU Bash manual",
+      "repo": "https://git.savannah.gnu.org/git/bash.git",
+      "tag_prefix": "bash-",
+      "checked": "5.3"
+    },
+    {
+      "name": "GNU coreutils manual",
+      "repo": "https://github.com/coreutils/coreutils",
+      "tag_prefix": "v",
+      "checked": "9.12"
+    }
+  ],
+  "note": "SH-001 to SH-040 were built by a full `rules-sweep` run (in the `best-practices-maintainer` module), with live checks on the ShellCheck, shfmt, bats and bash 3.2–5.3 images. SH-041 to SH-043 (strict mode, EXIT-trap cleanup, mktemp) were written by hand from the bash and coreutils manuals, because no swept source prescribes them, with the same live checks plus dash and BusyBox."
+}

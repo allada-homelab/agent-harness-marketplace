@@ -1,0 +1,19 @@
+{
+  "checked": "2026-11-30",
+  "sources": [
+    {
+      "name": "`qnap-dev/QDK`",
+      "repo": "https://github.com/qnap-dev/QDK",
+      "tag_prefix": "v",
+      "checked": "2.5.3"
+    },
+    {
+      "name": "QTS",
+      "checked": "5.x/6.1.0"
+    },
+    {
+      "name": "QuTS hero",
+      "checked": "h5.x documentation"
+    }
+  ]
+}

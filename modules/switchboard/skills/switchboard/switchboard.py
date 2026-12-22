@@ -3,7 +3,8 @@
 State is one SQLite file under $SWITCHBOARD_HOME (default ~/.switchboard). Commands:
 
   who [--all] | show SESSION | find TERM | whoami | doing TEXT | name NEW
-  post TEXT [--to NAME] [--topic T] [--wait DUR] | reply ID TEXT | feed [-n N] [--all] [--id N]
+  post TEXT [--to NAME] [--topic T] [--wait DUR] | reply ID TEXT | inbox [--wait DUR]
+  feed [-n N] [--all] [--id N]
   todo add|ls|take|set|done|drop ...
   ledger add TEXT [--rollback R] [--resource RES] | ledger ls [-n N] [--resource RES] [-v]
   stack|lease RES  status|join|leave|wait|acquire|renew|release|kick ...
@@ -55,7 +56,29 @@ TICKET = re.compile(r"\b(?!(?:UTF|SHA|ISO|RFC|HTTP|TLS|PEP|GPT|CVE)-)[A-Z][A-Z0-
 PR_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+")
 # Bash commands after which a session's branch or worktree may have changed.
 MOVES = re.compile(r"\bgit\s+(checkout|switch|worktree\s+add)\b|\bpr-flow\s+start\b|\bgh\s+pr\s+checkout\b")
-OPENS_PR = re.compile(r"\bgh\s+pr\s+create\b|\bpr-flow\s+open\b")
+HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?\n[ \t]*\2(?=\n|$)", re.S)
+QUOTED = re.compile(r"\"(?:\\.|[^\"\\])*\"|'[^']*'")
+SEGMENT_SPLIT = re.compile(r"&&|\|\||[;|\n]")
+OPEN_PR_WORDS = (("gh", "pr", "create"), ("pr-flow", "open"))
+
+
+def opens_pr(cmd: str) -> bool:
+    """True when a command segment actually invokes `pr-flow open` / `gh pr create`.
+
+    Heredoc bodies and quoted text are dropped first, so a note that merely quotes the
+    command (`cat <<EOF ... pr-flow open ... EOF`, `echo "gh pr create"`) never matches.
+    """
+    cmd = QUOTED.sub('""', HEREDOC.sub("", cmd))
+    for segment in SEGMENT_SPLIT.split(cmd):
+        words = [w for w in segment.split() if not re.fullmatch(r"\w+=\S*", w)]
+        for head, *rest in OPEN_PR_WORDS:
+            if words[:1] == [head]:
+                tail = words[1:]
+                while tail and tail[0].startswith("-"):  # `pr-flow -C <path> open`, `gh -R o/r pr create`
+                    tail = tail[2:] if tail[0] in ("-C", "-R") else tail[1:]
+                if tail[: len(rest)] == rest:
+                    return True
+    return False
 HOOK_EVENTS = ("session-start", "prompt", "pre-tool", "post-tool", "stop")
 
 TODO_STATUSES = ("todo", "doing", "blocked", "done", "dropped")
@@ -363,11 +386,11 @@ def _proc_env(pid: int, var: str) -> str | None:
 
 def my_session_id() -> str:
     # Each harness exports its session id to the agent's shell commands under its own name, and
-    # a nested harness inherits the outer one's too. A pi or dsh id wins over a Claude id (pi or
-    # dsh launched from Claude) unless the Claude process itself was started with that same pi
-    # or dsh id: then Claude is the inner session and the pi/dsh id is the inherited one.
+    # a nested harness inherits the outer one's too. A pi, dsh or agy id wins over a Claude id
+    # (launched from Claude) unless the Claude process itself was started with that same outer
+    # id: then Claude is the inner session and the pi/dsh/agy id is the inherited one.
     claude = os.environ.get("CLAUDE_CODE_SESSION_ID")
-    for var in ("PI_SESSION_ID", "DSH_SESSION_ID"):
+    for var in ("PI_SESSION_ID", "DSH_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID"):
         sid = os.environ.get(var)
         if sid:
             pid = claude_pid() if claude else None
@@ -376,12 +399,14 @@ def my_session_id() -> str:
 
 
 def harness_of(sid: str) -> str:
-    """Which harness runs session `sid`. pi and dsh export it to both hooks and shell commands,
-    which tells them apart from an outer Claude whose variables they inherited."""
+    """Which harness runs session `sid`. pi, dsh and agy export it to both hooks and shell
+    commands, which tells them apart from an outer Claude whose variables they inherited."""
     if sid == os.environ.get("PI_SESSION_ID"):
         return "pi"
     if sid == os.environ.get("DSH_SESSION_ID"):
         return "dsh"
+    if sid == os.environ.get("ANTIGRAVITY_CONVERSATION_ID"):
+        return "agy"
     return "claude"
 
 
@@ -392,8 +417,8 @@ def session_pid(sid: str) -> int | None:
     if harness == "pi":
         pid = os.environ.get("PI_PID", "")  # set for hooks only; pi's bash tool does not export it
         return int(pid) if pid.isdigit() else None
-    if harness == "dsh":
-        return None  # one dsh server process hosts many sessions
+    if harness in ("dsh", "agy"):
+        return None  # one dsh or Antigravity server process hosts many sessions
     return claude_pid()
 
 
@@ -567,7 +592,7 @@ def track_tool(db, row: sqlite3.Row, data: dict) -> list[str]:
     if MOVES.search(cmd):
         started = re.search(r"pr-flow: start ok (\S+)", out)
         note_place(db, sid, *git_info(started.group(1) if started else data.get("cwd")))
-    if OPENS_PR.search(cmd):
+    if opens_pr(cmd):
         posts += [f"opened {u}" for u in note_refs(db, sid, out)]
     return posts
 
@@ -834,7 +859,8 @@ def digest_text(db, row: sqlite3.Row, probe: bool) -> str:
         quiet = f" (+{len(others) - len(active)} quiet for over {IDLE_HIDE_SECS // 3600}h)" if len(active) < len(others) else ""
         lines.append(f"{len(active)} other active session(s){quiet}:")
         for s in active[:8]:
-            lines.append(f"- {display_name(s)} ({place_of(db, s)}, {ago(s['last_seen'])}): {status_of(db, s)}")
+            hold = f", holds {holders[s['id']]}" if s["id"] in holders else ""
+            lines.append(f"- {display_name(s)} ({place_of(db, s)}, {ago(s['last_seen'])}{hold}): {status_of(db, s)}")
     for adapter in load_adapters():
         if probe and _adapter_applies(adapter, row["cwd"] or os.getcwd()):
             lines += lease_report(db, adapter.RESOURCE, row["id"])
@@ -1147,6 +1173,10 @@ def cmd_find(args) -> None:
     live_sessions(db)
     term = " ".join(args.term)
     pattern = f"%{_like_escape(term)}%"
+    # A live lease is a claim: who holds TERM now comes before who touched it.
+    for lease in db.execute("SELECT * FROM leases WHERE resource LIKE ? ESCAPE '\\' ORDER BY resource", (pattern,)):
+        if holder_live(db, lease):
+            print(lease_lines(db, lease["resource"])[0])
     hits: dict[str, list] = {}
     for label, sql in FIND_SOURCES:
         for sid, ts, text in db.execute(sql, (pattern,)):
@@ -1203,7 +1233,7 @@ def cmd_post(args) -> None:
     if not target:
         return
     reg = _claude_reg_for(target)
-    if target["harness"] in ("pi", "dsh"):  # no idle state to read, and nothing can wake it
+    if target["harness"] in ("pi", "dsh", "agy"):  # no idle state to read, and nothing can wake it
         when = "sees this at its next prompt or tool call, or before its current turn ends"
     elif reg.get("status") == "idle":
         when = "is idle: it sees this at its next prompt"
@@ -1221,6 +1251,22 @@ def cmd_post(args) -> None:
             raise SystemExit(3)
         time.sleep(REPLY_POLL_SECS)
     print(fmt_post(reply, POST_MAX_CHARS, me_id=row["id"]))
+
+
+def cmd_inbox(args) -> None:
+    """Print this session's unread posts. With --wait, first block until one addressed to it arrives."""
+    db = connect()
+    row = me(db)
+    if args.wait is not None:
+        deadline = now() + args.wait * 60
+        while not any(p["to_session"] == row["id"] for p in unread(db, row)):
+            if now() > deadline:
+                print(f"no post to you after {args.wait}m")
+                raise SystemExit(3)
+            time.sleep(REPLY_POLL_SECS)
+            # Re-read without me(): a background waiter must not keep the session looking active.
+            row = db.execute("SELECT * FROM sessions WHERE id = ?", (row["id"],)).fetchone()
+    print(deliver(db, row) or "no new posts")
 
 
 def cmd_reply(args) -> None:
@@ -1505,6 +1551,9 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--topic")
     s.add_argument("--wait", type=minutes, help="with --to: block until it replies (90, 10m); exit 3 at the timeout")
     s.set_defaults(fn=cmd_post)
+    s = sub.add_parser("inbox", help="your unread posts; --wait blocks until one addressed to you arrives")
+    s.add_argument("--wait", type=minutes, help="block until a post to you arrives (30, 30m); exit 3 at the timeout")
+    s.set_defaults(fn=cmd_inbox)
     s = sub.add_parser("reply", help="answer a post; it goes to that post's author only")
     s.add_argument("id", type=int)
     s.add_argument("text", nargs="+")

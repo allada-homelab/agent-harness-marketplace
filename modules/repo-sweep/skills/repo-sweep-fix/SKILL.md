@@ -101,7 +101,7 @@ When a fixer returns, run `repo-sweep release <unit>`. Its last line is one of:
 4. If no fix is left, remove the worktree and go to the next unit.
 5. Push the branch and open one pull request. Its body lists every finding it
    fixes: the id, the title, the proof from the ledger, and how the fix was
-   checked.
+   checked — as the `Verified by:` and `Live:` lines `pr-flow open` requires.
 6. Record it: `repo-sweep pr <unit> <pull request URL>`. The unit's findings
    that are still `confirmed` become `pr-open`. Leave out of the pull request
    body any finding you reverted in step 3.

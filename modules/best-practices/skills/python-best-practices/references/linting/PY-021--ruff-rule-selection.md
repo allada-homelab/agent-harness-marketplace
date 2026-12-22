@@ -4,13 +4,22 @@ title: Recommended ruff rule selection + `target-version`
 description: "Recommended ruff rule selection: `E, W, F, B, I, UP, S, SIM, RUF` (an explicit `select` replaces ruff's default set). Declare `requires-python` so ruff infers `target-version`; set it explicitly under `--config ruff.toml` or when no `requires-python` exists."
 tags: [linting, configuration]
 x-bp-when: ruff
+generated: {by: "process:rules-sweep", at: "2026-12-21T11:31:36.408547Z"}
+verified:
+  - {by: "process:rules-sweep", at: "2026-12-21T11:31:36.408547Z", x-bp-against: "ruff 0.17.8 (9c57bfb5156c), ruff 0.17.3 (live)"}
 ---
 
 **What.** With no `select`, ruff 0.17 runs its default set: the
 `correctness`, `suspicious`, `complexity`, `performance` and `style`
 categories (407 rules on 0.17.3, including bugbear's `B006`, `I001`
-and many `UP`, `SIM` and `RUF` rules). The `security`, `formatting`,
-`pedantic` and `restriction` categories stay off. An explicit `select`
+and many `UP`, `SIM` and `RUF` rules). The `formatting`, `pedantic`
+and `restriction` categories stay off. If you use `ruff format`, leave
+`formatting` off or pick only rules beyond the formatter, and pick
+`pedantic` and `restriction` rules one by one. Ruff 0.17.8 removed the
+`security` category: `--select security` fails with `Unknown rule
+selector` (rc=2), and under `--preview` it only warns and enables
+nothing (rc=0), so a config that copied the old advice silently lints
+nothing for security. Select the flake8-bandit rules with `S`. An explicit `select`
 replaces that default set entirely (`select = ["F"]` enables 43 rules
 on 0.17.3), so the list must name every family you want. A sensible
 baseline for new projects:
@@ -46,13 +55,30 @@ select = [
 know it. With no `target-version` set, ruff infers it from
 `requires-python` in a nearby `pyproject.toml`
 ([Inferring the Python version](https://docs.astral.sh/ruff/configuration/#inferring-the-python-version)).
-The inference fails or drifts in two cases:
+The inference fails or drifts in three cases:
 
 - A config passed directly with `--config ruff.toml` gets no inference.
   (`--config pyproject.toml` still reads its own `requires-python`.)
 - No config found at all. Ruff then reads the nearest ancestor
   `pyproject.toml` of the working directory, so the result depends on
   where ruff runs.
+- PEP 723 scripts. Stable ruff ignores a script's `# /// script`
+  metadata, so a script whose `requires-python` is above the project
+  floor is linted at the project's `target-version`. Observed on ruff
+  0.17.8: a `type` alias in a `requires-python = ">=3.12"` script inside
+  a `>=3.11` project reported `invalid-syntax`. Give such scripts a
+  stable `per-file-target-version = {"scripts/*.py" = "py312"}` entry,
+  which cleared the error. Ruff honors the script's `requires-python`
+  (ahead of `target-version` and `per-file-target-version`), and its
+  inline `[tool.ruff]` table, only with top-level `[tool.ruff] preview =
+  true` or `--preview`; the lint-scoped preview PY-094 recommends does
+  not enable it (observed: `lint.preview = true` still reported
+  `invalid-syntax`). Don't turn on top-level preview for this (PY-094).
+  Under preview an inline `[tool.ruff]` table replaces the project's
+  lint and format settings, even when empty.
+  Source: https://github.com/astral-sh/ruff/blob/9c57bfb5156c57d704518ceee4fbbc39545a5ace/docs/configuration.md
+  > The inline table replaces the project's lint and format settings for the script,
+  > even if the table is empty.
 
 With neither `target-version` nor `requires-python`, ruff 0.17.3
 assumes Python 3.11. It then suggests 3.10+ syntax such as `X | None`

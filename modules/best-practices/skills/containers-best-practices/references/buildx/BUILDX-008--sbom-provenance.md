@@ -4,6 +4,9 @@ title: "`--sbom=true --provenance=mode=max` + registry-compatibility caveats"
 description: The buildx CLI attaches min-mode provenance by default, which already makes the push an index. `build-push-action` uses `mode=max` (it records build-arg values) in public repos. A registry that can't store an index needs `--provenance=false` / `BUILDX_NO_DEFAULT_ATTESTATIONS=1`, not `mode=min`. One that rejects OCI-artifact attestations (BuildKit ≥0.32) needs `oci-artifact=false`. On the classic image store, attestations fail with the `docker` driver and on `--load`. SBOMs are opt-in, and they scan only the final stage unless a stage declares `ARG BUILDKIT_SBOM_SCAN_STAGE=true`.
 tags: [supply-chain, publishing]
 x-bp-when: attestations
+generated: {by: "process:rules-sweep", at: "2026-12-21T14:06:42.584892Z"}
+verified:
+  - {by: "process:rules-sweep", at: "2026-12-21T14:06:42.584892Z", x-bp-against: "docker/docs main@90c1b9e6bb98; uv 0.14.0; Docker Engine 29.9.0, Buildx v0.38.0, BuildKit v0.35.2, Compose v5.6.0"}
 ---
 
 **What.** `docker buildx build --sbom=true --provenance=mode=max` emits
@@ -111,8 +114,41 @@ SEC-014), least of all under `mode=max`. `docker/build-push-action`
 **`mode=max` for a public repository** and `mode=min` for a private
 one, so a public repo publishes its build-arg values with no flag set.
 A private repo must set `provenance: mode=max` for the fuller record.
+`docker/github-builder` uses the same levels (max for public repos, min
+for private; both SLSA v1) but exposes no `provenance` input, so a public
+repo cannot lower it and a private repo cannot raise it; use the
+individual actions to change the level. Set `sbom: true` for an SBOM. Not
+run live: GitHub Builder runs only in GitHub Actions; this rests on its
+docs and workflow source.
+
+Source: https://github.com/docker/docs/blob/90c1b9e6bb9884162748baaccceb78117404dc0e/content/manuals/build/ci/github-actions/attestations.md
+
+> It uses max-level provenance for public repositories
+> and min-level provenance for private repositories. These levels aren't caller
+> inputs. Use individual actions below if you need to override the provenance
+> level for a private repository.
+
 The action adds no attestations with `load: true`, the `docker`
 exporter, or `BUILDX_NO_DEFAULT_ATTESTATIONS` set.
+
+**Provenance defaults to the SLSA v1 schema.** The `predicateType` is
+`https://slsa.dev/provenance/v1` (data under `buildDefinition` and
+`runDetails.metadata`); it used to be v0.2. Policies, `jq` filters or
+`imagetools inspect --format` templates keyed on the v0.2 `predicateType`
+or `.Provenance.SLSA.metadata` must move to the v1 layout, or pin
+`--provenance=mode=max,version=v0.2` for consumers that require it. A
+reviewer can grep for `provenance/v0.2`. The docs name no release for the
+flip. Observed on Docker Engine 29.9.0 / Buildx v0.38.0 / BuildKit v0.35.2:
+`--provenance=mode=min` wrote `predicateType`
+`https://slsa.dev/provenance/v1`, and `mode=min,version=v0.2` wrote
+`https://slsa.dev/provenance/v0.2`.
+
+Source: https://github.com/docker/docs/blob/90c1b9e6bb9884162748baaccceb78117404dc0e/content/manuals/build/metadata/attestations/slsa-provenance.md
+
+> Provenance attestations default to the
+> [SLSA provenance schema, version 1](https://slsa.dev/spec/v1.1/provenance#schema).
+> Use [the `version` parameter](#version) to request the older v0.2 schema for
+> tools that require it.
 
 **The SBOM scans only the final stage.** Build-time dependencies in
 earlier stages (or a `FROM scratch` final stage) are missing from it.
@@ -140,6 +176,7 @@ Cite: [Build attestations](https://docs.docker.com/build/metadata/attestations/)
 [SBOM — scan stages](https://docs.docker.com/build/metadata/attestations/sbom/#scan-stages),
 [SLSA provenance — max](https://docs.docker.com/build/metadata/attestations/slsa-provenance/#max),
 [attestations with GitHub Actions](https://docs.docker.com/build/ci/github-actions/attestations/),
+[attestations with GitHub Builder](https://docs.docker.com/build/ci/github-actions/attestations/#add-attestations-with-builder),
 [build variables — BUILDX_NO_DEFAULT_ATTESTATIONS](https://docs.docker.com/build/building/variables/#buildx_no_default_attestations),
 [BUILDX_NO_DEFAULT_OCI_ARTIFACT](https://docs.docker.com/build/building/variables/#buildx_no_default_oci_artifact).
 

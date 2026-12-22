@@ -4,12 +4,15 @@ title: Verify the base image's `STOPSIGNAL` and set it explicitly when installin
 description: Check the base image's `StopSignal` first (`docker image inspect`), and set `STOPSIGNAL` explicitly when installing a non-SIGTERM daemon yourself (e.g., Nginx on plain Debian/Alpine needs `STOPSIGNAL SIGQUIT`; official Nginx images already set it).
 tags: [signals, graceful-shutdown]
 x-bp-when: dockerfile
+generated: {by: "process:rules-sweep", at: "2026-12-21T14:53:58.983725Z"}
+verified:
+  - {by: "process:rules-sweep", at: "2026-12-21T14:53:58.983725Z", x-bp-against: "nginx-unprivileged@2c14cd91735f; Docker Engine 29.9.0"}
 ---
 
 **What.** Check the base image's configured stop signal
 (`docker image inspect --format '{{.Config.StopSignal}}' <image>`) before
-adding `STOPSIGNAL`. Official images like `nginxinc/nginx-unprivileged` already
-set `StopSignal: SIGQUIT`. Declare `STOPSIGNAL` explicitly when you install a
+adding `STOPSIGNAL`. Official images like `nginx/nginx-unprivileged` (the old `nginxinc/` name is frozen, see NODE-006) already
+set `StopSignal: SIGQUIT`. Observed on Docker Engine 29.9.0: `nginx/nginx-unprivileged:stable-alpine` reports `SIGQUIT` and user `101`. Declare `STOPSIGNAL` explicitly when you install a
 non-`SIGTERM` daemon (such as Nginx on a plain Debian/Alpine base, or Apache
 `SIGWINCH`) or replace the base image's runtime with a process that expects a
 different graceful-shutdown signal.

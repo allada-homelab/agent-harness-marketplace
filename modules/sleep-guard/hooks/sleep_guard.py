@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """PreToolUse: block a Bash call that opens (after any `cd`) with a foreground `sleep N` (N >= 5 s) —
 a fixed polling wait that holds the turn and still guesses at timing — and point the
-model at a condition wait or the harness's background mechanism. Exit 2 blocks with
+model at a condition wait or the harness's background mechanism. It also blocks a foreground
+`until`/`while` loop that sleeps with no `timeout` bounding it. Exit 2 blocks with
 the reason on stderr; every other path (including bad stdin) exits 0.
 Claude Code blocks this pattern natively; the hook is for pi and dsh."""
 import json
@@ -12,6 +13,10 @@ THRESHOLD = 5  # seconds; shorter sleeps are settle delays (a port opening, a fi
 # A leading `cd <dir> &&` (or `;`) chain is skipped: agents prefix their polls with it as often as not.
 SLEEP = re.compile(r"^\s*(?:cd\s+(?:\"[^\"]*\"|'[^']*'|\S+)\s*(?:&&|;)\s*)*sleep\s+(\d+(?:\.\d+)?)([smhd]?)(?=[\s;&|]|$)")
 UNITS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
+# An `until`/`while` loop that sleeps waits forever when its condition never comes true (a log that
+# ends without the grepped line, a check that stays pending); a `timeout N` anywhere bounds it.
+POLL_LOOP = re.compile(r"(?:^|[;&|(\n{]|\b(?:then|do|else)\s)\s*(?:until|while)\s[\s\S]*?\bdo\b[\s\S]*?\bsleep\s+\d")
+BOUNDED = re.compile(r"\btimeout\s+(?:-\S+\s+)*\d")
 
 
 def reason(ev):
@@ -20,7 +25,14 @@ def reason(ev):
     ti = ev.get("tool_input") or {}
     if ti.get("run_in_background"):
         return None
-    m = SLEEP.match(ti.get("command") or "")
+    cmd = ti.get("command") or ""
+    if POLL_LOOP.search(cmd) and not BOUNDED.search(cmd):
+        return ("sleep-guard: blocked a foreground `until`/`while` polling loop with no `timeout`: if its "
+                "condition never comes true it holds the turn forever.\n"
+                "Bound it and exit on every terminal state: `timeout 300 bash -c 'until <check>; do sleep 5; done'`, "
+                "or a fixed count (`for i in $(seq 60); do <check> && break; sleep 5; done`), "
+                "or run it in the background.")
+    m = SLEEP.match(cmd)
     if not m:
         return None
     rest = ti["command"][m.end():].lstrip()

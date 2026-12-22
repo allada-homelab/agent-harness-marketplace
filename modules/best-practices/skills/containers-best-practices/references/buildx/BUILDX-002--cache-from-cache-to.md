@@ -4,6 +4,10 @@ title: Set up `--cache-from` and `--cache-to` correctly
 description: "Cache reuse requires **both** `--cache-from` and `--cache-to`. Specify `--cache-from` multiple times (branch + main fallback). Use `mode=max` for multi-stage builds. Give every cache export its own location: a registry cache `ref` distinct from the pushed image, one per branch, and a `type=gha` `scope=` per image. `image-manifest=true` is the default since BuildKit v0.21."
 tags: [caching, ci, build-performance]
 x-bp-when: cache-export
+generated: {by: "process:rules-sweep", at: "2026-12-21T14:06:50.381518Z"}
+verified:
+  - {by: "process:rules-sweep", at: "2026-12-21T14:06:42.442862Z", x-bp-against: "docker/docs main@90c1b9e6bb98; uv 0.14.0; Docker Engine 29.9.0, Buildx v0.38.0, BuildKit v0.35.2, Compose v5.6.0"}
+  - {by: "process:rules-sweep", at: "2026-12-21T14:06:50.381518Z", x-bp-against: "docker/docs main@90c1b9e6bb98; uv 0.14.0; Docker Engine 29.9.0, Buildx v0.38.0, BuildKit v0.35.2, Compose v5.6.0"}
 ---
 
 **What.** Cache reuse requires both flags. `--cache-from` reads cache;
@@ -65,6 +69,22 @@ Two important details from that example:
      cache-to: type=gha,scope=api,mode=max
      ```
 
+**GitHub Builder.** `docker/github-builder` (`build.yml` / `bake.yml`)
+disables caching by default (`cache: false`, `cache-mode: min`). Set
+`cache: true`, `cache-mode: max` and a distinct `cache-scope` per image.
+The scope otherwise defaults to the target name, or `buildkit` with no
+target, and the workflow appends the platform for distributed builds.
+`cache-mode` only picks the layers and grants no write access, so
+BUILDX-012's read-only triggers still apply. Not run live: GitHub Builder
+runs only in GitHub Actions; this rests on its docs and the workflow source.
+
+Source: https://github.com/docker/docs/blob/90c1b9e6bb9884162748baaccceb78117404dc0e/content/manuals/build/ci/github-actions/cache.md
+
+> … disables caching by default.
+> Set `cache: true` to import and export GitHub Actions cache. Set
+> `cache-mode: max` to export intermediate layers, and use `cache-scope` to
+> separate builds for different images.
+
 ECR and other registries that reject an image index as a cache image
 need `image-manifest=true`. It is the default since BuildKit v0.21
 (checked live on BuildKit v0.34.2: the cache export was an
@@ -77,7 +97,8 @@ for an older BuildKit:
 
 Cite: [Cache backends](https://docs.docker.com/build/cache/backends/),
 [GHA cache backend](https://docs.docker.com/build/cache/backends/gha/),
-[Registry cache backend](https://docs.docker.com/build/cache/backends/registry/).
+[Registry cache backend](https://docs.docker.com/build/cache/backends/registry/),
+[Enable cache with GitHub Builder](https://docs.docker.com/build/ci/github-actions/cache/#enable-cache-with-builder).
 
 **When NOT to apply.** When build time is dominated by I/O or external
 network (cache won't help). Cold-start CI with no prior runs (cache

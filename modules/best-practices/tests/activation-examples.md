@@ -184,12 +184,12 @@ Should activate:
 - "Is this subagent definition any good?"
 - "Write a PreToolUse hook that blocks pushes to main"
 - "Check my plugin.json and marketplace.json"
-- "Review this system prompt for Opus 5.5"
-- "What's CC-034?" / "What's PROMPT-004?" (rule-ID match)
+- "What's CC-034?" (rule-ID match)
 
 Should NOT activate:
 
 - "Add a rule to go-best-practices" / "what's the rule format here?" (→ meta-best-practices).
+- "Review this system prompt for Opus 5.5" (→ Anthropic's live prompting guide; the `PROMPT-` rules are retired).
 - "Call the Claude API from Python" with no prompt or config to review (→ the API reference, not a best-practices review).
 - "Write a GitHub Actions workflow" (→ repo-best-practices).
 
@@ -233,6 +233,22 @@ Should NOT activate:
 
 - "Which ruff rules should I enable?" (→ python-best-practices).
 - "Cache uv in CI" (→ uv-best-practices).
+
+## shell-best-practices
+
+Should activate:
+
+- "Review this install.sh"
+- "Why does my script exit when `(( i++ ))` runs?"
+- "Set up ShellCheck and shfmt in CI for our scripts"
+- "Is `which` or `command -v` better here?"
+- "My bats test passes even though the command failed"
+- "What's SH-016?" (rule-ID match)
+
+Should NOT activate:
+
+- "Harden the `run:` steps in this GitHub Actions workflow" (→ repo-best-practices).
+- "Shrink this Dockerfile's RUN layers" (→ containers-best-practices).
 
 ## qpkg-best-practices
 

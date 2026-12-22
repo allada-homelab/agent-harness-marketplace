@@ -3,6 +3,9 @@ type: Best-Practice Rule
 title: Declare a `[build-system]` when the project has entry points, is published, or sets `tool.uv.package = true`
 description: Declare a `[build-system]` when the project has entry points, is built or published, or sets `tool.uv.package = true`.
 tags: [packaging]
+generated: {by: "process:rules-sweep", at: "2026-12-21T11:26:18.285544Z"}
+verified:
+  - {by: "process:rules-sweep", at: "2026-12-21T11:26:18.285544Z", x-bp-against: "uv 0.14.0 (5fa93ac02c84)"}
 ---
 
 **What.** If any of these hold, the project's `pyproject.toml` needs a
@@ -17,7 +20,7 @@ tags: [packaging]
 demo = "demo:main"
 
 [build-system]
-requires = ["uv_build>=0.13.7,<0.14"]
+requires = ["uv_build>=0.14.0,<0.15"]  # see UVP-029: an older pin loses the bundled backend
 build-backend = "uv_build"
 ```
 

@@ -5,6 +5,9 @@ description: "`AGENTS.md` loads only when no project `CLAUDE.md` or `CLAUDE.loca
 tags: [compatibility, configuration]
 x-bp-when: claude-md
 x-bp-requires: claude-code>=2.1.277
+generated: {by: "agent:claude-code", at: "2026-12-21T15:35:39.316544Z"}
+verified:
+  - {by: "agent:claude-code", at: "2026-12-21T15:35:39.316544Z", x-bp-against: "code.claude.com docs 2026-12-21"}
 ---
 
 **What.** By default (Project instructions `claude-md-or-agents-md`),
@@ -25,6 +28,12 @@ second copy. Conversely, harnesses such as `dsh` that load `AGENTS.md`
 directly *and* also load `CLAUDE.md` (expanding `@AGENTS.md`) will inject
 `AGENTS.md` **twice** when `CLAUDE.md` uses `@AGENTS.md`, wasting context
 tokens and duplicating instructions.
+
+Source: https://code.claude.com/docs/en/memory#when-claude-code-reads-agents-md
+> By default, Claude reads `AGENTS.md` only when you have no `CLAUDE.md` in your working directory or above it.
+
+Source: https://code.claude.com/docs/en/memory#remove-an-earlier-agents-md-workaround
+> remove it. Once Claude reads `AGENTS.md` directly, the hook adds a second copy to the context.
 
 **How.** When only Claude Code plus agents that ignore `CLAUDE.md` (e.g.
 Codex) use the repo, import `@AGENTS.md` from `CLAUDE.md`:

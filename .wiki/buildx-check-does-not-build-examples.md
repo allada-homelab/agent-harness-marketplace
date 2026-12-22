@@ -6,6 +6,7 @@ tags: [testing, skills]
 generated: {by: okf-wiki/unknown, at: 2026-11-30T02:57:23Z}
 verified:
   - {by: okf-wiki/unknown, at: 2026-11-30T02:57:23Z, commit: b5873f5603ff}
+  - {by: okf-wiki/deepseek, at: 2026-12-06T17:32:17Z, commit: 4b976bf801a0}
 sources:
   - {id: s1, resource: https://github.com/allada-homelab/agent-harness-marketplace/pull/214, title: "best-practices 0.15.0 review: 11 container examples passed --check, 2 failed real builds"}
   - {id: s2, resource: https://github.com/allada-homelab/agent-harness-marketplace/pull/214, title: "Live builds on Docker Engine 29.9.0, Buildx 0.38.0, 2026-11-29"}
@@ -35,4 +36,4 @@ Create an isolated builder: `docker buildx create --name <n> --driver docker-con
 
 ## Verify
 
-- `modules/best-practices/skills/containers-best-practices/references/dockerfile.md` :: `DOCKER-029`
+- `modules/best-practices/skills/containers-best-practices/references/dockerfile/DOCKER-029--build-check-lint.md` :: `docker buildx build --check`

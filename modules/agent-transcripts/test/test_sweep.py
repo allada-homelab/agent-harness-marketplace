@@ -326,6 +326,33 @@ def test_sweep_writes_findings_db_without_a_jsonl(index, tmp_path):
     assert not (tmp_path / "sweeps").exists()  # no --out, no JSONL anywhere
 
 
+def test_duplicate_native_id_copies_sweep_once_into_the_store(index, tmp_path):
+    """Two raw copies of one session — same (harness, native_id), adjacent session ids —
+    must not crash the store's UNIQUE(harness, native_id, kind) key or double-count it.
+    The lowest session id's copy supplies the flags (repro: real index, 2026-10-10 and
+    2026-12-19; a full and a --since sweep both crashed on adjacent duplicate pairs)."""
+    first = index.session("dup")
+    index.call(first, "Bash", '{"command": "a"}', is_error=1, result="boom")
+    second = index.session("dup")  # the second raw copy: same native_id, new session row
+    index.call(second, "Bash", '{"command": "b"}', is_error=1, result="boom")
+    index.close()
+
+    rows, _ = sweep_into_store(tmp_path)
+    assert [r for r in rows if r[1] == "dup"] == [("claude", "dup", "tool_error", 1)]
+
+
+def test_duplicate_native_id_streams_only_the_lowest_id_copy(index, tmp_path):
+    first = index.session("dup")
+    index.call(first, "Bash", '{"command": "a"}', is_error=1, result="boom")
+    second = index.session("dup")
+    index.call(second, "Bash", '{"command": "b"}', is_error=1, result="boom")
+    index.close()
+
+    (rec,) = of_kind(run(tmp_path), "tool_error")
+    assert rec["count"] == 1  # the second copy's failing call is not scanned
+    assert rec["session_id"] == first
+
+
 def test_a_crash_mid_sweep_leaves_the_stored_flags_alone(index, tmp_path, monkeypatch):
     s = index.session("s1")
     for i in range(3):

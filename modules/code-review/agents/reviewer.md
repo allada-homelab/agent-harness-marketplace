@@ -60,7 +60,10 @@ suggests, within the same 25-call budget — do not treat it as five full
 passes. Then score each issue you keep, inline, using the scale below, and
 report `SCORE: <n>` and `WHY: <one sentence>` beside it instead of leaving it
 for a separate scorer. Drop anything you'd score below 80: the skill's
-filter step never runs for this tier, so you are the filter.
+filter step never runs for this tier, so you are the filter. Before scoring a
+bug 75 or more, read the code it rests on beyond the diff — the whole enclosing
+function with its decorators and guards, and one caller that reaches the
+flagged line; a path you could not show runs scores at most 25.
 
 ### Scale (for the `all` lens only)
 

@@ -7,6 +7,7 @@ binaries so tests replay recorded answers. Final stdout line is a stable interfa
 """
 import argparse
 import fcntl
+import functools
 import glob
 import json
 import os
@@ -36,12 +37,22 @@ class Fail(Exception):
 
 
 class _Retry(Exception):
-    """Internal: a transient gh failure inside classify()'s unresolved() callback. cmd_watch
-    catches this and treats it as 'keep polling' rather than a terminal verdict."""
+    """Internal: a transient gh failure (classify()'s unresolved() callback, a merge-queue read).
+    The caller's loop treats it as 'read again' rather than a terminal verdict."""
 
 
-def sh(*args, cwd=None, check=True, timeout=600):
-    p = subprocess.run([str(a) for a in args], cwd=cwd, text=True, capture_output=True, timeout=timeout)
+class _Gone(Exception):
+    """The directory a command was to run in no longer exists: a worktree removed mid-run."""
+
+
+def sh(*args, cwd=None, check=True, timeout=600, input=None):
+    try:
+        p = subprocess.run([str(a) for a in args], cwd=cwd, text=True, capture_output=True, timeout=timeout,
+                           input=input)
+    except FileNotFoundError as e:
+        if cwd is None or str(e.filename) != str(cwd):
+            raise  # the program itself is missing
+        raise _Gone(cwd) from e
     if check and p.returncode:
         raise Fail(f"{' '.join(map(str, args))} failed (rc {p.returncode}): {p.stderr.strip() or p.stdout.strip()}")
     return p.stdout.rstrip("\r\n")
@@ -97,6 +108,11 @@ def default_base(root):
         return "main"
 
 
+def protected(root, branch):
+    """A well-known long-lived branch name, or whatever this repo calls its default branch."""
+    return branch in PROTECTED or branch == default_base(root)
+
+
 def branch_base(root, branch):
     """The base branch recorded for `branch` by `start`, falling back to the repo default."""
     try:
@@ -129,6 +145,11 @@ def worktree_commands(root, verb):
     """`pr-flow -C <worktree> <verb>` for each worktree, so a refusal on main names the exact command."""
     cmds = [f"pr-flow -C {p} {verb}" for p, b in worktrees(root) if b and p.resolve() != root.resolve()]
     return "\n".join(cmds) or "(no worktree yet: pr-flow start <slug>)"
+
+
+def teardown_command(ctx, branch):
+    """What a shell sitting inside the worktree runs instead, so it never ends in a deleted directory."""
+    return f"cd {ctx.main_root} && pr-flow teardown {branch}"
 
 
 def worktree_for_branch(root, branch):
@@ -248,20 +269,24 @@ def copy_worktreeinclude(root, wt, rel_paths):
             shutil.copy2(src, dst)
 
 
-def stash_sha(root, tag):
-    for line in git("stash", "list", "--format=%H %gs", cwd=root).splitlines():
-        sha, subject = line.split(" ", 1)
+def _stash_entry(root, tag):
+    """(sha, stash@{n}) of the entry whose message ends with `tag`, or None."""
+    for line in git("stash", "list", "--format=%H %gd %gs", cwd=root).splitlines():
+        sha, ref, subject = line.split(" ", 2)
         if subject.endswith(tag):
-            return sha
+            return sha, ref
     return None
 
 
+def stash_sha(root, tag):
+    entry = _stash_entry(root, tag)
+    return entry and entry[0]
+
+
 def drop_stash(root, tag):
-    for line in git("stash", "list", "--format=%gd %gs", cwd=root).splitlines():
-        ref, subject = line.split(" ", 1)
-        if subject.endswith(tag):
-            git("stash", "drop", "-q", ref, cwd=root)
-            return
+    entry = _stash_entry(root, tag)
+    if entry:
+        git("stash", "drop", "-q", entry[1], cwd=root)
 
 
 def _resolve_carry_path(p, cwd, root_r):
@@ -310,10 +335,10 @@ def cmd_start(a):
             raise Fail("name a slug (pr-flow start <slug>), or adopt an open PR's branch with pr-flow start --pr <number>")
         else:
             base = a.base or default_base(root)
-            if a.slug in PROTECTED:
+            if protected(root, a.slug):
                 raise Fail(f"{a.slug} is a protected branch name")
             branch = a.slug if "/" in a.slug else f"feat/{a.slug}"
-        if branch in PROTECTED:
+        if protected(root, branch):
             raise Fail(f"{branch} is a protected branch name")
         real = ensure_worktree_dirs(root)
         existing = worktree_for_branch(root, branch)
@@ -394,20 +419,17 @@ def cmd_start(a):
         wt_created = False
         try:
             # An adopted PR continues from its head; new work starts from the base.
-            git("worktree", "add", "-q", "-b", branch, wt, f"origin/{branch if a.pr else base}", cwd=root)
+            # A new branch gets its upstream from `open`'s push; tracking the base until then would
+            # point `git pull` and an upstream-mode `git push` at it. An adopted PR tracks its own branch.
+            git("worktree", "add", "-q", *([] if a.pr else ["--no-track"]), "-b", branch, wt,
+                f"origin/{branch if a.pr else base}", cwd=root)
             wt_created = True
             git("config", f"branch.{branch}.pr-flow-base", base, cwd=root)
             copy_worktreeinclude(root, wt, include)
         except (Fail, OSError) as e:
             if wt_created:
-                try:
-                    git("worktree", "remove", "--force", wt, cwd=root)
-                except Fail:
-                    pass
-                try:
-                    git("branch", "-D", branch, cwd=root)
-                except Fail:
-                    pass
+                git("worktree", "remove", "--force", wt, cwd=root, check=False)
+                git("branch", "-D", branch, cwd=root, check=False)
             # The carried work is only in the stash at this point: put it back where it came from
             # before failing, so a failed start is a no-op rather than a hidden stash entry.
             if tag:
@@ -510,9 +532,13 @@ def pushed_head(cwd, branch):
         return None
 
 
+def _repo_target(owner, repo):
+    """`owner/repo` for a gh api path; gh fills the literal placeholder from the current repo."""
+    return f"{owner}/{repo}" if owner and repo else "{owner}/{repo}"
+
+
 def _runs_endpoint(sha, per_page, owner=None, repo=None):
-    target = f"{owner}/{repo}" if owner and repo else "{owner}/{repo}"
-    return f"repos/{target}/actions/runs?head_sha={sha}&per_page={per_page}"
+    return f"repos/{_repo_target(owner, repo)}/actions/runs?head_sha={sha}&per_page={per_page}"
 
 
 def workflow_runs_for(cwd, sha, owner=None, repo=None):
@@ -559,7 +585,10 @@ def _strip_yaml_comment(line):
     return line
 
 
-CI_EVENTS = ("pull_request", "pull_request_target", "push")
+# Events whose runs land on a PR's head. The review events start CI on an approval, after the PR
+# already reads mergeable.
+CI_EVENTS = ("pull_request", "pull_request_target", "push", "pull_request_review", "pull_request_review_comment")
+FILTERS = ("branches", "branches-ignore", "tags", "tags-ignore", "paths", "paths-ignore")
 
 
 def _indent(line):
@@ -570,58 +599,93 @@ def _mapping(lines):
     """[(key, inline value, nested lines)] for the YAML mapping (or `- item` list) in `lines`."""
     rows = [l for l in lines if l.strip()]
     out = []
+    is_list = bool(rows) and rows[0].lstrip().startswith("-")
     for l in rows:
-        if _indent(l) > _indent(rows[0]) and out:
+        # YAML lets a key's `- item` list sit at the key's own indent.
+        if out and (_indent(l) > _indent(rows[0]) or (not is_list and l.lstrip().startswith("-"))):
             out[-1][2].append(l)
         elif _indent(l) == _indent(rows[0]):
             s = l.strip()
             if s.startswith("-"):
-                out.append((s[1:].strip().strip("'\""), "", []))
+                out.append((s[1:].strip().strip("'\""), s[1:].strip(), []))  # the item, and as written
             else:
                 k, _, v = s.partition(":")
                 out.append((k.strip().strip("'\""), v.strip(), []))
     return out
 
 
+def _opaque(v):
+    """A YAML key or value this line reader does not interpret: an anchor, alias, tag, block scalar,
+    merge key, flow mapping or a flow list over several lines. Only a plain or quoted scalar and a
+    one-line `[...]` are read."""
+    return v[:1] in tuple("&*!|>{%@`?<") or (v.startswith("[") and not v.endswith("]"))
+
+
 def _yaml_list(val, nested):
+    """The items of a one-line `[...]` list, a scalar or a block list; None for a form this does not read."""
     if val.startswith("["):
-        return [x.strip().strip("'\"") for x in val.strip("[]").split(",") if x.strip()]
-    if val:
-        return [val.strip("'\"")]
-    return [k for k, _, _ in _mapping(nested)]
+        raw = [x.strip() for x in val.strip("[]").split(",") if x.strip()]
+    else:
+        raw = [val] if val else [written for _, written, _ in _mapping(nested)]
+    if _opaque(val) or any(map(_opaque, raw)):
+        return None
+    return [x.strip("'\"") for x in raw]
+
+
+def _patterns(val, nested):
+    """A filter's patterns; None when the list, or any pattern in it, cannot be read."""
+    items = _yaml_list(val, nested)
+    try:
+        for p in items or ():
+            re.compile(_filter_re(p.removeprefix("!")))
+    except re.error:
+        return None
+    return items
 
 
 def workflow_events(text):
     """{event: {filter: [patterns]}} for each CI_EVENTS trigger in a workflow's top-level `on:`.
 
-    Line-based on purpose (stdlib only). A form it does not read (an inline `{...}` mapping)
-    counts as the event with no filters, erring towards "CI runs"."""
+    Line-based on purpose (stdlib only). A form it does not read counts as the event with no
+    filters (or, for the whole `on:`, as every event), erring towards "CI runs"."""
     val, block = None, None
     for line in (_strip_yaml_comment(l) for l in text.splitlines()):
         if block is None:
             m = re.match(r"""^['"]?(on|true)['"]?\s*:(.*)$""", line)
             if m:
                 val, block = m.group(2).strip(), []
-        elif line.strip() and not line.startswith((" ", "\t")):
+        elif line.strip() and not line.startswith((" ", "\t", "- ")) and line.rstrip() != "-":
             break
         else:
             block.append(line)
     if val is None or block is None:
         return {}
-    if val.startswith("{"):
+    if val.startswith("{") and val.endswith("}"):
         return {e: {} for e in CI_EVENTS if re.search(rf"\b{e}\b", val)}
     if val:
-        return {e: {} for e in _yaml_list(val, []) if e in CI_EVENTS}
-    return {key: {} if v.startswith("{") else {f: _yaml_list(fv, fn) for f, fv, fn in _mapping(nested)}
-            for key, v, nested in _mapping(block) if key in CI_EVENTS}
+        events = _yaml_list(val, [])
+        return {e: {} for e in (CI_EVENTS if events is None else events) if e in CI_EVENTS}
+    rows = _mapping(block)
+    if any(_opaque(key) for key, _, _ in rows):
+        return {e: {} for e in CI_EVENTS}  # e.g. a `<<:` merge key brings in events this cannot see
+    out = {}
+    for key, v, nested in rows:
+        if key in CI_EVENTS:
+            filters = {} if _opaque(v) else {f: _patterns(fv, fn) for f, fv, fn in _mapping(nested) if f in FILTERS}
+            out[key] = {} if None in filters.values() else filters
+    return out
 
 
 def _filter_re(pat):
-    """GitHub's filter syntax: `*` stays inside a path segment, `**` crosses them, and `?`, `+`
-    and `[...]` act as in a regex."""
+    """GitHub's filter syntax: `*` stays inside a path segment, `**` crosses them, `?`, `+` and
+    `[...]` act as in a regex, and `\\` makes the next character literal."""
     out, i = "", 0
     while i < len(pat):
-        if pat.startswith("**/", i):
+        if pat[i] == "\\" and i + 1 < len(pat):
+            out, i = out + re.escape(pat[i + 1]), i + 2
+        elif pat[i] == "[" and (j := pat.find("]", i + 1)) > i:
+            out, i = out + pat[i:j + 1], j + 1
+        elif pat.startswith("**/", i):
             out, i = out + "(?:.*/)?", i + 3
         elif pat.startswith("**", i):
             out, i = out + ".*", i + 2
@@ -641,7 +705,7 @@ def _matches(patterns, value):
     return hit
 
 
-def _event_runs(event, filters, changed, branch, base):
+def _event_runs(event, filters, list_changed, branch, base):
     keys = filters.keys()
     if event == "push" and {"tags", "tags-ignore"} & keys and not {"branches", "branches-ignore"} & keys:
         return False  # a tags-only push trigger never fires on a branch push
@@ -650,6 +714,11 @@ def _event_runs(event, filters, changed, branch, base):
         return False
     if "branches-ignore" in keys and _matches(filters["branches-ignore"], ref):
         return False
+    if event == "push" or not {"paths", "paths-ignore"} & keys:
+        # A push's path filter is matched against that push's own diff, which a merge or rebase
+        # from the base widens past the PR's; it is not known here.
+        return True
+    changed = list_changed()
     if changed is None:
         return True
     if "paths" in keys and not any(_matches(filters["paths"], p) for p in changed):
@@ -657,29 +726,45 @@ def _event_runs(event, filters, changed, branch, base):
     return not ("paths-ignore" in keys and all(_matches(filters["paths-ignore"], p) for p in changed))
 
 
-def ci_workflow(ctx, cwd, head, base):
-    """The first workflow file that runs on this head, or None.
-
-    A workflow runs when a pull_request, pull_request_target or push trigger admits the branch and
-    the files the PR changes. Only None makes zero Actions runs mean "no CI applies"; with a
-    workflow that runs, zero runs only means GitHub has not registered it yet (seen minutes late).
-    """
+def _workflow_texts(ctx, cwd, head, base):
+    """[(name, text)] for every copy of a workflow GitHub may run on this PR: the head's, the
+    base's (pull_request runs the PR's merge commit, which holds a workflow the base gained after
+    the branch was cut), the default branch's (pull_request_target runs that one), and the
+    working tree's."""
     root = Path(git("rev-parse", "--show-toplevel", cwd=cwd))
-    files = sorted((root / ".github" / "workflows").glob("*.y*ml"))
-    changed = changed_paths(ctx, cwd, head) if files else None
-    for f in files:
-        try:
-            events = workflow_events(f.read_text())
-        except OSError:
-            return f.name
-        if any(_event_runs(e, flt, changed, ctx.branch, base) for e, flt in events.items()):
-            return f.name
+    out = [(f.name, f.read_text()) for f in sorted((root / ".github" / "workflows").glob("*.y*ml"))]
+    fetch_tracking(base, cwd)
+    ensure_commit(ctx, cwd, head)
+    for ref in dict.fromkeys([head, f"origin/{base}", f"origin/{default_base(root)}"]):
+        for path in git("ls-tree", "--name-only", ref, "--", ".github/workflows/", cwd=cwd).splitlines():
+            if path.endswith((".yml", ".yaml")):
+                out.append((f"{ref}:{path}", git("show", f"{ref}:{path}", cwd=cwd)))
+    return out
+
+
+def ci_workflow(ctx, cwd, head, base):
+    """The first workflow that runs on this head, or None.
+
+    A workflow runs when a trigger in CI_EVENTS admits the branch and the files the PR changes.
+    Only None makes zero Actions runs mean "no CI applies"; with a workflow that runs, zero runs
+    only means GitHub has not registered it yet (seen minutes late). A workflow that cannot be
+    read counts as one that runs.
+    """
+    try:
+        texts = _workflow_texts(ctx, cwd, head, base)
+    except (Fail, OSError, subprocess.TimeoutExpired) as e:
+        return f"(workflows unreadable: {e})"
+    # Listed only for a trigger with a path filter, and then once.
+    list_changed = functools.cache(lambda: changed_paths(ctx, cwd, head, base))
+    for name, text in texts:
+        if any(_event_runs(e, flt, list_changed, ctx.branch, base) for e, flt in workflow_events(text).items()):
+            return name
     return None
 
 
 def required_checks(cwd, base, owner=None, repo=None):
     """Check names branch protection or a ruleset requires on `base`; None when gh cannot say."""
-    target = f"{owner}/{repo}" if owner and repo else "{owner}/{repo}"
+    target = _repo_target(owner, repo)
     try:
         out = gh("api", f"repos/{target}/branches/{base}", "--jq",
                  ".protection.required_status_checks.contexts // [] | .[]", cwd=cwd)
@@ -715,14 +800,13 @@ def check_name(c):
     return c.get("name") or c.get("context")
 
 
-def run_id(c):
-    m = RUN_ID.search(c.get("detailsUrl") or "")
-    return int(m.group(1)) if m else 0
-
-
 def _run_job(c):
     m = RUN_ID.search(c.get("detailsUrl") or "")
     return (int(m.group(1)), int(m.group(2) or 0)) if m else (0, 0)
+
+
+def run_id(c):
+    return _run_job(c)[0]
 
 
 def live_checks(pr):
@@ -765,7 +849,7 @@ def unresolved_threads(cwd, number, owner=None, repo=None):
     outdated_n = 0
     cursor = None
     while True:
-        args = ["api", "graphql", "-f", f"query={THREADS_Q}", "-F", f"o={owner}", "-F", f"r={repo}",
+        args = ["api", "graphql", "-f", f"query={THREADS_Q}", "-f", f"o={owner}", "-f", f"r={repo}",
                 "-F", f"n={number}"]
         if cursor is not None:
             args += ["-f", f"c={cursor}"]
@@ -804,11 +888,12 @@ def human_gated(pr):
     return gates
 
 
-def classify(pr, unresolved, runs, required=None, draft_mode=False):
+def classify(pr, unresolved, runs, required=None, draft_mode=False, checks_settled=False):
     """Terminal verdict for a PR snapshot, or None to keep polling.
 
     `required`: check names branch protection requires (None when unknown); one not reported
-    yet is CI still to come, not a pass."""
+    yet is CI still to come, not a pass. `checks_settled`: cmd_watch has already waited out an
+    empty rollup, so no checks now means none are coming."""
     if pr.get("state") == "MERGED":
         return "merged"
     if pr.get("state") == "CLOSED":
@@ -827,25 +912,25 @@ def classify(pr, unresolved, runs, required=None, draft_mode=False):
         return None
     if "UNKNOWN" in (pr.get("mergeable"), pr.get("mergeStateStatus")):
         return "mergeable-unknown"
-    if pr.get("isDraft") and not draft_mode:
-        return "review"
     if pr.get("reviewDecision") == "CHANGES_REQUESTED":
         return "review"
     if unresolved() > 0:
         return "review"
-    if human_gated(pr):
+    if not checks and not checks_settled:
+        # No status checks have been reported for this head at all — could be a repo with no
+        # CI, or (far more often) the gap between `open`'s push and GitHub Actions registering
+        # its check runs. cmd_watch turns this into "keep polling for a grace window, then
+        # classify again with checks_settled" rather than trusting it on the first poll;
+        # classify() stays pure and just names the ambiguity. It comes before the verdicts
+        # below because each of them says CI is done ("CI is green; waiting on required review").
+        return "green-no-checks"
+    if human_gated(pr) or (pr.get("isDraft") and not draft_mode):
+        # Marking a draft ready is a person's step (or --merge's), never a fix round.
         return AWAITING
     # mergeStateStatus BEHIND is left green here: every merge method lands the change on the
     # current base, so a head that's merely behind needs no action before merging.
     if pr.get("mergeStateStatus") == "BLOCKED":
         return "review"
-    if not checks:
-        # No status checks have been reported for this head at all — could be a repo with no
-        # CI, or (far more often) the gap between `open`'s push and GitHub Actions registering
-        # its check runs. cmd_watch turns this into "keep polling for a grace window, then
-        # green" rather than trusting it on the first poll; classify() stays pure and just
-        # names the ambiguity.
-        return "green-no-checks"
     return "green"
 
 
@@ -895,10 +980,12 @@ def print_failed_logs(pr, cwd):
                 warn(f"could not fetch log for run {rid}: {e}")
 
 
-def merge_method(cwd):
-    """The `gh pr merge` method: a merge commit when the repo allows one, else rebase, else squash."""
-    allowed = json.loads(gh("repo", "view", "--json", "mergeCommitAllowed,rebaseMergeAllowed,squashMergeAllowed",
-                            cwd=cwd))
+def merge_method(cwd, pr=None):
+    """The `gh pr merge` method: a merge commit when the repo allows one, else rebase, else squash.
+    Reads `pr`'s repo when given (it may not be the cwd's), else the cwd's."""
+    owner, repo = pr_owner_repo(pr or {})
+    allowed = json.loads(gh("repo", "view", *([f"{owner}/{repo}"] if owner else []),
+                            "--json", "mergeCommitAllowed,rebaseMergeAllowed,squashMergeAllowed", cwd=cwd))
     for method, key in (("merge", "mergeCommitAllowed"), ("rebase", "rebaseMergeAllowed"),
                         ("squash", "squashMergeAllowed")):
         if allowed.get(key):
@@ -919,7 +1006,7 @@ def stacked_on(cwd, branch):
 def sync_hint(ctx, cwd, base):
     """How to bring the branch up to date with `base` so the repo's merge method still accepts it."""
     above = stacked_on(cwd, ctx.branch)
-    if above or base not in PROTECTED:
+    if above or not protected(cwd, base):
         # A stack is updated layer by layer by rebase; a merged-in base tangles every layer above it.
         return (f"git fetch origin && git rebase origin/{base}, git push --force-with-lease once the user "
                 f"says go; then rebase each PR stacked on {ctx.branch} ({', '.join(above) or 'none open'}) "
@@ -935,10 +1022,12 @@ def sync_hint(ctx, cwd, base):
     return f"git fetch origin && git merge origin/{base}, push"
 
 
-def do_merge(ctx, cwd, pr):
-    method = merge_method(cwd)
+def do_merge(ctx, cwd, pr, deadline):
+    method = merge_method(cwd, pr)
     try:
-        gh("pr", "merge", str(pr["number"]), f"--{method}", "--match-head-commit", pr["headRefOid"], cwd=cwd)
+        # The URL, not the number: a bare number resolves in the cwd's repo, which may hold its own
+        # already-merged PR of that number — gh then warns and exits 0 without merging this one.
+        gh("pr", "merge", pr.get("url") or str(pr["number"]), f"--{method}", "--match-head-commit", pr["headRefOid"], cwd=cwd)
     except Fail as e:
         rebase_cause = (", a merge commit on the branch (a rebase merge cannot replay one; "
                         f"{sync_hint(ctx, cwd, branch_base(ctx.main_root, ctx.branch))})") if method == "rebase" else ""
@@ -959,36 +1048,109 @@ def do_merge(ctx, cwd, pr):
                 break
         time.sleep(2 * SLEEP_SCALE)
     else:
-        raise Fail(f"merge requested but PR state is still {last_state or 'unknown'} after 5 reads; not tearing down")
+        # A PR GitHub holds in a merge queue (or for auto-merge) stays OPEN until the queue's
+        # own CI passes; wait on it for what is left of watch's --timeout.
+        queued, unread = None, 0
+        while True:
+            try:
+                last_state, q = merge_queue_state(cwd, pr)
+                unread = 0
+            except _Retry as e:
+                # A PR waiting in the queue is not lost by one failed read of it.
+                unread += 1
+                warn(str(e))
+                if unread >= 5:
+                    raise Fail("merge requested, but the merge queue state could not be read 5 times in a row; "
+                               "not tearing down — watch again once gh answers")
+                time.sleep(15 * SLEEP_SCALE)
+                continue
+            if last_state == "MERGED":
+                break
+            if q in (None, "UNMERGEABLE"):
+                raise Fail(f"merge requested but PR state is still {last_state or 'unknown'} after 5 reads"
+                           f"{' and the merge queue calls it UNMERGEABLE' if q else ''}; not tearing down")
+            if time.time() >= deadline:
+                print(f"PR is still waiting in the merge queue ({q}) at the watch timeout; not tearing down — "
+                      "watch again to keep waiting")
+                return "timeout"
+            if q != queued:
+                print(f"PR is in the merge queue ({q}); waiting for it to merge")
+                queued = q
+            time.sleep(15 * SLEEP_SCALE)
     print(f"merged {pr.get('url', '')}")
     return "merged"
 
 
-def changed_paths(ctx, cwd, head):
-    """Paths the PR changes at `head`, diffed against its base; None when git cannot list them."""
-    base = branch_base(ctx.main_root, ctx.branch)
+MERGE_QUEUE_Q = ("query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n)"
+                 "{state,isInMergeQueue,mergeQueueEntry{state},autoMergeRequest{enabledAt}}}}")
+
+
+def merge_queue_state(cwd, pr):
+    """(PR state, why GitHub holds it): its merge-queue entry state (QUEUED, AWAITING_CHECKS,
+    MERGEABLE, UNMERGEABLE, LOCKED), AUTO_MERGE when auto-merge is armed instead, or None when
+    GitHub holds it for neither. Raises _Retry when gh cannot say."""
+    owner, repo = pr_owner_repo(pr)
+    try:
+        out = json.loads(gh("api", "graphql", "-f", f"query={MERGE_QUEUE_Q}", "-f", f"o={owner}", "-f", f"r={repo}",
+                            "-F", f"n={pr['number']}", cwd=cwd))
+        node = out["data"]["repository"]["pullRequest"]
+    except (Fail, subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as e:
+        raise _Retry(f"could not read the merge queue state ({e})") from e
+    if node.get("isInMergeQueue"):
+        return node.get("state"), (node.get("mergeQueueEntry") or {}).get("state") or "QUEUED"
+    return node.get("state"), "AUTO_MERGE" if node.get("autoMergeRequest") else None
+
+
+def ensure_commit(ctx, cwd, head):
+    """Fetch the branch when `head` is not here yet (a watch by URL, a push from elsewhere)."""
+    if subprocess.run([GIT, "cat-file", "-e", f"{head}^{{commit}}"], cwd=cwd,
+                      capture_output=True, timeout=30).returncode != 0:
+        fetch_tracking(ctx.branch, cwd)
+
+
+def changed_paths(ctx, cwd, head, base):
+    """Paths the PR changes at `head`, diffed against `base`; None when git cannot list them.
+
+    `base` is the branch the PR targets now, which a retarget moves away from the one `start`
+    recorded. A moved file counts at both ends: its old path is a change too."""
     try:
         fetch_tracking(base, cwd)
-        if subprocess.run([GIT, "cat-file", "-e", f"{head}^{{commit}}"], cwd=cwd,
-                          capture_output=True, timeout=30).returncode != 0:
-            fetch_tracking(ctx.branch, cwd)
-        return git("-c", "core.quotePath=false", "diff", "--name-only", f"origin/{base}...{head}",
-                   cwd=cwd).splitlines()
+        ensure_commit(ctx, cwd, head)
+        return git("-c", "core.quotePath=false", "diff", "--name-only", "--no-renames",
+                   f"origin/{base}...{head}", cwd=cwd).splitlines()
     except (Fail, subprocess.TimeoutExpired):
         return None
 
 
-def paths_outside(ctx, cwd, head, prefixes):
+def paths_outside(ctx, cwd, head, base, prefixes):
     """Paths the PR changes at `head` that no prefix covers — None when git cannot list them.
 
     A prefix covers itself (an exact file) and everything under it as a directory. Diffed
     against the exact commit watch saw green, not the PR's current file list, so a push after
     that poll cannot sneak a file outside the prefixes past the check."""
-    changed = changed_paths(ctx, cwd, head)
+    changed = changed_paths(ctx, cwd, head, base)
     if not changed:
         return None
     roots = [prefix.strip("/") for prefix in prefixes]
     return [p for p in changed if not any(p == r or p.startswith(r + "/") for r in roots)]
+
+
+# A repo whose merge to its default branch deploys (CI redeploys production on push) says so
+# here; its first line names what a merge deploys. --merge-if-only never merges such a repo.
+DEPLOY_MARKER = ".agents/deploys-on-merge"
+
+
+def deploys_on_merge(cwd, base, head):
+    """What a merge deploys, per DEPLOY_MARKER at origin/<base> or at the PR head; None without one.
+
+    Read from git, not the working tree: the base is what the merge lands on, and a worktree can
+    lag it. Call after changed_paths, which fetches the base."""
+    for ref in filter(None, (f"origin/{base}", head)):
+        p = subprocess.run([GIT, "show", f"{ref}:{DEPLOY_MARKER}"], cwd=cwd, text=True, capture_output=True,
+                           timeout=30)
+        if p.returncode == 0:
+            return next((line.strip() for line in p.stdout.splitlines() if line.strip()), "a deploy")
+    return None
 
 
 def pr_merged_on_github(root, branch):
@@ -1017,6 +1179,38 @@ def pr_merged_on_github(root, branch):
     if any(pr.get("state") == "OPEN" for pr in prs):
         return False
     return any(pr.get("state") == "MERGED" and tip_in_pr_head(root, branch, pr) for pr in prs)
+
+
+def only_clean_local_merges(root, branch):
+    """True when `branch` was never pushed and every commit on it that origin lacks is a clean
+    two-parent merge, so deleting it loses nothing: e.g. a PR branch with the base merged in
+    locally for an e2e run. Origin's commits are its branch heads and PR heads (merged PRs'
+    included) that this clone has; a hand-resolved conflict or any other commit refuses."""
+    try:
+        heads = [l.split("\t") for l in git("ls-remote", "origin", "refs/heads/*", "refs/pull/*/head", cwd=root,
+                                             timeout=120).splitlines()]
+    except (Fail, subprocess.TimeoutExpired) as e:
+        warn(f"could not list origin's refs ({e}); not checking {branch} for local-only work")
+        return False
+    if any(ref == f"refs/heads/{branch}" for _, ref in heads):
+        return False  # teardown would delete origin's copy too
+    # Only origin's heads that are the branch's own commits or a local ref's tip can hold them. Set
+    # arithmetic, not an object lookup per sha: git rescans its packs for each one it lacks, which
+    # takes most of a minute on a repo with tens of thousands of PRs.
+    local = set(git("rev-list", branch, cwd=root).split()) | set(git("for-each-ref", "--format=%(objectname)",
+                                                                     cwd=root).split())
+    have = {sha for sha, _ in heads} & local
+    # %T %P: the commit's tree, then its parents.
+    rows = [r.split() for r in git("log", "--format=%T %P", branch, "--stdin", cwd=root,
+                                   input="--not\n" + "\n".join(have) + "\n").splitlines()]
+    if any(len(r) != 3 for r in rows):
+        return False
+    for tree, *parents in rows:
+        p = subprocess.run([GIT, "merge-tree", "--write-tree", *parents], cwd=root, text=True,
+                           capture_output=True, timeout=120)
+        if p.returncode or p.stdout.split()[0] != tree:
+            return False
+    return True
 
 
 def host_path(wt, root):
@@ -1060,11 +1254,79 @@ def devc_down(wt):
         warn(f"devc down {wt} failed (rc {p.returncode}): {err.strip()}; continuing")
 
 
+def stop_worktree_procs(wt):
+    # A dev server or watcher started from the worktree and detached from its shell (parent pid
+    # 1) outlives the worktree, holding its ports, with nothing left to find it by. Stop each such
+    # tree. A process with a live parent (an editor, a terminal) belongs to someone; a macOS .app
+    # opened on the worktree has parent pid 1 too, so it is spared by name.
+    try:
+        out = subprocess.run(["ps", "-axww", "-o", "pid=,ppid=,command="],
+                             capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return
+    procs, children = {}, {}
+    for line in out.splitlines():
+        f = line.split(None, 2)
+        if len(f) == 3:
+            pid, ppid = int(f[0]), int(f[1])
+            procs[pid] = (ppid, f[2])
+            children.setdefault(ppid, []).append(pid)
+    # git and ps may spell the path differently (/var vs /private/var on macOS).
+    here = re.compile("|".join(re.escape(n) for n in {str(wt), os.path.realpath(wt)}) + r"(?![\w.-])")
+    # Never this process or what launched it: `timeout 3600 pr-flow -C <worktree> watch --merge`,
+    # detached, names the worktree and has parent pid 1 too.
+    own, p = set(), os.getpid()
+    while p in procs and p not in own:
+        own.add(p)
+        p = procs[p][0]
+    tops = [pid for pid, (ppid, cmd) in procs.items() if ppid == 1 and pid != os.getpid() and pid not in own
+            and here.search(cmd) and ".app/Contents/" not in cmd]
+    if not tops:
+        return
+    tree = []
+    for pid in tops:
+        warn(f"stopping {pid} (still running from {wt}): {procs[pid][1][:120]}")
+        stack = [pid]
+        while stack:
+            p = stack.pop()
+            tree.append(p)
+            stack += children.get(p, [])
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        for pid in tree:
+            try:
+                os.kill(pid, sig)
+            except (ProcessLookupError, PermissionError):
+                pass
+        deadline = time.monotonic() + 5
+        while (tree := [p for p in tree if alive(p)]) and time.monotonic() < deadline:
+            time.sleep(0.2)
+        if not tree:
+            return
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
 def teardown(ctx, branch, dry_run=False, already_merged=False):
-    if branch in PROTECTED:
+    if protected(ctx.main_root, branch):
         raise Fail(f"{branch} is protected; outside the worktree, name the branch: pr-flow teardown <branch>")
     root = ctx.main_root
     wt = worktree_for_branch(root, branch)
+    if wt is None and not has_branch(root, branch):
+        # `watch --merge` tears down on merge, so a teardown after it finds nothing; with no
+        # local branch there is nothing to prove merged, and nothing here to delete.
+        if pushed_head(root, branch):
+            raise Fail(f"no local branch {branch}, but origin still has it; nothing here proves it merged, "
+                       "so it is left alone")
+        warn(f"no local branch or worktree for {branch}, nor on origin; already torn down")
+        return
     if wt is not None and wt.is_dir():
         dirty = git("status", "--porcelain", "--", ".", NOT_WORK, cwd=wt)
         if dirty:
@@ -1088,7 +1350,7 @@ def teardown(ctx, branch, dry_run=False, already_merged=False):
         ).returncode == 0
         # A squash or rebase merge lands the change as new commits, so the branch head is never an
         # ancestor of the base; GitHub's own merged state is the proof then.
-        if not merged and not pr_merged_on_github(root, branch):
+        if not merged and not pr_merged_on_github(root, branch) and not only_clean_local_merges(root, branch):
             raise Fail(f"branch {branch} is not merged into origin/{base} and GitHub has no merged PR for it; "
                        "refusing to delete it")
     if dry_run:
@@ -1096,14 +1358,25 @@ def teardown(ctx, branch, dry_run=False, already_merged=False):
         return
     if wt is not None:
         devc_down(host_path(wt, root))
+        stop_worktree_procs(wt)
         git("worktree", "remove", "--force", wt, cwd=root)
     git("branch", "-D", branch, cwd=root)
-    try:
-        if subprocess.run([GIT, "push", "-q", "origin", "--delete", branch],
-                          cwd=root, capture_output=True, text=True, timeout=120).returncode:
-            warn(f"remote branch {branch} already gone or not deletable; continuing")
-    except subprocess.TimeoutExpired:
-        warn(f"remote branch {branch} delete timed out; continuing")
+    above = stacked_on(root, branch)
+    if above:
+        # GitHub closes a PR whose base branch is deleted by a push, so the stack decides when.
+        warn(f"kept origin/{branch}: {len(above)} open PR(s) are based on it ({', '.join(above)}) and deleting "
+             f"it would close them. Retarget each (gh pr edit <url> --base {branch_base(root, branch)}), "
+             f"then: git push origin --delete {branch}")
+    else:
+        try:
+            p = subprocess.run([GIT, "push", "-q", "origin", "--delete", branch], cwd=root, capture_output=True,
+                               text=True, timeout=120, env=dict(os.environ, LC_ALL="C"))
+            # Already deleted (GitHub's delete-on-merge) is the usual case and needs no line.
+            if p.returncode and "remote ref does not exist" not in p.stderr:
+                reason = (p.stderr.strip().splitlines() or ["no reason given"])[-1]
+                warn(f"could not delete remote branch {branch} ({reason}); continuing")
+        except subprocess.TimeoutExpired:
+            warn(f"remote branch {branch} delete timed out; continuing")
     # No `git worktree prune`: `remove` already dropped this record, and a global prune deletes
     # every worktree whose path this process cannot see (a devcontainer's, seen from the host).
     try:
@@ -1124,7 +1397,7 @@ def _ordinal(n):
 def cmd_watch(a):
     cwd = Path.cwd()
     ctx = repo_ctx(cwd)
-    if not a.pr and (ctx.branch in PROTECTED or ctx.branch == "HEAD"):
+    if not a.pr and (protected(ctx.main_root, ctx.branch) or ctx.branch == "HEAD"):
         raise Fail(f"{ctx.branch} has no PR to watch; name the PR (pr-flow watch <number>) or watch a worktree's:\n"
                    + worktree_commands(ctx.main_root, "watch"))
     deadline = time.time() + a.timeout
@@ -1132,15 +1405,31 @@ def cmd_watch(a):
     threads = {"n": 0, "outdated": 0}
     consecutive_fails = 0
     no_checks_since = None
+
+    @functools.cache
+    def workflow_on(head, base):  # it fetches, so once per head rather than once per poll
+        return ci_workflow(ctx, cwd, head, base)
+
     stale_since = None
     grace_expired = False
     required, required_read, unknown_polls = None, False, 0
     while True:
         try:
             pr = poll(cwd, a.pr)
+        except _Gone:
+            # The worktree was torn down under a running watch (another session, a second watch
+            # that merged first). The PR is what is being watched, so carry on by its URL.
+            if not pr.get("url"):
+                raise
+            warn(f"{cwd} was removed; watching {pr['url']} from {ctx.main_root}")
+            cwd, a.pr = ctx.main_root, pr["url"]
+            os.chdir(cwd)
+            continue
         except (Fail, subprocess.TimeoutExpired) as e:
             consecutive_fails += 1
             warn(f"poll failed ({consecutive_fails} consecutive): {e}")
+            if "no pull requests found" in str(e) and consecutive_fails >= 3:
+                raise Fail(f"{ctx.branch} has no PR (gh found none in 3 polls); open one with `pr-flow open`")
             if consecutive_fails >= 10:
                 raise Fail("gh failed 10 polls in a row; giving up")
             verdict = None
@@ -1186,16 +1475,20 @@ def cmd_watch(a):
             # A merge the user authorized covers leaving draft; without this the watch ends on "PR is
             # a draft" and needs a second round. Re-polled before classifying, as GitHub updates it.
             readied = bool(pr.get("isDraft") and pr.get("state") == "OPEN" and (a.merge or (
-                a.merge_if_only and paths_outside(ctx, cwd, pr.get("headRefOid"), a.merge_if_only) == [])))
+                a.merge_if_only and paths_outside(ctx, cwd, pr.get("headRefOid"), base, a.merge_if_only) == []
+                and deploys_on_merge(cwd, base, pr.get("headRefOid")) is None)))
             if readied:
                 gh("pr", "ready", pr.get("url") or str(pr["number"]), cwd=cwd)
                 print(f"marked draft PR {pr.get('url', '')} ready for review: its merge is authorized")
-            try:
-                verdict = None if stale or readied else classify(
-                    pr, unresolved, lambda: newest_runs(cwd, pr.get("headRefOid") or "", owner=owner, repo=repo),
-                    required, a.draft)
-            except _Retry:
-                verdict = None
+            def judge(checks_settled=False):
+                try:
+                    return classify(
+                        pr, unresolved, lambda: newest_runs(cwd, pr.get("headRefOid") or "", owner=owner, repo=repo),
+                        required, a.draft, checks_settled)
+                except _Retry:
+                    return None
+
+            verdict = None if stale or readied else judge()
 
             unknown_polls = unknown_polls + 1 if verdict == "mergeable-unknown" else 0
             if unknown_polls >= MAX_UNKNOWN_POLLS:
@@ -1221,17 +1514,19 @@ def cmd_watch(a):
                     no_checks_since = now
                 elapsed = now - no_checks_since
                 runs = None
+                merge_state = pr.get("mergeStateStatus")
                 if (not grace_expired and elapsed >= a.no_runs_confirm
-                        and pr.get("mergeStateStatus") == "CLEAN" and required == set()
-                        and ci_workflow(ctx, cwd, pr.get("headRefOid") or "", base) is None):
+                        and merge_state in ("CLEAN", "BLOCKED") and required == set()
+                        and workflow_on(pr.get("headRefOid") or "", base) is None):
                     runs = workflow_runs_for(cwd, pr.get("headRefOid") or "", owner=owner, repo=repo)
                 if runs == 0 and elapsed >= a.no_runs_confirm:
+                    state = "mergeable" if merge_state == "CLEAN" else "held only by branch protection"
                     print(f"no workflow run exists for this head after {elapsed:.0f}s and GitHub reports it "
-                          "mergeable; no CI applies to this PR, treating as green")
-                    verdict = "green"
+                          f"{state}; no CI applies to this PR, treating as green")
+                    verdict = judge(checks_settled=True)
                 elif elapsed >= a.no_checks_grace:
                     print(f"no checks reported for this head after {elapsed:.0f}s; treating as green")
-                    verdict = "green"
+                    verdict = judge(checks_settled=True)
                     grace_expired = True
                 else:
                     verdict = None
@@ -1261,21 +1556,12 @@ def cmd_watch(a):
         if verdict == "checks-failed":
             print_failed_logs(pr, cwd)
         elif verdict == "review":
-            if pr.get("isDraft"):
-                print(f"PR is a draft; mark it ready with `gh pr ready {pr.get('url', '')}`, or watch its CI with "
-                      "`pr-flow watch --draft`")
-            else:
-                reasons = []
-                if threads["n"] > 0 or pr.get("reviewDecision") == "CHANGES_REQUESTED":
-                    reasons.append(f"{threads['n']} unresolved review thread(s) ({threads['outdated']} outdated, not counted); "
-                                   f"reviewDecision={pr.get('reviewDecision') or '-'}")
-                if pr.get("mergeStateStatus") == "BLOCKED":
-                    reasons.append("blocked by branch protection (approval or required check missing)")
-                if not reasons:
-                    reasons.append(f"{threads['n']} unresolved review thread(s) ({threads['outdated']} outdated, not counted); "
-                                   f"reviewDecision={pr.get('reviewDecision') or '-'}")
-                for r_line in reasons:
-                    print(r_line)
+            blocked = pr.get("mergeStateStatus") == "BLOCKED"
+            if threads["n"] > 0 or pr.get("reviewDecision") == "CHANGES_REQUESTED" or not blocked:
+                print(f"{threads['n']} unresolved review thread(s) ({threads['outdated']} outdated, not counted); "
+                      f"reviewDecision={pr.get('reviewDecision') or '-'}")
+            if blocked:
+                print("blocked by branch protection (approval or required check missing)")
         elif verdict == "conflict":
             print(f"conflicts with base; in the worktree: {sync_hint(ctx, cwd, branch_base(ctx.main_root, ctx.branch))}, "
                   "watch again")
@@ -1283,30 +1569,39 @@ def cmd_watch(a):
             print(f"{st['attempts'] - 1} fix rounds used on this PR and this {_ordinal(st['attempts'])} verdict is still {verdict}")
             verdict = "attempts-exhausted"
     elif verdict == AWAITING:
-        waits = human_gated(pr) + (["the draft to be marked ready for review"] if pr.get("isDraft") else [])
+        waits = human_gated(pr) + ([f"the draft to be marked ready for review (`gh pr ready {pr.get('url', '')}`)"]
+                                   if pr.get("isDraft") else [])
         print(f"CI is green; waiting on {', '.join(waits) or 'nothing CI-side (--draft never reports merge-ready)'}"
               " — a person's step, not a fix: report it and stop")
     elif verdict in ("green", "merged"):
         st["attempts"] = 0
         save_state(ctx, ctx.branch, st)
         if verdict == "green" and pr.get("mergeStateStatus") == "BEHIND":
-            base = branch_base(ctx.main_root, ctx.branch)
-            print(f"head is behind origin/{base}; a repo that requires up-to-date branches will refuse the merge "
-                  f"— in the worktree: {sync_hint(ctx, cwd, base)}, watch again")
+            recorded = branch_base(ctx.main_root, ctx.branch)
+            print(f"head is behind origin/{recorded}; a repo that requires up-to-date branches will refuse the merge "
+                  f"— in the worktree: {sync_hint(ctx, cwd, recorded)}, watch again")
     if verdict == "green" and (a.merge or a.merge_if_only):
         if grace_expired:
             print("this head's checks are unverified (none reported, or the PR head lagged the push); "
-                  "refusing --merge — merge by hand once you have evidence")
+                  "refusing --merge — once checks report on it, run pr-flow watch --merge again; if this "
+                  "change has no CI at all, the merge is the user's to make by hand")
         else:
             allowed = ", ".join(a.merge_if_only or [])
-            outside = paths_outside(ctx, cwd, pr.get("headRefOid"), a.merge_if_only) if a.merge_if_only else []
+            outside = paths_outside(ctx, cwd, pr.get("headRefOid"), base, a.merge_if_only) if a.merge_if_only else []
             if outside is None:
                 print(f"could not list the files this PR changes; not merging under --merge-if-only {allowed}")
             elif outside:
                 print(f"PR changes {len(outside)} path(s) outside {allowed} (e.g. {outside[0]}); "
                       "not merging — it needs the user's approval")
+            elif a.merge_if_only and (deploys := deploys_on_merge(cwd, base, pr.get("headRefOid"))) is not None:
+                print(f"this repo deploys on merge ({DEPLOY_MARKER}: {deploys}); a standing approval "
+                      "(--merge-if-only) does not cover a deploy — not merging; it needs the user's explicit go "
+                      "(then: pr-flow watch --merge)")
             else:
-                verdict = do_merge(ctx, cwd, pr)
+                verdict = do_merge(ctx, cwd, pr, deadline)
+    elif verdict == "green" and not grace_expired:
+        print("merge-ready. On the user's go, merge with `pr-flow watch --merge`, not `gh pr merge`: "
+              "it merges exactly this commit and tears the worktree down")
     if verdict == "merged" and (not ctx.is_main or worktree_for_branch(ctx.main_root, ctx.branch)):
         # Ruling 1: a PR merged by someone else may not yet be an ancestor of the base in
         # this worktree — teardown failing here must never turn a merged verdict into exit 2.
@@ -1318,8 +1613,8 @@ def cmd_watch(a):
         elif wt is not None and a.caller_cwd and a.caller_cwd.is_relative_to(wt.resolve()):
             # Removing it would leave the caller's shell in a deleted directory, so its next command
             # fails with a getcwd error that reads like a failed merge.
-            warn(f"merged; kept the worktree because your shell is inside it ({wt}). Tear it down with: "
-                 f"cd {ctx.main_root}, then pr-flow teardown {ctx.branch}")
+            warn(f"merged, but the worktree is still here because your shell is inside it ({wt}). "
+                 f"Finish with: {teardown_command(ctx, ctx.branch)}")
         else:
             try:
                 teardown(ctx, ctx.branch, already_merged=True)
@@ -1328,20 +1623,32 @@ def cmd_watch(a):
     return done("watch", verdict, pr.get("url", ""))
 
 
-# A PR states how it was checked, so a reviewer can rerun it and a missing check is visible.
-VERIFIED_BY = re.compile(r"^[ \t>*_-]*Verified by:[*_]*[ \t]*[\w`./]", re.M)
+def _body_line(label):
+    """A `<label>:` line with content on it or on the lines right after it, or a `## <label>`
+    heading with content under it before the next heading."""
+    return re.compile(rf"^(?:[ \t>*_-]*{label}:[*_]*[ \t]*(?:[\w`./]|(?=\n\s*\S))"
+                      rf"|#+[ \t]+{label}:?[ \t]*(?=\n\s*[^\s#]))", re.M)
+
+
+# A PR states how it was checked, so a reviewer can rerun it and a missing check is visible —
+# and, apart from that, whether the real entry point was exercised, so a unit test or a
+# synthetic input cannot pass for a live run.
+VERIFIED_BY = _body_line("Verified by")
+LIVE = _body_line("Live")
 # A non-test diff over SIMPLIFY_LINES needs a /simplify pass first, marked by a `Simplified:` trailer on HEAD.
 SIMPLIFY_LINES = 50
 TEST_PATH = re.compile(r"(^|/)(tests?|__tests__)/|(^|/)test_[^/]*$|_test\.[^/]*$|\.(spec|test)\.[^/]*$")
+# Prose is not what /simplify reviews: Markdown anywhere and everything under a repo's .wiki/.
+PROSE_PATH = re.compile(r"(^|/)\.wiki/|\.md$")
 
 
 def non_test_diff_lines(base, cwd):
-    """Added + deleted lines vs origin/<base>, outside test paths (binary files count 0)."""
+    """Added + deleted lines vs origin/<base>, outside test and prose paths (binary files count 0)."""
     n = 0
     for line in git("-c", "core.quotePath=false", "diff", "--numstat", "--no-renames", f"origin/{base}...HEAD",
                     cwd=cwd).splitlines():
         added, deleted, path = line.split("\t", 2)
-        if added != "-" and not TEST_PATH.search(path):
+        if added != "-" and not TEST_PATH.search(path) and not PROSE_PATH.search(path):
             n += int(added) + int(deleted)
     return n
 
@@ -1351,7 +1658,7 @@ def cmd_open(a):
     ctx = repo_ctx(cwd)
     if ctx.branch == "HEAD":
         raise Fail("HEAD is detached; switch to a branch or run `pr-flow start <slug>` first")
-    if ctx.branch in PROTECTED:
+    if protected(ctx.main_root, ctx.branch):
         raise Fail(f"refusing to open a PR from protected branch {ctx.branch}; open a worktree's:\n"
                    + worktree_commands(ctx.main_root, "open --body-file <path>"))
     base = branch_base(ctx.main_root, ctx.branch)
@@ -1393,6 +1700,12 @@ def cmd_open(a):
             raise Fail("the PR body needs a `Verified by:` line naming the command(s) you ran and what they "
                        "returned (e.g. `Verified by: pytest -q (84 passed)`); write it to a file and pass "
                        "--body-file <path> (or - for stdin)")
+        if not LIVE.search(body):
+            raise Fail("the PR body needs a `Live:` line beside `Verified by:`, naming the entry point and scenario "
+                       "you exercised on the real path (e.g. `Live: curl /v1/chat with a 72k prompt -> coherent "
+                       "reply`), or saying why not: `Live: NOT run — <why>`, or `Live: n/a — <why>` for a change "
+                       "with no runtime path (docs, wiki); a unit test or synthetic input is `Verified by:`, not "
+                       "`Live:`")
         if a.simplify_skipped:
             body = body.rstrip("\n") + f"\n\nSimplify skipped: {a.simplify_skipped}\n"
     if a.simplify_skipped:
@@ -1422,6 +1735,10 @@ def cmd_teardown(a):
         branch = f"feat/{branch}"
     if branch == "HEAD":
         raise Fail("HEAD is detached; name the branch: pr-flow teardown <branch>")
+    wt = worktree_for_branch(ctx.main_root, branch)
+    if wt is not None and a.caller_cwd and a.caller_cwd.is_relative_to(wt.resolve()):
+        raise Fail(f"your shell is inside the worktree this would remove ({wt}), which would leave it in a "
+                   f"deleted directory. Run: {teardown_command(ctx, branch)}")
     if not ctx.is_main:
         os.chdir(ctx.main_root)  # never end as a process whose cwd was just removed
     teardown(ctx, branch)
@@ -1437,7 +1754,12 @@ def cmd_gc(a):
     for path, branch in worktrees(root):
         if path.resolve() == root.resolve() or not branch:
             continue
-        if pr_merged_on_github(root, branch):
+        if a.caller_cwd and a.caller_cwd.is_relative_to(path.resolve()):
+            # As in watch: removing it would leave the caller's shell in a deleted directory.
+            warn(f"kept {branch}: your shell is inside its worktree ({path}). If it is merged, finish "
+                 f"with: {teardown_command(ctx, branch)}")
+            kept.append(branch)
+        elif pr_merged_on_github(root, branch):
             try:
                 teardown(ctx, branch, dry_run=a.dry_run, already_merged=True)
                 swept.append(branch)
@@ -1492,8 +1814,8 @@ def main(argv=None):
     m.add_argument("--draft", action="store_true",
                    help="watch a draft PR's CI; reports ci-green-awaiting-review, never green, so it never merges")
     w.add_argument("--timeout", type=float, default=3600)
-    w.add_argument("--interval", type=float, default=60)
-    w.add_argument("--interval-max", type=float, default=300)
+    w.add_argument("--interval", type=float, default=15)
+    w.add_argument("--interval-max", type=float, default=60)
     w.add_argument("--no-checks-grace", type=float, default=300,
                     help="seconds to keep polling an empty statusCheckRollup before treating it as green")
     w.add_argument("--no-runs-confirm", type=float, default=20,
@@ -1523,6 +1845,9 @@ def main(argv=None):
         return a.fn(a)
     except Fail as e:
         warn(str(e))
+        return 2
+    except _Gone as e:
+        warn(f"{e} was removed while pr-flow ran in it; run it again from the main checkout")
         return 2
 
 

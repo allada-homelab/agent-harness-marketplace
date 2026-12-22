@@ -9,10 +9,16 @@ export const meta = {
   ],
 }
 
-// args: the JSON scripts/prepare.py prints — { domain, subject, out_of_scope, live, floors, root,
-//   sources: [{name, repo, ref, sha}], shards: [{id, files: [{path, start, end}]}], topics, rulesDir, outDir }
-const { domain, subject, out_of_scope, live, floors, root, sources, shards, topics, rulesDir, outDir } = args
-const SRC = `these pinned upstream sources, checked out under ${root}: ${sources.map(s => `${s.name} (${s.repo} at ${s.ref}, commit ${s.sha.slice(0, 12)})`).join('; ')}`
+// args: the JSON scripts/prepare.py prints — { domain, mode, subject, out_of_scope, live, floors, root,
+//   sources: [{name, repo, ref, sha, base?, base_sha?}], shards: [{id, files: [{path, diff?, start, end}]}],
+//   topics, rulesDir, outDir }. mode "delta" reads only what changed since each source's base.
+const { domain, mode, subject, out_of_scope, live, floors, root, sources, shards, topics, rulesDir, outDir } = args
+const delta = mode === 'delta'
+const spent0 = budget.spent()
+const SRC = `these pinned upstream sources, checked out under ${root}: ${sources.map(s => `${s.name} (${s.repo} at ${s.ref}, commit ${s.sha.slice(0, 12)}${delta ? `; base ${s.base}, commit ${s.base_sha.slice(0, 12)}` : ''})`).join('; ')}`
+// Delta mode differs in what extractors read and which existing rules a judge reviews; everything else is shared.
+const DELTA = `This is a delta run: you read only what changed between each source's base and its pinned ref. A changed docs page comes as its unified diff; a changelog comes as the release entries after the base. Extract the practices the change adds, alters or removes, not the unchanged context around them. Quote an added or unchanged line from the file as it is now at ${root}/<path>, and give that file's line number (grep the file for the quote). For a statement the change removed or reversed that a rule may rest on, quote the removed line from the diff, give the diff file and its line as source, and say in practice that upstream removed it.`
+const REVIEWED = delta ? 'every rule a candidate names in existing_rule' : 'every rule in this topic'
 
 const EXTRACT = {
   type: 'object',
@@ -139,8 +145,10 @@ const extracted = await parallel(shards.map(s => () => agent(
   `Extract candidate best practices for ${subject} from ${SRC}.
 
 Read every one of these line ranges in full; paths are relative to ${root}:
-${s.files.map(f => `- ${f.path} lines ${f.start}-${f.end}`).join('\n')}
-
+${s.files.map(f => f.diff // only a delta has diffs; its changelog entries are plain line ranges
+    ? `- the changes to ${f.path}: lines ${f.start}-${f.end} of the diff ${f.diff}`
+    : `- ${f.path} lines ${f.start}-${f.end}`).join('\n')}
+${delta ? `\n${DELTA}\n` : ''}
 First read every topic's ${rulesDir}/references/<topic>/index.md (each existing rule's ID and one-line summary) so you can match items to existing rules.
 
 A best practice is advice a reviewer can check against a real repository: a setting or command to use, a footgun to avoid, a deprecation, a security, reproducibility or CI measure, a publishing step. Not a best practice: a description of a feature with no recommendation, installing the tool itself, internals with no user-facing consequence.
@@ -154,7 +162,7 @@ For each item:
 - behavioral: true when correctness depends on what a tool does at runtime (a default value, a flag's effect, preview vs stable, an error) rather than on file content alone.
 - existing_rule: the rule ID that already states this practice, or null.
 
-List every heading you read in \`sections\` with its disposition (items, no-practice, out-of-scope). That list is the coverage record, so include headings that yielded nothing. Do not edit any file.`,
+List every heading you read in \`sections\` with its disposition (items, no-practice, out-of-scope), and give each section's \`path\` exactly as listed above: for a diff, the docs path after "the changes to", never the diff file. That list is the coverage record, so include headings that yielded nothing. Do not edit any file.`,
   { label: `extract:${s.id}`, phase: 'Extract', schema: EXTRACT, model: 'sonnet', effort: 'medium' },
 )))
 
@@ -171,9 +179,17 @@ if (gaps.length) log(`coverage gaps: ${gaps.length} file(s) — ${gaps.map(g => 
 const items = extracted.flatMap((r, i) => (r ? r.items.map((it, j) => ({ ...it, id: `${shards[i].id}#${j + 1}` })) : []))
 const sections = extracted.filter(Boolean).flatMap(r => r.sections)
 log(`${items.length} candidate items from ${sections.length} sections`)
+if (delta && !items.length) {
+  return { domain, mode, sources, ledger: null, items: 0, sections: sections.length, gaps, failed_topics: [], skipped_topics: topics, output_tokens: budget.spent() - spent0 }
+}
+
+// A full run judges every topic, since it also reviews each existing rule; a delta run only the topics a change reached.
+const judged = delta ? topics.filter(t => items.some(it => it.topic === t)) : topics
+const skipped = topics.filter(t => !judged.includes(t))
+if (skipped.length) log(`no changed item for: ${skipped.join(', ')} — not judged`)
 
 const perTopic = await pipeline(
-  topics,
+  judged,
   topic => agent(
     `You judge the \`${topic}\` topic of the ${domain} rule set against ${SRC}.
 
@@ -188,7 +204,7 @@ ${JSON.stringify(items.filter(it => it.topic === topic))}
    - new: worth a new rule (rule = null);
    - reject: true but not worth a rule — niche, obvious, or only describes a feature (rationale says which).
    The bar for new: a reviewer of a typical repository can check it, and violating it has a concrete cost. Coverage is proven by this ledger, not by the number of rules.
-3. For every rule in ${topic}.md, report in \`existing\` whether the docs at these pins support it, contradict it, or are silent. Silent is not wrong: the rule may rest on another source.
+3. For ${REVIEWED}, report in \`existing\` whether the docs at these pins support it, contradict it, or are silent. Silent is not wrong: the rule may rest on another source.
 4. Set needs_live_check on any keep, update or new verdict whose correctness depends on runtime behavior (a default, a flag's effect, preview vs stable, an error), and give check_command: the exact shell command that would show it, using the tools as named here: ${live}
 Give verdict ids as ${topic}-1, ${topic}-2, …. Do not edit any file.`,
     { label: `judge:${topic}`, phase: 'Judge', schema: JUDGE, model: 'opus' },
@@ -214,7 +230,7 @@ Do not edit any file outside ${outDir}/live/.`,
   },
 )
 
-const failed = topics.filter((t, i) => !perTopic[i] || !perTopic[i].judged)
+const failed = judged.filter((t, i) => !perTopic[i] || !perTopic[i].judged)
 if (failed.length) log(`judge failed for: ${failed.join(', ')} — those topics are missing from the ledger`)
 
 phase('Assemble')
@@ -232,13 +248,15 @@ Read the "Version floors" and "Applicability" sections of ${rulesDir}/../../CONV
 2. Resolve conflicts across topics: one practice, one rule, in the most fitting topic.
 3. Define the applicability vocabulary: a small closed set of tags, each with a detect command an auditor can run on a repository (a file glob, a config key, a workflow step). Rules that apply to every project in this domain get the tag "core". Map every keep, update and new verdict's applies_when onto exactly one tag. If ${rulesDir}/SKILL.md already has an ## Applicability table, reuse its tags where they fit.
 4. ledger.json: a JSON array, one entry per verdict: {id, topic, verdict, rule, title, change, rationale, sources, tag, requires, live: {outcome, command, output_excerpt} | null}, then one entry per existing rule the docs contradict or are silent on: {rule, docs, note}.
-5. ledger.md: a human-readable report: a header (each source with its ref and commit, counts, coverage gaps), the vocabulary table, then per topic its new, update, keep and reject lists, each line citing sources.
+5. ledger.md: a human-readable report: a header (each source with its ref and commit, and its base in a delta run, counts, coverage gaps), the vocabulary table, then per topic its new, update, keep and reject lists, each line citing sources.
 Write both to ${outDir}/ledger.json and ${outDir}/ledger.md, and return their paths with the counts and the vocabulary.`,
   { label: 'assemble', phase: 'Assemble', schema: ASSEMBLE, model: 'opus' },
 )
 
 return {
-  domain, sources,
+  domain, mode, sources,
   ledger: ledger ? { json: ledger.json_path, md: ledger.md_path, counts: ledger.counts, vocabulary: ledger.vocabulary } : null,
-  items: items.length, sections: sections.length, gaps, failed_topics: failed,
+  items: items.length, sections: sections.length, gaps, failed_topics: failed, skipped_topics: skipped,
+  // Output tokens only, and the main loop's too if it worked during the run; the full cost is in the transcripts.
+  output_tokens: budget.spent() - spent0,
 }

@@ -16,10 +16,11 @@ command: `/best-practices:best-practices-audit` on Claude Code,
 | [`fastapi-best-practices`](skills/fastapi-best-practices/) | FastAPI services — structure, models, settings, dependencies, lifespan, errors, security, async DB, testing, deployment, observability (`FAPI-`, `OBS-`, `API-`) |
 | [`databases-best-practices`](skills/databases-best-practices/) | SQLite (connection PRAGMAs, WAL, writer/reader split, migrations) and PostgreSQL (pool sizing, migration locking and tests, row-lock order) (`SQLITE-`, `PG-`) |
 | [`repo-best-practices`](skills/repo-best-practices/) | Repository hygiene — pre-commit, Dependabot, secret scanning, task-runner/CI parity, CODEOWNERS, GitHub Actions hardening (`REPO-`) |
+| [`shell-best-practices`](skills/shell-best-practices/) | Shell scripts in bash and POSIX sh — structure, quoting, error handling, portability, security, and ShellCheck, shfmt and bats tooling (`SH-`) |
 | [`go-best-practices`](skills/go-best-practices/) | Go — layout, errors, concurrency, `net/http`, security, modules, quality, testing (`GO-`) |
 | [`grpc-best-practices`](skills/grpc-best-practices/) | gRPC — proto design, error model, deadlines, streaming, interceptors, security, tooling, performance (`GRPC-`) |
 | [`qpkg-best-practices`](skills/qpkg-best-practices/) | QNAP QPKG packages — QDK build and metadata, static binaries for x86_64/ARM models, service scripts, install/upgrade/uninstall, QTS integration, signing and patching vendor packages (`QPKG-`) |
-| [`claude-code-best-practices`](skills/claude-code-best-practices/) | Claude Code configuration — CLAUDE.md, rules, skills, subagents, hooks and permissions, output styles, plugins, MCP — and API prompts for current Claude models, plus a review procedure (`CC-`, `PROMPT-`) |
+| [`claude-code-best-practices`](skills/claude-code-best-practices/) | Claude Code configuration — CLAUDE.md, rules, skills, subagents, hooks and permissions, output styles, plugins, MCP — plus a review procedure (`CC-`) |
 | [`meta-best-practices`](skills/meta-best-practices/) | Format spec for the library — rule IDs, severity, entry structure, authoring tools |
 | [`best-practices-audit`](skills/best-practices-audit/) | Whole-repo audit against every rule skill through a fill-in checklist (pass / fix / review / n/a per rule, split across agents by topic file), then per-finding approval of every fix |
 
@@ -33,15 +34,17 @@ Dockerfile for a uv-based Python project hits both containers and uv.
 
 What a `best-practices-audit` run does:
 
-1. writes a checklist with `tools/rules.py checklist`: `00-overview.md` has
-   a row per skill and per applicability tag (`applies` / `n/a`; an `n/a`
-   exempts the rules behind it), and each topic gets its own file with one
-   row per rule;
+1. writes a checklist with `tools/rules.py checklist --repo <repo>`:
+   `00-overview.md` has a row per skill and per applicability tag
+   (`applies` / `n/a`; an `n/a` exempts the rules behind it), the tag rows
+   already marked from their Detect commands' output, and each topic gets
+   its own file with one row per rule;
 2. marks every rule `pass`, `fix` (with a severity judged for this repo),
    `review` (a question for the user) or `n/a`, each with evidence —
    several agents can split the work by topic file;
-3. finishes only when `tools/rules.py checklist --verify` exits 0, then
-   prints one report;
+3. finishes only when `tools/rules.py checklist --verify` exits 0, which
+   also records each rule's status outside the repository, then prints one
+   report;
 4. walks the `fix` rows in severity order, asking before each fix. It never
    autofixes, never deletes or moves files, and never runs builds or `docker`.
 
@@ -62,6 +65,8 @@ tools/new-skill.sh <domain>                                   # scaffolds skills
 tools/rules.py new <skill> <topic> <PREFIX> <slug> "Title"    # writes the next rule file as a stub
 tools/rules.py render                                         # topic index.md files, root index.md, SKILL.md finding-rules blocks
 tools/rules.py lint                                           # filenames, IDs, frontmatter, tags, four-part body, dead links
+tools/rules.py quotes [<skill>...]                            # each Source: quote still appears at its URL (network)
+tools/rules.py results                                        # each rule's statuses across recorded audits (which rules never apply)
 tools/rules.py stamp <file>... --by <actor> [--changed] ...   # provenance: generated / verified / sources, with the real time
 ```
 
@@ -125,4 +130,9 @@ Where the reference generalized model-specific advice, the rule now names
 the model (PROMPT-007, PROMPT-008, CC-055). Its review procedure became
 `references/review.md`. Its companion `updating-agent-practices`
 self-refresh skill is not carried, because this library changes through
-reviewed, versioned rule edits.
+reviewed, versioned rule edits. On 2026-12-20 the 28 `PROMPT-` rules and
+11 `CC-` rules that explained how Claude Code works were retired: that
+guidance changes with each release, and the live docs keep it current
+(<https://code.claude.com/docs/en/best-practices>,
+<https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices>).
+The set keeps the rules that judge files a repository contains.

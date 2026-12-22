@@ -34,6 +34,7 @@ and [PEP 440](https://peps.python.org/pep-0440/) (versioning).
 * [PY-063](PY-063--build-sdist-and-wheel.md) - Build with `uv build` or `python -m build` — both produce sdist + wheel together. Verify with `twine check dist/*` before upload; a `.md`/`.rst` readme sets its content type, other suffixes need `content-type`.
 * [PY-107](PY-107--py-typed-marker.md) - Typed libraries ship an empty `py.typed` marker inside the import package (beside `__init__.py`) and confirm the wheel contains it — without it type checkers treat the package as untyped.
 * [PY-109](PY-109--aggregate-extras-self-reference.md) - Build aggregate extras by self-reference (`all = ["your-project[gui,cli]"]`) instead of copying each extra's dependencies.
+* [PY-132](PY-132--optional-extras-stay-optional.md) - Import extra-only dependencies inside the feature that needs them, or guard the import and raise an error naming the extra to install; keep one CI job that imports the package without extras.
 
 ## When: `publish`
 

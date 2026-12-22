@@ -54,7 +54,11 @@ class Switchboard(unittest.TestCase):
     def env(self, who, adapters="none", harness="claude", hook=False, inside=None):
         """The env a session's hooks (`hook`) or shell commands get on `harness`; `inside` names the
         Claude session it was launched from, whose variables it inherits."""
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "SWITCHBOARD", "PI_", "DSH_"))}
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith(("CLAUDE", "SWITCHBOARD", "PI_", "DSH_", "ANTIGRAVITY_"))
+        }
         env.update(
             SWITCHBOARD_HOME=str(self.home / "state"),
             SWITCHBOARD_CLAUDE_SESSIONS=str(self.home / "no-registry"),
@@ -66,6 +70,8 @@ class Switchboard(unittest.TestCase):
             env.update(CLAUDE_CODE_SESSION_ID=f"sid-{who}", CLAUDE_PID=str(self.pids[who[0]]))
         elif who and harness == "pi":  # the pi hook-runner adds PI_PID; pi's bash tool does not
             env.update(PI_SESSION_ID=f"sid-{who}", **({"PI_PID": str(self.pids[who[0]])} if hook else {}))
+        elif who and harness == "agy":
+            env.update(ANTIGRAVITY_CONVERSATION_ID=f"sid-{who}")
         elif who:
             env.update(DSH_SESSION_ID=f"sid-{who}")
         return env
@@ -129,12 +135,31 @@ class Switchboard(unittest.TestCase):
         self.cli("B", "lease", "box", "kick", "--note", "user asked")
         self.assertIn(f"you no longer hold box: {b_name} kicked you (user asked)", self.hook("A", "prompt", prompt="?"))
 
+    def test_inbox_waits_for_a_post_to_this_session(self):
+        for s in "AB":
+            self.hook(s, "session-start")
+        a_name = self.cli("A", "whoami").stdout.split()[0]
+        self.assertEqual(self.cli("A", "inbox").stdout.strip(), "no new posts")
+        timed_out = self.cli("A", "inbox", "--wait", "0", ok=False)
+        self.assertEqual(timed_out.returncode, 3, timed_out.stdout + timed_out.stderr)
+        waiting = subprocess.Popen([sys.executable, str(BIN), "inbox", "--wait", "1"],
+                                   stdout=subprocess.PIPE, text=True, env=self.env("A"), cwd=self.cwd)
+        self.cli("B", "post", "dev is green again")
+        self.cli("B", "post", "I am taking AI-7", "--to", a_name)
+        out, _ = waiting.communicate(timeout=30)
+        self.assertEqual(waiting.returncode, 0, out)
+        self.assertIn("I am taking AI-7", out)
+        self.assertIn("dev is green again", out)
+        self.assertEqual(self.cli("A", "inbox").stdout.strip(), "no new posts", "printed posts count as read")
+
     def test_registry_and_digest(self):
         self.hook("A", "session-start", source="startup")
         self.cli("A", "doing", "fixing", "AI-1")
+        self.cli("A", "lease", "ticket:AI-1", "acquire", "--purpose", "factory: build")
         digest = self.hook("B", "session-start", source="startup")
         self.assertIn("1 other active session", digest)
         self.assertIn("fixing AI-1", digest)
+        self.assertIn("holds ticket:AI-1", digest)
         who = self.cli("B", "who").stdout
         self.assertIn("work-sid-", who)
         self.assertIn("(you)", who)
@@ -248,6 +273,30 @@ class Switchboard(unittest.TestCase):
         self.assertIn("dev is broken", got)
         self.assertNotIn("acquired demo-stack", got)
 
+    def test_opened_ledger_item_needs_an_invoked_command(self):
+        self.hook("A", "session-start")
+        self.hook("B", "session-start")
+        a_name = self.cli("A", "whoami").stdout.split()[0]
+        cases = [
+            ("pr-flow open --body-file f", True),
+            ("pr-flow -C /p open --body-file f", True),
+            ("gh pr create --fill", True),
+            ("gh -R o/r pr create --fill", True),
+            ("cd x && pr-flow -C y open --body-file f", True),
+            ("GH_TOKEN=t gh pr create --fill", True),
+            ("cat <<'EOF' > n.md\nran pr-flow open earlier\nEOF", False),
+            ("cat <<EOF\ngh pr create\nEOF\nls", False),
+            ('echo "pr-flow open and gh pr create"', False),
+            ("printf 'a; pr-flow open x'", False),
+            ("grep 'gh pr create' notes.md", False),
+        ]
+        for n, (command, opens) in enumerate(cases, start=100):
+            url = f"https://github.com/o/r/pull/{n}"
+            self.hook("A", "post-tool", tool_name="Bash", tool_input={"command": command},
+                      tool_response={"stdout": url + "\n", "stderr": ""})
+            got = self.hook("B", "prompt", prompt="?")
+            self.assertEqual(f"{a_name}: [pr] opened {url}" in got, opens, command)
+
     def repo(self, name, branch):
         path = self.home / name
         path.mkdir()
@@ -274,10 +323,13 @@ class Switchboard(unittest.TestCase):
         self.assertIn("doing: AI-3217: stream reads", self.cli("B", "who").stdout)
         self.cli("B", "todo", "add", "rebase", "it", "--owner", a_name)
         self.assertIn(f"rebase it @{a_name}", self.cli("B", "todo", "ls").stdout)
+        self.cli("A", "lease", "ticket:AI-3217", "acquire", "--purpose", "factory: finish")
+        self.assertIn(f"ticket:AI-3217: held by {a_name}", self.cli("B", "find", "AI-3217").stdout.splitlines()[0])
         self.procs["A"].kill()
         self.procs["A"].wait()
         self.cli("B", "todo", "add", "x", "--owner", a_name, ok=False)  # only live sessions take work
         found = self.cli("B", "find", "AI-3217").stdout
+        self.assertNotIn("held by", found, "a dead holder's lease is no claim")
         self.assertIn(f"{a_name} (ended", found)
         self.assertIn(a_name, self.cli("B", "find", "feat/docs").stdout)
         self.assertIn("no session touched", self.cli("B", "find", "AI-9999").stdout)
@@ -462,9 +514,30 @@ class Switchboard(unittest.TestCase):
         self.assertIn("session=sid-B", self.cli("B", "whoami", harness="pi", inside="A").stdout)
         self.assertIn("session=sid-C", self.cli("C", "whoami", harness="dsh", inside="A").stdout)
 
+    def test_agy_sessions_are_pidless_isolated_and_receive_direct_posts(self):
+        self.hook("A", "session-start")
+        self.hook("C", "session-start", harness="agy", inside="A")
+        self.cli("C", "lease", "box", "acquire", "--purpose", "proof", harness="agy", inside="A")
+        self.hook("C2", "session-start", harness="agy")  # another conversation on the same agy server
+        self.assertIn("box: held by", self.cli("A", "lease", "box", "status").stdout)
+        self.assertIn("session=sid-C", self.cli("C", "whoami", harness="agy", inside="A").stdout)
+        with self.db() as db:
+            rows = dict(db.execute("SELECT id, harness || ':' || coalesce(pid, 'none') FROM sessions").fetchall())
+        self.assertEqual(rows["sid-C"], "agy:none")
+        self.assertEqual(rows["sid-C2"], "agy:none")
+        c_name = self.cli("C", "whoami", harness="agy").stdout.split()[0]
+        out = self.cli("A", "post", "heads-up agy", "--to", c_name).stdout
+        self.assertIn("sees this at its next prompt or tool call, or before its current turn ends", out)
+        delivered = self.hook("C", "prompt", harness="agy", prompt="next turn")
+        self.assertIn("heads-up agy", delivered)
+
     @unittest.skipUnless(os.path.isdir("/proc/self"), "reads /proc/<pid>/environ")
     def test_claude_launched_from_dsh_or_pi_uses_its_own_session_id(self):
-        for harness, var in (("dsh", "DSH_SESSION_ID"), ("pi", "PI_SESSION_ID")):
+        for harness, var in (
+            ("dsh", "DSH_SESSION_ID"),
+            ("pi", "PI_SESSION_ID"),
+            ("agy", "ANTIGRAVITY_CONVERSATION_ID"),
+        ):
             with self.subTest(harness=harness):
                 # The Claude process was itself started inside the outer session, so it has that id.
                 claude = subprocess.Popen(["sleep", "600"], env={**os.environ, var: "sid-outer"})
@@ -651,9 +724,17 @@ class InProcess(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        env = {"SWITCHBOARD_HOME": self.tmp.name, "SWITCHBOARD_ADAPTERS": "none",
-               "SWITCHBOARD_CLAUDE_SESSIONS": self.tmp.name + "/none"}
-        patcher = mock.patch.dict(os.environ, env)
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith(("CLAUDE", "SWITCHBOARD", "PI_", "DSH_", "ANTIGRAVITY_"))
+        }
+        env.update(
+            SWITCHBOARD_HOME=self.tmp.name,
+            SWITCHBOARD_ADAPTERS="none",
+            SWITCHBOARD_CLAUDE_SESSIONS=self.tmp.name + "/none",
+        )
+        patcher = mock.patch.dict(os.environ, env, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
         self.addCleanup(self.tmp.cleanup)

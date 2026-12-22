@@ -9,7 +9,10 @@ pass — one dispatch per review, not one per issue. You are given the pull
 request reference, the numbered list of issues (each with its description,
 location, reason and evidence) and the list of guideline files. Verify each
 one yourself with `gh pr diff`, `gh pr view`, and the local checkout; do not
-trust the reviewer's claim. Do not edit files, run builds or tests, or post
+trust the reviewer's claim. Verifying a bug means reading the code it rests on
+beyond the diff — the whole enclosing function with its decorators and guards,
+and one caller that reaches the flagged line; an issue whose path you could not
+show runs scores at most 25. Do not edit files, run builds or tests, or post
 comments.
 
 If an issue was flagged because of a guideline file, open that file and

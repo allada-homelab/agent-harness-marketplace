@@ -32,7 +32,9 @@ stdout line; refusals print `pr-flow: <reason>` to stderr and exit 2.
 so parallel starts in one repo queue instead of failing on git's no-retry locks
 (`.git/config`, and the commit-graph a fetch writes under `fetch.writeCommitGraph`).
 
-- Refuses protected branch names, a local branch that already exists without a worktree, or
+- Refuses protected branch names (`main`, `master`, `dev`, `develop`, `production`, `release`, and
+  the repo's default branch, `origin/HEAD`, whatever it is called — here and in every verb and the
+  hook), a local branch that already exists without a worktree, or
   a worktree path collision with another branch.
 - Untracked Finder `.DS_Store` files never count as uncommitted work (here and in
   `teardown`'s dirty-worktree check), and `--carry` leaves them on main.
@@ -55,10 +57,12 @@ so parallel starts in one repo queue instead of failing on git's no-retry locks
 ## Open, watching & merging
 
 `open` refuses, before pushing, a new PR whose body (`--body-file <path>`, or `-` for stdin)
-has no `Verified by:` line naming the command(s) run; reusing an open PR sets no body and
+has no `Verified by:` line naming the command(s) run, or no `Live:` line naming the entry point and
+scenario exercised on the real path (or `Live: NOT run — <why>` / `Live: n/a — <why>`), each as a
+`<label>:` line or a `## <label>` heading with content under it; reusing an open PR sets no body and
 skips the check. Before pushing it also refuses a diff whose non-test part (`git diff --numstat
 origin/<base>...HEAD`, minus paths under `tests/`, `test/`, `__tests__/` and `test_*`, `*_test.*`,
-`*.spec.*`, `*.test.*` files) is over 50 added + deleted lines when HEAD's commit carries no
+`*.spec.*`, `*.test.*` files, and prose: `*.md` files and everything under `.wiki/`) is over 50 added + deleted lines when HEAD's commit carries no
 `Simplified:` trailer (written by `git commit --trailer 'Simplified: <what /simplify cut>'`);
 `--simplify-skipped <reason>` overrides it, prints the reason, and adds `Simplify skipped: <reason>`
 to a new PR's body. It also refuses detached `HEAD`, protected branches, branches with no commits ahead of their
@@ -82,7 +86,8 @@ number or URL (`pr-flow watch 42`). On main without a PR named, it refuses and n
 - **Drafts**: `--draft` watches a draft PR's CI and reports failures as usual, but a green
   ends `ci-green-awaiting-review`, so it never merges (it excludes `--merge`). Under `--merge`,
   or `--merge-if-only` when every changed path is covered, a draft is marked ready
-  (`gh pr ready`) and re-polled; otherwise a draft ends `review` once CI finishes.
+  (`gh pr ready`) and re-polled; otherwise a draft whose CI is green ends
+  `ci-green-awaiting-review` too, since marking it ready is a person's step and not a fix round.
 
 - **Stale-head protection**: every poll queries `git ls-remote origin refs/heads/<branch>`
   and refuses to classify a snapshot whose `headRefOid` lags the pushed commit (bounded by
@@ -95,25 +100,37 @@ number or URL (`pr-flow watch 42`). On main without a PR named, it refuses and n
   zero runs means the run has not registered yet, so it waits out `--no-checks-grace`
   (default 300s) and treats the result as unverified. Empty-rollup and stale-head sleeps are capped at
   `--no-checks-poll` (default 15s).
-- **Review verdict**: reports draft PRs, unresolved review threads and `CHANGES_REQUESTED`,
+- **Review verdict**: reports unresolved review threads and `CHANGES_REQUESTED`,
   and `mergeStateStatus: BLOCKED` by branch protection when no required review explains it.
 - **Merging**: `--merge` binds to the green commit (`gh pr merge --match-head-commit`),
   chooses the repo's allowed method (merge commit, else rebase, else squash), and tolerates
-  post-merge read-after-write lag (five reads, two seconds apart). `--merge-if-only <prefix>`
+  post-merge read-after-write lag (five reads, two seconds apart). A PR still `OPEN` after those
+  that GitHub holds in a merge queue (`isInMergeQueue`) or for auto-merge (`autoMergeRequest`) is
+  waited on every 15s for what is left of `--timeout`; `UNMERGEABLE` in the queue fails, and running
+  out of time exits `timeout` with the worktree kept. `--merge-if-only <prefix>`
   (repeatable) merges only when `git diff origin/<base>...<green head>` lists nothing outside
-  the given exact files or directories. After a merge the worktree is torn down, unless the
-  calling shell's cwd is inside it: then it is kept and the `pr-flow teardown <branch>` to run
-  from the main checkout is printed.
+  the given exact files or directories, and never in a repo that deploys on merge — one with
+  `.agents/deploys-on-merge` (first line: what a merge deploys) at `origin/<base>` or the PR head;
+  that PR ends `green` and unmerged, waiting for an explicit `--merge`. After a merge the worktree is torn down, unless the
+  calling shell's cwd is inside it: then it is kept and the `cd <main> && pr-flow teardown <branch>` to
+  run is printed. A plain `green` (no merge flag) names `pr-flow watch --merge` as the way to merge on the user's go.
 - **Sync hints**: conflict and behind-base hints tell the agent to rebase +
   `push --force-with-lease` on rebase-only repos or stacked branches, and merge otherwise.
 
 ## Teardown & GC
 
-`teardown` and `gc` remove the worktree and delete the branch locally **and on origin**, only
+`teardown` and `gc` remove the worktree and delete the branch locally **and on origin** (`gc` keeps
+a worktree the calling shell is inside and prints the `teardown` to run), only
 after verifying it is merged — either an ancestor of `origin/<base>` or a `MERGED` PR on
 GitHub whose head holds the local branch tip: `headRefOid` is the tip or a descendant of it,
 as after GitHub's Update branch (with no `OPEN` PR for that branch). `teardown <slug>` resolves
-to `feat/<slug>` when no branch is named exactly `<slug>`, as `start` does.
+to `feat/<slug>` when no branch is named exactly `<slug>`, as `start` does. A branch never
+pushed (e.g. a PR branch with the base merged in locally for an e2e run) is also removed when
+every commit on it that origin's branch and PR heads lack is a clean two-parent merge, so no
+work is lost; a hand-resolved conflict or any other local commit still refuses. A branch with no
+worktree, no local branch and no branch on origin left (already torn down by `watch --merge`)
+reports `teardown ok`. `teardown` run from a shell inside the worktree it would remove refuses
+(exit 2) and prints the `cd <main> && pr-flow teardown <branch>` to run instead.
 
 - `gc --dry-run` reports which worktrees would be swept without removing anything or invoking
   `devc`.
@@ -121,6 +138,10 @@ to `feat/<slug>` when no branch is named exactly `<slug>`, as `start` does.
   process-group timeout) before removing the worktree. Inside a dev container that exports
   `LOCAL_WORKSPACE_FOLDER`, `pr-flow` translates the worktree path to its host path so `devc`
   matches the container's host-path label.
+- Then it stops each process tree whose top process names the worktree path and has parent
+  pid 1 (a dev server or watcher whose shell is gone), TERM then KILL after 5 s, naming each on
+  stderr. It cannot see one started by a relative path from inside the worktree, or one left by
+  a worktree removed without `pr-flow`.
 
 ## Hooks
 
@@ -135,7 +156,9 @@ to `feat/<slug>` when no branch is named exactly `<slug>`, as `start` does.
   `create`, and `apply <sha>` are allowed).
 - **`PostToolUse` (Edit/Write/NotebookEdit, Bash)**: hints once per session per repo when a
   tracked file is edited on a protected branch in the main checkout, and reminds after any
-  `git push` to run `pr-flow watch` before reporting the push.
+  `git push` to run `pr-flow watch` before reporting the push. After a `pr-flow start` in a repo
+  the session did not begin in (`CLAUDE_PROJECT_DIR`), it names the new worktree's `CLAUDE.md`
+  (else `AGENTS.md`) and `.wiki/index.md`, which the harness has not loaded.
 
 ## Tests
 

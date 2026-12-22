@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from pr_flow_testlib import git, run
+from pr_flow_testlib import gh_calls, git, run
 
 
 def pr(state="OPEN", checks=(), mergeable="MERGEABLE", review="", head="h1", number=7,
@@ -31,10 +31,6 @@ def opened(repo):
 
 def last(r):
     return r.stdout.strip().splitlines()[-1]
-
-
-def gh_calls(wt):
-    return [json.loads(l) for l in (wt / ".gh-log").read_text().splitlines()]
 
 
 def commit(wt, path):
@@ -178,11 +174,20 @@ def test_review_threads_and_changes_requested(repo):
     assert r.returncode == 12
 
 
-def test_draft_pr_is_review(repo):
+def test_a_green_draft_waits_on_a_person_and_is_not_a_fix_round(repo):
     _, wt = opened(repo)
-    r = run("watch", cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS")], isDraft=True)]})
-    assert r.returncode == 12
-    assert "draft" in r.stdout
+    draft = {"pr_view": [pr(checks=[check("SUCCESS")], isDraft=True)]}
+    for _ in range(7):  # more than MAX_ATTEMPTS: a fix-class verdict would end attempts-exhausted
+        r = run("watch", cwd=wt, replay=draft)
+    assert r.returncode == 16 and last(r).startswith("pr-flow: watch ci-green-awaiting-review")
+    assert "the draft to be marked ready for review" in r.stdout
+
+
+def test_a_draft_with_changes_requested_is_still_review_and_says_why(repo):
+    _, wt = opened(repo)
+    r = run("watch", cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS")], isDraft=True,
+                                                    review="CHANGES_REQUESTED")]})
+    assert r.returncode == 12 and "reviewDecision=CHANGES_REQUESTED" in r.stdout
 
 
 def test_blocked_merge_state_is_review(repo):
@@ -198,7 +203,7 @@ def test_no_checks_polls_within_grace_then_green_when_check_arrives(repo):
             replay={"pr_view": [pr(checks=[]), pr(checks=[]), pr(checks=[check("SUCCESS")])]})
     assert r.returncode == 0, r.stderr
     assert last(r) == "pr-flow: watch green https://github.com/o/r/pull/7"
-    calls = [json.loads(l) for l in (wt / ".gh-log").read_text().splitlines()]
+    calls = gh_calls(wt)
     assert sum(1 for c in calls if c[:2] == ["pr", "view"]) >= 3
 
 
@@ -220,8 +225,8 @@ def test_merge_refuses_on_grace_expired_green(repo):
     _, wt = opened(repo)
     r = run("watch", "--merge", "--no-checks-grace", "0", cwd=wt, replay={"pr_view": [pr(checks=[])]})
     assert r.returncode == 0, r.stderr
-    assert "refusing --merge" in r.stdout
-    calls = [json.loads(l) for l in (wt / ".gh-log").read_text().splitlines()]
+    assert "refusing --merge" in r.stdout and "pr-flow watch --merge again" in r.stdout
+    calls = gh_calls(wt)
     assert not any(c[:2] == ["pr", "merge"] for c in calls)
 
 
@@ -295,7 +300,7 @@ def test_stale_pr_head_after_push_keeps_polling(repo):
             replay={"pr_view": [pr(checks=[check("SUCCESS")], head="stale"), pr(checks=[check("SUCCESS")], head=pushed)]})
     assert r.returncode == 0, r.stderr
     assert "stale" in r.stderr and pushed[:7] in r.stderr
-    calls = [json.loads(l) for l in (wt / ".gh-log").read_text().splitlines()]
+    calls = gh_calls(wt)
     assert sum(1 for c in calls if c[:2] == ["pr", "view"]) == 2
 
 
@@ -337,7 +342,7 @@ def test_stale_pr_head_past_grace_is_classified_but_merge_refuses(repo):
     assert r.returncode == 0, r.stderr
     assert "classifying it anyway" in r.stderr
     assert "refusing --merge" in r.stdout
-    calls = [json.loads(l) for l in (wt / ".gh-log").read_text().splitlines()]
+    calls = gh_calls(wt)
     assert not any(c[:2] == ["pr", "merge"] for c in calls)
 
 
@@ -430,7 +435,7 @@ def test_skipped_and_neutral_checks_count_as_passed(repo):
     r = run("watch", cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS"), check("SKIPPED"), check("NEUTRAL")])]})
     assert r.returncode == 0, r.stderr
     assert last(r) == "pr-flow: watch green https://github.com/o/r/pull/7"
-    calls = [json.loads(l) for l in (wt / ".gh-log").read_text().splitlines()]
+    calls = gh_calls(wt)
     assert sum(1 for c in calls if c[:2] == ["pr", "view"]) == 1
 
 
@@ -462,7 +467,7 @@ def test_no_runs_is_not_proof_when_a_workflow_runs_on_every_pr(repo):
     assert r.returncode == 0, r.stderr
     assert "no CI applies" not in r.stdout
     assert "refusing --merge" in r.stdout
-    calls = [json.loads(l) for l in (wt / ".gh-log").read_text().splitlines()]
+    calls = gh_calls(wt)
     assert not any(c[0] == "api" and "/actions/runs" in c[1] for c in calls)
 
 
@@ -485,7 +490,7 @@ def test_no_workflow_runs_but_not_clean_falls_back_to_unverified_grace(repo):
             replay={"pr_view": [pr(checks=[], mergeStateStatus="UNSTABLE")], "workflow_runs": 0})
     assert r.returncode == 0, r.stderr
     assert "no checks reported" in r.stdout and "refusing --merge" in r.stdout
-    calls = [json.loads(l) for l in (wt / ".gh-log").read_text().splitlines()]
+    calls = gh_calls(wt)
     assert not any(c[0] == "api" and "/actions/runs" in c[1] for c in calls)
 
 
@@ -501,7 +506,7 @@ def test_workflow_runs_exist_keeps_polling_until_check_arrives(repo):
 def test_runs_lookup_failure_falls_back_to_grace(repo):
     _, wt = opened(repo)
     r = run("watch", "--merge", "--no-runs-confirm", "0", "--no-checks-grace", "0", cwd=wt,
-            replay={"pr_view": [pr(checks=[])], "runs_fail": True})
+            replay={"pr_view": [pr(checks=[], head=commit(wt, "docs/a.md"))], "runs_fail": True})
     assert r.returncode == 0, r.stderr
     assert "could not list workflow runs" in r.stderr
     assert "refusing --merge" in r.stdout
@@ -613,7 +618,7 @@ def test_graphql_review_threads_paginates_across_pages(repo):
     r = run("watch", cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS")])], "graphql_responses": gql})
     assert r.returncode == 12
     assert "1 unresolved review thread(s)" in r.stdout
-    calls = [json.loads(l) for l in (wt / ".gh-log").read_text().splitlines()]
+    calls = gh_calls(wt)
     # Owner/repo parsed from pr["url"], so gh repo view was never needed!
     assert not any(c[:2] == ["repo", "view"] for c in calls)
     gql_calls = [c for c in calls if c[:2] == ["api", "graphql"]]
@@ -642,7 +647,7 @@ def test_workflow_runs_deferred_until_no_runs_confirm_elapsed(repo):
     r = run("watch", "--interval", "0", "--no-runs-confirm", "999", cwd=wt,
             replay={"pr_view": [pr(checks=[]), pr(checks=[check("SUCCESS")])], "workflow_runs": 0})
     assert r.returncode == 0, r.stderr
-    calls = [json.loads(l) for l in (wt / ".gh-log").read_text().splitlines()]
+    calls = gh_calls(wt)
     assert not any(c[0] == "api" and "/actions/runs" in c[1] for c in calls)
 
 
@@ -796,6 +801,21 @@ def test_watch_by_number_tears_down_the_prs_worktree_after_merge(repo):
     assert not wt.exists()
 
 
+def test_merge_by_url_from_another_repos_checkout_merges_that_url(repo):
+    # Watching a PR by URL from a different repo's checkout: a bare-number `gh pr merge` would
+    # resolve the number in the cwd's repo, find its own merged PR and exit 0 without merging.
+    root, wt = opened(repo)
+    url = "https://github.com/o/r/pull/7"
+    r = run("watch", url, "--merge", cwd=root,
+            replay={"pr_view": [{**pr(checks=[check("SUCCESS")], head=git("rev-parse", "HEAD", cwd=wt)),
+                                 "headRefName": "feat/w"}], "cwd_pr_merged": True})
+    assert r.returncode == 0, r.stderr
+    assert last(r).startswith("pr-flow: watch merged")
+    calls = gh_calls(root)
+    assert [c[2] for c in calls if c[:2] == ["pr", "merge"]] == [url]
+    assert all("o/r" in c for c in calls if c[:2] == ["repo", "view"] and any("mergeCommitAllowed" in a for a in c))
+
+
 def test_merge_from_outside_with_dash_c_tears_the_worktree_down(repo):
     root, wt = opened(repo)
     r = run("-C", str(wt), "watch", "--merge", cwd=root,
@@ -811,7 +831,7 @@ def test_merged_while_the_callers_shell_is_in_the_worktree_keeps_it_and_names_th
             replay={"pr_view": [pr(state="MERGED", head=git("rev-parse", "HEAD", cwd=wt))]})
     assert r.returncode == 0 and last(r).startswith("pr-flow: watch merged")
     assert wt.exists()
-    assert f"cd {root}, then pr-flow teardown feat/w" in r.stderr
+    assert f"cd {root} && pr-flow teardown feat/w" in r.stderr
 
 
 def test_merge_marks_a_draft_ready_then_merges(repo):
@@ -830,7 +850,7 @@ def test_merge_if_only_leaves_a_draft_with_paths_outside_the_prefix_as_draft(rep
     git("push", "-q", "-u", "origin", "feat/w", cwd=wt)
     r = run("-C", str(wt), "watch", "--merge-if-only", ".wiki/", cwd=root,
             replay={"pr_view": [pr(checks=[check("SUCCESS")], head=head, isDraft=True)]})
-    assert r.returncode == 12, r.stderr
+    assert r.returncode == 16, r.stderr
     assert not any(c[:2] == ["pr", "ready"] for c in gh_calls(root))
     assert "gh pr ready https://github.com/o/r/pull/7" in r.stdout
 
@@ -856,3 +876,159 @@ def test_outside_a_git_checkout_the_refusal_names_dash_c(repo, tmp_path):
     r = run("watch", cwd=tmp_path)
     assert r.returncode == 2
     assert "pass -C <repo or worktree path>" in r.stderr and "Traceback" not in r.stderr
+
+
+def test_merge_if_only_counts_the_path_a_file_was_moved_from(repo):
+    root, wt = opened(repo)
+    (wt / ".wiki").mkdir()
+    git("mv", "README.md", ".wiki/readme.md", cwd=wt)
+    git("commit", "-q", "-m", "move", cwd=wt)
+    git("push", "-q", "-u", "origin", "feat/w", cwd=wt)
+    r = run("-C", str(wt), "watch", "--merge-if-only", ".wiki/", cwd=root,
+            replay={"pr_view": [pr(checks=[check("SUCCESS")], head=git("rev-parse", "HEAD", cwd=wt))]})
+    assert "1 path(s) outside .wiki/ (e.g. README.md)" in r.stdout, r.stdout + r.stderr
+    assert not any(c[:2] == ["pr", "merge"] for c in gh_calls(root))
+
+
+def test_merge_if_only_diffs_against_the_base_the_pr_targets_now(repo):
+    # Started on feat/a, then retargeted to main: a merge would land feat/a's commits as well.
+    root, _ = repo
+    assert run("start", "a", cwd=root).returncode == 0
+    a = root / ".claude" / "worktrees" / "feat-a"
+    commit(a, "code.py")
+    git("push", "-q", "-u", "origin", "feat/a", cwd=a)
+    assert run("start", "w", "--base", "feat/a", cwd=root).returncode == 0
+    wt = root / ".claude" / "worktrees" / "feat-w"
+    head = commit(wt, ".wiki/note.md")
+    git("push", "-q", "-u", "origin", "feat/w", cwd=wt)
+    r = run("-C", str(wt), "watch", "--merge-if-only", ".wiki/", cwd=root,
+            replay={"pr_view": [dict(pr(checks=[check("SUCCESS")], head=head), baseRefName="main")]})
+    assert "1 path(s) outside .wiki/ (e.g. code.py)" in r.stdout, r.stdout + r.stderr
+    assert not any(c[:2] == ["pr", "merge"] for c in gh_calls(root))
+
+
+def review_required(checks=(), head="h1"):
+    return pr(checks=checks, review="REVIEW_REQUIRED", mergeStateStatus="BLOCKED", head=head)
+
+
+def test_required_review_with_no_checks_yet_waits_for_ci_before_calling_it_green(repo):
+    _, wt = opened(repo)
+    r = run("watch", cwd=wt, replay={"pr_view": [review_required(), review_required([check("FAILURE")])]})
+    assert last(r).startswith("pr-flow: watch checks-failed"), r.stdout + r.stderr
+    assert "CI is green" not in r.stdout
+
+
+def test_required_review_with_no_checks_past_the_grace_window_is_awaiting_review(repo):
+    _, wt = opened(repo)
+    r = run("watch", "--merge", "--no-checks-grace", "0", cwd=wt, replay={"pr_view": [review_required()]})
+    assert r.returncode == 16, r.stdout + r.stderr
+    assert "no checks reported for this head" in r.stdout and "waiting on required review" in r.stdout
+    assert not any(c[:2] == ["pr", "merge"] for c in gh_calls(wt))
+
+
+def test_required_review_on_a_repo_without_ci_is_awaiting_review_after_the_runs_check(repo):
+    _, wt = opened(repo)
+    r = run("watch", "--no-runs-confirm", "0", cwd=wt,
+            replay={"pr_view": [review_required(head=commit(wt, "docs/a.md"))], "workflow_runs": 0,
+                    "rules_plan_403": True})
+    assert r.returncode == 16, r.stdout + r.stderr
+    assert "no CI applies" in r.stdout and "waiting on required review" in r.stdout
+
+
+def test_watch_carries_on_from_the_main_checkout_when_its_worktree_is_removed(repo):
+    root, wt = opened(repo)
+    going = pr(checks=[check("", "IN_PROGRESS")])
+    r = run("-C", str(wt), "watch", cwd=root,
+            replay={"pr_view": [going, {"__fail__": True, "__rmtree__": str(wt)}, going, pr(checks=[check("SUCCESS")])]})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert last(r) == "pr-flow: watch green https://github.com/o/r/pull/7"
+    assert f"{wt} was removed; watching https://github.com/o/r/pull/7 from {root}" in r.stderr
+
+
+def test_a_worktree_removed_in_the_middle_of_a_poll_ends_the_watch_with_a_message(repo):
+    root, wt = opened(repo)
+    r = run("-C", str(wt), "watch", cwd=root,
+            replay={"pr_view": [dict(pr(checks=[check("", "IN_PROGRESS")]), __rmtree__=str(wt))]})
+    assert r.returncode == 2
+    assert "was removed while pr-flow ran in it" in r.stderr and "Traceback" not in r.stderr
+
+
+def test_watch_on_a_branch_without_a_pr_stops_after_three_polls(repo):
+    _, wt = opened(repo)
+    r = run("watch", cwd=wt,
+            replay={"pr_view": [{"__fail__": 'no pull requests found for branch "feat/w"'}]})
+    assert r.returncode == 2
+    assert "feat/w has no PR" in r.stderr and "pr-flow open" in r.stderr
+    assert len(gh_calls(wt)) == 3
+
+
+def test_graphql_owner_and_repo_are_sent_as_strings(repo):
+    # gh turns a `-F` value that looks like a number or boolean into one, and the query wants strings
+    # (a repo named 2048, an owner named true).
+    _, wt = opened(repo)
+    r = run("watch", cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS")])]})
+    assert r.returncode == 0, r.stderr
+    call = next(c for c in gh_calls(wt) if c[:2] == ["api", "graphql"])
+    assert call[call.index("o=o") - 1] == "-f" and call[call.index("r=r") - 1] == "-f"
+    assert call[call.index("n=7") - 1] == "-F"
+
+
+def test_green_names_the_merge_command_to_use_on_the_users_go(repo):
+    _, wt = opened(repo)
+    r = run("watch", cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS")])]})
+    assert r.returncode == 0 and last(r).startswith("pr-flow: watch green")
+    assert "pr-flow watch --merge" in r.stdout and "gh pr merge" in r.stdout
+
+
+@pytest.mark.parametrize(("yaml_body", "changed"), [
+    ("on:\n  pull_request:\n    paths:\n    - 'src/**'\n", "src/a.py"),          # a list at its key's indent
+    ("on:\n- push\n- pull_request\n", "README.md"),                            # the same, at the top level
+    ("on:\n  pull_request:\n    paths: ['db/[0-9]*.sql']\n", "db/5_add.sql"),     # a [...] range
+    ("on:\n  pull_request:\n    paths: ['c\\+\\+/**']\n", "c++/main.cpp"),   # an escaped special character
+    ("on:\n  push:\n    branches: [main]\n    paths: &p ['src/**']\n  pull_request:\n    paths: *p\n",
+     "src/a.py"),                                                                    # an anchor and its alias
+    ("on:\n  pull_request:\n    paths: [\n      'src/**'\n    ]\n", "src/a.py"),  # a list over several lines
+    ("on: [\n  push,\n  pull_request\n]\n", "README.md"),
+    ("on:\n  push:\n    paths: ['src/**']\n", "docs/x.md"),                       # a push diff can be wider than the PR's
+    ("on:\n  pull_request_review:\n    types: [submitted]\n", "README.md"),        # CI that starts on approval
+    ("on:\n  pull_request:\n    paths: |\n      src/**\n", "src/a.py"),            # a block scalar
+    ("on:\n  pull_request:\n    paths: !!seq ['src/**']\n", "src/a.py"),           # a tag
+    ("x: &t\n  pull_request: {}\non:\n  <<: *t\n", "src/a.py"),                     # a merge key
+    ("on:\n  pull_request:\n    paths: ['src/**', '!src/a[']\n", "src/a.py"),     # a pattern that cannot compile
+])
+def test_zero_runs_is_not_no_ci_for_a_trigger_form_github_runs(repo, yaml_body, changed):
+    _, wt = opened(repo)
+    wf = wt / ".github" / "workflows"
+    wf.mkdir(parents=True)
+    (wf / "ci.yml").write_text(yaml_body + "jobs: {}\n")
+    r = run("watch", "--merge", "--no-runs-confirm", "0", "--no-checks-grace", "0", cwd=wt,
+            replay={"pr_view": [pr(checks=[], head=commit(wt, changed))], "workflow_runs": 0})
+    assert r.returncode == 0, r.stderr
+    assert "no CI applies" not in r.stdout and "refusing --merge" in r.stdout
+
+
+def test_zero_runs_is_not_no_ci_when_the_base_gained_a_workflow_after_the_branch(repo):
+    # pull_request runs the workflow in the PR's merge commit, so a base-only workflow runs too.
+    root, wt = opened(repo)
+    wf = root / ".github" / "workflows"
+    wf.mkdir(parents=True)
+    (wf / "ci.yml").write_text("on: pull_request\njobs: {}\n")
+    git("add", ".github", cwd=root)
+    git("commit", "-q", "-m", "ci", cwd=root)
+    git("push", "-q", "origin", "main", cwd=root)
+    r = run("watch", "--merge", "--no-runs-confirm", "0", "--no-checks-grace", "0", cwd=wt,
+            replay={"pr_view": [pr(checks=[], head=commit(wt, "docs/a.md"))], "workflow_runs": 0})
+    assert r.returncode == 0, r.stderr
+    assert "no CI applies" not in r.stdout and "refusing --merge" in r.stdout
+
+
+def test_a_list_at_its_keys_indent_still_allows_the_no_ci_green_for_a_docs_change(repo):
+    _, wt = opened(repo)
+    wf = wt / ".github" / "workflows"
+    wf.mkdir(parents=True)
+    (wf / "ci.yml").write_text("on:\n  pull_request:\n    paths:\n    - 'src/**'\njobs: {}\n")
+    r = run("watch", "--merge", "--no-runs-confirm", "0", cwd=wt,
+            replay={"pr_view": [pr(checks=[], head=commit(wt, "docs/a.md"))], "workflow_runs": 0})
+    assert r.returncode == 0, r.stderr
+    assert "no CI applies" in r.stdout and last(r).startswith("pr-flow: watch merged")
+

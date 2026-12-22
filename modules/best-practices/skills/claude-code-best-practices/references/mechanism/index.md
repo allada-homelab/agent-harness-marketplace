@@ -6,14 +6,14 @@ Covers choosing where an instruction lives.
 
 ## Applies to every project
 
-* [CC-011](CC-011--mechanism-by-load-time.md) - Choose `CLAUDE.md`, rule, skill, subagent, hook, output style or plugin by when it needs to load.
 * [CC-012](CC-012--every-time-is-hook.md) - "Every time X, do Y" is a hook, not prose; parse tool JSON safely instead of piping `jq` into `xargs`.
 * [CC-013](CC-013--never-is-deny-or-hook.md) - "Never do X" is a `PreToolUse` hook, deny rules (covering `Read` and `Grep`), OS Bash sandboxing, or managed settings, not only prose.
 * [CC-014](CC-014--long-procedures-as-skills.md) - A procedure longer than about 10 lines moves from `CLAUDE.md` into a skill.
-* [CC-016](CC-016--personal-preferences-uncommitted.md) - Personal preferences stay out of committed project files.
+* [CC-016](CC-016--personal-preferences-uncommitted.md) - Personal preferences and permission grants (`CLAUDE.local.md`, `.claude/settings.local.json`) stay out of committed project files.
 * [CC-018](CC-018--repeated-format-output-style.md) - Repeated "be shorter" or format instructions become an output style.
 
 ## Retired (IDs never reused)
 
+* [CC-011](CC-011--mechanism-by-load-time.md) - Retired; it explained when each Claude Code mechanism loads, which the live Claude Code docs keep current.
 * [CC-015](CC-015--retired.md) - Retired; duplicated CC-025 and the CC-011 loading table.
 * [CC-017](CC-017--retired.md) - Retired; folded into CC-021 (keep reference docs out of `CLAUDE.md` and in skills/supporting files).

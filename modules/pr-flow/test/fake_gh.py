@@ -2,6 +2,7 @@
 """A `gh` stand-in for pr-flow tests. Replays canned responses from FAKE_GH_REPLAY."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 
@@ -39,8 +40,12 @@ if argv[:2] == ["pr", "view"]:
         sys.exit(1)
     cur = views[0] if len(views) == 1 else views.pop(0)
     save()
+    if isinstance(cur, dict) and cur.get("__rmtree__"):
+        # __rmtree__: a directory that disappears during this read (a worktree torn down mid-watch).
+        shutil.rmtree(cur.pop("__rmtree__"))
     if isinstance(cur, dict) and cur.get("__fail__"):
-        print("boom", file=sys.stderr)
+        # __fail__: True for a generic failure, or the stderr text gh would print.
+        print("boom" if cur["__fail__"] is True else cur["__fail__"], file=sys.stderr)
         sys.exit(1)
     print(json.dumps(cur))
 elif argv[:2] == ["pr", "create"]:
@@ -78,6 +83,15 @@ elif argv[0] == "api" and "/actions/runs" in argv[1]:
     else:
         # runs: the head's runs as [{"id": …, "name": <workflow name>}].
         print(json.dumps(replay.get("runs", [])))
+elif argv[:2] == ["api", "graphql"] and any("isInMergeQueue" in a for a in argv):
+    # merge_queue: successive answers (state, isInMergeQueue, mergeQueueEntry, autoMergeRequest); the last repeats.
+    answers = replay.get("merge_queue") or [{"state": "OPEN"}]
+    cur = answers[0] if len(answers) == 1 else answers.pop(0)
+    save()
+    if cur.get("__fail__"):
+        print("boom", file=sys.stderr)
+        sys.exit(1)
+    print(json.dumps({"data": {"repository": {"pullRequest": cur}}}))
 elif argv[:2] == ["api", "graphql"]:
     gql_resps = replay.get("graphql_responses")
     if gql_resps:
@@ -95,6 +109,11 @@ elif argv[:2] == ["api", "graphql"]:
 elif argv[:2] == ["run", "view"]:
     print("\n".join(f"LOG-FOR-{argv[2]} line {i}" for i in range(300)))
 elif argv[:2] == ["pr", "merge"]:
+    # cwd_pr_merged: the cwd's repo has its own, already-merged PR with this number. Real gh
+    # resolves a bare number there, warns "already merged" and exits 0 without merging anything.
+    if replay.get("cwd_pr_merged") and not argv[2].startswith("https://"):
+        print(f"! Pull request other/repo#{argv[2]} was already merged", file=sys.stderr)
+        sys.exit(0)
     if replay.get("merge_fails"):
         print("boom", file=sys.stderr)
         sys.exit(1)

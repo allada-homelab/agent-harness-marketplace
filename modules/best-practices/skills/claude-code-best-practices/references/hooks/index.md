@@ -7,13 +7,25 @@ Covers hooks in settings, plugins and frontmatter, sandboxing, and permission ru
 ## When: `hooks`
 
 * [CC-058](CC-058--hook-event-selection.md) - Match the hook event to the lifecycle point (`PreToolUse` exit 2, `PostToolUse`, `Stop`, `SessionStart`, `PreCompact`) with tight command matching.
-* [CC-059](CC-059--hook-types-and-sources.md) - Know the five hook types and every source hooks merge from (including `allowManagedHooksOnly`).
 * [CC-060](CC-060--hook-latency.md) - Synchronous hooks are fast; `/doctor` flags slow ones.
 * [CC-061](CC-061--hook-input-untrusted.md) - Hook input is untrusted: extract with `jq`, quote and validate it, never interpolate unquoted into a shell.
 * [CC-062](CC-062--hook-output-pipefail.md) - Hook output is minimal; cap output and use `set -o pipefail` so pipes never mask failures.
 * [CC-063](CC-063--stop-hook-loop-guard.md) - A `Stop` hook checks `stop_hook_active` from stdin, prints an actionable message, and gives a realistic way to pass.
-* [CC-064](CC-064--deny-rules-read-grep.md) - Allow specific commands, deny sensitive paths across both `Read` and `Grep` (`Read` deny alone does not block `Bash`/`Grep`), and pair with Bash sandboxing.
-* [CC-065](CC-065--unattended-run-bounds.md) - Unattended `claude -p` runs use `--bare`, `--permission-mode dontAsk`, explicit `--allowedTools`, `--max-turns`, `--max-budget-usd`, and `--output-format json --json-schema`.
+* [CC-064](CC-064--deny-rules-read-grep.md) - Allow specific commands, deny sensitive paths with `Read`/`Edit` rules (which also reach Bash readers and Grep, but not interpreters), block reads and writes outside the working directory, and pair with Bash sandboxing.
 * [CC-084](CC-084--hook-if-filter-async.md) - Filter tool hooks with `"if":` permission patterns and mark non-blocking side-effect hooks `"async": true`.
-* [CC-085](CC-085--bash-sandboxing.md) - Enable OS-level Bash sandboxing (`sandbox.enabled`, `autoAllowBashIfSandboxed`, `network.allowedDomains`, minimal `excludedCommands`) for real filesystem and network isolation.
-* [CC-087](CC-087--settings-precedence-permission-order.md) - Know settings precedence (managed > CLI > project local > project > user) and permission evaluation order (`deny` > `ask` > `allow`).
+* [CC-085](CC-085--bash-sandboxing.md) - Enable OS-level Bash sandboxing (`sandbox.enabled`, `failIfUnavailable`, `autoAllowBashIfSandboxed`, `network.allowedDomains`, minimal `excludedCommands`) for real filesystem and network isolation.
+* [CC-089](CC-089--guard-hooks-fail-closed.md) - Set `"onFailure": "block"` on every hook that enforces a policy, so a hook that cannot start, times out or exits unexpectedly refuses the action. _(requires claude-code>=2.1.295)_
+* [CC-090](CC-090--complete-permission-rules.md) - Name the tool in every permission rule (`Bash(rm -rf *)`, never bare `rm -rf`), put a space before a Bash wildcard, and keep `*` out of env-var values.
+
+## When: `headless`
+
+* [CC-065](CC-065--unattended-run-bounds.md) - Unattended `claude -p` runs use `--bare`, `--permission-mode dontAsk`, explicit `--allowedTools`, `--max-turns`, `--max-budget-usd`, and `--output-format json --json-schema`.
+
+## When: `sparse-worktree`
+
+* [CC-091](CC-091--sparse-paths-include-claude.md) - When project settings set `worktree.sparsePaths`, include `.claude` in the list, or sparse worktrees lose the project's settings, hooks and rules.
+
+## Retired (IDs never reused)
+
+* [CC-059](CC-059--hook-types-and-sources.md) - Retired; it listed the hook types and where hooks come from, which the live Claude Code docs keep current.
+* [CC-087](CC-087--settings-precedence-permission-order.md) - Retired; it explained settings precedence and permission evaluation order, which the live Claude Code docs keep current.

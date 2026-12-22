@@ -4,6 +4,9 @@ title: Raise `stop_grace_period` for services that flush on shutdown
 description: Raise `stop_grace_period` on databases, queue consumers and workers that flush on SIGTERM; Compose SIGKILLs after 10 s by default.
 tags: [graceful-shutdown, signals]
 x-bp-when: compose
+generated: {by: "process:rules-sweep", at: "2026-12-21T14:06:15.575220Z"}
+verified:
+  - {by: "process:rules-sweep", at: "2026-12-21T14:06:15.575220Z", x-bp-against: "docker/docs main@90c1b9e6bb98; uv 0.14.0; Engine 29.9.0; Compose 5.6.0"}
 ---
 
 **What.** Set `stop_grace_period` on databases, queue consumers and
@@ -29,7 +32,7 @@ services:
     stop_grace_period: 2m        # longest job's drain time
 ```
 
-Cite: [compose reference — stop_grace_period](https://docs.docker.com/reference/compose-file/services/#stop_grace_period).
+Cite: [compose reference — stop_grace_period](https://docs.docker.com/reference/compose-file/container-spec/#stop_grace_period).
 
 **When NOT to apply.** Stateless services that exit promptly on `SIGTERM`;
 the default is fine. A longer grace period doesn't fix an app that never

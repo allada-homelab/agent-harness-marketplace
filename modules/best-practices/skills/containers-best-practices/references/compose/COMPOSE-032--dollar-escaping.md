@@ -4,6 +4,9 @@ title: Escape literal `$` in compose and env files
 description: "Escape literal `$` as `$$` in compose files (container-side vars in command/healthcheck, via explicit `sh -c`); in env files single-quote values with `$` or use `format: raw` — otherwise `ab$cd` arrives as `ab`."
 tags: [environment-variables, configuration]
 x-bp-when: compose
+generated: {by: "process:rules-sweep", at: "2026-12-21T14:06:15.295046Z"}
+verified:
+  - {by: "process:rules-sweep", at: "2026-12-21T14:06:15.295046Z", x-bp-against: "docker/docs main@90c1b9e6bb98; uv 0.14.0; Engine 29.9.0; Compose 5.6.0"}
 ---
 
 **What.** Write `$$` for a literal dollar sign in a compose file. This
@@ -49,7 +52,7 @@ unquoted.
 
 Cite: [compose reference — interpolation](https://docs.docker.com/reference/compose-file/interpolation/),
 [variable interpolation — .env syntax](https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/),
-[compose reference — env_file format](https://docs.docker.com/reference/compose-file/services/#env_file).
+[compose reference — env_file format](https://docs.docker.com/reference/compose-file/container-spec/#env_file).
 
 **When NOT to apply.** When you *want* a host value substituted at parse
 time; that is what `${VAR}` is for (COMPOSE-031).

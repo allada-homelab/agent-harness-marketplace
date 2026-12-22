@@ -1,15 +1,9 @@
-import json
-
 import pytest
-from pr_flow_testlib import git, run
+from pr_flow_testlib import gh_calls, git, run
 
 
-def gh_calls(root):
-    return [json.loads(l) for l in (root / ".gh-log").read_text().splitlines()]
-
-
-def body(wt, text="Why.\n\nVerified by: pytest -q (12 passed)\n"):
-    """`--body-file` args for a PR body; by default one that states its verification."""
+def body(wt, text="Why.\n\nVerified by: pytest -q (12 passed)\nLive: n/a — no runtime path\n"):
+    """`--body-file` args for a PR body; by default one that states its verification and live run."""
     p = wt.parent / f"{wt.name}-body.md"
     p.write_text(text)
     return ["--body-file", str(p)]
@@ -144,10 +138,52 @@ def test_open_refuses_a_new_pr_whose_body_states_no_verification_before_pushing(
 
 def test_open_reads_a_verified_body_from_stdin(repo):
     wt = committed_worktree(repo, "stdin")
-    r = run("open", "--title", "t", "--body-file", "-", cwd=wt, replay={"pr_url": ""}, input="Verified by: make test\n")
+    r = run("open", "--title", "t", "--body-file", "-", cwd=wt, replay={"pr_url": ""}, input="Verified by: make test\nLive: NOT run — no host\n")
     assert r.returncode == 0, r.stderr
     create = next(c for c in gh_calls(wt) if c[:2] == ["pr", "create"])
-    assert create[create.index("--body") + 1] == "Verified by: make test\n"
+    assert create[create.index("--body") + 1] == "Verified by: make test\nLive: NOT run — no host\n"
+
+
+def test_open_accepts_a_multiline_verified_by_section(repo):
+    # `Verified by:` on its own line, with the evidence on the following lines, is a
+    # valid way to state verification; the guard must not reject it (it previously only
+    # matched content on the same line as `Verified by:`).
+    wt = committed_worktree(repo, "verified-multiline")
+    body_text = ("Why.\n\n"
+                 "Verified by:\n"
+                 "- pytest -q (12 passed)\n"
+                 "- ansible --check (0 changes)\n"
+                 "Live:\n"
+                 "- curl /health on the deployed stack -> 200\n")
+    r = run("open", "--title", "t", *body(wt, body_text), cwd=wt, replay={"pr_url": ""})
+    assert r.returncode == 0, r.stderr
+    create = next(c for c in gh_calls(wt) if c[:2] == ["pr", "create"])
+    assert "Verified by:" in create[create.index("--body") + 1]
+
+
+def test_open_refuses_a_new_pr_whose_body_has_no_live_line_before_pushing(repo):
+    root, origin = repo
+    wt = committed_worktree(repo, "nolive")
+    r = run("open", "--title", "t", *body(wt, "Why.\n\nVerified by: pytest -q (12 passed)\n"), cwd=wt,
+            replay={"pr_url": ""})
+    assert r.returncode == 2
+    assert "`Live:` line" in r.stderr and "Live: NOT run" in r.stderr and "Live: n/a" in r.stderr
+    assert not git("ls-remote", "--heads", str(origin), "feat/nolive", cwd=root)
+
+
+@pytest.mark.parametrize("live", ["Live: curl /v1/chat with a 72k prompt -> coherent reply",
+                                  "Live: NOT run — needs the GPU host", "**Live:** n/a — docs only"])
+def test_open_accepts_a_live_line_naming_the_run_or_why_not(repo, live):
+    wt = committed_worktree(repo, "live")
+    r = run("open", "--title", "t", *body(wt, f"Why.\n\nVerified by: pytest -q\n{live}\n"), cwd=wt,
+            replay={"pr_url": ""})
+    assert r.returncode == 0, r.stderr
+
+
+def test_open_refuses_an_empty_live_line(repo):
+    wt = committed_worktree(repo, "emptylive")
+    r = run("open", "--title", "t", *body(wt, "Verified by: pytest -q\nLive:\n"), cwd=wt, replay={"pr_url": ""})
+    assert r.returncode == 2 and "`Live:` line" in r.stderr
 
 
 def test_open_refuses_merged_pr_before_pushing(repo):
@@ -275,3 +311,40 @@ def test_open_warns_when_a_task_pr_also_changes_the_wiki(repo):
     r = run("open", *body(wt), cwd=wt, replay={"pr_url": ""})
     assert r.returncode == 0, r.stderr
     assert "1 .wiki/ file(s) beside other work" in r.stderr
+
+
+@pytest.mark.parametrize("path", ["docs/guide.md", "README.md", ".wiki/note.md", ".wiki/img/layout.svg"])
+def test_open_does_not_count_prose_toward_the_simplify_gate(repo, path):
+    wt = big_worktree(repo, "prose", path=path)
+    r = run("open", *body(wt), cwd=wt, replay={"pr_url": ""})
+    assert r.returncode == 0, r.stderr
+
+
+def test_open_still_counts_code_beside_prose(repo):
+    wt = big_worktree(repo, "mixed", path="docs/guide.md")
+    (wt / "big.py").write_text("".join(f"x{i}\n" for i in range(51)))
+    git("add", "big.py", cwd=wt)
+    git("commit", "-q", "-m", "code", cwd=wt)
+    r = run("open", *body(wt), cwd=wt, replay={"pr_url": ""})
+    assert r.returncode == 2 and "51 lines" in r.stderr
+
+
+@pytest.mark.parametrize("text", [
+    "## Why\n\nx\n\n## Verified by\n\npytest -q (12 passed)\n\n## Live\n\nn/a — docs only\n",
+    "### Verified by:\n- pytest -q (12 passed)\n### Live\n- curl /healthz -> 200\n",
+])
+def test_open_accepts_verified_by_and_live_as_headings(repo, text):
+    wt = committed_worktree(repo, "heading")
+    r = run("open", *body(wt, text), cwd=wt, replay={"pr_url": ""})
+    assert r.returncode == 0, r.stderr
+
+
+@pytest.mark.parametrize(("text", "missing"), [
+    ("## Verified by\n\n## Live\n\nn/a — docs only\n", "Verified by:"),
+    ("## Verified by\n\npytest -q (12 passed)\n\n## Live\n", "Live:"),
+    ("## Verification\n\npytest -q (12 passed)\n\n## Live\n\nn/a\n", "Verified by:"),
+])
+def test_open_refuses_a_heading_with_nothing_under_it(repo, text, missing):
+    wt = committed_worktree(repo, "emptyheading")
+    r = run("open", *body(wt, text), cwd=wt, replay={"pr_url": ""})
+    assert r.returncode == 2 and f"`{missing}` line" in r.stderr

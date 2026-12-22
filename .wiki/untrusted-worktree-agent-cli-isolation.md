@@ -1,13 +1,15 @@
 ---
 type: gotcha
 title: Untrusted worktree agent CLIs need more than a permission mode
-description: A permission mode alone does not isolate an agent CLI run on untrusted PR content; claude -p and codex exec each need extra isolation flags.
+description: A permission mode alone does not isolate an agent CLI run on untrusted PR content; claude -p and codex exec need extra flags, and agy runs unisolated by decision.
 tags: [claude-p, injection, worktree]
-generated: {by: okf-wiki/haiku, at: 2026-10-13T23:16:26Z}
+generated: {by: okf-wiki/unknown, at: 2026-12-12T16:12:37Z}
 verified:
-  - {by: okf-wiki/haiku, at: 2026-10-09T17:24:51Z, commit: 08add093dd31}
   - {by: okf-wiki/haiku, at: 2026-10-13T23:16:26Z, commit: d5ec0074c310}
   - {by: okf-wiki/deepseek, at: 2026-10-25T07:09:55Z, commit: 2596aa106bc7}
+  - {by: okf-wiki/unknown, at: 2026-12-12T16:12:23Z, commit: de144e5949e5}
+  - {by: okf-wiki/unknown, at: 2026-12-12T16:12:37Z, commit: de144e5949e5}
+  - {by: okf-wiki/deepseek, at: 2026-12-20T17:04:39Z, commit: 17309c094cf7}
 sources:
   - {resource: https://code.claude.com/docs/en/permission-modes, id: s1}
   - {resource: https://code.claude.com/docs/en/permissions, id: s2}
@@ -15,6 +17,7 @@ sources:
   - {resource: https://code.claude.com/docs/en/cli-reference, id: s4}
   - {resource: https://developers.openai.com/codex/noninteractive, id: s5}
   - {resource: https://developers.openai.com/codex/config-reference, id: s6}
+  - {resource: "agy 1.5.29 local probe, 2026-12-12 (dual_review.sh agy_worktree_execs)", id: s7}
 ---
 
 # Untrusted worktree agent CLIs need more than a permission mode
@@ -35,11 +38,13 @@ Claude: `--permission-mode dontAsk`, `--settings '{"permissions":{"blockReadsOut
 
 Codex: `--ignore-user-config`, `--ignore-rules`, `-c approval_policy="never"`, `-c features.apps=false`, `-c web_search="disabled"`, `-c shell_environment_policy.inherit="core"` [^s6]. Bogus values for these keys are rejected at config load, so they are parsed. The sandbox is `read-only` only when bubblewrap works; inside a container the script falls back to `danger-full-access` (so the flags above are the only isolation there), and on a host without bubblewrap it refuses to start rather than fall back.
 
+agy: on `agy 1.5.29` (observed 2026-12-12), `--sandbox` did not confine writes: with `--sandbox --dangerously-skip-permissions` and `enableTerminalSandbox: true`, a `run_command` `touch ~/.cache/agy-sbx-probe-file` succeeded [^s7]. So `dual_review.sh` runs agy with `--dangerously-skip-permissions --disable-slash-commands --add-dir <run dir>` and no `--sandbox`; preflight prints `agy sandbox : NONE`. David decided on 2026-12-12 to leave agy unisolated, keeping the user's agy MCP servers, web and browser tools, and declined a `--settings` permission-deny lockdown; do not re-propose it without a new reason. The script reads headless `-p --output-format stream-json --json-schema <file>` output: `step_update` events (`state` DONE, `step_type` tool, `tool_name` read_file/run_command/grep_search/list_dir/find_by_name; run_command output begins "Command exited with code N") and a final `result` event with `.result.status` "SUCCESS" and `.result.structured_output` [^s7].
 ## Why
 
-The permission mode only governs prompts. Read-only built-ins, workspace-supplied settings and skills, user config and app or MCP traffic sit outside it. Stripping those sources is what makes a PR's content unable to steer the reviewer.
+The permission mode only governs prompts. Read-only built-ins, workspace-supplied settings and skills, user config and app or MCP traffic sit outside it. Stripping those sources is what makes a PR's content unable to steer the reviewer. For agy, the sandbox flag does not confine writes and no working isolation flags were found, so its run is unisolated by decision.
 
 ## Verify
 
 - `modules/dual-agent-pr-review/skills/dual-agent-pr-review/scripts/dual_review.sh` :: `claude_iso`
 - `modules/dual-agent-pr-review/skills/dual-agent-pr-review/scripts/dual_review.sh` :: `codex_sandbox_mode`
+- `modules/dual-agent-pr-review/skills/dual-agent-pr-review/scripts/dual_review.sh` :: `agy_worktree_execs`

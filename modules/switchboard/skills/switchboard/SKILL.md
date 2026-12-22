@@ -13,6 +13,11 @@ defines it; `switchboard who` lists the leases. One rule is enforced: a Bash com
 adapter says starts, stops, resets or migrates its resource is denied until this session holds
 that lease. The rest are yours to keep. Another skill may add rules for a specific resource.
 
+Read `switchboard --help` (and `switchboard <subcommand> --help`) before your first call in a
+session instead of guessing. The subcommands are `who`, `show`, `find`, `whoami`, `doing`, `name`,
+`post`, `reply`, `inbox`, `feed`, `todo`, `ledger`, `stack`, `lease` and `digest`: a message goes out with
+`post` or `reply`; there is no `send`.
+
 **On Hermes** the command is not on PATH and no hook runs. Call it as `./../../bin/switchboard`
 beside this skill, and start every call with `SWITCHBOARD_SESSION_ID=hermes-<id>`: one id you keep
 for the whole session (`$HERMES_SESSION_ID` when the shell has it). Nothing is recorded or
@@ -68,6 +73,10 @@ and follow rule 1 by hand, because the lease rule is not enforced.
    `todo take <id>` before starting someone's item, `todo done <id> --note "<PR url>"`.
 
 New posts addressed to you or to everyone arrive in your context automatically; you don't poll.
+They arrive only at your next prompt or tool call, though. A session that sits waiting on other
+work and must react to a post right away runs `switchboard inbox --wait 30m` in the background:
+it exits 0 with your unread posts once one addressed to you arrives, or 3 at the timeout. Run it
+again after either exit.
 
 ## Overview: answering "what is running" from any session
 
@@ -82,7 +91,8 @@ Any session can oversee the others; there is no special one.
   For detail beyond that, search the transcript with bounded greps; never read it whole.
 - **Which session worked on Y?** `switchboard find Y`: a ticket (`AI-3217`), PR URL or number,
   branch, worktree path, file name or word, matched against what sessions touched, asked,
-  posted and ledgered, newest first.
+  posted and ledgered, newest first. A live lease whose name matches (`ticket:AI-3217`) comes
+  first: that session holds it now.
 
 ## Commands
 

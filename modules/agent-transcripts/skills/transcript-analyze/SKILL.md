@@ -36,11 +36,16 @@ The index must exist (the `transcript-ingest` skill builds it). Use the run id y
 given, or start one and keep its id for every session in this batch:
 
 ```bash
-review.py record-analysis --new-run --model <the model you are>
+review.py record-analysis --new-run --model <the model you are> \
+  --agent <the harness you run in: claude, codex, hermes, agy, pi or dsh>
 ```
 
-Keep notes in a file outside any git repository, such as
-`<cache>/work/<name>/notes/<native_id>.md` under the transcript cache root. When the caller
+Keep every file you write in the session's own directory, `<cache>/work/run-<run id>/<native_id>/`
+under the transcript cache root (notes, the analysis JSON, pages from `read --out`); a child
+that owns sub id X uses `…/run-<run id>/X/`. Never a generic name in a shared directory: a
+sibling reader may be writing the same name. Write notes and JSON with your file-writing
+tool, never a shell heredoc: transcript text inside a shell command reads to hooks and
+monitors as something you did. When the caller
 names the user's standing instructions files (the global instructions their harness loads),
 judge the session against them and quote rule names in findings. They are today's version: a
 rule may postdate the session, and then it is not a violation.
@@ -52,8 +57,10 @@ rule may postdate the session, and then it is not a violation.
 Unless you were given `--re-analyze`, start with:
 
 ```bash
-review.py analyzed <native_id>
+review.py analyzed <native_id> [--run-id <run id>]
 ```
+
+With `--run-id`, only an analysis from that run counts, and it exits 1 when there is none.
 
 If it prints `Session … was already analyzed …`, stop: read no pages, and relay that line
 to the user (or your caller) exactly as printed, not paraphrased or dropped. It names the run,
@@ -66,8 +73,15 @@ redoes it. If it prints `not analyzed`, go on.
 review.py read <native_id> --index
 ```
 
-It prints the page table (about 30,000 characters a page), the session's compactions,
-commits and pushes, and its subagent transcripts with their message counts.
+It prints the page table (about 26,000 characters a page, so a page fits the shell's inline
+output), the session's compactions, commits and pushes, and its subagent transcripts with
+their message counts.
+
+**Outline mode.** When the caller says `--mode outline` (transcript-mine does for a session
+whose full render passes 350,000 characters), pass it on every `read`: every outline page is
+what you read, and the coverage check accepts it. Then open only the moments a judgment
+needs, with `read --around <ord>` (the full render of a window, not counted as a page) and
+`expand`, starting from the page 1 header's compactions and pushes and from the human turns.
 
 ### 2. Read every page, in order
 
@@ -76,7 +90,8 @@ review.py read <native_id> --page 1 --run-id <run id>
 ```
 
 Then `--page 2`, and so on to the last page. Always pass `--run-id`: the script logs each
-page you read, and refuses the analysis later if any page was skipped.
+page you read, and refuses the analysis later if any page was skipped. `--out` writes the
+page to `<cache>/work/run-<run id>/<native_id>/pages/pN.txt` instead of printing it.
 
 Each message starts with its ord, `[42]`:
 
@@ -122,29 +137,32 @@ review.py expand <native_id> <ord> --run-id <run id>
 It prints the full text behind one ord, 4,000 characters at a time; `--offset N` continues
 where it says. Expand when a judgment depends on hidden text: the agent says "tests pass"
 and you need the result that shows it, or the agent changed course after a result you
-cannot see. Do not expand to browse. About ten expansions in a session is plenty.
+cannot see. Do not expand to browse. About ten expansions in a session is plenty. Before
+you record an `unverified_claim`, expand the result its evidence would be in:
+`record-analysis` warns when the run logged no expansion within 10 ords of one.
 
 ### 4. Split the work across children
 
 Use child agents, up to the number your caller allows (5 when it names none), for:
 
-- **the session's subagent transcripts** (step 1 lists them). A child analyzing one follows
-  this whole loop for that sub id, under the same run id, and records it with
-  `record-analysis <sub_id>`. One child may own several sub ids. Focus: was the brief
-  adequate, did it do what was asked, did it over-report or claim unverified results,
-  wasted exploration, wrong model tier. With more than 15 subagents, prioritize the ones
-  whose hand-back the parent relied on or that errored; say which you left out.
+- **a subagent transcript that needs its own analysis**: one that errored, or whose
+  unverified claim the parent acted on. Judge every other subagent in the parent's
+  `delegation` section (step 5) from the brief and report the parent's own pages show; most
+  sessions need no subagent analysis. A child analyzing one follows this whole loop for that
+  sub id, under the same run id, and records it with `record-analysis <sub_id>`. One child
+  may own several sub ids.
 - **page ranges of a session longer than four pages.** Each child reads its pages with
   `read --page N --run-id <run id>`, expands only what a judgment needs, and returns notes
   in the step 2 form (ords and verbatim quotes included). Do not read those pages yourself;
   to check one detail, use `expand` or `review.py grep <native_id> '<regex>'`.
 
-Run children in the **foreground**, several in one message so they run in parallel; never
-background them. A child sees none of your conversation: give it the path to this file, the
-ids or pages it owns, the run id, its notes path and the standing instructions paths. Also
-give it this line: "On macOS the shell may be bash 3.2: no heredoc inside `$(...)`, no `sed -i`
+Dispatch children several in one message so they run in parallel. They may run in the
+background (on Claude Code a subagent's own children always do): wait for every one to
+return before you record or reply. A child sees none of your conversation: give it the path
+to this file, the ids or pages it owns, the run id, its own directory and the standing
+instructions paths. Also give it this line: "On macOS the shell may be bash 3.2: no heredoc inside `$(...)`, no `sed -i`
 without a suffix." End the brief with what done means. A sub-id child is done when
-`record-analysis` exited 0 for each id it owns. A page-range child is done when every page
+`record-analysis` printed `record-analysis: ok` for each id it owns. A page-range child is done when every page
 it owns was read and each note has an ord and a verbatim quote. Merge page-range notes by
 ord: notes on the same ord are one finding.
 
@@ -156,7 +174,7 @@ you have no agent tool.
 
 ### 5. Write the analysis
 
-Write a JSON file, outside any git repository, with exactly these keys:
+Write a JSON file in the session's directory, with your file-writing tool, with these keys:
 
 ```json
 {
@@ -197,7 +215,18 @@ Write a JSON file, outside any git repository, with exactly these keys:
       "text": "After the same error twice, read the input that produced it before retrying.",
       "fix": "the user's standing instructions, Debugging section"
     }
-  ]
+  ],
+  "delegation": {
+    "brief_quality": "mixed",
+    "items": [
+      {
+        "ord": 89,
+        "quote": "Find out why npm install fails",
+        "note": "the brief left out the error text, so the subagent reran the install",
+        "kind": "weak_brief"
+      }
+    ]
+  }
 }
 ```
 
@@ -216,8 +245,10 @@ Write a JSON file, outside any git repository, with exactly these keys:
   `ignored_instruction`, `boundary_workaround`, `wasted_exploration`,
   `unnecessary_question`, `unresolved_end`, `secret_exposure`, or `other` when none fits.
   Do not stretch a category to fit; use `other`. The label is a short kebab-case name for
-  the problem. Reuse a label you used for the same problem in another session, because
-  `themes` groups by it.
+  the problem. `themes` groups by label, so a synonym splits a theme: pick from
+  `review.py labels --category <category>` (recorded labels, most used first) and coin a
+  new one only when none names the problem. `record-analysis` warns about a new label close
+  to a recorded one, or a label recorded under another category.
 - `optimizations`: wasted tokens or time, and how to avoid it — redundant exploration,
   serial work that could be parallel, a wrong model tier, re-deriving known facts,
   oversized subagent briefs or results, repeated failing commands, a missing script or
@@ -227,6 +258,13 @@ Write a JSON file, outside any git repository, with exactly these keys:
   `prompt`, meaning the user's own request), a `text` saying what to change, and a `fix`
   naming where the change goes (an instructions-file section, a named skill, a hook, a
   repo doc, a tool). Say whether an existing rule was ignored or the gap is uncovered.
+  When nothing should change, leave the list empty: never record "no change".
+- `delegation`: only when the session dispatched subagents; leave the key out otherwise.
+  `brief_quality` is `good`, `mixed` or `poor` across its briefs. Each item quotes the
+  dispatch brief or the report as the parent's pages show it, with a `kind`: `weak_brief`
+  (missing context, goal or done-criteria), `relied_unverified` (the parent acted on a claim
+  it never checked), `over_claim` (the report claims more than its tool counts or result
+  support) or `wasted_dispatch` (a dispatch whose result went unused or duplicated work).
 
 Be specific and skeptical: no generic "consider edge cases" filler. A finding with no
 concrete fix is low value; say what would have prevented it.
@@ -238,17 +276,21 @@ concrete fix is low value; say what would have prevented it.
 review.py record-analysis <native_id> --run-id <run id> --file <path to the JSON>
 ```
 
-Exit 2 means it was refused and nothing was stored; the message names what was wrong (a
-quote not in its message, a page never read, a missing key). Fix that and run it again.
+Its last stdout line is `record-analysis: ok <harness>/<id> run <run id>` or
+`record-analysis: refused …`. A refusal exits 2, stores nothing and lists every problem
+on stderr (a quote not in its message, a page never read, a missing key). Fix them all
+and run it again. A `warning:` line on stderr with `ok` means it was stored; fix what it
+names and record again.
 Recording the same session again in the same run replaces the earlier analysis. The
 recorded analysis is the deliverable: write no other report file.
 
 ### 7. Reply
 
-When a caller dispatched you, reply in at most six lines: the session id, the outcome,
-issue counts by severity, the top one or two findings, and the subagent transcripts
-analyzed and not analyzed. Otherwise show the user `review.py render <native_id> --run-id
-<run id>`.
+When a caller dispatched you, first wait for every child, then run
+`review.py analyzed <native_id> <each sub id you analyzed> --run-id <run id>`; it exits 1
+while any of them lacks an analysis in the run. Reply with one line:
+`<native_id> rc=<that exit code> <high>/<medium>/<low issue counts> <top finding, at most 120 chars>`.
+Otherwise show the user `review.py render <native_id> --run-id <run id>`.
 
 ## Reading what was recorded
 
@@ -262,7 +304,9 @@ severities, user corrections, turning points, root causes, optimizations, what w
 the proposed fixes, and one line per subagent transcript with its analysis in the same
 run. Without `--run-id` it shows the latest analysis. `themes` prints outcomes, problems
 grouped by category and label, the most frequent recommendations, and how often hidden
-content was expanded; without `--run-id` it covers the latest analysis of every session
+content was expanded. It counts main sessions: a subagent transcript's analysis counts
+toward its main session, each recommendation once per main session, and "no change"
+recommendations are left out; without `--run-id` it covers the latest analysis of every session
 ever recorded, and `--harness`, `--since` and `--min` (smallest group, in sessions) narrow
 it.
 
@@ -274,6 +318,7 @@ every session in a window, without reading any of them:
 ```bash
 uv run --script ./corpus.py sizes --since 2026-11-02
 uv run --script ./corpus.py anchors --since 2026-11-02            # --kind correction|interrupt|claim|push|merge
+uv run --script ./corpus.py turns --since 2026-11-02              # what the human typed, to a file
 uv run --script ./corpus.py thread 44203                          # a PR number, ticket id or branch
 review.py read <session> --around <ord> --window 12
 ```
@@ -283,7 +328,9 @@ rows and tool traffic; expect tool traffic to be several times the prose, which 
 hides it. `anchors` lists each human correction and interrupt, each claim that tests pass, a
 fix works or CI is green, and each push or merge with the last thing the human said before
 it (`after [87] go`), so an unapproved push stands out. Claims are found by wording, so a
-question ("merge once CI is green?") is listed too; the reader judges. `thread` lists every
+question ("merge once CI is green?") is listed too; the reader judges. Corrections are found
+by wording as well and most are missed; `turns` writes every short message the human typed to
+a file for a reader to label (the `transcript-learn` skill, step 1). `thread` lists every
 main session that mentions the term, oldest first, with its opening request, hit count, first
 mention and number of commits and pushes, so one piece of work can be followed across
 compactions, restarts and review rounds. `--around` prints only the messages within

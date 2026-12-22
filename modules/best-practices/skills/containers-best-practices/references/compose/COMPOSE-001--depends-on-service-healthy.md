@@ -4,6 +4,9 @@ title: "Use `depends_on` with `condition: service_healthy`"
 description: "Use `depends_on` with `condition: service_healthy`, not bare `depends_on`; add `restart: true` (≥2.17) to restart on dependency updates and `required: false` (≥2.20) for optional dependencies."
 tags: [health-checks, configuration]
 x-bp-when: compose
+generated: {by: "process:rules-sweep", at: "2026-12-21T14:06:14.471917Z"}
+verified:
+  - {by: "process:rules-sweep", at: "2026-12-21T14:06:14.471917Z", x-bp-against: "docker/docs main@90c1b9e6bb98; uv 0.14.0; Engine 29.9.0; Compose 5.6.0"}
 ---
 
 **What.** When one service needs another to be *ready*, declare:
@@ -79,7 +82,7 @@ Two more long-syntax keys:
         required: false
 ```
 
-Cite: [compose reference — depends_on](https://docs.docker.com/reference/compose-file/services/#depends_on).
+Cite: [compose reference — depends_on](https://docs.docker.com/reference/compose-file/workload-spec/#depends_on).
 
 **When NOT to apply.** When the service can genuinely tolerate the
 dependency being unavailable (and has retry/backoff). Even then, the

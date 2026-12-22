@@ -4,12 +4,13 @@ title: Never use a sync SQLAlchemy `Session` inside an `async def` route
 description: Never use a sync SQLAlchemy `Session` inside an `async def` route; inject an `AsyncSession` from a lifespan-owned `async_sessionmaker` and handle `None` as 404.
 tags: [asyncio, sql]
 x-bp-when: sqlalchemy
+generated: {by: "process:defect-fix", at: "2026-12-21T04:34:47.869474Z"}
 ---
 
 **What.** An `async def` handler must not call a synchronous
 `sqlalchemy.orm.Session` (`session.execute(...)` on a sync session). Use
 `AsyncSession` from an `async_sessionmaker(expire_on_commit=False)`
-(FAPI-096) attached to an engine created in `lifespan` (FAPI-071) with
+(PG-018) attached to an engine created in `lifespan` (FAPI-071) with
 an async driver (`postgresql+psycopg://` default or
 `postgresql+asyncpg://` per
 [PG-019](../../../databases-best-practices/references/postgres-connections/PG-019--psycopg-vs-asyncpg-pgbouncer.md)),
@@ -55,7 +56,7 @@ async def get_item(item_id: int, db: DbSession) -> ItemOut:
 ```
 
 Create the engine and `async_sessionmaker` inside `lifespan` (FAPI-071,
-FAPI-096), never at module import time. For a legacy sync-only data
+PG-018), never at module import time. For a legacy sync-only data
 layer, wrap the call: `await run_in_threadpool(sync_query, ...)`.
 
 **When NOT to apply.** A fully synchronous app where every route is `def`

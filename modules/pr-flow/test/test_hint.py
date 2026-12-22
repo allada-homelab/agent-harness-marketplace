@@ -5,19 +5,28 @@ import sys
 from pathlib import Path
 
 import pytest
-from pr_flow_testlib import git
+from pr_flow_testlib import git, run
 
 HOOK = Path(__file__).resolve().parents[1] / "hooks" / "protected-branch.py"
 
 
-def fire(tmp_path, file_path, session="s1", tool="Edit"):
-    ev = {"session_id": session, "cwd": str(tmp_path), "hook_event_name": "PostToolUse", "tool_name": tool,
-          "tool_input": {"file_path": str(file_path)}, "tool_response": ""}
-    env = dict(os.environ, TMPDIR=str(tmp_path / "tmp"))
-    (tmp_path / "tmp").mkdir(exist_ok=True)
-    p = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(ev), env=env, text=True, capture_output=True)
+def run_hook(event, ev_cwd, tool, tool_input, session="s1", **kw):
+    ev = {"session_id": session, "cwd": str(ev_cwd), "hook_event_name": event, "tool_name": tool,
+          "tool_input": tool_input}
+    if event == "PostToolUse":
+        ev["tool_response"] = ""
+    return subprocess.run([sys.executable, str(HOOK)], input=json.dumps(ev), text=True, capture_output=True, **kw)
+
+
+def hint_of(p):
     assert p.returncode == 0, p.stderr
     return json.loads(p.stdout)["hookSpecificOutput"]["additionalContext"] if p.stdout.strip() else None
+
+
+def fire(tmp_path, file_path, session="s1", tool="Edit"):
+    (tmp_path / "tmp").mkdir(exist_ok=True)
+    return hint_of(run_hook("PostToolUse", tmp_path, tool, {"file_path": str(file_path)}, session,
+                            env=dict(os.environ, TMPDIR=str(tmp_path / "tmp"))))
 
 
 def test_hints_once_for_tracked_file_on_main(repo, tmp_path):
@@ -73,14 +82,9 @@ def fire_from(proc_cwd, ev_cwd, file_path, session="s1", tool="Edit"):
     own `cwd` field is ev_cwd — proves a relative file_path resolves against ev["cwd"],
     not the hook process's own working directory (pi may send relative paths; Claude
     sends absolute ones, so this only bites non-Claude runners)."""
-    ev = {"session_id": session, "cwd": str(ev_cwd), "hook_event_name": "PostToolUse", "tool_name": tool,
-          "tool_input": {"file_path": str(file_path)}, "tool_response": ""}
-    env = dict(os.environ, TMPDIR=str(proc_cwd / "tmp"))
     (proc_cwd / "tmp").mkdir(exist_ok=True)
-    p = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(ev), cwd=proc_cwd, env=env,
-                        text=True, capture_output=True)
-    assert p.returncode == 0, p.stderr
-    return json.loads(p.stdout)["hookSpecificOutput"]["additionalContext"] if p.stdout.strip() else None
+    return hint_of(run_hook("PostToolUse", ev_cwd, tool, {"file_path": str(file_path)}, session,
+                            cwd=proc_cwd, env=dict(os.environ, TMPDIR=str(proc_cwd / "tmp"))))
 
 
 def test_relative_file_path_resolves_against_event_cwd(repo, tmp_path):
@@ -104,9 +108,7 @@ def test_marker_lives_in_a_private_per_user_dir(repo, tmp_path):
 
 
 def guard(cwd, command):
-    ev = {"session_id": "s1", "cwd": str(cwd), "hook_event_name": "PreToolUse", "tool_name": "Bash",
-          "tool_input": {"command": command}}
-    p = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(ev), text=True, capture_output=True)
+    p = run_hook("PreToolUse", cwd, "Bash", {"command": command})
     assert p.stdout == ""
     return p.returncode, p.stderr
 
@@ -195,11 +197,7 @@ def test_guard_blocks_bare_worktree_add_anywhere(repo, tmp_path, cwd_is_main):
 
 
 def after_bash(cwd, command):
-    ev = {"session_id": "s1", "cwd": str(cwd), "hook_event_name": "PostToolUse", "tool_name": "Bash",
-          "tool_input": {"command": command}, "tool_response": ""}
-    p = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(ev), text=True, capture_output=True)
-    assert p.returncode == 0, p.stderr
-    return json.loads(p.stdout)["hookSpecificOutput"]["additionalContext"] if p.stdout.strip() else None
+    return hint_of(run_hook("PostToolUse", cwd, "Bash", {"command": command}))
 
 
 @pytest.mark.parametrize("command", ["git push", "git -C /w push -u origin feat/x", "git commit -qm x && git push"])
@@ -334,3 +332,134 @@ def test_guard_still_blocks_a_plain_commit_in_the_cwd_main_checkout(two_repos):
     assert guard(a_root, "git commit -m x")[0] == 2
     assert guard(b_wt, f"git -C {a_root} commit -m x")[0] == 2
     assert guard(b_wt, f"pushd {a_root} && git commit -m x")[0] == 2
+
+
+@pytest.mark.parametrize("command", [
+    "if ! git diff --quiet; then git commit -am wip; fi",
+    "for f in a b; do git checkout -- $f; done",
+    "while true; do git reset --hard; break; done",
+    "{ git reset --hard; }",
+    "test -f x || { echo no; } && ! git clean -fd",
+    "time git commit -m x",
+    "command git commit -m x",
+    "nohup git rebase origin/main",
+    "exec git commit -m x",
+    "env git commit -m x",
+    "env -i FOO=1 git commit -m x",
+    "timeout 60 git commit -m x",
+    "timeout -k 5 --signal=KILL 60 git commit -m x",
+    "FOO=1 timeout 60 env BAR=2 git commit -m x",
+    "if true; then timeout 5 bash -c 'git commit -m x'; fi",
+])
+def test_guard_sees_git_behind_a_shell_keyword_or_wrapper(repo, command):
+    root, _ = repo
+    rc, err = guard(root, command)
+    assert rc == 2 and "pr-flow start" in err
+
+
+@pytest.mark.parametrize("command", [
+    "if git diff --quiet; then git status; fi",
+    "command -v git",
+    "timeout 60 git fetch origin",
+    "env GIT_DIR=/elsewhere/.git git commit -m x",  # names its repo in the environment: fail open
+    "echo then git commit -m x",
+    "git merge --ff-only origin/main",
+])
+def test_guard_allows_harmless_git_behind_a_keyword_or_wrapper(repo, command):
+    root, _ = repo
+    assert guard(root, command)[0] == 0
+
+
+def test_guard_blocks_a_wrapped_stash_pop_in_any_worktree(repo):
+    root, _ = repo
+    assert run("start", "w", cwd=root).returncode == 0
+    rc, err = guard(root / ".claude" / "worktrees" / "feat-w", "timeout 60 git stash pop")
+    assert rc == 2 and "stash stack" in err
+
+
+def test_guard_still_blocks_a_merge_that_is_not_fast_forward_only(repo):
+    root, _ = repo
+    assert guard(root, "git merge origin/main")[0] == 2
+
+
+@pytest.mark.parametrize("command", [
+    "/usr/bin/git commit -m x",                                     # git named by its path
+    "/usr/bin/env FOO=1 /usr/bin/git commit -m x",                  # and a wrapper named by its path
+    'echo "$(git commit -m x)"',                                    # a substitution inside double quotes
+    "echo `git commit -m x`",
+    'echo "$(echo "$1" | grep \'a"b\')"; git checkout -- README.md',   # quotes nested in a substitution
+    'echo "$(cat <<\'EOF\'\nan odd " quote\nEOF\n)"; git commit -m x',   # a quote in a heredoc body
+])
+def test_guard_reads_every_quoting_context_in_one_pass(repo, command):
+    root, _ = repo
+    rc, err = guard(root, command)
+    assert rc == 2 and "pr-flow start" in err
+
+
+def test_a_quoted_snippet_in_a_commit_message_is_not_read_as_commands(repo, tmp_path):
+    # The stash rule holds in every worktree, so a message quoting it used to block the commit.
+    root, _ = repo
+    wt = tmp_path / "wt"
+    git("worktree", "add", "-q", "-b", "feat/y", str(wt), cwd=root)
+    message = 'git commit -m "$(cat <<\'EOF\'\nquote the "old\ngit stash\nrule" here\nEOF\n)"'
+    assert guard(wt, message)[0] == 0
+
+
+def test_a_push_after_a_heredoc_with_a_quote_in_it_still_gets_the_hint(tmp_path):
+    command = 'git commit -q -m "$(cat <<\'EOF\'\nit\'s "odd\nEOF\n)" && git push'
+    assert "pr-flow -C <worktree> watch" in after_bash(tmp_path, command)
+
+
+
+def started(tmp_path, wt, home, response=None, command="pr-flow -C /r start widget"):
+    """The hook after `pr-flow start` printed its verdict, in a session that began in `home`."""
+    said = f"{wt}\npr-flow: start ok {wt}\n"
+    ev = {"session_id": "s1", "cwd": str(tmp_path), "hook_event_name": "PostToolUse", "tool_name": "Bash",
+          "tool_input": {"command": command}, "tool_response": said if response is None else response(said)}
+    env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}
+    if home:
+        env["CLAUDE_PROJECT_DIR"] = str(home)
+    return hint_of(subprocess.run([sys.executable, str(HOOK)], input=json.dumps(ev), text=True,
+                                  capture_output=True, env=env))
+
+
+def linked_worktree(root, tmp_path, *files):
+    wt = tmp_path / "linked wt"
+    git("worktree", "add", "-q", "-b", "feat/widget", str(wt), cwd=root)
+    for name in files:
+        (wt / name).parent.mkdir(exist_ok=True)
+        (wt / name).write_text("x\n")
+    return wt
+
+
+@pytest.mark.parametrize("files, told", [
+    (["CLAUDE.md", "AGENTS.md", ".wiki/index.md"], "read {wt}/CLAUDE.md and grep {wt}/.wiki/index.md for"),
+    (["AGENTS.md"], "loaded: read {wt}/AGENTS.md before editing"),
+    ([".wiki/index.md"], "loaded: grep {wt}/.wiki/index.md for"),
+])
+def test_start_from_a_session_begun_elsewhere_names_the_repos_agent_files(repo, tmp_path, files, told):
+    root, _ = repo
+    wt = linked_worktree(root, tmp_path, *files)
+    assert told.format(wt=wt) in started(tmp_path, wt, home=tmp_path)
+
+
+def test_start_hint_survives_cd_and_reads_claudes_native_tool_response(repo, tmp_path):
+    # `cd <repo> && pr-flow start` in an earlier or the same command: only the session's own
+    # directory still says it began elsewhere. Claude sends {stdout, stderr}, the runners a string.
+    root, _ = repo
+    wt = linked_worktree(root, tmp_path, "CLAUDE.md")
+    hint = started(tmp_path, wt, home=tmp_path, command=f"cd {root} && pr-flow start widget | tail -1",
+                   response=lambda said: {"stdout": said.splitlines()[-1], "stderr": ""})
+    assert f"read {wt}/CLAUDE.md" in hint
+
+
+def test_start_hint_is_silent_when_the_session_already_loaded_the_repo(repo, tmp_path):
+    root, _ = repo
+    wt = linked_worktree(root, tmp_path, "CLAUDE.md")
+    assert started(tmp_path, wt, home=tmp_path)
+    for home in (root, wt, None):  # None: a harness that does not say where the session began
+        assert started(tmp_path, wt, home=home) is None, home
+    refused = lambda said: "pr-flow: uncommitted changes on main\n"  # noqa: E731
+    assert started(tmp_path, wt, home=tmp_path, response=refused) is None
+    (wt / "CLAUDE.md").unlink()
+    assert started(tmp_path, wt, home=tmp_path) is None  # nothing to read

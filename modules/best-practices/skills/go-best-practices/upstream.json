@@ -1,0 +1,24 @@
+{
+  "checked": "2026-11-30",
+  "sources": [
+    {
+      "name": "Go",
+      "repo": "https://github.com/golang/go",
+      "tag_prefix": "go",
+      "checked": "1.26"
+    },
+    {
+      "name": "`golang.org/x/sync/errgroup`"
+    },
+    {
+      "name": "`golang.org/x/vuln/cmd/govulncheck`"
+    },
+    {
+      "name": "`golangci-lint`",
+      "repo": "https://github.com/golangci/golangci-lint",
+      "tag_prefix": "v",
+      "checked": "2"
+    }
+  ],
+  "note": "The standard library rules cover Go 1.24–1.26 (`go.dev/doc/go1.24`, `go1.25`, `go1.26`)."
+}

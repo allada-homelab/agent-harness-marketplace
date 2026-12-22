@@ -158,7 +158,7 @@ def test_stamp_round_trips_source_titles_with_commas_quotes_and_hashes(repo):
             r = run(repo, "stamp", cid, "--by", "okf-wiki/haiku", "--generated", "--verified")
             assert r.returncode == 0, r.stdout + r.stderr
             meta = {c.id: c for c in okf.load(repo / ".wiki")}[cid].meta
-            assert meta["sources"] == [{"id": "s1", "resource": "commit:e4132f6", "title": want}]
+            assert meta["sources"] == [{"id": "s1", "resource": "package.json", "title": want}]
     r = run(repo, "validate")
     assert r.returncode == 0, r.stdout
 
@@ -182,3 +182,10 @@ def test_new_check_also_matches_an_existing_concepts_description(repo):
     assert r.returncode == 3 and "DUPLICATE? cache-ttl" in r.stdout
     assert r.stdout.splitlines()[-1] == "okf: new duplicate cache-ttl"
     assert run(repo, "new", "gotcha", "pnpm-lockfile-drift", "--check").returncode == 0
+
+
+def test_unknown_flag_prints_the_verbs_own_flags(repo):
+    r = run(repo, "stamp", "x", "--verfied")
+    assert r.returncode == 2
+    assert "okf.py stamp: error: unrecognized arguments: --verfied" in r.stderr
+    assert "[--verified]" in r.stderr

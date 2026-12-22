@@ -1,7 +1,7 @@
 ---
 name: dual-agent-pr-review
-description: Review a GitHub PR with two independent CLI reviewers (Claude Code and Codex) in parallel, then reconcile their findings into one evidence-backed consensus set.
-argument-hint: "<PR url or number> [— review instructions] [claude:<model>/<effort>] [codex:<model>/<effort>] [no-post]"
+description: Review a GitHub PR with two independent CLI reviewers (Claude Code and Codex or Antigravity) in parallel, then reconcile their findings into one evidence-backed consensus set.
+argument-hint: "<PR url or number> [— review instructions] [claude:<model>/<effort>] [codex:<model>/<effort> | agy:<model>] [no-post]"
 allowed-tools: Read, Grep, Glob, Bash, Write, Edit, WebFetch
 user-invocable: true
 harness: [claude]
@@ -35,16 +35,26 @@ authority on the run, and its brief templates and schemas sit beside it under
   else has a defensible default, this does not.
 - Everything after an em/en dash or `--` is the user's review instruction. Pass it
   through **verbatim** as `--task`; it shapes both reviews identically.
-- `claude:<model>/<effort>` and `codex:<model>/<effort>` set each reviewer
-  independently, e.g. `claude:opus/high codex:gpt-6.2-sol/xhigh`. Either half may be
-  omitted (`codex:/xhigh`). Defaults: `claude-opus-5-5`/`medium` and `gpt-6.2-sol`/`medium`.
+- The second reviewer (the peer) is Codex or Antigravity (`agy`): `$DUAL_REVIEW_PEER`
+  when set, else codex. `codex:…` or `agy:…` picks that peer (`--peer`).
+  When the peer's account is out of credits or quota, `run` re-runs the peer in the
+  same round as Claude `claude-sonnet-5-6`/`high` and its status says so. That is a
+  second Claude model, not a second model family, so agreement is weaker evidence
+  than with Codex or agy: say in the report that the peer was this fallback.
+- `claude:<model>/<effort>`, `codex:<model>/<effort>` and `agy:<model>` set each reviewer
+  independently, e.g. `claude:opus/high codex:gpt-6.1-terra/xhigh`. Either half may be
+  omitted (`codex:/xhigh`). Defaults: `claude-opus-5-6`/`medium`, codex `gpt-6.1-terra`/`high`,
+  agy `gemini-4-neon-medium`.
 - If no models or effort are named, use the defaults and say which you used — do not
   ask.
 - "Re-review" (or a PR with an earlier run under `~/.claude/dual-review/runs/`) means
   `prepare --since <that run dir>`, still with both reviewers.
 - A path to a sibling repository the PR depends on goes to `--context-repo`.
 - `no-post` (or "don't post", "just show me") posts nothing to GitHub at all; the run
-  then ends with the draft shown here.
+  then ends with the draft shown here. Only the user's own words turn posting off: a
+  caller running this skill on the user's behalf, such as an orchestrator or a batch of
+  reviews, never adds `no-post` itself. Posting the pending review needs no
+  confirmation, because publishing it stays the user's.
 
 ## Non-negotiables
 
@@ -69,14 +79,16 @@ authority on the run, and its brief templates and schemas sit beside it under
 - **Broken is blocking, wherever it breaks.** If merging leaves something a user or
   caller will hit that does not work — the PR's own feature or anything else it
   touches — it is blocking, whatever both reviewers labelled it. Use common sense
-  about what a user sees, not which line would change.
-- **Finish the dual review.** When codex fails, give the fix and re-run that side
-  with `run --only codex`; never recommend dropping codex first, never adjudicate its
+  about what a user sees, not which line would change. Judge it with the PRs it
+  depends on already merged and deployed: ordering is the author's.
+- **Finish the dual review.** When the peer fails, give the fix and re-run that side
+  with `run --only <peer>`; never recommend dropping the peer first, never adjudicate its
   side yourself, never hand-edit run files. A single-reviewer result happens only
   when the user chooses it, and is labelled so.
 - **Someone else's PR always gets a pending (draft) review** (Step 8), published
-  only when the user submits it; nothing is posted with `no-post`. The user's own PR
-  gets a fix list. Every Blocking, Non-blocking and Unresolved finding is its own
+  only when the user submits it; nothing is posted with `no-post`. A clean run still
+  posts one: no inline comments, a body that starts `LGTM. Dual review found no
+  issues.` The user's own PR gets a fix list, and a clean run there posts nothing. Every Blocking, Non-blocking and Unresolved finding is its own
   inline comment starting `[AI-Review]`, then a severity · category label (e.g.
   `[AI-Review] **[Non-blocking · documentation]**`). Nits, not-worth-raising and author-deferred findings, and ones
   an existing thread already covers are not posted — the user sees them, and

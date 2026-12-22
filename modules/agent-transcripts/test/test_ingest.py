@@ -2293,3 +2293,310 @@ def test_annotate_never_flags_a_short_reply_the_human_typed_in_many_sessions(tmp
 def test_annotate_flags_long_text_repeated_across_sessions(tmp_path):
     standing = "Always check for a dev container first. " * 10
     assert _annotated_user_rows(tmp_path, [standing]) == {standing: 1}
+
+
+def _remote_control_session(root: Path) -> Path:
+    """A main log, Remote Control's mirror of its tail, and a subagent beside the mirror."""
+    proj = root / "raw/claude/host/projects/-tmp-proj"
+    turns = [_claude_rec("u1", None, content="start"),
+             _claude_rec("u2", "u1", content="more"),
+             _claude_rec("u3", "u2", content="done")]
+    _write_lines(proj / "sess-rc.jsonl", turns)
+    _write_lines(proj / "sess-rc/remote-control/sess-rc.jsonl", turns[1:])
+    _write_lines(proj / "sess-rc/remote-control/sess-rc/subagents/agent-r1.jsonl",
+                 [_claude_user("r1", "sub")])
+    return proj
+
+
+def test_a_remote_control_mirror_is_not_a_second_main_session(tmp_path):
+    root = tmp_path / "cache"
+    _remote_control_session(root)
+
+    errors, conn = _ingested(root)
+
+    assert errors == 0
+    assert _rows(conn, "SELECT native_id, kind, parent_native_id FROM sessions"
+                       " ORDER BY native_id") == [
+        ("agent-r1", "subagent", "sess-rc"),
+        ("sess-rc", "main", None),
+    ]
+    conn.close()
+
+
+def test_an_indexed_remote_control_mirror_is_dropped_on_the_next_incremental_run(
+        tmp_path, monkeypatch):
+    root = tmp_path / "cache"
+    _remote_control_session(root)
+    with monkeypatch.context() as m:  # an index built before mirrors were recognized
+        m.setattr(tr, "_is_remote_control_copy", lambda path: False)
+        tr.ingest(root, False)
+    conn = tr.open_db(root)
+    assert _rows(conn, "SELECT count(*) FROM sessions WHERE kind = 'main'") == [(2,)]
+    conn.close()
+
+    errors, conn = _ingested(root)
+
+    assert errors == 0
+    assert _rows(conn, "SELECT f.relpath FROM sessions s JOIN files f ON f.id = s.file_id"
+                       " WHERE s.kind = 'main'") == [
+        ("raw/claude/host/projects/-tmp-proj/sess-rc.jsonl",)]
+    conn.close()
+
+
+def test_a_subagent_starts_at_its_own_first_record_not_the_copied_parent_turn(tmp_path):
+    """Claude copies the parent's opening turn into each subagent log as an injected row
+    carrying the parent's (earlier) timestamp."""
+    root = tmp_path / "cache"
+    copied = _queued("p1", None, "the parent's request", kind="unclassified")
+    copied["timestamp"] = "2026-01-01T00:00:00.000Z"
+    brief = _claude_rec("b1", "p1", content="the brief")
+    brief["timestamp"] = "2026-01-01T05:00:00.000Z"
+    _write_lines(root / "raw/claude/host/projects/-tmp-proj/s9/subagents/agent-x.jsonl",
+                 [copied, brief])
+
+    errors, conn = _ingested(root)
+
+    assert errors == 0
+    assert _rows(conn, "SELECT started_at, ended_at FROM sessions WHERE native_id = 'agent-x'") == [
+        ("2026-01-01T05:00:00.000Z", "2026-01-01T05:00:00.000Z")]
+    conn.close()
+
+
+# ------------------------------------- call durations, turn durations, hook hints, task output
+
+
+def _at(uuid, parent, ts, rtype="user", content="hi", **extra) -> dict:
+    return {**_claude_rec(uuid, parent, rtype, content, **extra), "timestamp": ts}
+
+
+def _tool_use(call_id, **inp) -> list:
+    return [{"type": "tool_use", "id": call_id, "name": "Bash", "input": {"command": "x", **inp}}]
+
+
+def _tool_result(call_id, text="done") -> list:
+    return [{"type": "tool_result", "tool_use_id": call_id, "content": text}]
+
+
+def _notification(call_id, output_file=None) -> str:
+    out = f"<output-file>{output_file}</output-file>" if output_file else ""
+    return (f"<task-notification><task-id>t1</task-id><tool-use-id>{call_id}</tool-use-id>"
+            f"{out}<status>completed</status></task-notification>")
+
+
+def _calls(parsed) -> dict:
+    return {c.call_id: (c.duration_ms, c.background) for m in parsed.messages for c in m.tool_calls}
+
+
+def test_a_call_runs_from_its_call_started_record_to_its_result(tmp_path):
+    parsed = _parse_lines(tmp_path, [
+        _at("u", None, "2026-01-01T00:00:00.000Z", content="go"),
+        _at("a", "u", "2026-01-01T00:00:01.000Z", "assistant", _tool_use("c1")),
+        {"type": "call-started", "toolUseId": "c1", "timestamp": "2026-01-01T00:00:01.200Z"},
+        _at("r", "a", "2026-01-01T00:00:03.000Z", content=_tool_result("c1")),
+        _at("a2", "r", "2026-01-01T00:00:04.000Z", "assistant", _tool_use("c2")),
+        _at("r2", "a2", "2026-01-01T00:00:04.500Z", content=_tool_result("c2")),
+    ])
+    # c1 from its call-started record, c2 (no such record) from its message
+    assert _calls(parsed) == {"c1": (1800, False), "c2": (500, False)}
+
+
+def test_a_background_call_runs_until_its_task_notification(tmp_path):
+    parsed = _parse_lines(tmp_path, [
+        _at("u", None, "2026-01-01T00:00:00.000Z", content="go"),
+        _at("a", "u", "2026-01-01T00:00:01.000Z", "assistant",
+            _tool_use("bg", run_in_background=True) + _tool_use("lost", run_in_background=True)),
+        _at("r", "a", "2026-01-01T00:00:01.100Z", content=_tool_result("bg", "running in background")),
+        _at("r2", "r", "2026-01-01T00:00:01.100Z", content=_tool_result("lost", "running")),
+        # delivered with a preamble before the tag, as Claude sometimes writes it
+        _at("n", "r2", "2026-01-01T00:01:01.000Z",
+            content="[SYSTEM NOTIFICATION - NOT USER INPUT]\n" + _notification("bg"),
+            origin={"kind": "task-notification"}),
+    ])
+    # the launch acknowledgement is not the end; a task that never reported has no duration
+    assert _calls(parsed) == {"bg": (60000, True), "lost": (None, True)}
+
+
+def test_a_turn_duration_lands_on_the_turns_last_message(tmp_path):
+    parsed = _parse_lines(tmp_path, [
+        _at("u", None, "2026-01-01T00:00:00.000Z", content="go"),
+        _at("a", "u", "2026-01-01T00:00:05.000Z", "assistant", "done"),
+        {"type": "system", "subtype": "stop_hook_summary", "uuid": "s", "parentUuid": "a",
+         "timestamp": "2026-01-01T00:00:05.100Z", "hookAdditionalContext": ["cite evidence"]},
+        {"type": "system", "subtype": "turn_duration", "uuid": "t", "parentUuid": "s",
+         "durationMs": 5100, "timestamp": "2026-01-01T00:00:05.200Z"},
+    ])
+    # the Stop hook's row sits after the turn's last message; the duration skips it
+    assert [(m.native_id, m.role, m.turn_ms) for m in parsed.messages] == [
+        ("u", "user", None), ("a", "assistant", 5100), ("s", "system", None)]
+
+
+def _hook(uuid, parent, kind, event, tool_use, text, name=None) -> dict:
+    body = ({"stdout": json.dumps({"hookSpecificOutput": {"additionalContext": text}})}
+            if kind == "hook_success" else {"content": [text]})
+    return _hook_attachment(uuid, parent, {"type": kind, "hookEvent": event,
+                                           "hookName": name or event, "toolUseID": tool_use, **body})
+
+
+def test_prompt_and_pre_tool_hook_context_is_one_labelled_row_per_firing(tmp_path):
+    parsed = _parse_lines(tmp_path, [
+        _hook("p1", None, "hook_additional_context", "UserPromptSubmit", "hook-1", "answer first"),
+        _hook("h1", "p1", "hook_success", "PreToolUse", "c1", "capture rc", "PreToolUse:Bash"),
+        _hook("h2", "h1", "hook_additional_context", "PreToolUse", "c1", "capture rc", "PreToolUse:Bash"),
+        _hook("h3", "h2", "hook_additional_context", "PreToolUse", "c2", "capture rc", "PreToolUse:Bash"),
+        {"type": "system", "subtype": "stop_hook_summary", "uuid": "s", "parentUuid": "h3",
+         "timestamp": "2026-01-01T00:00:02.000Z", "hookAdditionalContext": ["cite evidence"]},
+    ])
+    assert [(m.role, m.injected, m.text) for m in parsed.messages] == [
+        ("system", True, "UserPromptSubmit hook additional context: answer first"),
+        ("system", True, "PreToolUse:Bash hook additional context: capture rc"),  # c1, twice written
+        ("system", True, "PreToolUse:Bash hook additional context: capture rc"),  # c2
+        ("system", True, "Stop hook additional context: cite evidence"),
+    ]
+
+
+def test_ingest_stores_durations_and_appends_an_exported_task_output(tmp_path):
+    root = tmp_path / "cache"
+    out = "/tmp/claude-1000/-proj/sess/tasks/bg1.output"
+    (root / "task-outputs/sess").mkdir(parents=True)
+    (root / "task-outputs/sess/bg1.output").write_text("build ok rc=0")
+    _write_lines(root / "raw/claude/host/projects/-proj/sess.jsonl", [
+        _at("u", None, "2026-01-01T00:00:00.000Z", content="go"),
+        _at("a", "u", "2026-01-01T00:00:01.000Z", "assistant", _tool_use("bg", run_in_background=True)),
+        _at("r", "a", "2026-01-01T00:00:01.100Z", content=_tool_result("bg", "running")),
+        _at("n", "r", "2026-01-01T00:00:11.000Z", content=_notification("bg", out),
+            origin={"kind": "task-notification"}),
+        _at("a2", "n", "2026-01-01T00:00:12.000Z", "assistant", "the build passed"),
+        {"type": "system", "subtype": "turn_duration", "uuid": "t", "parentUuid": "a2",
+         "durationMs": 12000, "timestamp": "2026-01-01T00:00:12.100Z"},
+    ])
+    errors, conn = _ingested(root)
+    assert errors == 0
+    assert _rows(conn, "SELECT name, duration_ms, background FROM tool_calls") == [("Bash", 10000, 1)]
+    note = _rows(conn, "SELECT text FROM messages WHERE native_id = 'n'")[0][0]
+    assert note.endswith("<task-output>\nbuild ok rc=0\n</task-output>")
+    assert _rows(conn, "SELECT native_id FROM messages WHERE turn_ms = 12000") == [("a2",)]
+
+
+def test_claude_side_records_become_events_once_each(tmp_path):
+    hooks = [{"command": "command hook 1", "durationMs": 66}, {"command": "command hook 2", "durationMs": 4100}]
+    request = {"type": "api-request", "id": "q1", "timestamp": "2026-01-01T00:00:00.500Z",
+               "querySource": "repl_main_thread", "params": {"model": "claude-opus-5-5"}}
+    pr = {"type": "pr-link", "prNumber": 5, "prRepository": "o/r",
+          "prUrl": "https://github.com/o/r/pull/5", "timestamp": "2026-01-01T00:00:03.000Z"}
+    parsed = _parse_lines(tmp_path, [
+        {"type": "permission-mode", "permissionMode": "default"},
+        _at("u", None, "2026-01-01T00:00:00.000Z", content="go"),
+        request, request,  # a resumed log repeats a record
+        {"type": "permission-mode", "permissionMode": "default"},
+        {"type": "permission-mode", "permissionMode": "auto"},
+        _at("a", "u", "2026-01-01T00:00:02.000Z", "assistant", "done"),
+        pr, {**pr, "timestamp": "2026-01-01T00:00:04.000Z"},
+        {"type": "system", "subtype": "stop_hook_summary", "uuid": "s", "parentUuid": "a",
+         "timestamp": "2026-01-01T00:00:05.000Z", "hookInfos": hooks, "hookAdditionalContext": []},
+        {"type": "system", "subtype": "model_fallback", "uuid": "f", "timestamp": "2026-01-01T00:00:06.000Z",
+         "originalModel": "claude-fable-5-1", "fallbackModel": "claude-sonnet-5"},
+        {"type": "system", "subtype": "api_error", "uuid": "e", "timestamp": "2026-01-01T00:00:07.000Z",
+         "error": {"message": "Connection error.", "formatted": "Unable to connect to API (ECONNRESET)",
+                   "connection": {"code": "ECONNRESET"}}},
+    ])
+    assert [(e.ts, e.kind, e.name, e.value, e.duration_ms) for e in parsed.events] == [
+        (None, "permission_mode", None, "default", None),  # before any timestamped record
+        ("2026-01-01T00:00:00.500Z", "api_request", "repl_main_thread", "claude-opus-5-5", None),
+        ("2026-01-01T00:00:00.500Z", "permission_mode", None, "auto", None),
+        ("2026-01-01T00:00:03.000Z", "pr_link", "o/r", "https://github.com/o/r/pull/5", None),
+        ("2026-01-01T00:00:05.000Z", "stop_hook", "command hook 1", None, 66),
+        ("2026-01-01T00:00:05.000Z", "stop_hook", "command hook 2", None, 4100),
+        ("2026-01-01T00:00:06.000Z", "model_fallback", "claude-fable-5-1", "claude-sonnet-5", None),
+        ("2026-01-01T00:00:07.000Z", "api_error", "ECONNRESET", "Unable to connect to API (ECONNRESET)", None),
+    ]
+    assert set(e.kind for e in parsed.events) <= set(tr.EVENT_KINDS)
+
+
+def test_ingest_appends_a_persisted_outputs_full_text_and_stores_events(tmp_path):
+    root = tmp_path / "cache"
+    project = root / "raw/claude/host/projects/-proj"
+    (project / "sess/tool-results").mkdir(parents=True)
+    (project / "sess/tool-results/b1.txt").write_text("line 1\n" + "x" * 3000 + "\nFAILED test_z")
+    preview = ("<persisted-output>\nOutput too large (3.0KB). Full output saved to: "
+               "/srv/agent/.claude/projects/-proj/sess/tool-results/b1.txt\n\n"
+               "Preview (first 2KB):\nline 1\n</persisted-output>")
+    _write_lines(project / "sess.jsonl", [
+        _at("u", None, "2026-01-01T00:00:00.000Z", content="go"),
+        {"type": "api-request", "id": "q1", "timestamp": "2026-01-01T00:00:00.500Z",
+         "querySource": "repl_main_thread", "params": {"model": "claude-opus-5-5"}},
+        _at("a", "u", "2026-01-01T00:00:01.000Z", "assistant", _tool_use("c1")),
+        _at("r", "a", "2026-01-01T00:00:02.000Z", content=_tool_result("c1", preview)),
+        # a path outside a tool-results dir is never read
+        _at("a2", "r", "2026-01-01T00:00:03.000Z", "assistant", _tool_use("c2")),
+        _at("r2", "a2", "2026-01-01T00:00:04.000Z", content=_tool_result(
+            "c2", "<persisted-output>\nFull output saved to: /etc/passwd\n</persisted-output>")),
+    ])
+    errors, conn = _ingested(root)
+    assert errors == 0
+    text = _rows(conn, "SELECT text FROM messages WHERE native_id = 'r'")[0][0]
+    assert text.startswith(preview) and text.endswith("FAILED test_z\n</full-output>")
+    assert "<full-output>" not in _rows(conn, "SELECT text FROM messages WHERE native_id = 'r2'")[0][0]
+    assert _rows(conn, "SELECT count(*) FROM messages_fts WHERE messages_fts MATCH 'test_z'") == [(1,)]
+    assert _rows(conn, "SELECT kind, name, value FROM events") == [
+        ("api_request", "repl_main_thread", "claude-opus-5-5")]
+
+
+def test_dsh_jobs_time_their_calls_and_approvals_and_retries_are_events(tmp_path):
+    side = [
+        {"type": "job/settled", "seq": 20, "time": 1700000004000, "data": {
+            "jobId": "bash-1", "kind": "bash", "startedAt": 1700000003100, "finishedAt": 1700000003600,
+            "toolCall": {"callId": "bash-fail"}, "status": "completed"}},
+        {"type": "approval/asked", "seq": 21, "time": 1700000010000, "data": {
+            "id": "ap1", "toolName": "bash", "callId": "bash-ok", "reason": "outside workspace"}},
+        {"type": "approval/decided", "seq": 22, "time": 1700000012500, "data": {"id": "ap1", "outcome": "rejected"}},
+        {"type": "approval/asked", "seq": 23, "time": 1700000013000, "data": {"id": "ap2", "toolName": "edit"}},
+        {"type": "llm/retry", "seq": 24, "time": 1700000014000, "data": {
+            "retry": 1, "failure": {"code": "SERVER", "message": "500: timeout"}}},
+    ]
+    root = tmp_path / "cache"
+    session = root / "raw/dsh/host/sessions/--tmp-proj--/session-7777"
+    session.mkdir(parents=True)
+    (session / "session.jsonl.zstd").write_bytes(
+        _frame([{**DSH_HEADER, "id": "session-7777"}]) + _frame(DSH_BASH_EXIT_CODE_TOOLS + side))
+    errors, conn = _ingested(root)
+    assert errors == 0
+    calls = dict(_rows(conn, "SELECT call_id, duration_ms FROM tool_calls"))
+    assert calls["bash-fail"] == 500  # the job's own start and finish, not message to result
+    assert calls["bash-ok"] == 4000  # no job: its message to its result, as before
+    assert _rows(conn, "SELECT ts, kind, name, value, duration_ms FROM events ORDER BY id") == [
+        (tr.to_iso(1700000010000), "approval", "bash", "rejected", 2500),
+        (tr.to_iso(1700000013000), "approval", "edit", None, None),
+        (tr.to_iso(1700000014000), "api_error", "SERVER", "500: timeout", None),
+    ]
+
+
+def test_a_v8_database_gains_the_events_table(tmp_path):
+    root = tmp_path / "cache"
+    root.mkdir()
+    conn = sqlite3.connect(root / "transcripts.db")
+    conn.execute("PRAGMA journal_mode=WAL")
+    for step in tr.MIGRATIONS[:8]:
+        for statement in step:
+            conn.execute(statement)
+    conn.execute("PRAGMA user_version = 8")
+    conn.commit()
+    conn.close()
+    conn = tr.open_db(root)
+    assert {r[1] for r in conn.execute("PRAGMA table_info(events)")} == {
+        "id", "session_id", "ts", "kind", "name", "value", "duration_ms"}
+    conn.close()
+
+
+def test_a_claude_subagent_records_the_call_that_spawned_it(tmp_path):
+    root = tmp_path / "cache"
+    proj = root / "raw/claude/host/projects/-tmp-proj"
+    _write_lines(proj / "sess-1.jsonl", [_claude_user("m1", "main")])
+    _write_lines(proj / "sess-1/subagents/agent-d1.jsonl", [_claude_user("d1", "review it")])
+    (proj / "sess-1/subagents/agent-d1.meta.json").write_text(
+        json.dumps({"agentType": "general-purpose", "toolUseId": "toolu_01abc"}))
+    _write_lines(proj / "sess-1/subagents/agent-d2.jsonl", [_claude_user("d2", "no meta file")])
+
+    errors, conn = _ingested(root)
+    assert errors == 0
+    assert _rows(conn, "SELECT native_id, parent_call_id FROM sessions WHERE kind = 'subagent'"
+                       " ORDER BY native_id") == [("agent-d1", "toolu_01abc"), ("agent-d2", None)]

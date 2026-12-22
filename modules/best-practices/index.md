@@ -1,7 +1,7 @@
 ---
 okf_version: "0.3"
 title: Best-practices rule library
-description: Checkable rules, one file each, for Claude Code configuration, containers, databases, FastAPI, Go, gRPC, Python, QNAP QPKG, repository hygiene and uv. Use it to apply or audit those practices.
+description: Checkable rules, one file each, for Claude Code configuration, containers, databases, FastAPI, Go, gRPC, Python, QNAP QPKG, repository hygiene, shell scripts and uv. Use it to apply or audit those practices.
 license: MIT
 ---
 
@@ -9,25 +9,25 @@ license: MIT
 
 # best-practices-audit
 
-Audit a repository against every best-practices rule skill (containers, uv, Python, FastAPI, databases, repo hygiene, Go, gRPC, QPKG, Claude Code) with a fill-in checklist that gives each rule pass, fix, review or n/a plus evidence, split across agents by topic file, gated by `rules.py checklist --verify`; then offers each fix one at a time with per-finding approval. Use when asked to audit, scan or harden a repo, its Dockerfiles, compose files, dev containers, Python or CI setup against best practices; never autofixes.
+Audit a repository against every best-practices rule skill (containers, uv, Python, FastAPI, databases, repo hygiene, shell, Go, gRPC, QPKG, Claude Code) with a fill-in checklist that gives each rule pass, fix, review or n/a plus evidence, split across agents by topic file, gated by `rules.py checklist --verify`; then offers each fix one at a time with per-finding approval. Use when asked to audit, scan or harden a repo, its Dockerfiles, compose files, dev containers, Python or CI setup against best practices; never autofixes.
 
 * [SKILL.md](skills/best-practices-audit/SKILL.md) - when to apply it and how to find rules
 
 # claude-code-best-practices
 
-Use when writing, reviewing, or auditing Claude Code configuration or Claude API prompts — CLAUDE.md, AGENTS.md, CLAUDE.local.md, .claude/rules, SKILL.md skills and commands, .claude/agents subagents (worktree isolation, maxTurns, agent-memory), hooks ("if", async, stop_hook_active), Bash sandboxing and permissions in settings.json, output styles, plugin.json and marketplace.json, .mcp.json and MCP tool descriptions, or Messages API calls (prompt caching, output_config.format, tool_search, adaptive thinking, messages.create / messages.stream). Covers the CC- and PROMPT- rule families plus a review procedure. The rule format of this library lives in meta-best-practices.
+Use when writing, reviewing, or auditing Claude Code configuration — CLAUDE.md, AGENTS.md, CLAUDE.local.md, .claude/rules, SKILL.md skills and commands, .claude/agents subagents (worktree isolation, maxTurns, agent-memory), hooks ("if", async, stop_hook_active), Bash sandboxing and permissions in settings.json, output styles, plugin.json and marketplace.json, or .mcp.json and MCP tool descriptions. Covers the CC- rule family plus a review procedure. The rule format of this library lives in meta-best-practices.
 
 * [SKILL.md](skills/claude-code-best-practices/SKILL.md) - when to apply it and how to find rules
-* [CLAUDE.md](skills/claude-code-best-practices/references/claude-md/index.md) - 8 rules (CC-)
-* [Hooks, sandboxing, and permissions](skills/claude-code-best-practices/references/hooks/index.md) - 11 rules (CC-)
+* [CLAUDE.md](skills/claude-code-best-practices/references/claude-md/index.md) - 7 rules (CC-)
+* [Hooks, sandboxing, and permissions](skills/claude-code-best-practices/references/hooks/index.md) - 12 rules (CC-)
 * [All instructions](skills/claude-code-best-practices/references/instructions/index.md) - 10 rules (CC-)
-* [MCP servers](skills/claude-code-best-practices/references/mcp/index.md) - 5 rules (CC-)
-* [Choosing the mechanism](skills/claude-code-best-practices/references/mechanism/index.md) - 6 rules (CC-)
-* [Output styles](skills/claude-code-best-practices/references/output-styles/index.md) - 2 rules (CC-)
-* [Plugins and marketplaces](skills/claude-code-best-practices/references/plugins/index.md) - 8 rules (CC-)
-* [API prompts](skills/claude-code-best-practices/references/prompts/index.md) - 28 rules (PROMPT-)
-* [Rule files](skills/claude-code-best-practices/references/rules/index.md) - 4 rules (CC-)
-* [Skills and commands](skills/claude-code-best-practices/references/skills/index.md) - 21 rules (CC-)
+* [MCP servers](skills/claude-code-best-practices/references/mcp/index.md) - 6 rules (CC-)
+* [Choosing the mechanism](skills/claude-code-best-practices/references/mechanism/index.md) - 5 rules (CC-)
+* [Output styles](skills/claude-code-best-practices/references/output-styles/index.md) - 1 rules (CC-)
+* [Plugins and marketplaces](skills/claude-code-best-practices/references/plugins/index.md) - 7 rules (CC-)
+* [API prompts](skills/claude-code-best-practices/references/prompts/index.md) - 0 rules (PROMPT-)
+* [Rule files](skills/claude-code-best-practices/references/rules/index.md) - 3 rules (CC-)
+* [Skills and commands](skills/claude-code-best-practices/references/skills/index.md) - 22 rules (CC-)
 * [Subagents](skills/claude-code-best-practices/references/subagents/index.md) - 9 rules (CC-)
 
 # containers-best-practices
@@ -36,14 +36,14 @@ Use when working with Dockerfiles, compose.yml, buildx, devcontainer.json, or .d
 
 * [SKILL.md](skills/containers-best-practices/SKILL.md) - when to apply it and how to find rules
 * [Buildx & cache backends](skills/containers-best-practices/references/buildx/index.md) - 16 rules (BUILDX-)
-* [docker-compose](skills/containers-best-practices/references/compose/index.md) - 39 rules (COMPOSE-)
+* [docker-compose](skills/containers-best-practices/references/compose/index.md) - 41 rules (COMPOSE-)
 * [Dev containers](skills/containers-best-practices/references/devcontainer/index.md) - 32 rules (DEVC-)
 * [Dockerfile authoring](skills/containers-best-practices/references/dockerfile/index.md) - 46 rules (DOCKER-)
 * [Go in containers](skills/containers-best-practices/references/go/index.md) - 6 rules (GOC-)
 * [Node.js, TypeScript, Bun & React](skills/containers-best-practices/references/node-js/index.md) - 9 rules (NODE-)
 * [Rust in containers](skills/containers-best-practices/references/rust/index.md) - 6 rules (RUST-)
-* [Security & build](skills/containers-best-practices/references/security-build/index.md) - 24 rules (SEC-)
-* [Python + uv](skills/containers-best-practices/references/uv-python/index.md) - 15 rules (UV-)
+* [Security & build](skills/containers-best-practices/references/security-build/index.md) - 25 rules (SEC-)
+* [Python + uv](skills/containers-best-practices/references/uv-python/index.md) - 16 rules (UV-)
 
 # databases-best-practices
 
@@ -62,7 +62,7 @@ Use when working with SQLite or PostgreSQL (Postgres) from Python — sqlite3, a
 Use when building or reviewing FastAPI services — APIRouter layout, create_app() factories, lifespan/TypedDict state, Pydantic v2 models, PATCH exclude_unset, Query() models, UploadFile streaming, WebSockets, Depends()/Security() async vs sync, OAuth2/JWT/Argon2 auth, pydantic-settings, async SQLAlchemy/async_sessionmaker/Alembic, TestClient/httpx/LifespanManager tests, RFC 9457 problem+json errors, OpenAPI client generation, Uvicorn proxy/body-limit/graceful-shutdown deployment, CORS, OpenTelemetry, request-id middleware, and /healthz /readyz probes (`FAPI-*`, `OBS-*`, `API-*`). General Python rules live in python-best-practices; database rules in databases-best-practices.
 
 * [SKILL.md](skills/fastapi-best-practices/SKILL.md) - when to apply it and how to find rules
-* [Async database](skills/fastapi-best-practices/references/async-db/index.md) - 4 rules (FAPI-)
+* [Async database](skills/fastapi-best-practices/references/async-db/index.md) - 3 rules (FAPI-)
 * [Dependencies](skills/fastapi-best-practices/references/dependencies/index.md) - 5 rules (FAPI-)
 * [Deployment](skills/fastapi-best-practices/references/deployment/index.md) - 4 rules (FAPI-)
 * [Error handling](skills/fastapi-best-practices/references/errors/index.md) - 5 rules (API-, FAPI-)
@@ -114,7 +114,7 @@ Use when working with Python projects — `.py` files, `pyproject.toml` (non-`[t
 * [Async & concurrency (modern Python 3.11+)](skills/python-best-practices/references/async/index.md) - 18 rules (PY-)
 * [Linting & formatting](skills/python-best-practices/references/linting/index.md) - 12 rules (PY-)
 * [Logging](skills/python-best-practices/references/logging/index.md) - 10 rules (PY-)
-* [Packaging & PyPI publishing](skills/python-best-practices/references/packaging/index.md) - 13 rules (PY-)
+* [Packaging & PyPI publishing](skills/python-best-practices/references/packaging/index.md) - 14 rules (PY-)
 * [Profiling & performance](skills/python-best-practices/references/profiling/index.md) - 2 rules (PY-)
 * [Project layout](skills/python-best-practices/references/project-layout/index.md) - 5 rules (PY-)
 * [Security](skills/python-best-practices/references/security/index.md) - 3 rules (PY-)
@@ -141,14 +141,26 @@ Use when editing repository hygiene, Git config, and CI plumbing — .pre-commit
 * [GitHub Actions](skills/repo-best-practices/references/github-actions/index.md) - 14 rules (REPO-)
 * [Hooks, bots and review routing](skills/repo-best-practices/references/hooks-and-bots/index.md) - 9 rules (REPO-)
 
+# shell-best-practices
+
+Use when writing, reviewing or linting shell scripts — `.sh` and `.bash` files, files with a `#!/bin/sh` or `#!/usr/bin/env bash` shebang, sourced shell libraries, `.bats` tests, `.shellcheckrc`, ShellCheck directives, shfmt and `.editorconfig` shell settings — or when asked about quoting, `"$@"`, arrays, `[[ ]]`, `set -e`, `PIPESTATUS`, `local`, `eval`, `command -v`, portability between bash and POSIX sh, or bats-core tests. Covers the SH- rule family. Dockerfile `RUN` lines live in containers-best-practices, GitHub Actions `run:` steps in repo-best-practices.
+
+* [SKILL.md](skills/shell-best-practices/SKILL.md) - when to apply it and how to find rules
+* [Portability](skills/shell-best-practices/references/portability/index.md) - 5 rules (SH-)
+* [Quoting and expansion](skills/shell-best-practices/references/quoting/index.md) - 5 rules (SH-)
+* [Error handling](skills/shell-best-practices/references/safety/index.md) - 13 rules (SH-)
+* [Security](skills/shell-best-practices/references/security/index.md) - 3 rules (SH-)
+* [Structure](skills/shell-best-practices/references/structure/index.md) - 7 rules (SH-)
+* [Tooling](skills/shell-best-practices/references/tooling/index.md) - 10 rules (SH-)
+
 # uv-best-practices
 
 Use when working with uv, Astral's Python package and project manager — `uv sync` / `add` / `lock` / `run` / `tool` / `build` / `publish` / `audit` / `export` / `version`, `uvx`, `uv.lock`, `.python-version`, PEP 723 inline scripts, or a `pyproject.toml` with `[tool.uv]` or `[dependency-groups]`. Covers workspaces, named private indexes, keyring/TLS auth, release cooldowns (`exclude-newer`), `UV_MALWARE_CHECK`, `no-build`, `build-constraint-dependencies`, `pylock.toml`, OIDC trusted publishing, `uv_build`, CI caching, and migrating from pip, Poetry, PDM, or Hatch (`UVP-*`). For uv inside a Dockerfile, use containers-best-practices.
 
 * [SKILL.md](skills/uv-best-practices/SKILL.md) - when to apply it and how to find rules
 * [CI integration](skills/uv-best-practices/references/ci/index.md) - 9 rules (UVP-)
-* [Environments & sync](skills/uv-best-practices/references/environments/index.md) - 14 rules (UVP-)
-* [Lockfile](skills/uv-best-practices/references/lockfile/index.md) - 10 rules (UVP-)
+* [Environments & sync](skills/uv-best-practices/references/environments/index.md) - 16 rules (UVP-)
+* [Lockfile](skills/uv-best-practices/references/lockfile/index.md) - 11 rules (UVP-)
 * [Migration](skills/uv-best-practices/references/migration/index.md) - 3 rules (UVP-)
 * [Building & publishing](skills/uv-best-practices/references/packaging/index.md) - 6 rules (UVP-)
 * [Project shape](skills/uv-best-practices/references/project-shape/index.md) - 15 rules (UVP-)

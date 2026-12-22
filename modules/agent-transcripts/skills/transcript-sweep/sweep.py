@@ -305,6 +305,8 @@ SELECT s.id, s.native_id, s.harness, s.cwd, s.started_at,
 FROM tool_calls t
 JOIN messages m ON m.id = t.message_id
 JOIN sessions s ON s.id = m.session_id
+JOIN (SELECT min(id) AS id FROM sessions GROUP BY harness, native_id) keep
+  ON keep.id = s.id
 LEFT JOIN messages r ON r.id = t.result_message_id
 {where}
 ORDER BY s.id, m.ord, t.id
@@ -326,7 +328,13 @@ def _filters(since, harnesses, session) -> tuple[str, list]:
 
 
 def sweep(conn, since=None, harnesses=None, session=None, long_result=5000, long_session=150):
-    """Yield one record per session per flag kind, streaming; never holds a table in memory."""
+    """Yield one record per session per flag kind, streaming; never holds a table in memory.
+
+    A session indexed more than once under the same (harness, native_id) — the raw transcript
+    exists in two project copies — is streamed once, from its lowest session id. Both copies
+    would otherwise land in one emit() batch and break the store's UNIQUE(harness, native_id,
+    kind) key (seen 2026-10-10 and again 2026-12-19).
+    """
     where, params = _filters(since, harnesses, session)
     cur = conn.execute(STREAM_SQL.format(snippet=SNIPPET, where=where), params)
     state = None
@@ -342,7 +350,11 @@ def sweep(conn, since=None, harnesses=None, session=None, long_result=5000, long
 
 def count_sessions(conn, since, harnesses, session) -> int:
     where, params = _filters(since, harnesses, session)
-    return conn.execute(f"SELECT count(*) FROM sessions s {where}", params).fetchone()[0]
+    return conn.execute(
+        f"SELECT count(*) FROM (SELECT 1 FROM sessions s {where}"
+        " GROUP BY s.harness, s.native_id)",
+        params,
+    ).fetchone()[0]
 
 
 def retire_clean(store, conn, since, harnesses, session, run_id, flagged) -> None:
@@ -353,7 +365,9 @@ def retire_clean(store, conn, since, harnesses, session, run_id, flagged) -> Non
     sweep-wide clear means a crash mid-run leaves the store empty instead of merely stale.
     """
     where, params = _filters(since, harnesses, session)
-    cur = conn.execute(f"SELECT s.harness, s.native_id FROM sessions s {where}", params)
+    cur = conn.execute(
+        f"SELECT DISTINCT s.harness, s.native_id FROM sessions s {where}", params
+    )
     pending = 0
     while rows := cur.fetchmany(COMMIT_EVERY):
         for harness, native_id in rows:
@@ -484,7 +498,7 @@ def main(argv: list[str] | None = None) -> int:
     store = run_id = None
     if not args.no_db:
         store = findings.open_findings(dest)
-        run_id = findings.start_run(store, "transcript-sweep", None, cli_args)
+        run_id = findings.start_run(store, "transcript-sweep", None, None, cli_args)
 
     summary = Summary()
     records = sweep(conn, args.since, args.harness, args.session,

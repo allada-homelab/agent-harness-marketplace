@@ -31,6 +31,7 @@ before claiming defaults — BuildKit features evolve.
 * [SEC-023](SEC-023--hardened-base-images.md) - Prefer a hardened/minimal verified base (Docker Hardened Images — Apache-2.0, distroless runtime variants — Chainguard, distroless) for production runtimes.
 * [SEC-028](SEC-028--proxy-build-args.md) - Don't declare the predefined proxy `ARG`s (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, ...) in a Dockerfile — `--build-arg` alone works and stays out of `docker history` and the cache key; declaring one writes the proxy URL (often with credentials) into history.
 * [SEC-029](SEC-029--build-entitlements.md) - Don't grant builds privileged entitlements — flag `RUN --security=insecure` (equivalent to `--privileged`), `RUN --network=host`, `--allow`/`--allow-insecure-entitlement`, and compose `build.entitlements` / `build.privileged`.
+* [SEC-032](SEC-032--distroless-published-tags.md) - Name only a distroless image from the README's published table (`-debian13` suffix, tag `latest`/`nonroot`), never a deprecated image or tag, and never `:debug`/`:debug-nonroot` in a production final stage.
 
 ## When: `build-secrets`
 
@@ -39,12 +40,12 @@ before claiming defaults — BuildKit features evolve.
 
 ## When: `compose`
 
-* [SEC-009](SEC-009--compose-secrets-block.md) - Use Compose's `secrets:` block (mounted as files under `/run/secrets/`) instead of `environment:` for any sensitive value — env vars leak via `docker inspect`, `/proc/<pid>/environ`, and logs. `file:` secrets are world-readable `0444` bind mounts; `uid`/`gid`/`mode` are ignored for them.
+* [SEC-009](SEC-009--compose-secrets-block.md) - Use Compose's `secrets:` block (mounted as files under `/run/secrets/`) instead of `environment:` for any sensitive value — env vars leak via `docker inspect`, `/proc/<pid>/environ`, and logs. `file:` secrets are bind mounts that keep the host file's own mode and owner; `uid`/`gid`/`mode` are ignored for them (with a Compose warning).
 
 ## When: `ci-build`
 
 * [SEC-021](SEC-021--pin-scanner-tools.md) - Pin third-party scanner/tool images by digest and CI Actions by commit SHA — floating tags get hijacked (Trivy supply-chain compromise, CVE-2026-33634).
-* [SEC-022](SEC-022--cosign-keyless-signing.md) - Sign images with keyless cosign and verify with explicit `--certificate-identity` + `--certificate-oidc-issuer` (Docker Content Trust was removed in Engine 29; its Notary v1 service shuts down 2026-12-08); verify third-party bases against the publisher's identity before adopting a new digest pin.
+* [SEC-022](SEC-022--cosign-keyless-signing.md) - Sign images with keyless cosign and verify with explicit `--certificate-identity` + `--certificate-oidc-issuer` (Docker Content Trust was removed in Engine 29; its Notary v1 service at `notary.docker.io` shut down and answers HTTP 410); verify third-party bases against the publisher's identity before adopting a new digest pin.
 * [SEC-027](SEC-027--image-scan-ci.md) - Scan the built image in CI and fail on severity (`trivy image --exit-code 1 --severity CRITICAL,HIGH --ignore-unfixed <digest>`); Trivy exits 0 on findings by default.
 
 ## When: `docker-host`

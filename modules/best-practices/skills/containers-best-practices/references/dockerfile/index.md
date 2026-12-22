@@ -18,7 +18,7 @@ a specific syntax or flag.
 * [DOCKER-007](DOCKER-007--healthcheck-instruction.md) - Add `HEALTHCHECK` for long-lived services.
 * [DOCKER-011](DOCKER-011--minimal-final-image.md) - Minimize the final image: distroless / alpine / slim — choose with eyes open.
 * [DOCKER-012](DOCKER-012--absolute-workdir.md) - Set an absolute `WORKDIR` (leading `/`) explicitly; never rely on `/` or the base image's directory; `WORKDIR` does not expand a tilde.
-* [DOCKER-013](DOCKER-013--entrypoint-exec-form.md) - Prefer `ENTRYPOINT` (exec form) + exec-form `CMD` over shell form; single quotes silently fall back to shell form, and a derived `ENTRYPOINT` resets an inherited `CMD`.
+* [DOCKER-013](DOCKER-013--entrypoint-exec-form.md) - Prefer `ENTRYPOINT` (exec form) + exec-form `CMD` over shell form; single quotes silently fall back to shell form, a derived `ENTRYPOINT` resets an inherited `CMD`, and on a shell-less distroless/`scratch` final stage shell form fails at start.
 * [DOCKER-014](DOCKER-014--heredoc-run.md) - Use HereDoc syntax (`RUN <<EOF ... EOF`) for multi-line `RUN` blocks.
 * [DOCKER-015](DOCKER-015--pipefail-run.md) - Use `set -o pipefail` (or exec-form bash) for piped `RUN` commands.
 * [DOCKER-016](DOCKER-016--copy-link.md) - Prefer `COPY --link` unless the copy relies on earlier filesystem state (destination symlinks, an existing directory's mode); with `--link`, `--chown` must be numeric.

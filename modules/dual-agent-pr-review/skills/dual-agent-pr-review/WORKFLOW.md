@@ -32,7 +32,7 @@ are confident nonsense, and the reconciliation rounds are how you tell which.
   hand-write or edit a `.status` file.
 - **No verdict before both sides have spoken.** Do not present "the PR is clean"
   or "safe to merge" from one reviewer while the other is pending or failed. See
-  *When codex cannot run*.
+  *When the peer cannot run*.
 - **Stay independent of the code under review.** If you wrote commits on this PR
   in this session, say so up front. Do not apply fixes until reconciliation has
   finished, and apply only findings whose outcome is decided.
@@ -45,10 +45,18 @@ are confident nonsense, and the reconciliation rounds are how you tell which.
 ${CLAUDE_SKILL_DIR}/scripts/dual_review.sh preflight
 ```
 
-Preflight checks the tools, gh and codex logins, picks codex's sandbox mode,
-prints the skill version, and makes one tiny codex call — an exhausted or
-logged-out codex account otherwise passes every static check and then fails
-every round. Stop on any failure and report it with the fix preflight names.
+The second reviewer — **the peer** — is Codex or Antigravity (`agy`). It is
+`$DUAL_REVIEW_PEER` when set (the machine's profile sets it), else `codex`; a
+user who names one (`agy:…`, `codex:…`, "review it with agy") overrides that with
+`--peer` on both `preflight` and `prepare`. Run files and `--only` use the peer's
+name (`codex.json` or `agy.json`); its finding ids are `CX-*` (codex) or `AG-*`
+(agy). Below, "the peer" means whichever one this run uses.
+
+Preflight checks the tools and gh login, and for codex its login and sandbox
+mode; it prints the skill version and the peer, and makes one tiny call to the
+peer — an exhausted or logged-out account otherwise passes every static check
+and then fails every round. Stop on any failure and report it with the fix
+preflight names.
 
 From the user's message extract the PR reference and their task wording. Pass
 their wording through verbatim as `--task`; it shapes both reviews identically.
@@ -57,10 +65,11 @@ Model and reasoning effort are per-agent and independently settable:
 
 | Flag | Default | Accepts |
 |---|---|---|
-| `--claude-model` | `claude-opus-5-5` | `opus`, `sonnet`, `fable`, or a full model id |
+| `--claude-model` | `claude-opus-5-6` | `opus`, `sonnet`, `fable`, or a full model id |
 | `--claude-effort` | `medium` | `low`, `medium`, `high`, `xhigh`, `max` |
-| `--codex-model` | `gpt-6.2-sol` | any model your codex auth allows |
-| `--codex-effort` | `medium` | `low`, `medium`, `high`, `xhigh`, `max`, `ultra` |
+| `--peer` | `$DUAL_REVIEW_PEER`, else `codex` | `codex`, `agy` |
+| `--peer-model` | codex `gpt-6.1-terra` · agy `gemini-4-neon-medium` | any model the peer's auth allows (`agy models` lists agy's) |
+| `--peer-effort` | codex `high` · agy none (Neon's effort is in its model id) | codex `low`…`ultra`; agy `none`…`max` |
 | `--timeout` | `2400` | seconds, per agent per round |
 
 If the user names models or effort ("run codex at xhigh", "use sonnet for the
@@ -139,12 +148,17 @@ and will blow past the foreground timeout. Poll with:
 ${CLAUDE_SKILL_DIR}/scripts/dual_review.sh status <RUN_DIR> round1
 ```
 
-Each agent lands in `<RUN_DIR>/round1/{claude,codex}.json`. A failed codex status
+Each agent lands in `<RUN_DIR>/round1/{claude,<peer>}.json`. A failed peer status
 line names the cause (credits, not logged in, sandbox, timeout, read no code); a
-failed Claude line gives its exit code and points at `claude.log`. If one side fails, fix the cause and re-run **only that side**:
+failed Claude line gives its exit code and points at `claude.log`. A peer out of
+credits or quota is not a failure: `run` archives that attempt and re-runs the
+peer slot in the same round as Claude `claude-sonnet-5-6`/`high`, under the peer's
+file names and ids, denied this round's Claude files; its status reads `ok — peer:
+claude-sonnet-5-6/high (fallback: <peer> out of credits)`. Each later round tries
+the peer again first. If one side fails, fix the cause and re-run **only that side**:
 
 ```bash
-${CLAUDE_SKILL_DIR}/scripts/dual_review.sh run --only codex <RUN_DIR> round1 findings
+${CLAUDE_SKILL_DIR}/scripts/dual_review.sh run --only <peer> <RUN_DIR> round1 findings
 ```
 
 `run` moves the failed attempt to `<round>/attempt-N/` first and leaves the other
@@ -152,7 +166,7 @@ side's `ok` result alone; a left-out side with no `ok` result reads `skipped (--
 <side>)`, and only the side run decides the exit code. Never rename run files, re-run a side by hand outside the
 script, or write a `.status` yourself — the script's evidence gate is the only
 thing standing between a review and a hallucinated one. If you cannot get a side
-to run, follow *When codex cannot run*; do not proceed with one side on your own
+to run, follow *When the peer cannot run*; do not proceed with one side on your own
 judgment.
 
 Do not read the whole diff yourself. Both reviewers read `<RUN_DIR>/diff.patch`
@@ -173,8 +187,8 @@ call site are one finding.
 Write `<RUN_DIR>/venn.md` with three sections:
 
 - **AGREED** — paired. Note any severity mismatch; that is still a dispute.
-- **CLAUDE ONLY** (`CC-*`) — codex did not report it.
-- **CODEX ONLY** (`CX-*`) — Claude Code did not report it.
+- **CLAUDE ONLY** (`CC-*`) — the peer did not report it.
+- **CODEX ONLY** (`CX-*`) or **AGY ONLY** (`AG-*`) — Claude Code did not report it.
 
 On a re-review add a fourth section, **CARRIED OVER**: every finding in
 `prior.md` that was not fixed, rejected, or declined, marked STILL PRESENT (a
@@ -238,7 +252,7 @@ comment** is worth reporting so the author can stop acting on it.
 
 Render each side's prompt from
 `${CLAUDE_SKILL_DIR}/references/reconciliation-brief.md` into
-`<RUN_DIR>/roundN/{claude,codex}.prompt.md`. Never fill a template by hand: a
+`<RUN_DIR>/roundN/{claude,<peer>}.prompt.md`. Never fill a template by hand: a
 diff's JSX `{{ }}` or a missed placeholder breaks the brief silently. Put the
 round's values in a JSON object — `jq` reads findings and dockets from files
 untouched — and `render` fills the run's own facts (`PR_URL`, `PR_HEAD`,
@@ -264,14 +278,14 @@ prompt file; `run` records it as skipped rather than failing.
 
 **Round 2 dockets are mandatory.** Each side adjudicates what it did not raise:
 
-- Claude's docket = every `CX-*` finding with no pair, plus paired findings where
+- Claude's docket = every peer (`CX-*`/`AG-*`) finding with no pair, plus paired findings where
   the two disagreed on severity, plus carried-over findings no one re-reported.
-- Codex's docket = every `CC-*` finding with no pair, plus the same severity
+- The peer's docket = every `CC-*` finding with no pair, plus the same severity
   disputes and carry-overs.
 
 Do not skip round 2 because "there is nothing to dispute": a one-sided finding
 nobody else has adjudicated is unverified, not agreed. If a side cannot run,
-present its docket as **unadjudicated** (see *When codex cannot run*).
+present its docket as **unadjudicated** (see *When the peer cannot run*).
 
 **Round 3 dockets.** Only ids still open. A finding's *owner* now answers:
 
@@ -344,14 +358,16 @@ the evidence goes to the user as Unresolved, per the severity rule above.
 Write `<RUN_DIR>/final.md` — the ledger a later re-review reads. One line per id:
 id · `file:line` · severity · action · disposition (blocking / non-blocking / nit /
 unresolved / not-worth-raising / author-deferred / withdrawn / rejected /
-dropped-by-judge) · provenance. Step 8 appends what was posted.
+dropped-by-judge) · provenance. Step 8 appends what was posted. When any round's
+peer status names the fallback, the ledger's first line says which rounds ran the
+peer as `claude-sonnet-5-6/high (fallback: <peer> out of credits)`.
 
 Then present, in this order and with these headings:
 
 - **Blocking** — one entry each: `file:line`, the claim, the concrete failure
   scenario, **one** recommended fix (code when it is short; alternatives as a
   sub-bullet, never a menu in place of an answer), and a provenance tag (`both` /
-  `claude only, confirmed` / `codex only, confirmed`).
+  `claude only, confirmed` / `codex only, confirmed` or `agy only, confirmed`).
 - **Non-blocking** — the same shape, terser, each tagged with its `category`
   (e.g. `documentation`) so the reader can tell what kind of issue it is; say
   "fine as a follow-up" on a `fix-later` one. A severity label and a
@@ -379,7 +395,9 @@ Then present, in this order and with these headings:
 
 Lead the summary with what only came out of the cross-examination — the findings
 one agent missed and the confident findings that died. That is what this workflow
-bought over a single review. Put the full PR URL in the summary and in every
+bought over a single review. If the peer ran as the Sonnet fallback, say so in
+the summary's first line: both reviewers were Claude models, so their agreement is
+weaker evidence than a cross-family pair's. Put the full PR URL in the summary and in every
 later message about it. Then go to Step 8.
 
 ## Step 8 — post
@@ -387,16 +405,21 @@ later message about it. Then go to Step 8.
 **Always a draft.** On anyone else's PR, once Step 7 has verified the findings,
 post them without asking as a **pending** GitHub review — the review, its inline
 comments and the disclosure, visible only to the user until they submit it from
-the PR's Files tab. This workflow never publishes a review itself; the user's own
+the PR's Files changed tab. This workflow never publishes a review itself; the user's own
 read comes first, every time. `no-post` ("don't post", "just show me") shows the
-draft here and posts nothing. What a draft carries is fixed below — never decide
+draft here and posts nothing; only the user's own words set it, never a caller
+running this workflow on their behalf, and posting the pending review needs no
+confirmation. What a draft carries is fixed below — never decide
 on the user's behalf to leave out more than that.
 
 **The user's own PR** (the PR author is the user): there is no one to post to.
 Offer the findings as a fix list instead, blocking first; if they say fix,
 apply only decided findings, commit and push them, then re-run this workflow with
 `--since` before calling the PR done — `prepare` reviews the PR's pushed head, and
-fixes made by the judge introduce defects of their own.
+fixes made by the judge introduce defects of their own. Since a fix is reviewed only after it
+is on the PR, check it before the push: run the tests that cover each changed line and find
+every caller of a changed route, function or contract. When a check or the re-review shows a
+pushed fix broke something, revert that commit and push the revert first, then diagnose.
 
 **Anyone else's PR** — draft one review:
 
@@ -436,7 +459,9 @@ fixes made by the judge introduce defects of their own.
   user picks the event when submitting. Recommend **Request changes** when the
   draft has a Blocking or Open-question comment, and **Comment** otherwise —
   requesting changes for non-blocking items alone holds a merge nothing should
-  hold. Never recommend Approve unless the user says so in words.
+  hold. Never recommend Approve unless the user says so in words, or the run is
+  clean (below). Never create a review with `event: APPROVE`: that publishes it
+  at once.
 - **Disclose the automation** at the end of the review body, so it goes public
   only with the review. It says the review came from this workflow and that the
   user will do a human pass once every comment is addressed. Take the login from
@@ -461,12 +486,22 @@ gh pr view <url> --json state,headRefOid,mergedAt
 
 - **Merged or closed** → stop and tell the user; do not post to it.
 - **Nothing postable survived** (no Blocking, Non-blocking or Unresolved finding
-  left to post) → post nothing, not even the disclosure.
+  left to post) → still post a pending review, with no inline comments. Its body
+  is an approval summary: the first line `LGTM. Dual review found no issues.`,
+  then one to three short bullets (what you verified, with `file:line`, and any
+  already-raised or deferred point worth a glance), then the disclosure. Recommend
+  **Approve**.
 - **Head moved since `prepare`** → diff old head to new head for the files the
   findings cite; drop or re-anchor findings the new commits fixed or moved, and
   say which.
-- **The user already posted a review on this PR since `prepare`** → show it and
-  ask before posting a second one.
+- **The user already approved this PR**, at any time, not only since `prepare`
+  (`gh api repos/<owner>/<repo>/pulls/<n>/reviews --jq '.[] | select(.user.login
+  == "<login>" and .state == "APPROVED")'`, the login from `gh api user --jq
+  .login`) → post nothing, neither the clean-run summary nor a findings draft.
+  Report the findings here and note that they already approved: submitting a
+  second approval duplicates it.
+- **The user already posted any other review on this PR since `prepare`** → show
+  it and ask before posting a second one.
 - **The user already has a pending review on this PR** (`gh api
   repos/<owner>/<repo>/pulls/<n>/reviews --jq '.[] | select(.state == "PENDING")'`
   — only the user's own pending review is visible to them) → show it and ask;
@@ -478,34 +513,38 @@ disclosure, a `comments` array of `{path, line, side: "RIGHT", body}`, and no
 <file>`. Check that the response's `state` is `PENDING`. Then append to `final.md`
 what was posted — the pending review URL and id, and every verified finding that
 was **not** posted with the reason — and show the user that ledger with the full
-review URL. Tell them how to publish it: open the PR's Files tab and choose
-**Finish your review →** the recommended event. Submit it yourself only when they
-ask you to, with the event they name: `gh api
+review URL. Tell them where it is: the PR's **Files changed** tab, under
+**Finish your review** (a pending review with only a body never shows on the
+Conversation tab). Say that GitHub sets the event only at submit, so they pick
+the recommended one (Approve, Request changes or Comment) there. Submit it
+yourself only when they ask you to, with the event they name: `gh api
 repos/<owner>/<repo>/pulls/<n>/reviews/<id>/events --method POST -f
-event=<REQUEST_CHANGES|COMMENT>`.
+event=<REQUEST_CHANGES|COMMENT|APPROVE>`.
 
 **Every run ends with cleanup**, whichever path it took (posted, `no-post`, or the
 user's own PR): run `dual_review.sh cleanup <RUN_DIR>` to remove the review
 worktree — do not ask first. Run artifacts stay under `~/.claude/dual-review/runs/` for audit and
 for the next `--since`.
 
-## When codex cannot run
+## When the peer cannot run
 
 The default is always to finish the dual review. Recommending "just run Claude"
 is never the first option — the user has rejected it every time it was offered.
 
-1. Read the cause from `status` (credits, not logged in, sandbox, timeout). Give
-   the user the one-line fix — refill the workspace, `codex login`, re-run
-   preflight — and stop until it is done. Then `run --only codex` the round.
-2. Never work around a denied launch: no hand-built `codex exec`, no patched copy
+1. Out of credits or quota is handled by the Sonnet fallback above; you get here
+   for it only when the fallback also failed (its status says so — read
+   `<peer>.log`). Otherwise read the cause from `status` (not logged in, sandbox, timeout). Give
+   the user the one-line fix — refill the workspace, `codex login` / `agy login`,
+   re-run preflight — and stop until it is done. Then `run --only <peer>` the round.
+2. Never work around a denied launch: no hand-built `codex exec` or `agy -p`, no patched copy
    of the script, no `--sandbox danger-full-access` you chose yourself. If a
    permission check denies the script, tell the user which command to allow.
    Inside a container the script already picks `danger-full-access` itself.
-3. Only if the user explicitly chooses to go on without codex: label the result
-   **SINGLE-REVIEWER** at the top. Codex's docket becomes **unadjudicated** — you
-   do not adjudicate it yourself, and you may not lower a severity codex gave in
+3. Only if the user explicitly chooses to go on without the peer: label the result
+   **SINGLE-REVIEWER** at the top. The peer's docket becomes **unadjudicated** — you
+   do not adjudicate it yourself, and you may not lower a severity the peer gave in
    an earlier round. A review the user pastes from elsewhere is an external
-   opinion: keep it in `<round>/external.md`, never in `codex.json`.
+   opinion: keep it in `<round>/external.md`, never in `<peer>.json`.
 
 ## Failure modes worth knowing
 
@@ -523,10 +562,18 @@ is never the first option — the user has rejected it every time it was offered
   worktree (reading only the run dir does not count), and flags a verdict round
   with fewer than one worktree command per three items as **low evidence** —
   spot-check those citations before relying on them.
+- **agy runs unsandboxed.** It runs with `--dangerously-skip-permissions` and no
+  `--sandbox` (on Linux that flag did not confine writes outside the workspace),
+  and it keeps the user's own agy MCP servers and its web and browser tools —
+  none of the isolation the claude and codex sides get. Preflight says so. The
+  same evidence gate applies: `run` counts agy's `read_file`, `grep_search`,
+  `list_dir`, `find_by_name` and successful `run_command` steps outside the run
+  dir, from its stream-json log (`agy.stream.jsonl`).
 - **The account, not the sandbox.** In a container codex is logged in per
   container, and a workspace can run out of credits mid-run; both make codex
   answer nothing or fail fast. Preflight's login check and one-line probe catch
-  them up front; mid-run, `status` names them.
+  a logged-out account up front and report an exhausted one without failing;
+  mid-run, `status` names either, and an exhausted one runs the Sonnet fallback.
 - **Stacked PRs.** `prepare` detects them and warns both reviewers, but findings
   still arrive that belong to the parent branch. When a finding cites a line the
   diff does not touch, check it against `git diff <merge_base> <head>` before

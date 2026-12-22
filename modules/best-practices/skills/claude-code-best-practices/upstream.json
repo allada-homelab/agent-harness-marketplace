@@ -1,0 +1,11 @@
+{
+  "checked": "2026-12-21",
+  "sources": [
+    {
+      "name": "Claude Code",
+      "repo": "https://github.com/anthropics/claude-code",
+      "tag_prefix": "v",
+      "checked": "2.1.353"
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 ---
 name: best-practices-audit
-description: Audit a repository against every best-practices rule skill (containers, uv, Python, FastAPI, databases, repo hygiene, Go, gRPC, QPKG, Claude Code) with a fill-in checklist that gives each rule pass, fix, review or n/a plus evidence, split across agents by topic file, gated by `rules.py checklist --verify`; then offers each fix one at a time with per-finding approval. Use when asked to audit, scan or harden a repo, its Dockerfiles, compose files, dev containers, Python or CI setup against best practices; never autofixes.
+description: Audit a repository against every best-practices rule skill (containers, uv, Python, FastAPI, databases, repo hygiene, shell, Go, gRPC, QPKG, Claude Code) with a fill-in checklist that gives each rule pass, fix, review or n/a plus evidence, split across agents by topic file, gated by `rules.py checklist --verify`; then offers each fix one at a time with per-finding approval. Use when asked to audit, scan or harden a repo, its Dockerfiles, compose files, dev containers, Python or CI setup against best practices; never autofixes.
 user-invocable: true
 argument-hint: "[path] [skill...]"
 ---
@@ -26,12 +26,14 @@ Pick a checklist directory outside the audited repository (the harness's
 scratch directory if it has one, else a fresh temporary directory), then:
 
 ```
-uv run --script ../../tools/rules.py checklist <checklist-dir> [<skill>...]
+uv run --script ../../tools/rules.py checklist <checklist-dir> [<skill>...] --repo <repository-root>
 ```
 
 With no skill names it covers every rule skill, so the overview records an
-explicit `n/a` for each skill the repository does not use. Tell the user the
-checklist directory's absolute path.
+explicit `n/a` for each skill the repository does not use. Rules marked
+`x-bp-optional: true` are left out, and the overview says how many; add
+`--include-optional` when the user asks for every rule. `--repo` prefills
+the tag rows (Step 2). Tell the user the checklist directory's absolute path.
 
 ## Step 2 — Fill the overview
 
@@ -41,10 +43,13 @@ In `<checklist-dir>/00-overview.md`, for each skill:
    covers (the skill's `## When to apply this skill` section)? Mark it
    `applies` or `n/a`, with evidence such as `git ls-files '*.py'` and its
    count. An `n/a` here exempts the whole skill.
-2. Each tag row of a skill that applies: run its Detect command from the
-   repository root. Output → `applies`; no output → `n/a` with
-   `detect: no match`. An `n/a` exempts that tag's `When:` section in every
-   topic file.
+2. Each tag row: `--repo` has already run its Detect command from the
+   repository root and marked it: output → `applies` with the first match as
+   evidence, no output → `n/a` with `detect: no match`. A row still `todo` is
+   one whose command failed (its evidence says how): run the command from the repository root yourself, or judge the
+   tag from the files, and mark it. Change a prefilled row only with
+   evidence that the command misread the repository. An `n/a` exempts that
+   tag's `When:` section in every topic file.
 
 ## Step 3 — Fill the topic files
 
@@ -85,7 +90,9 @@ uv run --script ../../tools/rules.py checklist --verify <checklist-dir>
 ```
 
 It exits 1 and names every row still `todo`, with an unknown status, or
-without evidence. Fill those rows and run it again until it exits 0. Before
+without evidence. Fill those rows and run it again until it exits 0; the
+passing run records each rule's status outside the repository (its last
+line names the file). Before
 you trust a subagent's rows, open the evidence of a few of its `pass` rows
 and confirm it matches the repository.
 

@@ -52,7 +52,7 @@ Topics this skill covers, for matching against the task at hand:
 - **Dev containers** — lifecycle hook choice, named-volume strategy, package-manager caches shared host-wide (uv, Go, npm, bun, pre-commit) and what not to share (managed Python, Playwright, VS Code extensions, Claude Code installs, Terraform plugins), agentic CLI tool state (Claude / Codex / `gh`) in per-worktree volumes rather than host bind mounts, `runArgs` / capabilities / `init`, declarative `secrets` property, `devcontainer-lock.json`, `hostRequirements.gpu`, SSH agent + known_hosts + git credentials, `containerEnv` vs `remoteEnv`, editor-vs-CLI parity, Docker socket risk, base-image tag pinning.
 - **Python in containers (uv & legacy pip)** — two-pass sync, `--locked` vs `--frozen`, `UV_COMPILE_BYTECODE`, `UV_TOOL_BIN_DIR`, no `uv run` as prod PID 1, shared `base` stage, and legacy `pip` fallback (strongly recommending `uv`).
 - **Go in containers (`GOC-`)** — zero-QEMU `BUILDPLATFORM` cross-compilation, dual cache mounts, binary stripping, `distroless/static:nonroot` vs `scratch`, Go 1.25+ `GOMAXPROCS`/`GOMEMLIMIT`, private modules.
-- **Node.js, TypeScript, Bun & React (`NODE-`)** — parallel `build` + `deps-prod`, `NODE_ENV=production` timing, direct `node`/`bun` behind `tini`, `pnpm` without Corepack (Node 25+) + `pnpm deploy`, Bun cache mounts + `--compile` libc parity, React/Vite → `nginxinc/nginx-unprivileged`, Next.js `standalone`, Prisma/native addon ABI parity, private registry secret mounts.
+- **Node.js, TypeScript, Bun & React (`NODE-`)** — parallel `build` + `deps-prod`, `NODE_ENV=production` timing, direct `node`/`bun` behind `tini`, `pnpm` without Corepack (Node 25+) + `pnpm deploy`, Bun cache mounts + `--compile` libc parity, React/Vite → `nginx/nginx-unprivileged`, Next.js `standalone`, Prisma/native addon ABI parity, private registry secret mounts.
 - **Rust in containers (`RUST-`)** — `cargo-chef` caching, `/app/target` cache-mount copy-out vs ephemeral CI trade-offs, `--locked` + stripping, `distroless/cc:nonroot` vs musl allocator, self-healthcheck, private Cargo auth.
 - **Reference Dockerfile examples** — 11 complete, rule-annotated, `buildx --check`-verified standalone examples under `./examples/` plus annotated `.dockerignore`.
 - **Package managers** — `apt-get update`+`install` pairing, `--no-install-recommends`, `apk --no-cache` vs `/var/cache/apk` mount, `pip --no-cache-dir` vs cache mount, APT cache mount caveats.
@@ -73,24 +73,19 @@ rules whose tag matched.
 | `compose` | The repo has a Compose file | `git ls-files \| grep -iE '(^\|/)(docker-)?compose[^/]*\.ya?ml$'` |
 | `devcontainer` | The repo has a dev container | `git ls-files \| grep -E '(^\|/)\.devcontainer(/[^/]+)*/devcontainer\.json$\|(^\|/)\.devcontainer\.json$'` |
 | `uv` | An image or Compose service uses uv | `git grep -lE 'astral-sh/uv\|uv (sync\|pip\|tool)' -- '*Dockerfile*' '*.dockerfile' '*compose*.y*ml'` |
-| `python-pip` | A Dockerfile installs Python packages with pip (excluding `uv pip`) | `git grep -E '\bpip3? install' -- '*Dockerfile*' '*.dockerfile' '*Containerfile*' \| grep -vqE '\buv[[:space:]]+pip'` |
+| `python-pip` | A Dockerfile installs Python packages with pip (excluding `uv pip`) | `git grep -E '\bpip3? install' -- '*Dockerfile*' '*.dockerfile' '*Containerfile*' \| grep -vE '\buv[[:space:]]+pip'` |
 | `go` | A Dockerfile builds a Go binary | `git grep -lE 'FROM.*golang\|\bgo (mod\|build)' -- '*Dockerfile*' '*.dockerfile' '*Containerfile*'` |
 | `node-js` | A Dockerfile builds a Node.js, TypeScript, Bun, React, or Next.js app | `git grep -lE 'FROM.*(node\|oven/bun)\|npm ci\|pnpm \|bun (install\|build\|run)' -- '*Dockerfile*' '*.dockerfile' '*Containerfile*'` |
 | `rust` | A Dockerfile builds a Rust crate | `git grep -lE 'FROM.*(rust\|cargo-chef)\|cargo (build\|chef)' -- '*Dockerfile*' '*.dockerfile' '*Containerfile*'` |
-| `ci-build` | CI or scripts build or push images | `git grep -lE 'docker/(build-push\|setup-buildx\|bake\|login\|metadata)-action\|docker (buildx )?(build\|bake\|push)' -- .github/workflows .gitlab-ci.yml scripts Makefile justfile` |
-| `cache-export` | A build exports its cache | `git grep -lE -- '--cache-to\|cache-to:\|cache_to:' -- .github .gitlab-ci.yml '*bake*' '*compose*.y*ml' scripts Makefile justfile` |
+| `ci-build` | CI or scripts build or push images | `git grep -lE 'docker/(build-push\|setup-buildx\|bake\|login\|metadata)-action\|docker/github-builder/\|docker (buildx )?(build\|bake\|push)' -- .github/workflows .gitlab-ci.yml scripts Makefile justfile` |
+| `cache-export` | A build exports its cache | `git grep -lE -- '--cache-to\|cache-to:\|cache_to:\|docker/github-builder/' -- .github .gitlab-ci.yml '*bake*' '*compose*.y*ml' scripts Makefile justfile` |
 | `multi-platform` | Images are built for more than one platform | `git grep -lE -- '(--platform[ =]\|platforms:).*(linux/[a-z0-9/]+,\|\[.*,)' -- .github .gitlab-ci.yml '*bake*' '*compose*.y*ml' scripts Makefile justfile` |
-| `attestations` | Builds attach SBOM or provenance | `git grep -lE -- '--(sbom\|provenance\|attest)\b\|^\s*(sbom\|provenance\|attest):' -- .github .gitlab-ci.yml '*bake*' scripts Makefile justfile` |
-| `docker-host` | The repo configures a Docker daemon | `git ls-files \| grep -E '(^\|/)daemon\.json$'`, or `git grep -lE 'userns-remap\|dockerd-rootless'` |
+| `attestations` | Builds attach SBOM or provenance | `git grep -lE -- '--(sbom\|provenance\|attest)\b\|^\s*(sbom\|provenance\|attest):\|docker/github-builder/' -- .github .gitlab-ci.yml '*bake*' scripts Makefile justfile` |
+| `docker-host` | The repo configures a Docker daemon | `git ls-files \| grep -E '(^\|/)daemon\.json$' \|\| git grep -lE 'userns-remap\|dockerd-rootless'` |
 
-Core rules (`DOCKER-001`–`039`, `DEVC-*`, `COMPOSE-*`, `BUILDX-001`–`015`,
-`SEC-*`, `UV-001`–`012`) were last checked on 2026-11-03 against docker/docs
-main (d40e4d2), devcontainers/spec main (c95ffee) and uv 0.13.7 (316c827), with
-live runs on Docker Engine 29.9.0, Buildx 0.38.0 and Compose 5.6.0, by the
-`rules-sweep` command in the `best-practices-maintainer` module. The language
-extensions (`DOCKER-040`–`049`, `BUILDX-016`, `UV-013`–`015`, `GOC-*`,
-`NODE-*`, `RUST-*`) and `./examples/` were added and live-verified against
-fixture builds on 2026-11-29.
+<!-- upstream: generated by tools/rules.py render from upstream.json -->
+Rules were last checked on 2026-12-21 against docker/docs main (90c1b9e), devcontainers/spec main (c95ffee), uv 0.14.0, Docker Engine 29.9.0, Buildx 0.38.0, Compose 5.6.0, GoogleContainerTools/distroless main (6e0856f), golang/website master (f7d4ef5), nodejs/docker-node main (b88a487), pnpm/pnpm.io main (c5a55df), oven-sh/bun main (00feebc), vercel/next.js canary (bd02ac6), nginx/docker-nginx-unprivileged main (2c14cd9), LukeMathWalker/cargo-chef 0.1.78 and rust-lang/cargo master (6467ce4). That covers the core rules (`DOCKER-001`–`039`, `DEVC-*`, `COMPOSE-*`, `BUILDX-001`–`015`, `SEC-*`, `UV-001`–`012`): the docs were read by the `rules-sweep` command in the `best-practices-maintainer` module, with live runs on Docker Engine, Buildx and Compose. The language extensions (`DOCKER-040`–`049`, `BUILDX-016`, `UV-013`–`015`, `GOC-*`, `NODE-*`, `RUST-*`) and `./examples/` were added and live-verified against fixture builds on 2026-11-29, and swept by `rules-sweep` against the nine language sources pinned here (distroless through cargo) on 2026-12-21.
+<!-- /upstream -->
 
 ## Topics
 
@@ -118,7 +113,7 @@ templates live in [`examples/README.md`](examples/README.md):
 - [`go.Dockerfile`](examples/go.Dockerfile) — Go zero-QEMU `BUILDPLATFORM` cross-compile → `distroless/static-debian13:nonroot`.
 - [`node-ts-npm.Dockerfile`](examples/node-ts-npm.Dockerfile) — Node.js + TypeScript (`npm`) parallel `build` + `deps-prod` → `node:24-trixie-slim`.
 - [`bun-ts.Dockerfile`](examples/bun-ts.Dockerfile) — Bun + TypeScript parallel stages → `oven/bun:1-slim`.
-- [`react-spa-nginx.Dockerfile`](examples/react-spa-nginx.Dockerfile) — React/Vite SPA → `nginxinc/nginx-unprivileged:1.29-alpine` (`STOPSIGNAL SIGQUIT`, `--read-only` ready).
+- [`react-spa-nginx.Dockerfile`](examples/react-spa-nginx.Dockerfile) — React/Vite SPA → `nginx/nginx-unprivileged:1.30-alpine` (`STOPSIGNAL SIGQUIT`, `--read-only` ready).
 - [`rust.Dockerfile`](examples/rust.Dockerfile) — Rust `cargo-chef` + cache mounts → `gcr.io/distroless/cc-debian13:nonroot`.
 - [`polyglot-python-react.Dockerfile`](examples/polyglot-python-react.Dockerfile) — parallel BuildKit DAG: React/Vite + Python/`uv`.
 - [`polyglot-go-react.Dockerfile`](examples/polyglot-go-react.Dockerfile) — parallel BuildKit DAG: React/Vite + Go → `distroless/static-debian13:nonroot`.

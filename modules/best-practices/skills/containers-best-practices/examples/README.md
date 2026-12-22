@@ -25,7 +25,7 @@ smoke tests via [`../../../tools/verify-container-examples.sh`](../../../tools/v
 | [`go.Dockerfile`](go.Dockerfile) | **Go static service** | `FROM --platform=$BUILDPLATFORM` zero-QEMU cross-compile (`GOOS`/`GOARCH`), dual caches (`/go/pkg/mod` + `${TARGETOS}-${TARGETARCH}` `go-build`), `-trimpath -ldflags="-s -w"`, `distroless/static-debian13:nonroot` (+ `scratch` notes), binary `-healthcheck`, Go 1.25+ `GOMAXPROCS`/`GOMEMLIMIT` |
 | [`node-ts-npm.Dockerfile`](node-ts-npm.Dockerfile) | **Node.js + TypeScript (`npm`)** | Parallel `build` + `deps-prod` stages (DOCKER-043, `sharing=shared`), `/root/.npm` cache mount, `npm ci --omit=dev`, `NODE_ENV=production` in `final` only, `tini` + direct `node dist/index.js` (never `npm start`), native `fetch()` `HEALTHCHECK` |
 | [`bun-ts.Dockerfile`](bun-ts.Dockerfile) | **Bun + TypeScript** | Bundled `bun build --target bun --minify` (zero `node_modules` in final!), `/root/.bun/install/cache` mount, text `bun.lock` + `--frozen-lockfile`, `oven/bun:1-slim` (+ `-distroless`, `--packages=external`, and `bun build --compile` notes), `USER 1000:1000`, `bun -e "fetch(...)"` `HEALTHCHECK` |
-| [`react-spa-nginx.Dockerfile`](react-spa-nginx.Dockerfile) | **React / Vite Static SPA** | Node builder (`ARG VITE_API_URL` after `npm ci`, non-secret warning) → `nginxinc/nginx-unprivileged:1.29-alpine` (UID 101, port 8080, inherits `SIGQUIT` & `/tmp` paths for `--read-only`), inline SPA `try_files`, `/assets/` `immutable` + `index.html` `no-cache`, local `/__healthz` |
+| [`react-spa-nginx.Dockerfile`](react-spa-nginx.Dockerfile) | **React / Vite Static SPA** | Node builder (`ARG VITE_API_URL` after `npm ci`, non-secret warning) → `nginx/nginx-unprivileged:1.30-alpine` (UID 101, port 8080, inherits `SIGQUIT` & `/tmp` paths for `--read-only`), inline SPA `try_files`, `/assets/` `immutable` + `index.html` `no-cache`, local `/__healthz` |
 | [`rust.Dockerfile`](rust.Dockerfile) | **Rust (`cargo-chef`)** | Pinned `lukemathwalker/cargo-chef`, `planner` → `builder` with cargo registry/git/`target` cache mounts + mandatory in-`RUN` binary copy-out (+ ephemeral GHA `type=gha` note), `--locked`, `distroless/cc-debian13:nonroot`, binary `--healthcheck` |
 | [`polyglot-python-react.Dockerfile`](polyglot-python-react.Dockerfile) | **Polyglot: React/Vite + Python/`uv`** | Parallel BuildKit DAG with narrow `frontend/` and `backend/` copies so edits never cross-invalidate, zero Node/npm in final slim Python image |
 | [`polyglot-go-react.Dockerfile`](polyglot-go-react.Dockerfile) | **Polyglot: React/Vite + Go** | Parallel BuildKit DAG with both frontend and Go compiling on `$BUILDPLATFORM` (zero QEMU!), assembled into ~15 MB `distroless/static-debian13:nonroot` |
@@ -85,7 +85,7 @@ headers (see [`python-uv-native.Dockerfile`](python-uv-native.Dockerfile)),
 avoiding slow `apt-get install build-essential` layers. **Never use a full
 official image as your final runtime stage** — always copy the built artifact
 into a non-full minimal base (`*-slim-<codename>`, `gcr.io/distroless/*:nonroot`,
-`nginxinc/nginx-unprivileged`, or `scratch`).
+`nginx/nginx-unprivileged`, or `scratch`).
 
 ---
 

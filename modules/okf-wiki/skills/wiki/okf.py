@@ -27,8 +27,8 @@ from pathlib import Path
 from urllib.parse import unquote
 
 TYPES = ("gotcha", "decision", "runbook", "convention", "architecture", "reference")
-KEY_ORDER = ("type", "resource", "title", "description", "tags", "status", "superseded_by", "generated",
-             "verified", "stale_after", "sources", "usage_window")
+KEY_ORDER = ("type", "resource", "title", "description", "tags", "triggers", "status", "superseded_by",
+             "generated", "verified", "stale_after", "sources", "usage_window")
 BUNDLE = ".wiki"
 OKF_VERSION = "0.3"
 SEGMENT_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
@@ -39,7 +39,7 @@ ACTOR_RE = re.compile(r"^(okf-wiki/[a-z0-9.-]+|human:\S+|process:\S+)$")
 DESC_MAX = 200
 WORDS_MAX = 400
 VERIFIED_KEEP = 5
-FANOUT_DEFAULT, FANOUT_MIN, FANOUT_MAX = 4, 1, 16
+FANOUT_DEFAULT, FANOUT_MIN, FANOUT_MAX = 4, 1, 64
 DIGEST_VERSION = 1
 DIGEST_BUDGET = 8000  # characters, roughly 2k tokens
 DIGEST_DESC_MAX, DIGEST_STALE_MAX = 160, 10
@@ -695,6 +695,33 @@ def resolve_ref(bundle: Path, base: Path, target: str) -> Path | None:
     return bundle / path.lstrip("/") if path.startswith("/") else base / path
 
 
+TRIGGER_KINDS = ("commands", "paths")
+
+
+def trigger_errors(v) -> list[str]:
+    """Why a `triggers` value is unusable: a mapping of `commands` (literal text matched as whole
+    words in a Bash command) and/or `paths` (globs matched against a repo-relative path)."""
+    if not isinstance(v, dict) or not v or set(v) - set(TRIGGER_KINDS):
+        return [f"`triggers` must be a mapping of {' and/or '.join(TRIGGER_KINDS)}"]
+    out = []
+    for kind, vals in v.items():
+        if not isinstance(vals, list) or not vals or not all(isinstance(x, str) and x.strip() for x in vals):
+            out.append(f"triggers.{kind} must be a non-empty list of strings")
+        elif kind == "paths":
+            out += [f"path trigger {x!r} must be repo-relative" for x in vals
+                    if x.startswith("/") or ".." in x.split("/")]
+    return out
+
+
+def trigger_table(concepts: list[Concept]) -> list[dict]:
+    """The triggers of every current concept that declares valid ones: what the PreToolUse
+    trigger hook (trigger-hint.py) matches each tool call against."""
+    return [{"id": c.id, "type": c.meta["type"], "description": str(c.meta.get("description") or ""),
+             **{k: [x.strip() for x in c.meta["triggers"].get(k, [])] for k in TRIGGER_KINDS}}
+            for c in _indexable(concepts)
+            if _current(c) and not _absent(c.meta.get("triggers")) and not trigger_errors(c.meta["triggers"])]
+
+
 def check_concept(c: Concept) -> list[Finding]:
     out: list[Finding] = []
 
@@ -744,6 +771,9 @@ def check_concept(c: Concept) -> list[Finding]:
             for e in entries:
                 if parse_ts(str(e["at"])) is None:
                     err(f"verified.at {e['at']!r} {TS_BAD}")
+    if "triggers" in m:
+        for e in trigger_errors(m["triggers"]):
+            err(e)
     if "stale_after" in m and parse_ts(str(m["stale_after"])) is None:
         err(f"stale_after {m['stale_after']!r} {TS_BAD}")
     src = m.get("sources", [])
@@ -819,6 +849,37 @@ def _root_fm_text(bundle: Path) -> str:
     return split(text)[0] if text.startswith("---\n") else ""
 
 
+COMMIT_SRC_RE = re.compile(r"commit:([0-9a-f]{7,40})")
+LOOSE_COMMIT_RE = re.compile(r"\bcommit\b[^:]*?\b[0-9a-f]{7,40}\b", re.IGNORECASE)
+
+
+def _check_commit_sources(root: Path, concepts: list[Concept]) -> list[Finding]:
+    """A cited commit must exist: an invented sha passes every other check. A shallow clone
+    lacks old history, so the check is skipped there rather than failing true citations."""
+    if git(root, "rev-parse", "--is-shallow-repository", check=False).strip() != "false":
+        return []
+    findings: list[Finding] = []
+    cited: dict[str, list[str]] = {}
+    for c in concepts:
+        src = c.meta.get("sources") if isinstance(c.meta, dict) else None
+        for s in src if isinstance(src, list) else []:
+            res = str(s.get("resource", "")) if isinstance(s, dict) else ""
+            if m := COMMIT_SRC_RE.fullmatch(res.strip()):
+                cited.setdefault(m.group(1), []).append(c.id)
+            elif LOOSE_COMMIT_RE.search(res) and "://" not in res:
+                findings.append(Finding("warn", c.id, f"source {res!r} cites a commit; write one in this repo as `commit:<sha>`, "
+                                        "one elsewhere as its full URL"))
+    if cited:
+        shas = sorted(cited)
+        cp = subprocess.run(["git", "-C", str(root), "cat-file", "--batch-check=%(objecttype)"],
+                            input="\n".join(shas) + "\n", capture_output=True, text=True, timeout=10, check=False)
+        for sha, line in zip(shas, cp.stdout.splitlines()):
+            if line.strip() != "commit":
+                findings += [Finding("error", cid, f"source commit:{sha} does not exist in this repository")
+                             for cid in cited[sha]]
+    return findings
+
+
 def check_bundle(bundle: Path, concepts: list[Concept], check_index: bool = True) -> list[Finding]:
     findings = [f for c in concepts for f in check_concept(c)]
     try:
@@ -829,6 +890,7 @@ def check_bundle(bundle: Path, concepts: list[Concept], check_index: bool = True
                                         "metadata; name your own keys x-<producer>-<name>"))
     except (FrontmatterError, UnicodeDecodeError) as e:
         findings.append(Finding("error", "index", f"index.md: {e}"))
+    findings += _check_commit_sources(bundle.parent, concepts)
     known = {c.path for c in concepts}
     findings += [Finding("warn", cid, "not a concept (no frontmatter `type`); consumers skip it")
                  for p, cid in _bundle_md(bundle) if p not in known]
@@ -845,7 +907,8 @@ def cmd_validate(args) -> int:
     concepts = load(bundle)
     if args.ids:
         concepts = [find(concepts, i) for i in args.ids]
-    findings = check_bundle(bundle, concepts) if not args.ids else [f for c in concepts for f in check_concept(c)]
+    findings = check_bundle(bundle, concepts) if not args.ids else (
+        [f for c in concepts for f in check_concept(c)] + _check_commit_sources(bundle.parent, concepts))
     for f in findings:
         print(f)
     errors = sum(1 for f in findings if f.level == "error")
@@ -1528,6 +1591,39 @@ def cmd_anchor(args) -> int:
     return 0
 
 
+DUPCHECK_PATHS = (":(glob)**/*.md", ":(glob)**/*.rst", ":(glob)**/*.txt", "tests/", "test/",
+                  ".github/", ".pre-commit-config.yaml", "justfile", "Makefile", "pyproject.toml")
+DUPCHECK_MAX = 40
+DUPCHECK_TERM_WORDS = 3
+
+
+def cmd_dupcheck(args) -> int:
+    """Grep the places a proposed concept is most often already stated, in one call."""
+    root, _ = _root_and_bundle(args, need_bundle=False)
+    for t in args.terms:  # -F matches a term literally, so a sentence never matches and reads "clean"
+        if len(t.split()) > DUPCHECK_TERM_WORDS:
+            raise OkfError(f"term {t!r} has {len(t.split())} words; pass terms of 1-{DUPCHECK_TERM_WORDS} "
+                           "words (a symbol, a key, or a short phrase), each as its own argument")
+    terms = [x for t in args.terms for x in ("-e", t)]
+    base = ["grep", "--untracked", "-n", "-i", "-I", "-F", *terms]
+    hits: list[str] = []
+    if args.anchor:  # -B3: the comment above the matched line is where the fact usually sits
+        if not (root / args.anchor).is_file():
+            raise OkfError(f"anchor file {args.anchor} does not exist")
+        hits += git(root, *base, "-B3", "--", args.anchor, check=False).splitlines()
+    exclude = [f":(exclude){BUNDLE}/index.md"] + ([f":(exclude){args.anchor}"] if args.anchor else [])
+    hits += git(root, *base, "--", *DUPCHECK_PATHS, *exclude, check=False).splitlines()
+    for line in hits[:DUPCHECK_MAX]:
+        print(line)
+    if len(hits) > DUPCHECK_MAX:
+        print(f"... {len(hits) - DUPCHECK_MAX} more lines; use more specific terms")
+    matched = [m.group(1).lower() for m in map(re.compile(r"^.+?:\d+:(.*)$").match, hits) if m]
+    for t in args.terms:
+        print(f"term {t!r}: {sum(t.lower() in line for line in matched)} lines")
+    status("dupcheck", "hits" if hits else "clean", f"{len(hits)} lines" if hits else "")
+    return 0
+
+
 def cmd_digest(args) -> int:
     root, bundle = _root_and_bundle(args)
     concepts = load(bundle)
@@ -2080,7 +2176,18 @@ def hook_session_start(ev: dict) -> str | None:
         text = WIKI_MISSING
     else:
         bundle = root / BUNDLE
-        _, concepts = _write_indexes(bundle)
+        # A main checkout is shared: rewrite its index only on the Stop hook's terms (uncommitted
+        # .wiki/ edits or no index) and never with linked worktrees, so a format bump in a newer
+        # okf.py never dirties a clean main.
+        git_dir, common = (git(root, "rev-parse", "--path-format=absolute", flag, check=False).strip()
+                           for flag in ("--git-dir", "--git-common-dir"))
+        worktrees = git(root, "worktree", "list", "--porcelain", check=False).count("worktree ")
+        needs_index = (not (bundle / "index.md").exists()
+                       or bool(git(root, "status", "--porcelain", "--", BUNDLE, check=False).strip()))
+        if git_dir == common and (worktrees > 1 or not needs_index):
+            concepts = load(bundle)
+        else:
+            _, concepts = _write_indexes(bundle)
         findings = check_bundle(bundle, concepts, check_index=False)
         tree = _tree_state(root)[0]
         try:
@@ -2286,9 +2393,10 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="okf.py", description="okf-wiki: deterministic operations on <repo>/.wiki/")
     p.add_argument("--root", help="repository root (default: the git toplevel of the cwd)")
     sub = p.add_subparsers(dest="verb", required=True)
+    parsers = {}
 
     def verb(name, fn, *positional, **flags):
-        s = sub.add_parser(name)
+        s = parsers[name] = sub.add_parser(name)
         for a in positional:
             name, kw = (a, {"nargs": "*"} if a == "ids" else {}) if isinstance(a, str) else a
             s.add_argument(name, **kw)
@@ -2308,6 +2416,7 @@ def main(argv: list[str] | None = None) -> int:
     verb("fresh", cmd_fresh, "ids")
     verb("todo", cmd_todo)
     verb("anchor", cmd_anchor, "id")
+    verb("dupcheck", cmd_dupcheck, ("terms", {"nargs": "+"}), __anchor={})
     verb("mv", cmd_mv, "old", "new")
     verb("tags", cmd_tags, ("tags", {"nargs": "*"}), __suggest={"action": "store_true"})
     verb("retag", cmd_retag, "old", ("new", {"nargs": "?"}), __drop={"action": "store_true"})
@@ -2316,7 +2425,9 @@ def main(argv: list[str] | None = None) -> int:
     verb("stats", cmd_stats, __days={"type": int, "default": 60}, __mark={"action": "store_true"})
     verb("hook-session-start", lambda _: run_hook(hook_session_start))
     verb("hook-stop", lambda _: run_hook(hook_stop))
-    args = p.parse_args(argv)
+    args, extra = p.parse_known_args(argv)
+    if extra:  # name the verb's own flags, not the top-level usage, so a guessed flag self-corrects
+        parsers[args.verb].error(f"unrecognized arguments: {' '.join(extra)}")
     try:
         return args.fn(args)
     except OkfError as e:

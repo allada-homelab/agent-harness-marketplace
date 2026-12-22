@@ -16,7 +16,8 @@ Run the `transcript-sweep` skill first. It fills the findings database this skil
 writes. Then start one run and keep its id for every session you review in this batch:
 
 ```bash
-uv run --script ./review.py record --new-run --model <the model you are>
+uv run --script ./review.py record --new-run --model <the model you are> \
+  --agent <the harness you run in: claude, codex, hermes, agy, pi or dsh>
 ```
 
 It prints a number. That is your run id.

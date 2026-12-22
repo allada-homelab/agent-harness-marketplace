@@ -19,7 +19,7 @@ For container builds specifically, also see
 * [UVP-031](UVP-031--setup-uv-caching.md) - Let `setup-uv` handle caching (`prune-cache: false` default since v9; enable pruning only when hitting cache-size caps or on manual/GitLab caches), and never cache `.venv` across runs.
 * [UVP-032](UVP-032--locked-sync-in-ci.md) - `uv sync --locked` in CI; bare `uv sync` silently re-resolves.
 * [UVP-033](UVP-033--uv-link-mode-copy.md) - Set `UV_LINK_MODE=copy` for cross-filesystem caches (GitLab CI, BuildKit cache mounts, dev container cache volumes); never `symlink`.
-* [UVP-080](UVP-080--pin-uv-version-in-ci.md) - Pin the uv version CI installs (setup-uv `version:`, an exact `required-version`, or a versioned `ghcr.io/astral-sh/uv` image tag); never install latest.
+* [UVP-080](UVP-080--pin-uv-version-in-ci.md) - Make the uv version CI installs reproducible: `setup-uv` pinned by SHA with `version: latest-known` and `require-checksums: true`, or an exact version; never bare `latest`.
 * [UVP-081](UVP-081--private-git-deps-ci-auth.md) - Authenticate private GitHub git dependencies in CI with a PAT repository secret plus `gh auth setup-git` after `gh auth login --with-token`.
 * [UVP-095](UVP-095--uv-malware-check.md) - Enable `UV_MALWARE_CHECK=1` in CI to check OSV malicious-package advisories and block flagged packages before install. _(requires uv>=0.11.16)_
 

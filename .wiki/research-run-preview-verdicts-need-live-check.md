@@ -6,6 +6,7 @@ tags: [skills, testing]
 generated: {by: okf-wiki/haiku, at: 2026-10-25T19:54:16Z}
 verified:
   - {by: okf-wiki/haiku, at: 2026-10-25T19:54:16Z, commit: 2596aa106bc7}
+  - {by: okf-wiki/deepseek, at: 2026-12-06T17:32:18Z, commit: 4b976bf801a0}
 sources:
   - {id: s1, resource: https://github.com/allada-homelab/agent-harness-marketplace/pull/120, title: 2026-10-25 best-practices research report (UVP-063 says uv add-bounds is still preview)}
   - {id: s2, resource: https://github.com/allada-homelab/agent-harness-marketplace/pull/120#issuecomment-6402393225, title: "Correction posted on the report: add-bounds is stable on uv 0.13.5"}

@@ -14,6 +14,7 @@ rolls the recorded findings up. The model never opens a raw transcript and never
 from __future__ import annotations
 
 import argparse
+import difflib
 import hashlib
 import json
 import os
@@ -27,6 +28,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "transcript-ingest"))
 from signals import (  # noqa: E402  sibling, shared with ingest
+    COMPACT_SUMMARY,
     SIGNAL_TEXT_MAX,
     SIGNALS_VERSION,
     correction_text,
@@ -35,6 +37,7 @@ from signals import (  # noqa: E402  sibling, shared with ingest
 
 DEFAULT_DEST_NAME = "agent-transcripts"
 SKILL = "transcript-review"
+AGENT_HELP = "the harness the analyzing agent runs in: claude, codex, hermes, agy, pi, dsh"
 QUOTE_MAX = 200
 CONFIDENCES = ("low", "medium", "high")
 # A session's final report is what an unverified_claim is judged against, and a subagent
@@ -99,12 +102,24 @@ def resolve_dest(cli_dest: str | None) -> Path:
     return root / DEFAULT_DEST_NAME
 
 
+# Columns this reader queries that older indexes lack. Checked by column, not by sweep's parser
+# version: while a newer ingest builds its generation, the live index is still the old schema.
+NEEDED_COLUMNS = (("tool_calls", "duration_ms"), ("sessions", "parent_call_id"))
+
+
 def connect(dest_root: Path) -> sqlite3.Connection:
     """Read-only: a review can never lock or corrupt an index an ingest is writing."""
     db = dest_root / "transcripts.db"
     if not db.exists():
         raise SystemExit(f"no index at {db}; run the transcript-ingest skill first")
-    return sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    have = {(t, r[1]) for t in {t for t, _ in NEEDED_COLUMNS}
+            for r in conn.execute(f"PRAGMA table_info({t})")}
+    missing = [f"{t}.{c}" for t, c in NEEDED_COLUMNS if (t, c) not in have]
+    if missing:
+        raise SystemExit(f"{db} predates this review ({', '.join(missing)} missing): run the"
+                         " transcript-ingest skill, or wait for the rebuild in progress to finish")
+    return conn
 
 
 def load_findings():
@@ -124,6 +139,19 @@ def load_findings():
 
 def findings_path(dest_root: Path) -> Path:
     return dest_root / "findings.db"
+
+
+def work_dir(dest_root: Path, run_id: int) -> Path:
+    """Where one run's readers keep notes, pages and analysis files: one subdir per session."""
+    return dest_root / "work" / f"run-{run_id}"
+
+
+def write_private(path: Path, text: str) -> None:
+    """Derived transcript data stays on device: never inside a git worktree."""
+    from transcripts import assert_outside_worktree  # noqa: PLC0415  transcript-ingest
+    assert_outside_worktree(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
 
 
 def now_iso() -> str:
@@ -160,7 +188,11 @@ def resolve_session(conn: sqlite3.Connection, ident: str) -> sqlite3.Row:
         (ident, int(ident) if ident.isdigit() else -1),
     ).fetchall()
     if not rows:
-        raise SystemExit(f"no session {ident!r} in the index")
+        ids = [r[0] for r in conn.execute("SELECT DISTINCT native_id FROM sessions")]
+        scored = sorted((-len(os.path.commonprefix([n, ident])), n) for n in ids)
+        near = [n for score, n in scored[:3] if score <= -4]
+        raise SystemExit(f"no session {ident!r} in the index"
+                         + (f"; closest ids: {', '.join(near)}" if near else ""))
     if len(rows) > 1:
         seen = ", ".join(f"{r[1]}/{r[2]} (id {r[0]})" for r in rows)
         raise SystemExit(f"{ident!r} matches several sessions: {seen}; pass the numeric id")
@@ -844,15 +876,15 @@ def cmd_record(args) -> int:
 
     run_id = args.run_id
     if args.new_run:
-        if not args.model:
-            print("--new-run needs --model", file=sys.stderr)
+        if not (args.model and args.agent):
+            print("--new-run needs --model and --agent", file=sys.stderr)
             return 2
-        run_id = findings.start_run(fconn, SKILL, args.model, json.dumps(vars(args), default=str))
+        run_id = findings.start_run(fconn, SKILL, args.model, args.agent, json.dumps(vars(args), default=str))
         if not args.session:
             print(run_id)
             return 0
     if run_id is None:
-        print("pass --run-id (or --new-run --model NAME to start one)", file=sys.stderr)
+        print("pass --run-id (or --new-run --model NAME --agent HARNESS to start one)", file=sys.stderr)
         return 2
     if not args.session:
         print("pass a session (native id or numeric id) to record against", file=sys.stderr)
@@ -1118,12 +1150,16 @@ GIST_CHARS = 700
 WRAP_CHARS = 1500  # file readers can cut longer lines; `--all` wraps, losing nothing
 FULL_BUDGET = 350_000  # --mode auto renders in full up to this many chars, else an outline
 LOOP_MIN = 3  # a scripted prompt seen this many times is a loop
+SLOW_MS = 60_000  # a call or turn this long is marked, and listed in the header
 SCRIPTED_MIN_CHARS = 200  # a non-command user turn this long and repeated is a template
 GIT_ACTION = re.compile(
     r"(git (?:-C \S+ )?(?:commit|push)[^&;|\n]{0,90}|pr-flow (?:-C \S+ )?(?:open|watch --merge)"
     r"|gh pr (?:create|merge)[^&;|\n]{0,40})")
 WHOLE = 10**12  # a cap no text reaches: `read` never cuts the final report
-PAGE_CHARS = 30000
+# Claude Code shows about 30,000 characters of Bash output inline and spills the rest to a
+# file. At 30,000 a page plus its header passed that on 132 of 557 pages of a real 76-session
+# run; at 26,000 none did (largest 28,891 chars).
+PAGE_CHARS = 26000
 EXPAND_CHARS = 4000
 OUTCOMES = ("completed", "partial", "abandoned", "failed", "unclear")
 TARGETS = ("doctrine", "skill", "tool", "harness", "prompt")
@@ -1132,6 +1168,19 @@ GOAL_MAX, SUMMARY_MAX, NOTE_MAX, LABEL_MAX = 300, 1500, 500, 60
 EVIDENCE_LISTS = ("turning_points", "went_well", "went_badly", "optimizations")
 ANALYSIS_KEYS = ("goal", "outcome", "summary", *EVIDENCE_LISTS, "root_causes", "recommendations")
 SEVERITIES = ("high", "medium", "low")
+# Optional: how the session delegated, judged from its own view of each brief and report, so
+# most subagent transcripts need no analysis of their own.
+DELEGATION_KINDS = ("weak_brief", "relied_unverified", "over_claim", "wasted_dispatch")
+BRIEF_QUALITIES = ("good", "mixed", "poor")
+OPTIONAL_ANALYSIS_KEYS = ("delegation",)
+# A new label this close (difflib ratio) to a recorded one is likely a synonym; it also pairs
+# some unrelated labels, which a warning can afford.
+LABEL_SIMILAR = 0.8
+# The hidden result behind a claim usually sits a few calls before the claim.
+CLAIM_EXPAND_ORDS = 10
+# A recommendation that only says nothing should change (themes counted one 4 times).
+NO_CHANGE = re.compile(r"(?:^|[.;:]\s+)(?:no (?:further )?change(?: needed)?|none needed"
+                       r"|nothing to change)\s*(?:[.;:]|$)", re.I)
 
 
 def capped(text: str, limit: int, total: int | None = None) -> str:
@@ -1151,13 +1200,16 @@ def head_tail(text: str, limit: int) -> str:
     return f"{flat[:half]} …[{len(flat) - limit:,} of {len(flat):,} chars omitted]… {flat[-half:]}"
 
 
+HOOK_ROW = re.compile(r"\S+ hook additional context: ")
+
+
 def system_row(ord_: int, text: str, fallback_chars: int) -> tuple[str, str]:
     """(kind, line) for a system row, told apart by its opening (Claude's wording)."""
     if text.startswith("Base directory for this skill:"):
         # A skill body reloaded on every pass can be most of a session.
         m = re.search(r"skills/([^/\s]+)", text.split("\n", 1)[0])
         return "skill", f"[{ord_}] SKILL loaded {m.group(1) if m else '?'} ({len(text):,} chars)"
-    if text.startswith("This session is being continued from a previous"):
+    if COMPACT_SUMMARY.search(text):
         work = re.search(r"Current Work:?(.*?)(?:\n\s*\d+\.\s+\w[^\n]*:|\Z)", text, re.S)
         gist = capped(work.group(1) if work else text[-GIST_CHARS:], GIST_CHARS)
         return "compaction", (f"[{ord_}] ════ COMPACTION ════ everything above was replaced by a "
@@ -1172,12 +1224,29 @@ def system_row(ord_: int, text: str, fallback_chars: int) -> tuple[str, str]:
         return "peer", f"[{ord_}] PEER MESSAGE {capped(text, PEER_CHARS)}"
     if text.startswith("<task-notification>"):
         return "notify", f"[{ord_}] TASK NOTIFICATION {capped(text, HINT_CHARS)}"
+    if HOOK_ROW.match(text):  # a prompt, tool-call or Stop hook's hint (transcripts.HOOK_CONTEXT)
+        return "hook", f"[{ord_}] HOOK {capped(text, HINT_CHARS)}"
     if text.startswith("Output style: "):
         name = text.split("\n", 1)[0].removeprefix("Output style: ")
         return "style", f"[{ord_}] OUTPUT STYLE {name} in effect ({len(text):,} chars; expand to read it)"
     if text.startswith("switchboard:") or "SessionStart" in text[:200]:
         return "context", f"[{ord_}] HARNESS CONTEXT ({len(text):,} chars)"
     return "other", f"[{ord_}] SYSTEM {capped(text, fallback_chars)}"
+
+
+def took(ms: int) -> str:
+    """A duration as `45s`, `4m12s` or `2h05m`."""
+    sec = ms // 1000
+    if sec >= 3600:
+        return f"{sec // 3600}h{sec % 3600 // 60:02d}m"
+    return f"{sec // 60}m{sec % 60:02d}s" if sec >= 60 else f"{sec}s"
+
+
+def slow_tag(ms: int | None, background) -> str:
+    """` [took 4m12s]` (or ` [background, took …]`) for a call of SLOW_MS or more, else ""."""
+    if ms is None or ms < SLOW_MS:
+        return ""
+    return f" [{'background, ' if background else ''}took {took(ms)}]"
 
 
 def arg_field(arguments: str | None, key: str) -> str:
@@ -1197,20 +1266,26 @@ def subagents(conn, native_id: str) -> list[tuple[str, str, int]]:
         " GROUP BY c.id ORDER BY c.started_at, c.native_id", (native_id,)).fetchall()
 
 
+def brief_key(brief: str) -> str:
+    return normalize(brief)[:200]
+
+
 def subagent_links(conn, native_id: str) -> dict[str, tuple[str, str]]:
-    """brief → (subagent native id, call digest). A subagent's first user turn is its brief."""
+    """Spawning call id or, when the harness did not record it, brief_key(brief) → (subagent
+    native id, call digest). A subagent's first user turn is its brief; parallel agents' briefs
+    can share an opening, so the call id is used whenever it is known."""
     rows = conn.execute(
-        "SELECT s.native_id, (SELECT text FROM messages WHERE session_id = s.id AND role = 'user'"
-        " ORDER BY ord LIMIT 1), (SELECT group_concat(name || ':' || coalesce(is_error, 0))"
+        "SELECT s.native_id, s.parent_call_id, CASE WHEN s.parent_call_id IS NULL THEN"
+        " (SELECT text FROM messages WHERE session_id = s.id AND role = 'user'"
+        " ORDER BY ord LIMIT 1) END, (SELECT group_concat(name || ':' || coalesce(is_error, 0))"
         " FROM tool_calls t JOIN messages m ON m.id = t.message_id WHERE m.session_id = s.id)"
         " FROM sessions s WHERE s.parent_native_id = ?", (native_id,)).fetchall()
     links = {}
-    for sub_id, brief, calls in rows:
+    for sub_id, call_id, brief, calls in rows:
         names = Counter(c.rsplit(":", 1)[0] for c in (calls or "").split(",") if c)
         errors = sum(c.endswith(":1") for c in (calls or "").split(","))
         tools = ", ".join(f"{k} {v}" for k, v in names.most_common(4))
-        links[normalize(brief)[:200]] = (
-            sub_id, f"{sum(names.values())} calls ({tools}), {errors} errors")
+        links[call_id or brief_key(brief)] = (sub_id, f"{sum(names.values())} calls ({tools}), {errors} errors")
     return links
 
 
@@ -1243,13 +1318,15 @@ def build_read_units(conn, session, *, user_chars, assistant_chars, args_chars) 
     links = subagent_links(conn, native_id)
     calls: dict[int, list] = {}
     results: dict[int, tuple] = {}
-    for call_id, message_id, name, arguments, is_error, result_id in conn.execute(
-        "SELECT t.id, t.message_id, t.name, t.arguments, t.is_error, t.result_message_id"
+    for call_id, message_id, name, arguments, is_error, result_id, ms, bg, native in conn.execute(
+        "SELECT t.id, t.message_id, t.name, t.arguments, t.is_error, t.result_message_id,"
+        " t.duration_ms, t.background, t.call_id"
         " FROM tool_calls t JOIN messages m ON m.id = t.message_id WHERE m.session_id = ?"
         " ORDER BY t.id",
         (session_id,),
     ):
-        calls.setdefault(message_id, []).append((call_id, name, arguments, is_error))
+        calls.setdefault(message_id, []).append(
+            (call_id, name, arguments, is_error, slow_tag(ms, bg), native))
         if result_id is not None:
             results[result_id] = (name, is_error, message_id)
     ord_of = {row[0]: row[1] for row in messages}
@@ -1270,18 +1347,18 @@ def build_read_units(conn, session, *, user_chars, assistant_chars, args_chars) 
             elif text.strip():
                 prose = f"[{ord_}] ASSISTANT {head_tail(text, assistant_chars)}"
             tools = []
-            for call_id, name, arguments, is_error in calls.get(message_id, []):
+            for call_id, name, arguments, is_error, slow, native in calls.get(message_id, []):
                 if final_call and final_call[0] == call_id:
                     shown = normalize(final_call[1] or "")
                 elif name in DISPATCH_TOOLS:
                     brief = arg_field(arguments, "prompt") or arguments or ""
                     shown = capped(brief, BRIEF_CHARS)
-                    if normalize(brief)[:200] in links:
-                        sub_id, digest = links[normalize(brief)[:200]]
-                        shown += f" ⤷ subagent {sub_id}: {digest}"
+                    link = links.get(native) or links.get(brief_key(brief))
+                    if link:
+                        shown += f" ⤷ subagent {link[0]}: {link[1]}"
                 else:
                     shown = capped(arguments or "", args_chars)
-                tools.append((name, f"[{ord_}] CALL {name} {shown}{' ERR' if is_error else ''}"))
+                tools.append((name, f"[{ord_}] CALL {name} {shown}{' ERR' if is_error else ''}{slow}"))
             if prose or tools:
                 unit = Unit(([prose] if prose else []) + [line for _, line in tools], ord_=ord_)
                 unit.kind, unit.prose, unit.tools = "assistant", prose, tools
@@ -1416,6 +1493,13 @@ def session_facts(conn, session, units: list[Unit]) -> list[str]:
               for u in units if u.kind == "style"]
     n_subagents = conn.execute("SELECT count(*) FROM sessions WHERE parent_native_id = ?",
                                (native_id,)).fetchone()[0]
+    slow_calls = [f"[{o}] {n} {took(ms)}" for o, n, ms in conn.execute(
+        "SELECT m.ord, t.name, t.duration_ms FROM tool_calls t JOIN messages m ON m.id = t.message_id"
+        " WHERE m.session_id = ? AND t.duration_ms >= ? ORDER BY t.duration_ms DESC LIMIT 5",
+        (session_id, SLOW_MS))]
+    slow_turns = [f"[{o}] {took(ms)}" for o, ms in conn.execute(
+        "SELECT ord, turn_ms FROM messages WHERE session_id = ? AND turn_ms >= ?"
+        " ORDER BY turn_ms DESC LIMIT 5", (session_id, SLOW_MS))]
     facts = [f"last activity={last}  subagents={n_subagents}",
              "compactions at ords: " + (", ".join(compactions) or "none"),
              "commits / pushes / PR actions: " + ("; ".join(git[:25]) or "none")
@@ -1424,6 +1508,10 @@ def session_facts(conn, session, units: list[Unit]) -> list[str]:
         facts.append("output style (expand its ord for the text): " + "; ".join(styles))
     if looped:
         facts.append("repeated slash commands: " + "; ".join(looped))
+    if slow_calls:
+        facts.append("slowest calls: " + "; ".join(slow_calls))
+    if slow_turns:
+        facts.append("longest turns (ending at): " + "; ".join(slow_turns))
     return facts
 
 
@@ -1466,7 +1554,7 @@ def paginate(units: list[Unit], page_chars: int) -> list[list[Unit]]:
 def check_run(fconn, run_id: int) -> None:
     if fconn.execute("SELECT 1 FROM runs WHERE id = ?", (run_id,)).fetchone() is None:
         raise SystemExit(f"no run {run_id} in findings.db; start one with the recording "
-                         "command's `--new-run --model NAME`")
+                         "command's `--new-run --model NAME --agent HARNESS`")
 
 
 def log_access(dest: Path, run_id: int | None, harness: str, native_id: str, **fields) -> None:
@@ -1523,6 +1611,9 @@ def cmd_read(args) -> int:
     dest = resolve_dest(args.dest)
     conn = connect(dest)
     session = resolve_session(conn, args.session)
+    if args.out and (args.run_id is None or args.index or args.all or args.around is not None):
+        print("--out writes one --page and needs --run-id", file=sys.stderr)
+        return 2
     harness, native_id = session[1], session[2]
     mode, pages, units = read_pages(conn, session, args)
 
@@ -1562,11 +1653,16 @@ def cmd_read(args) -> int:
         f"page {args.page}/{len(pages)} · ords {page[0].ord}–{page[-1].ord} · "
         f"`RESULT … ok N chars` is a hidden result: `review.py expand {native_id} <ord>` shows it"
     )
-    print("\n".join(header + [""] + [u.text for u in page]))
-    if args.page < len(pages):
-        print(f"\n(next: --page {args.page + 1})")
-    else:
-        print("\n(last page)")
+    text = "\n".join(header + [""] + [u.text for u in page])
+    more = f"(next: --page {args.page + 1})" if args.page < len(pages) else "(last page)"
+    if args.out:  # one file per page, in this session's own dir: never a name a sibling shares
+        path = work_dir(dest, args.run_id) / native_id / "pages" / f"p{args.page}.txt"
+        write_private(path, text + "\n")
+        print(f"page {args.page}/{len(pages)} of {native_id}: {len(text):,} chars written to "
+              f"{path}\n{more}")
+        return 0
+    print(text)
+    print(f"\n{more}")
     return 0
 
 
@@ -1644,59 +1740,101 @@ def text_field(analysis: dict, key: str, limit: int) -> str:
 
 
 def validate_analysis(analysis, conn, session_id: int, harness: str) -> dict:
+    """The cleaned analysis; raises Invalid with every problem found, one per arg."""
     if not isinstance(analysis, dict):
         raise Invalid("the analysis must be a JSON object")
+    errors: list[str] = []
+
+    def collect(check, *args):
+        try:
+            return check(*args)
+        except Invalid as exc:
+            errors.append(str(exc))
+
     missing = [k for k in ANALYSIS_KEYS if k not in analysis]
-    extra = [k for k in analysis if k not in ANALYSIS_KEYS]
+    extra = [k for k in analysis if k not in (*ANALYSIS_KEYS, *OPTIONAL_ANALYSIS_KEYS)]
     if missing or extra:
-        raise Invalid(f"keys must be exactly {', '.join(ANALYSIS_KEYS)}; missing: "
+        errors.append(f"keys must be {', '.join(ANALYSIS_KEYS)}, optionally "
+                      f"{', '.join(OPTIONAL_ANALYSIS_KEYS)}; missing: "
                       f"{', '.join(missing) or '-'}; unknown: {', '.join(extra) or '-'}")
-    out = {"goal": text_field(analysis, "goal", GOAL_MAX),
-           "outcome": analysis["outcome"],
-           "summary": text_field(analysis, "summary", SUMMARY_MAX)}
-    if out["outcome"] not in OUTCOMES:
-        raise Invalid(f"outcome must be one of {'/'.join(OUTCOMES)}")
+    out = {"goal": collect(text_field, analysis, "goal", GOAL_MAX) if "goal" in analysis else None,
+           "outcome": analysis.get("outcome"),
+           "summary": (collect(text_field, analysis, "summary", SUMMARY_MAX)
+                       if "summary" in analysis else None)}
+    if "outcome" in analysis and out["outcome"] not in OUTCOMES:
+        errors.append(f"outcome must be one of {'/'.join(OUTCOMES)}")
     for key in EVIDENCE_LISTS:
+        if key not in analysis:
+            continue
         if not isinstance(analysis[key], list):
-            raise Invalid(f"{key}: must be a list")
+            errors.append(f"{key}: must be a list")
+            continue
         out[key] = []
         for i, item in enumerate(analysis[key]):
             where = f"{key}[{i}]"
-            clean = check_evidence(item, where, conn, session_id, harness)
-            if key == "went_badly":
+            clean = collect(check_evidence, item, where, conn, session_id, harness)
+            if key == "went_badly" and isinstance(item, dict):
                 category, label = item.get("category"), item.get("label")
                 if category not in (*CATEGORIES, OTHER):
-                    raise Invalid(f"{where}: category must be a rubric category or {OTHER!r};"
+                    errors.append(f"{where}: category must be a rubric category or {OTHER!r};"
                                   " run `review.py rubric`")
                 if not isinstance(label, str) or not label.strip() or len(label) > LABEL_MAX:
-                    raise Invalid(f"{where}: needs a label of 1-{LABEL_MAX} characters")
+                    errors.append(f"{where}: needs a label of 1-{LABEL_MAX} characters")
                 if item.get("severity") not in SEVERITIES:
-                    raise Invalid(f"{where}: severity must be one of {'/'.join(SEVERITIES)}")
-                clean.update(category=category, label=label.strip().lower(),
-                             severity=item["severity"])
+                    errors.append(f"{where}: severity must be one of {'/'.join(SEVERITIES)}")
+                if clean and not errors:  # any error refuses the whole analysis
+                    clean.update(category=category, label=label.strip().lower(),
+                                 severity=item["severity"])
             out[key].append(clean)
-    causes = analysis["root_causes"]
+    causes = analysis.get("root_causes", [])
     if not isinstance(causes, list) or not all(
         isinstance(c, str) and c.strip() and len(c) <= NOTE_MAX for c in causes
     ):
-        raise Invalid(f"root_causes: must be a list of strings of 1-{NOTE_MAX} characters")
-    out["root_causes"] = [c.strip() for c in causes]
-    if not isinstance(analysis["recommendations"], list):
-        raise Invalid("recommendations: must be a list")
+        errors.append(f"root_causes: must be a list of strings of 1-{NOTE_MAX} characters")
+    else:
+        out["root_causes"] = [c.strip() for c in causes]
+    recs = analysis.get("recommendations", [])
+    if not isinstance(recs, list):
+        errors.append("recommendations: must be a list")
+        recs = []
     out["recommendations"] = []
-    for i, rec in enumerate(analysis["recommendations"]):
+    for i, rec in enumerate(recs):
         where = f"recommendations[{i}]"
         if not isinstance(rec, dict) or rec.get("target") not in TARGETS:
-            raise Invalid(f"{where}: target must be one of {'/'.join(TARGETS)}")
+            errors.append(f"{where}: target must be one of {'/'.join(TARGETS)}")
+            continue
         text, fix = rec.get("text"), rec.get("fix")
         if not isinstance(text, str) or not text.strip() or len(text) > NOTE_MAX:
-            raise Invalid(f"{where}: needs a text of 1-{NOTE_MAX} characters")
+            errors.append(f"{where}: needs a text of 1-{NOTE_MAX} characters")
         if not isinstance(fix, str) or not fix.strip() or len(fix) > QUOTE_MAX:
-            raise Invalid(f"{where}: needs a fix of 1-{QUOTE_MAX} characters naming where the"
+            errors.append(f"{where}: needs a fix of 1-{QUOTE_MAX} characters naming where the"
                           " change goes")
-        out["recommendations"].append(
-            {"target": rec["target"], "text": text.strip(), "fix": fix.strip()})
+        if not errors:
+            out["recommendations"].append(
+                {"target": rec["target"], "text": text.strip(), "fix": fix.strip()})
+    if "delegation" in analysis:
+        out["delegation"] = collect(validate_delegation, analysis["delegation"], conn,
+                                    session_id, harness)
+    if errors:
+        raise Invalid(*errors)
     return out
+
+
+def validate_delegation(section, conn, session_id: int, harness: str) -> dict:
+    if not isinstance(section, dict) or set(section) != {"brief_quality", "items"}:
+        raise Invalid("delegation: must be an object with exactly brief_quality and items")
+    if section["brief_quality"] not in BRIEF_QUALITIES:
+        raise Invalid(f"delegation.brief_quality must be one of {'/'.join(BRIEF_QUALITIES)}")
+    if not isinstance(section["items"], list):
+        raise Invalid("delegation.items: must be a list")
+    items = []
+    for i, item in enumerate(section["items"]):
+        where = f"delegation.items[{i}]"
+        clean = check_evidence(item, where, conn, session_id, harness)
+        if item.get("kind") not in DELEGATION_KINDS:
+            raise Invalid(f"{where}: kind must be one of {'/'.join(DELEGATION_KINDS)}")
+        items.append({**clean, "kind": item["kind"]})
+    return {"brief_quality": section["brief_quality"], "items": items}
 
 
 def coverage_gap(fconn, run_id: int, harness: str, native_id: str) -> str | None:
@@ -1728,13 +1866,13 @@ def begin_recording(args, skill: str, validate, noun: str):
     findings = load_findings()
     fconn = findings.open_findings(dest)
     if args.new_run:
-        if not args.model:
-            print("--new-run needs --model", file=sys.stderr)
+        if not (args.model and args.agent):
+            print("--new-run needs --model and --agent", file=sys.stderr)
             return 2
-        print(findings.start_run(fconn, skill, args.model, json.dumps(vars(args), default=str)))
+        print(findings.start_run(fconn, skill, args.model, args.agent, json.dumps(vars(args), default=str)))
         return 0
     if args.run_id is None or not args.session:
-        print("pass a session and --run-id (or --new-run --model NAME to start a run)",
+        print("pass a session and --run-id (or --new-run --model NAME --agent HARNESS to start a run)",
               file=sys.stderr)
         return 2
     check_run(fconn, args.run_id)
@@ -1747,20 +1885,92 @@ def begin_recording(args, skill: str, validate, noun: str):
         print(f"the {noun} is not valid JSON: {exc}", file=sys.stderr)
         return 2
     except Invalid as exc:
-        print(f"invalid {noun}: {exc}", file=sys.stderr)
+        for problem in exc.args:
+            print(f"invalid {noun}: {problem}", file=sys.stderr)
         return 2
     return fconn, args.run_id, harness, native_id, payload
 
 
+def label_uses(fconn, skip: tuple | None = None) -> dict[str, Counter]:
+    """label -> Counter(category -> items) over every recorded analysis but `skip`'s
+    (run_id, harness, native_id), the one a re-record replaces."""
+    uses: dict[str, Counter] = {}
+    for label, category in fconn.execute(  # in SQL: the bodies' other fields are the bulk
+            "SELECT json_extract(i.value, '$.label'), json_extract(i.value, '$.category')"
+            " FROM session_analyses a, json_each(a.body, '$.went_badly') i"
+            " WHERE NOT (a.run_id IS ? AND a.harness IS ? AND a.native_id IS ?)",
+            skip or (None, None, None)):
+        uses.setdefault(label, Counter())[category] += 1
+    return uses
+
+
+def analysis_warnings(fconn, run_id: int, harness: str, native_id: str, analysis) -> list[str]:
+    """What a reader should look at again, without refusing the analysis: a label that splits
+    an existing theme, and an unverified_claim judged without opening any hidden result.
+    The second is not a refusal because `grep` is not logged and a claim can be unverified
+    from what the page shows (no test command was ever run)."""
+    uses = label_uses(fconn, (run_id, harness, native_id))
+    expanded = [o for (o,) in fconn.execute(
+        "SELECT ord FROM analysis_access WHERE run_id = ? AND harness = ? AND native_id = ?"
+        " AND kind = 'expand'", (run_id, harness, native_id))]
+    warnings = []
+    for i, item in enumerate(analysis["went_badly"]):
+        where, label, category = f"went_badly[{i}]", item["label"], item["category"]
+        if label in uses and category not in uses[label]:
+            elsewhere = ", ".join(f"{c} ({n})" for c, n in uses[label].most_common())
+            warnings.append(f"{where}: label {label!r} is recorded under {elsewhere}, not "
+                            f"{category}; use one category per label")
+        elif label not in uses:
+            close = difflib.get_close_matches(label, uses, n=3, cutoff=LABEL_SIMILAR)
+            if close:
+                warnings.append(f"{where}: new label {label!r} is close to existing "
+                                f"{', '.join(close)}; reuse one if it is the same problem "
+                                "(`review.py labels`)")
+        if category == "unverified_claim" and not any(
+                abs(o - item["ord"]) <= CLAIM_EXPAND_ORDS for o in expanded):
+            warnings.append(f"{where}: unverified_claim at ord {item['ord']}, but run {run_id} "
+                            f"logged no expand within {CLAIM_EXPAND_ORDS} ords of it; if its "
+                            f"evidence could be in a hidden result, `expand {native_id} <ord> "
+                            f"--run-id {run_id}` before calling it unverified")
+    return warnings
+
+
+def cmd_labels(args) -> int:
+    """Recorded went_badly labels by use, so a reader of one session can reuse one."""
+    fconn = load_findings().open_findings(resolve_dest(args.dest), readonly=True)
+    rows = sorted(((n, label, category) for label, cats in label_uses(fconn).items()
+                   for category, n in cats.items()
+                   if not args.category or category == args.category),
+                  key=lambda r: (-r[0], r[1], r[2]))
+    if not rows:
+        print("no recorded labels" + (f" under {args.category}" if args.category else ""))
+        return 0
+    print(render_table(["label", "category", "items"],
+                       [[label, category, n] for n, label, category in rows[:args.limit]]))
+    if len(rows) > args.limit:
+        print(f"... {len(rows) - args.limit} more (raise --limit)")
+    return 0
+
+
 def cmd_record_analysis(args) -> int:
-    started = begin_recording(args, ANALYZE_SKILL, validate_analysis, "analysis")
+    """Its last stdout line is `record-analysis: ok <harness>/<id> run <run id>` or
+    `record-analysis: refused <session> run <run id>`, for a caller to match."""
+    try:
+        started = begin_recording(args, ANALYZE_SKILL, validate_analysis, "analysis")
+    except SystemExit as exc:  # no such run or session
+        print(exc, file=sys.stderr)
+        started = 1
     if isinstance(started, int):
+        if started:  # 0 is --new-run, whose stdout is the run id alone
+            print(f"record-analysis: refused {args.session} run {args.run_id}")
         return started
     fconn, run_id, harness, native_id, analysis = started
     gap = coverage_gap(fconn, run_id, harness, native_id)
     if gap:
         print(f"refused: {gap}", file=sys.stderr)
+        print(f"record-analysis: refused {args.session} run {run_id}")
         return 2
+    warnings = analysis_warnings(fconn, run_id, harness, native_id, analysis)
 
     fconn.execute(
         "DELETE FROM session_analyses WHERE run_id = ? AND harness = ? AND native_id = ?",
@@ -1776,7 +1986,24 @@ def cmd_record_analysis(args) -> int:
     print(f"recorded analysis of {harness}/{native_id} in run {run_id}: "
           f"outcome={analysis['outcome']}, " + ", ".join(
               f"{len(analysis[k])} {k}" for k in EVIDENCE_LISTS))
+    for warning in warnings:
+        print(f"warning: {warning} (recorded anyway; recording again replaces it)",
+              file=sys.stderr)
+    print(f"record-analysis: ok {harness}/{native_id} run {run_id}")
     return 0
+
+
+def root_session(conn, harness: str, native_id: str) -> str:
+    """The main session a subagent transcript descends from; a main session is its own."""
+    seen = {native_id}
+    while True:
+        row = conn.execute("SELECT parent_native_id FROM sessions WHERE harness = ? AND"
+                           " native_id = ? AND kind != 'main' ORDER BY id LIMIT 1",
+                           (harness, native_id)).fetchone()
+        if not row or not row[0] or row[0] in seen:
+            return native_id
+        native_id = row[0]
+        seen.add(native_id)
 
 
 def cmd_themes(args) -> int:
@@ -1799,37 +2026,57 @@ def cmd_themes(args) -> int:
         print("no recorded analyses in this scope")
         return 0
 
+    # A subagent transcript is part of its main session's story: count sessions by root, or
+    # eight sibling reviewers analyzed separately read as eight sessions sharing a problem.
+    roots = {key: (key[0], root_session(conn, *key)) for key in latest}
     runs = sorted({v[0] for v in latest.values()})
-    print(f"sessions analyzed: {len(latest)} (latest analysis of each, from run(s) "
-          f"{', '.join(map(str, runs))})\n")
-    outcomes = Counter(v[1] for v in latest.values())
-    print(render_table(["outcome", "sessions"], [[o, outcomes.get(o, 0)] for o in OUTCOMES]))
+    print(f"sessions analyzed: {len(set(roots.values()))} main sessions; {len(latest)} analyses, "
+          f"{sum(roots[k] != k for k in latest)} of them subagent transcripts (latest analysis "
+          f"of each, from run(s) {', '.join(map(str, runs))})\n")
+    outcomes = Counter(v[1] for k, v in latest.items() if roots[k] == k)
+    print(render_table(["outcome", "main sessions"],
+                       [[o, outcomes.get(o, 0)] for o in OUTCOMES]))
 
     groups: dict[tuple[str, str], set] = {}
     items: Counter = Counter()
     for key, (_run, _outcome, body) in latest.items():
         for item in body.get("went_badly", []):
             group = (item["category"], item["label"])
-            groups.setdefault(group, set()).add(key)
+            groups.setdefault(group, set()).add(roots[key])
             items[group] += 1
     rows = [[c, label, items[(c, label)], len(keys)]
             for (c, label), keys in sorted(groups.items(), key=lambda g: (-len(g[1]), g[0]))
             if len(keys) >= args.min]
-    print("\nwent badly, by category and label:")
+    print("\nwent badly, by category and label (sessions: main sessions):")
     print(render_table(["category", "label", "items", "sessions"], rows) if rows
           else f"  no group reached --min {args.min} sessions")
 
-    targets: Counter = Counter()
-    texts: Counter = Counter()
-    for _run, _outcome, body in latest.values():
-        for rec in body.get("recommendations", []):
-            targets[rec["target"]] += 1
-            texts[(rec["target"], normalize(rec["text"]))] += 1
+    delegated = {key: body["delegation"] for key, (_run, _outcome, body) in latest.items()
+                 if "delegation" in body}
+    if delegated:
+        quality = Counter(d["brief_quality"] for d in delegated.values())
+        kinds: dict[str, set] = {}
+        kind_items: Counter = Counter()
+        for key, d in delegated.items():
+            for item in d["items"]:
+                kinds.setdefault(item["kind"], set()).add(roots[key])
+                kind_items[item["kind"]] += 1
+        print(f"\ndelegation ({len(delegated)} analyses that dispatched subagents),"
+              " brief quality: " + ", ".join(f"{q} {quality[q]}" for q in BRIEF_QUALITIES))
+        print(render_table(["kind", "items", "sessions"],
+                           [[k, kind_items[k], len(kinds[k])] for k in DELEGATION_KINDS if k in kinds])
+              if kinds else "  no delegation problems recorded")
+
+    recs = {(roots[key], rec["target"], normalize(rec["text"]))  # once per main session
+            for key, (_run, _outcome, body) in latest.items()
+            for rec in body.get("recommendations", []) if not NO_CHANGE.search(rec["text"])}
+    targets = Counter(target for _root, target, _text in recs)
+    texts = Counter((target, text) for _root, target, text in recs)
     if targets:
-        print("\nrecommendations by target:")
+        print("\nrecommendations by target (once per main session):")
         print(render_table(["target", "count"], [[t, targets[t]] for t in TARGETS if targets[t]]))
         print("\nmost frequent recommendations:")
-        print(render_table(["target", "count", "text"],
+        print(render_table(["target", "sessions", "text"],
                            [[t, n, text] for (t, text), n in texts.most_common(10)]))
 
     expansions = []
@@ -1838,7 +2085,7 @@ def cmd_themes(args) -> int:
             "SELECT count(*) FROM analysis_access WHERE run_id = ? AND harness = ?"
             " AND native_id = ? AND kind = 'expand'", (run_id, harness, native_id),
         ).fetchone()[0])
-    print(f"\nexpansions per analyzed session: mean {sum(expansions) / len(expansions):.1f}, "
+    print(f"\nexpansions per analysis: mean {sum(expansions) / len(expansions):.1f}, "
           f"max {max(expansions)}, none in {expansions.count(0)} of {len(expansions)}")
     return 0
 
@@ -1870,18 +2117,30 @@ EXAMPLE_ANALYSIS = {
          "text": "After the same error twice, read the input that produced it before retrying.",
          "fix": "the user's standing instructions, Debugging section"},
     ],
+    "delegation": {
+        "brief_quality": "mixed",
+        "items": [
+            {"ord": 89, "quote": "Find out why npm install fails",
+             "note": "the brief left out the error text, so the subagent reran the install",
+             "kind": "weak_brief"},
+        ],
+    },
 }
 
 
 def cmd_analysis_shape(args) -> int:
-    print("analysis JSON — every key required, lists may be empty:\n")
+    print("analysis JSON — every key required but delegation, lists may be empty:\n")
     print(json.dumps(EXAMPLE_ANALYSIS, indent=2))
     print(f"\noutcome: {' | '.join(OUTCOMES)}")
     print(f"recommendations[].target: {' | '.join(TARGETS)}; fix: where the change goes "
           "(an instructions-file section, a skill, a hook, a repo doc, a tool)")
     print(f"went_badly[].severity: {' | '.join(SEVERITIES)}")
+    print(f"delegation (optional; give it when the session dispatched subagents): "
+          f"brief_quality {' | '.join(BRIEF_QUALITIES)}; items[].kind "
+          f"{' | '.join(DELEGATION_KINDS)}")
     print(f"went_badly[].category: a rubric category (`review.py rubric`) or {OTHER!r}; "
-          f"label: a short kebab-case name for the problem, at most {LABEL_MAX} characters")
+          f"label: a short kebab-case name for the problem, at most {LABEL_MAX} characters; "
+          "reuse a recorded one (`review.py labels`)")
     print(f"every ord + quote: the quote at most {QUOTE_MAX} characters, copied verbatim from "
           "that message; a note of 1-500 characters")
     return 0
@@ -1897,17 +2156,22 @@ def latest_analysis(fconn, harness: str, native_id: str, run_id: int | None):
 
 
 def cmd_analyzed(args) -> int:
-    """transcript-analyze's first step: stop early when the session already has an analysis."""
+    """transcript-analyze's first step: stop early when the session already has an analysis.
+    With --run-id, a reader's hand-back gate: exit 1 unless every session has one in that run."""
     dest = resolve_dest(args.dest)
-    session = resolve_session(connect(dest), args.session)
-    found = latest_analysis(load_findings().open_findings(dest), session[1], session[2], None)
-    if not found:
-        print(f"not analyzed: {session[2]}")
-        return 0
-    print(f"Session {session[2]} was already analyzed (run {found[0]}, {found[1]}). View it: "
-          f"review.py render {session[2]} --run-id {found[0]}. To analyze it again, re-run "
-          "with --re-analyze.")
-    return 0
+    conn, fconn = connect(dest), load_findings().open_findings(dest)
+    missing = 0
+    for ident in args.session:
+        session = resolve_session(conn, ident)
+        found = latest_analysis(fconn, session[1], session[2], args.run_id)
+        if not found:
+            missing += 1
+            print(f"not analyzed: {session[2]}" + (f" in run {args.run_id}" if args.run_id else ""))
+            continue
+        print(f"Session {session[2]} was already analyzed (run {found[0]}, {found[1]}). View it: "
+              f"review.py render {session[2]} --run-id {found[0]}. To analyze it again, re-run "
+              "with --re-analyze.")
+    return 1 if missing and args.run_id is not None else 0
 
 
 def cell(text) -> str:
@@ -1932,12 +2196,14 @@ def cmd_render(args) -> int:
               + (f" in run {args.run_id}" if args.run_id else ""), file=sys.stderr)
         return 2
     run_id, created_at, a = found
+    agent, model = fconn.execute("SELECT agent, model FROM runs WHERE id = ?", (run_id,)).fetchone()
     last = conn.execute("SELECT coalesce(ended_at, started_at) FROM sessions WHERE id = ?",
                         (session[0],)).fetchone()[0]
     bad = a["went_badly"]
     out = [f"# {native_id}",
            f"- **Last activity:** {last} · **Project:** {session[4]} · **Model:** {session[7]}"
-           f" · **Outcome:** {a['outcome']} · **Run:** {run_id} ({created_at})",
+           f" · **Outcome:** {a['outcome']} · **Run:** {run_id} ({created_at})"
+           f" · **Analyzed by:** {agent or 'not recorded'} / {model or 'not recorded'}",
            f"- **Goal:** {a['goal']}", f"- **Summary:** {a['summary']}", "",
            "## Issues & errors", "| # | Sev | Category / label | Ord | What happened |",
            "|---|---|---|---|---|"]
@@ -1951,6 +2217,9 @@ def cmd_render(args) -> int:
         ("Optimization opportunities",
          [cited(o) for o in a["optimizations"]] if "optimizations" in a else ["not recorded"]),
         ("What went well", [cited(w) for w in a["went_well"]]),
+        *([("Delegation", [f"briefs: {a['delegation']['brief_quality']}"]
+            + [f"{d['kind']} {cited(d)}" for d in a["delegation"]["items"]])]
+          if "delegation" in a else []),
         ("Proposed fixes", [f"{r['target']} → {r.get('fix', 'fix not recorded')}: {cell(r['text'])}"
                             for r in a["recommendations"]]),
     ]
@@ -1972,17 +2241,20 @@ def cmd_render(args) -> int:
 LEARN_SKILL = "transcript-learn"
 # Where a lesson lands in a repo, narrowest first: a durable fact, a repeatable procedure
 # (skill + script), behavior that needs a hook or a bundle of skills, a rule every session
-# must follow (AGENTS.md / CLAUDE.md).
-HOMES = ("wiki", "skill", "hook", "rule")
+# must follow (AGENTS.md / CLAUDE.md), or a fix to the repo's own script or code.
+HOMES = ("wiki", "skill", "hook", "rule", "tool")
 GLOBAL_REPO = "global"  # a lesson about how the agent works anywhere, not about one repo
 REPO_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
 LABEL_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 LESSON_KEYS = ("repo", "home", "label", "statement", "ord", "quote", "note")
 LESSON_STATUSES = ("applied", "duplicate", "stale", "rejected")
-# Review categories that point at something the repo's agent knowledge could have prevented.
-LESSON_CATEGORIES = ("user_correction", "repeat_failing_approach", "ignored_instruction",
-                     "wasted_exploration", "unnecessary_question", "tool_contract_friction",
-                     "tool_misuse")
+# Outcomes that say the repo carries the lesson, so a later session showing it is a repeat.
+CARRIED_STATUSES = ("applied", "duplicate")
+# Every problem is a lesson candidate, `other` included, except one no agent knowledge prevents
+# and one that only says how the session ended. A shorter list hid the largest group of a
+# measured run (unverified_claim) and both of its high-severity issues (other).
+NOT_LESSONS = ("secret_exposure", "unresolved_end")
+LESSON_CATEGORIES = tuple(c for c in (*CATEGORIES, OTHER) if c not in NOT_LESSONS)
 # pr-flow's worktrees sit inside the checkout and are torn down after merge, so a path in
 # one is attributed to the main checkout that outlives it.
 WORKTREE_RE = re.compile(r"/\.(?:claude|agents)/worktrees/[^/]+")
@@ -2047,20 +2319,34 @@ def parse_maps(values: list[str] | None) -> list[tuple[str, str]]:
     return maps
 
 
-def learn_candidates(conn, fconn, *, harnesses, since, unlearned) -> list[dict]:
+def run_issues(fconn, run_id: int) -> dict[tuple[str, str], Counter]:
+    """One run's analyses: the high and medium issues in a lesson category, by category."""
+    out = {}
+    for harness, native_id, body in fconn.execute(
+            "SELECT harness, native_id, body FROM session_analyses WHERE run_id = ?", (run_id,)):
+        hits = Counter(b["category"] for b in json.loads(body)["went_badly"]
+                       if b["category"] in LESSON_CATEGORIES and b.get("severity") != "low")
+        if hits:
+            out[(harness, native_id)] = hits
+    return out
+
+
+def learn_candidates(conn, fconn, *, harnesses, since, unlearned, run_id=None) -> list[dict]:
     """Main sessions holding a lesson signal, best first: review findings in a lesson
-    category, a short user correction, an analysis that made recommendations."""
+    category, a short user correction, an analysis that made recommendations. With a run id
+    (a transcript-mine run), only that run's analyses, ranked by their lesson-category issues."""
     require_signals(conn)
+    issues = run_issues(fconn, run_id) if run_id is not None else None
     signals: dict[tuple[str, str], set] = {}
-    for harness, native_id, category in fconn.execute(
+    for harness, native_id, category in (() if issues is not None else fconn.execute(
         "SELECT DISTINCT harness, native_id, category FROM review_flags WHERE present = 1"
         " AND category IN (%s)" % ",".join("?" for _ in LESSON_CATEGORIES), LESSON_CATEGORIES,
-    ):
+    )):
         signals.setdefault((harness, native_id), set()).add(category)
-    for harness, native_id in fconn.execute(
+    for harness, native_id in (() if issues is not None else fconn.execute(
         "SELECT harness, native_id FROM session_analyses"
         " WHERE json_array_length(body, '$.recommendations') > 0"
-    ):
+    )):
         signals.setdefault((harness, native_id), set()).add("analysis")
     skip = set(fconn.execute("SELECT DISTINCT harness, native_id FROM session_lessons")
                ) if unlearned else set()
@@ -2071,13 +2357,16 @@ def learn_candidates(conn, fconn, *, harnesses, since, unlearned) -> list[dict]:
         " JOIN session_signals g ON g.session_id = s.id WHERE " + " AND ".join(where), params,
     ):
         key = (harness, native_id)
-        why: set[str] = set(signals.get(key, ()))
-        if correction is not None:
-            why.add("correction")
+        if issues is not None:  # a mine run: its own issue counts, not the index-wide signals
+            hits = issues.get(key, Counter())
+            why, score = set(hits), sum(hits.values())
+        else:
+            why = set(signals.get(key, ())) | ({"correction"} if correction is not None else set())
+            score = len(why)
         if not why or key in skip:
             continue
         out.append({"session_id": session_id, "harness": harness, "native_id": native_id,
-                    "cwd": cwd, "started_at": started_at, "score": len(why),
+                    "cwd": cwd, "started_at": started_at, "score": score,
                     "why": ",".join(sorted(why))})
     # Newest first within a score (two stable sorts): a recent lesson is likelier to still hold.
     out.sort(key=lambda r: r["started_at"] or "", reverse=True)
@@ -2094,7 +2383,7 @@ def cmd_learn_queue(args) -> int:
     rows = []
     # Attribution reads every tool call, so it runs only until the limit is filled.
     for row in learn_candidates(conn, fconn, harnesses=args.harness, since=args.since,
-                                unlearned=args.unlearned):
+                                unlearned=args.unlearned, run_id=args.run_id):
         repos = resolver.session_repos(conn, row.pop("session_id"), row.pop("cwd"))
         ranked = [slug for slug, _ in repos.most_common()]
         row["repo"] = ranked[0] if ranked else "-"
@@ -2168,13 +2457,14 @@ def cmd_record_lessons(args) -> int:
 
 
 def lesson_clusters(conn, fconn) -> list[dict]:
-    """Every session's latest lessons grouped by (repo, label), with the newest outcome."""
+    """Every session's latest lessons grouped by (repo, label), with the newest outcome and
+    how many sessions started after it and still showed the lesson (`repeats`)."""
     latest = {(harness, native_id): json.loads(body) for harness, native_id, body in
               fconn.execute("SELECT harness, native_id, body FROM session_lessons WHERE id IN"
                             " (SELECT max(id) FROM session_lessons GROUP BY harness, native_id)")}
-    outcomes = {(repo, label): (status, pr_url) for repo, label, status, pr_url
-                in fconn.execute("SELECT repo, label, status, pr_url FROM lesson_outcomes"
-                                 " ORDER BY id")}
+    outcomes = {(repo, label): outcome for repo, label, *outcome
+                in fconn.execute("SELECT repo, label, status, pr_url, created_at"
+                                 " FROM lesson_outcomes ORDER BY id")}
     meta = session_meta(conn, set(latest))
     clusters: dict[tuple[str, str], dict] = {}
     for (harness, native_id), lessons in latest.items():
@@ -2187,11 +2477,13 @@ def lesson_clusters(conn, fconn) -> list[dict]:
                                     ("home", "statement", "ord", "quote", "note")}})
     out = []
     for key, c in clusters.items():
-        status, pr_url = outcomes.get(key, (None, None))
+        status, pr_url, since = outcomes.get(key, (None, None, None))
         c.update(sessions=len({(x["harness"], x["native_id"]) for x in c["lessons"]}),
                  homes=dict(Counter(x["home"] for x in c["lessons"])),
                  last_seen=max((x["seen"][:10] for x in c["lessons"] if x["seen"]), default=None),
-                 status=status, pr_url=pr_url)
+                 status=status, pr_url=pr_url,
+                 repeats=sum((x["seen"] or "") > since for x in c["lessons"])
+                 if status in CARRIED_STATUSES else 0)
         out.append(c)
     out.sort(key=lambda c: (c["repo"], -c["sessions"], c["label"]))
     return out
@@ -2202,6 +2494,7 @@ def cmd_lessons(args) -> int:
     clusters = [
         c for c in lesson_clusters(connect(dest), load_findings().open_findings(dest))
         if (not args.repo or c["repo"] in args.repo) and (not args.open or c["status"] is None)
+        and (not args.repeated or c["repeats"])
     ]
     if args.json:
         for c in clusters:
@@ -2211,10 +2504,10 @@ def cmd_lessons(args) -> int:
         print("no lessons in this scope")
         return 0
     print(render_table(
-        ["repo", "label", "sessions", "last_seen", "homes", "status", "statement"],
+        ["repo", "label", "sessions", "last_seen", "homes", "status", "repeats", "statement"],
         [[c["repo"], c["label"], c["sessions"], c["last_seen"],
           ",".join(f"{h}×{n}" if n > 1 else h for h, n in c["homes"].items()),
-          c["status"] or "open", one_line(c["lessons"][-1]["statement"], 80)]
+          c["status"] or "open", c["repeats"], one_line(c["lessons"][-1]["statement"], 80)]
          for c in clusters],
     ))
     for c in clusters:
@@ -2289,6 +2582,7 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--run-id", type=int)
     r.add_argument("--new-run", action="store_true", help="start a run; prints its id")
     r.add_argument("--model", help="the model answering the rubric")
+    r.add_argument("--agent", help=AGENT_HELP)
     r.add_argument("--file", help="verdict JSON (default: stdin)")
     r.set_defaults(func=cmd_record)
 
@@ -2322,6 +2616,9 @@ def main(argv: list[str] | None = None) -> int:
     rd.add_argument("--assistant-chars", type=int, default=8000)
     rd.add_argument("--args-chars", type=int, default=200)
     rd.add_argument("--run-id", type=int, help="log this page read for the coverage check")
+    rd.add_argument("--out", action="store_true",
+                    help="write the page to <cache>/work/run-<run id>/<session>/pages/pN.txt "
+                         "instead of printing it")
     rd.set_defaults(func=cmd_read)
 
     ex = sub.add_parser("expand", help="the full text behind one ord, paged")
@@ -2338,6 +2635,7 @@ def main(argv: list[str] | None = None) -> int:
     ra.add_argument("--run-id", type=int)
     ra.add_argument("--new-run", action="store_true", help="start a run; prints its id")
     ra.add_argument("--model", help="the model writing the analyses")
+    ra.add_argument("--agent", help=AGENT_HELP)
     ra.add_argument("--file", help="analysis JSON (default: stdin)")
     ra.set_defaults(func=cmd_record_analysis)
 
@@ -2349,11 +2647,18 @@ def main(argv: list[str] | None = None) -> int:
     th.add_argument("--min", type=int, default=1, help="smallest group shown, in sessions")
     th.set_defaults(func=cmd_themes)
 
+    lb = sub.add_parser("labels", help="recorded went_badly labels by use, to reuse one")
+    lb.add_argument("--category", choices=(*CATEGORIES, OTHER))
+    lb.add_argument("--limit", type=int, default=100)
+    lb.set_defaults(func=cmd_labels)
+
     sh = sub.add_parser("analysis-shape", help="print the analysis JSON shape")
     sh.set_defaults(func=cmd_analysis_shape)
 
     an = sub.add_parser("analyzed", help="whether a session already has a recorded analysis")
-    an.add_argument("session", help="native id or numeric id")
+    an.add_argument("session", nargs="+", help="native id or numeric id; several allowed")
+    an.add_argument("--run-id", type=int,
+                    help="only an analysis recorded in this run; exit 1 if any session lacks one")
     an.set_defaults(func=cmd_analyzed)
 
     rn = sub.add_parser("render", help="a recorded analysis as a markdown report")
@@ -2371,6 +2676,9 @@ def main(argv: list[str] | None = None) -> int:
     lq.add_argument("--map", action="append", metavar="/FROM=TO",
                     help="rewrite a path prefix before attribution, e.g. a dev container's "
                          "/workspaces to the host directory holding the checkouts")
+    lq.add_argument("--run-id", type=int,
+                    help="only a transcript-mine run's analyzed sessions, ranked by their "
+                         "high and medium issues in a lesson category")
     lq.add_argument("--json", action="store_true", help="JSONL instead of a table")
     lq.set_defaults(func=cmd_learn_queue)
 
@@ -2379,12 +2687,15 @@ def main(argv: list[str] | None = None) -> int:
     rl.add_argument("--run-id", type=int)
     rl.add_argument("--new-run", action="store_true", help="start a run; prints its id")
     rl.add_argument("--model", help="the model mining the lessons")
+    rl.add_argument("--agent", help=AGENT_HELP)
     rl.add_argument("--file", help="lessons JSON (default: stdin)")
     rl.set_defaults(func=cmd_record_lessons)
 
     ls = sub.add_parser("lessons", help="recorded lessons grouped by repo and label")
     ls.add_argument("--repo", action="append", help="only this owner/name (or 'global')")
     ls.add_argument("--open", action="store_true", help="only lessons with no outcome yet")
+    ls.add_argument("--repeated", action="store_true",
+                    help="only lessons a session showed again after they were applied")
     ls.add_argument("--json", action="store_true", help="JSONL, one lesson group per line")
     ls.set_defaults(func=cmd_lessons)
 

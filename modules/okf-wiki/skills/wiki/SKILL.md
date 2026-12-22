@@ -6,6 +6,9 @@ user-invocable: false
 
 # okf-wiki: the contract
 
+Not running as Claude (pi, dsh or another open-weights model)? Also read `./open-models.md` now and
+follow it; where it is stricter than this file, it wins.
+
 `.wiki/` at the repository root is a small knowledge bundle for agents. Each concept is one
 markdown file with YAML frontmatter. The point is knowledge the code cannot tell you: why a
 thing is the way it is, what breaks and how, how to operate it. A good wiki makes the next
@@ -15,7 +18,11 @@ agent faster and keeps it from repeating a mistake.
 
 Write a concept only when **all** hold:
 
-1. **Not recoverable by grepping the code.** File maps, signatures and restated docs fail.
+1. **Not recoverable by grepping the code.** File maps, signatures and restated docs fail —
+   including a fact already written in the repo's `docs/` (decision logs, tickets, plans,
+   runbooks), a skill, a README, CHANGELOG or a comment or docstring beside the code the next
+   agent would edit. "The doc states the conclusion but not the reason" does not save a
+   concept when any repo file holds the reason. Fix that text instead of copying it.
 2. **Durable.** It will still be true next month, or it records a decision with its reason.
 3. **Actionable.** Its description can change what the next agent does.
 4. **Not already always loaded.** `CLAUDE.md`, `AGENTS.md` and other files a harness injects
@@ -67,6 +74,14 @@ sources:
 - `tags` are lowercase-kebab topics that link a concept to its neighbours. Run `okf.py tags`
   first and reuse an existing tag over coining a variant; never tag the concept's type or the
   repository's name, which every concept here shares.
+- `triggers` (optional) names the call a concept matters at, so a hook shows its id and
+  description to the agent at that call, once per session: `commands` is literal text found
+  as whole words in a Bash command, `paths` is globs over the repo-relative path a Read, Edit
+  or Write touches (`*` also crosses `/`; quote a glob that starts with `*`):
+  `triggers: {commands: [lmcache, docker compose up], paths: [deploy/gpu/**]}`. Add them
+  when acting without the concept costs a failed run (a runbook step, a command a gotcha
+  predicts will fail), and keep them specific: `git` would fire on every session. Claude Code
+  only for now (pi and dsh drop PreToolUse context).
 - Cite claims with footnotes `[^s1]` that match a `sources[].id`. A source is a repo path, a
   `commit:<sha>`, a full PR or issue URL, or a short description of where it came from.
 - Link other concepts with relative links, `[<how it relates>](./<id>.md)`, and let the link
@@ -102,6 +117,7 @@ anywhere inside the repository. The last line is always `okf: <verb> <verdict> [
 | `stamp <id> [--by <actor>] [--generated] [--verified] [--human-confirmed]` | after a content change pass both; after a re-check pass `--verified`; `--human-confirmed` is required with `human:<id>`; it refuses while anchors fail. A check older than the last `--generated` no longer counts (OKF v0.3 §5.3), so `--generated` alone leaves the concept UNVERIFIED |
 | `validate [ids]` | conformance; fix every ERROR |
 | `anchor <id>` | evaluate the Verify anchors |
+| `dupcheck [--anchor <path>] <term>...` | read-only: grep the anchor file (with the three lines above each hit), docs, other concepts, tests and CI config for terms a proposed concept would state; run it before proposing or verifying one |
 | `fresh [ids]` | FRESH / TOUCHED / STALE / UNANCHORED / UNVERIFIED from git: TOUCHED means an anchor file changed but the anchors still pass (not ⚠); STALE (⚠) means an anchor failed or its matched text changed |
 | `todo` | one line per current (not deprecated) concept needing work (`ERROR <id>: ...`, STALE, UNVERIFIED, UNANCHORED) then `okf: todo none` or `okf: todo <n> concepts`; exit 0; TOUCHED and WARN are not work |
 | `mv <old> <new>` | rename and rewrite every inbound link |

@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# React / Vite static SPA served by nginxinc/nginx-unprivileged
+# React / Vite static SPA served by nginx/nginx-unprivileged
 # Demonstrates: Node builder → unprivileged Nginx runtime (~20 MB, UID 101, port 8080 — NODE-006),
 # public `VITE_*` ARG placed AFTER `npm ci` (never secrets!), SPA `try_files`, immutable asset
 # caching + no-cache `index.html`, local `/__healthz` (COMPOSE-014), read-only rootfs `/tmp`
@@ -26,7 +26,7 @@ ENV VITE_API_URL="${VITE_API_URL}"
 RUN npm run build
 
 # ---- Final minimal runtime stage: unprivileged Nginx (UID 101:101, port 8080) ----
-FROM nginxinc/nginx-unprivileged:1.29-alpine@sha256:0c79d56aee561a1d81c63f00eee5fb5fe29279560cdc55e91425133104c7fbe6 AS final
+FROM nginx/nginx-unprivileged:1.30-alpine@sha256:b21a4fb0c5ab736b3f6f6f268d1b99880a1e5b3d45bab58791280ec317aaa25d AS final
 
 # Inline SPA server config (DOCKER-014, DOCKER-045, COMPOSE-014, NODE-006)
 # The base image's `/etc/nginx/nginx.conf` already places pid and temp paths under `/tmp`,
