@@ -468,7 +468,7 @@ modules:
       out the commit before a fix, re-implement it with pi-run from the issue alone, and grade the result
       against the merged change as ground truth (MATCH / PARTIAL / MISS).
 - name: mega-run
-  version: 0.1.0
+  version: 0.1.1
   kinds:
   - skills
   - dsh-plugin
@@ -581,8 +581,34 @@ modules:
     command: false
     summary: Write an implementation plan that a less capable model (Sonnet, Haiku, a cheap subagent)
       will execute without the planner present.
+- name: plugin-tuneup
+  version: 0.1.0
+  kinds:
+  - skills
+  - dsh-plugin
+  harness:
+  - claude
+  - pi
+  - dsh
+  description: Finds what to fix, improve or add in an installed plugin or skill from its code, its real
+    use in session transcripts and its user journeys, asks the user to decide, delivers what they approve,
+    and remembers it all so the next run builds on it.
+  skills:
+  - name: plugin-tuneup
+    path: modules/plugin-tuneup/skills/plugin-tuneup/SKILL.md
+    harness:
+    - claude
+    - dsh
+    - pi
+    tags:
+    - plugins
+    - quality
+    - skills
+    - transcripts
+    command: true
+    summary: Tunes up an installed plugin or skill, again and again.
 - name: pr-flow
-  version: 0.4.0
+  version: 0.5.0
   kinds:
   - skills
   - dsh-plugin
@@ -693,7 +719,7 @@ modules:
     summary: Review changed code for reuse, simplification, efficiency and altitude (code at the wrong
       layer) cleanups, then apply the fixes.
 - name: sleep-guard
-  version: 0.1.2
+  version: 0.1.3
   kinds:
   - dsh-plugin
   - hooks

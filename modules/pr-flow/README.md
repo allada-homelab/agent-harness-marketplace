@@ -15,10 +15,11 @@ Global option: `-C <path>` (before the verb, like `git -C`) runs any verb as if 
 
 - `pr-flow start (<slug> [--base <branch>] | --pr <number|url>) [--carry [<path>...] | --leave-dirty]`
 - `pr-flow open [--title <title>] --body-file <path|-> [--draft] [--simplify-skipped <reason>]`
-- `pr-flow watch [<number|url>] [--merge | --merge-if-only <prefix>... | --draft] [--await-approval]`
+- `pr-flow watch [<number|url>] [--merge [--head <sha>] | --merge-if-only <prefix>... | --draft] [--await-approval]`
+- `pr-flow sync [<branch>] [--rebase]`
 - `pr-flow status [<number|url>...]`
 - `pr-flow threads [<number|url>] [--reply <id> --body-file <path|->] [--resolve <id>...]`
-- `pr-flow teardown [branch | slug]`
+- `pr-flow teardown [branch | slug]`, `pr-flow teardown <branch | slug> --discard`
 - `pr-flow gc [--dry-run]`
 
 Exit codes: `0` green/merged/ok · `10` checks-failed · `11` conflict · `12` review ·
@@ -155,8 +156,37 @@ number or URL (`pr-flow watch 42`). On main without a PR named, it refuses and n
   that PR ends `green` and unmerged, waiting for an explicit `--merge`. After a merge the worktree is torn down, unless the
   calling shell's cwd is inside it: then it is kept and the `cd <main> && pr-flow teardown <branch>` to
   run is printed. A plain `green` (no merge flag) names `pr-flow watch --merge` as the way to merge on the user's go.
-- **Sync hints**: conflict and behind-base hints tell the agent to rebase +
-  `push --force-with-lease` on rebase-only repos or stacked branches, and merge otherwise.
+- **Sync hints**: conflict and behind-base hints name the `pr-flow sync` command, with `--rebase` (and the
+  user's go) on rebase-only repos and stacked branches.
+- **A named commit**: `--merge --head <sha>` merges only the commit that was reviewed or approved. When the open
+  PR is at another one, it exits 2 and merges nothing.
+
+## Sync
+
+`sync` brings a PR's branch up to date with its base and pushes it, unpushed commits included. It works on commits,
+not on a checkout, so a conflict leaves no half-done merge or rebase behind.
+
+- **Without `--rebase`** it merges the base in and pushes; no commit is replaced. It refuses, with the reason and
+  the command for after the user's go, where that is not enough: the repo merges by rebase, open PRs are
+  stacked on the branch, or the branch is itself stacked on another.
+- **With `--rebase`** it rebases the branch and then every PR of the user's stacked above it, each on the new
+  version of the one below. All branches go up in one push that fails as a whole if any of them moved on origin
+  meanwhile (`--force-with-lease` with the exact commit). A PR of somebody else, from a fork, or from a long-lived
+  branch such as `dev` is named and left alone, and so is what stands on it.
+- **Commits of a merged PR below** (a squash merge leaves them out of the base) are not repeated; `sync` names them.
+  When that PR's change is not in the base now, as after a revert, it stops and asks.
+- **It stops at the first thing it cannot decide** (exit 11): the branches below are done and pushed, that one and
+  those above are unchanged, and the output gives the commands to run by hand and the `sync` that goes on after
+  them. That is a conflict; a change that only a merge commit holds, which a rebase drops; or commits that left the
+  branch below but are still here, as after a PR was split. (A commit that was only amended below is recognized by its
+  author, date and subject.)
+- **It checks first and changes nothing when** origin cannot be read, a branch and its copy on origin each have
+  commits the other lacks, or a worktree could not follow (uncommitted changes to tracked files, an untracked
+  file in the way, a rebase in progress, a folder that is gone). A commit made while it pushes stays on
+  its branch: `sync` exits 2 and gives the command that puts it on the new commits. As with any git merge, a
+  gitignored file that the base now tracks is replaced.
+- **Backups**: the replaced commits stay under `refs/pr-flow-backup/<time>/<local|origin>/<branch>` in the local
+  repo for 30 days. The next backup after that removes them.
 
 ## Status & review threads
 
@@ -185,6 +215,12 @@ worktree, no local branch and no branch on origin left (already torn down by `wa
 reports `teardown ok`. `teardown` run from a shell inside the worktree it would remove refuses
 (exit 2) and prints the `cd <main> && pr-flow teardown <branch>` to run instead.
 
+- `teardown <branch> --discard` is for work the user said to throw away: it also takes a branch that is not merged
+  (a closed PR, an abandoned try) and uncommitted changes. It keeps the branch, origin's copy and the worktree's
+  files as they are on disk as a backup (see Sync) and prints the command that brings them back; gitignored files are
+  not kept. It refuses when it cannot make that backup: origin cannot be read, the branch is checked out in the main checkout, a rebase is in progress, or a
+  repository inside the worktree (a submodule, a clone) has work that is on no remote. It deletes origin's branch, which closes an open PR, only when a PR of the user's has it. `gc` never
+  discards.
 - `gc --dry-run` reports which worktrees would be swept without removing anything or invoking
   `devc`.
 - When `devc` is on `PATH`, teardown runs `devc down <worktree>` (best-effort, with a

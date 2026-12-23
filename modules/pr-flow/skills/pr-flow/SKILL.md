@@ -127,11 +127,12 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
      A check that GitHub itself failed (an API rate limit, an outage) is rerun
      once by `watch` when nothing else failed; a failing test never is, so find its
      cause and do not rerun it.
-   - `conflict` (11): sync as the output directs (`git merge origin/<base>` and
-     plain push; or `git rebase origin/<base>` and `git push --force-with-lease`
-     only with the user's OK on rebase-only repos or stacked branches, then
-     rebase any PRs stacked above it layer by layer). Never force-push
-     otherwise.
+   - `conflict` (11): run the `pr-flow sync` command the output names, then resolve
+     what it stops at. When it asks where a commit belongs and this task does
+     not tell you, ask the user. `sync` merges the base in and pushes. With `--rebase` it
+     rebases the branch and the user's PRs stacked above it, and force-pushes them with a
+     lease and a backup: only after the user's go to a rebase, which covers the whole
+     stack. Never force-push by hand, except to finish a rebase `sync` stopped in.
    - `review` (12): unresolved review threads, changes requested, or
      branch-protection block. Address threads (bots included) or the blocking
      condition, push, reply, watch again. `pr-flow threads` lists them with their
@@ -154,6 +155,8 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
    cancelled or failed run that a newer run replaced does not), a check the
    base branch requires counts as pending until it reports, and a draft, a
    conflict (`DIRTY`) or `UNKNOWN` mergeability is never green.
+   When the go was for one commit (a reviewed or approved one), add `--head <sha>`:
+   a newer push then ends the watch unmerged.
    `--merge` binds to the exact green commit (`--match-head-commit`) and refuses
    (exit 2) if the head moved. A PR GitHub holds in a merge queue (or for
    auto-merge) after the merge call is waited on within `--timeout`. A `green` reached only because a wait timed out
@@ -181,7 +184,10 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
    `LOCAL_WORKSPACE_FOLDER` inside dev containers), then stops each process still running
    from the worktree that its launching shell left behind (parent pid 1), so a background
    dev server or watcher does not outlive it. It refuses while a running container
-   mounts the worktree: stop that container only if you started it, else leave both. `pr-flow gc` sweeps all
+   mounts the worktree: stop that container only if you started it, else leave both.
+   Unmerged or uncommitted work (a closed PR, an abandoned try) goes only when the user
+   said to throw that work away: `pr-flow teardown <branch> --discard`, which keeps a
+   backup for 30 days and prints how to bring it back. `pr-flow gc` sweeps all
    merged worktrees (`pr-flow gc --dry-run` previews without changing anything).
 
 ## Editing on main anyway
