@@ -18,6 +18,14 @@ _OPTIONS = r"(\s+-\S+(\s+[^-\s]\S*)?)*"
 CHANGES = re.compile(_START + r"(make\s+(up|down|restart)\b"
                      r"|docker\s+compose" + _OPTIONS + r"\s+(up|down|start|stop|restart|kill|rm)\b)")
 MIGRATES = re.compile(_START + r"(uv\s+run\s+|docker\s+compose\s+(exec|run)\s[^;&|\n]*\s)?(\S*/)?alembic\s+(upgrade|downgrade|stamp)\b")
+# Text that is no command: an escaped character, a quoted string, a comment.
+_QUOTED = re.compile(r"""\\[\s\S]|'[^']*'|"(?:[^"\\]|\\[\s\S])*"|(?<!\S)#[^\n]*""")
+_RUNS_IT = re.compile(r"(\b(ba|z)?sh(\s+-\S+)*\s+-\w*c|\beval)\s+$")  # but `bash -c "…"` runs its string
+
+
+def _unquoted(m: re.Match) -> str:
+    before = m.string[max(0, m.start() - 80):m.start()]
+    return f"\n{m[0][1:-1]}\n" if m[0][0] in "'\"" and _RUNS_IT.search(before) else " "
 
 
 def applies(cwd: str) -> bool:
@@ -26,7 +34,7 @@ def applies(cwd: str) -> bool:
 
 def classify(command: str) -> str | None:
     """Runs before every Bash call: match text, start nothing."""
-    command = re.sub(r"'[^']*'|\"[^\"]*\"", "''", command.replace("\\\n", " "))  # quoted text is not a command
+    command = _QUOTED.sub(_unquoted, command)
     if MIGRATES.search(command):
         return "migrates"
     return "starts or stops" if CHANGES.search(command) else None

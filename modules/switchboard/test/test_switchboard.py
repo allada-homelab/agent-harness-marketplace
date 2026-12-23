@@ -305,8 +305,8 @@ class Switchboard(unittest.TestCase):
         wt = self.home / "wt"
         (self.home / "state" / "adapters" / "demo.py").write_text(DEMO_ADAPTER.replace(
             '"running": False, "summary": "stopped", "served_from": []', f'"running": True, "summary": "up", "served_from": [{str(wt)!r}]'))
-        def status():
-            return self.cli("B", "lease", "demo-stack", "status", adapters="demo").stdout
+        def status(who="B"):
+            return self.cli(who, "lease", "demo-stack", "status", adapters="demo").stdout
         for s in "ABC":
             self.hook(s, "session-start")
         self.assertIn("MISMATCH", status(), "somebody started it by hand")
@@ -317,13 +317,19 @@ class Switchboard(unittest.TestCase):
         self.assertNotIn("ABANDONED", status(), "its last holder is live")
         with self.db() as db:
             db.execute("UPDATE sessions SET ended_at = 1 WHERE id = 'sid-A'")
-        self.assertIn("ABANDONED", status())
-        def but(sql, *params):
+        self.assertIn("MISMATCH", status(), "C may run an older version, which notes no visits")
+        self.pre_tool("C", f"cat a\0/b {self.home}/{'x' * 300}/y", self.cwd)
+        self.assertIn("ABANDONED", status(), "C notes its visits, and none was there")
+        self.pre_tool("C", f"cd {wt} && pytest", self.cwd)
+        self.assertIn("MISMATCH", status(), "C works in a served directory outside git")
+        with self.db() as db:
+            db.execute("DELETE FROM activity WHERE session = 'sid-C' AND value LIKE '%wt'")
+        def but(sql, *params, who="B"):
             """The status with one change to the database, which is then undone."""
             with self.db() as db, sqlite3.connect(self.home / "saved") as saved:
                 db.backup(saved)
                 db.execute(sql, params)
-            got = status()
+            got = status(who)
             with self.db() as db, sqlite3.connect(self.home / "saved") as saved:
                 saved.backup(db)
             return got
@@ -344,19 +350,21 @@ class Switchboard(unittest.TestCase):
         with self.db() as db:
             db.execute("INSERT INTO activity (session, ts, kind, value) VALUES ('sid-A', 1, 'worktree', ?)", (str(wt),))
         self.assertIn("ABANDONED", but(lapsed), "it died holding the lease")
-        # C is on an older version, which notes no visits, in the same repo.
-        with self.db() as db:
-            db.execute("UPDATE sessions SET repo = ? WHERE id = 'sid-C'", (str(wt),))
-        self.assertIn("MISMATCH", status())
-        self.repo("other", "main")
-        self.pre_tool("C", f"cat {self.home}/other/.git/HEAD {self.home}/{'x' * 300}", self.cwd)
-        self.assertIn("ABANDONED", status(), "C notes its visits, and none was there")
         self.pre_tool("B", f"git -C {wt} log", self.cwd)
         self.assertIn("ABANDONED", status(), "B, who asks, only looked")
-        # C runs something on it without entering it, through a symlink, in a turn that began elsewhere.
+        self.assertIn("MISMATCH", but("UPDATE sessions SET cwd = ? WHERE id = 'sid-B'", str(wt)), "B sits there itself")
+        # C runs something on it without entering it, in a turn that began elsewhere.
         (wt / "app").mkdir()
         (self.home / "link").symlink_to(wt)
-        self.assertEqual(self.pre_tool("C", f"W={self.home}/link/app; cd $W && pytest e2e", self.cwd), "allow")
+        near = str(self.home / "near")
+        for command, cwd in ((f"W={self.home}/link/app; cd $W && pytest e2e", self.cwd), ("make -C ../wt test", near),
+                             ("uv --directory=../wt run pytest", near), ("make -C wt test", str(self.home)),
+                             ("cd $SWITCHBOARD_HOME/../wt && pytest", self.cwd), (f"uv run pytest '{wt}/tests'", self.cwd)):
+            with self.db() as db:
+                db.execute("DELETE FROM activity WHERE session = 'sid-C' AND value LIKE '%wt'")
+            self.assertIn("ABANDONED", status())
+            self.assertEqual(self.pre_tool("C", command, cwd), "allow")
+            self.assertIn("MISMATCH", status(), command)
         self.assertIn("MISMATCH: demo-stack is running but nobody has a current lease; sessions working there: ", status())
         self.assertNotIn("visited", self.cli("B", "show", "sid-C").stdout)
 
@@ -416,7 +424,10 @@ class Switchboard(unittest.TestCase):
                                 ("A=1 docker compose -f x.yml rm -sf", True), ("docker compose exec api alembic upgrade head", True),
                                 ("uv run alembic stamp head", True), ("docker compose logs web", False), ("make test", False),
                                 ("docker compose \\\n -f 'a.yml' \\\n up -d", True), ("docker compose exec web rm -rf x", False),
-                                ("docker compose run --rm web npm start", False), ("git commit -m 'fix\n\nmake up'", False)):
+                                ("docker compose run --rm web npm start", False),
+                                ("# Stop the app's stack\ndocker compose down\n# it's down", True), ("bash -lc 'cd x; make up'", True),
+                                ('bash -c "cd x && docker compose up -d"', True), ('echo "say \\"hi" && make up && echo "x"', True),
+                                ("echo don\\'t && make up && echo it\\'s", True), ('echo "a # b" && make up', True), ("git commit -m 'fix\n\nmake up'", False)):
             data = {"session_id": "sid-A", "cwd": str(self.cwd), "tool_name": "Bash", "tool_input": {"command": command}}
             out = subprocess.run([sys.executable, str(BIN), "hook", "pre-tool"], input=json.dumps(data), capture_output=True,
                                  text=True, env=self.env("A", "demo", hook=True), cwd=self.cwd).stdout

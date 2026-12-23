@@ -934,21 +934,29 @@ def _under(path: str | None, root: str) -> bool:
 
 def checkout_of(path: str) -> str | None:
     """The git checkout `path` lies in, symlinks resolved; None outside git."""
-    real = Path(os.path.realpath(path))
+    try:
+        real = Path(os.path.realpath(path))
+    except ValueError:  # a NUL or a broken character: no such path
+        return None
     return next((str(p) for p in (real, *real.parents) if os.path.exists(p / ".git")), None)
 
 
 def note_visits(db, sid: str, command: str, cwd: str) -> None:
     """Note each checkout a Bash command runs in or names, before it runs: it may run for long."""
-    named = (os.path.expanduser(p) for p in re.findall(r"(?<![\w.])~?/[^\s'\"`;|&()<>$]+", command)[:50])
-    for top in sorted({checkout_of(p) for p in (*_command_dirs(command, cwd), *named)} - {None}):
+    command = os.path.expandvars(command)
+    named = set()
+    for word in dict.fromkeys(re.split(r"[\s'\"`;|&()<>=]+", command)[:1000]):
+        path = os.path.join(cwd, os.path.expanduser(word))
+        if "/" in word or os.path.isdir(path):
+            named.add(checkout_of(path))
+    for top in sorted(({checkout_of(d) or os.path.normpath(d) for d in _command_dirs(command, cwd)} | named) - {None}):
         note(db, sid, "visited", top, once=True)
 
 
-def works_in(db, s: sqlite3.Row, paths: list[str]) -> bool:
-    """Whether session `s` sits in the checkout of one of `paths`, edited there or ran a command on it."""
+def works_in(db, s: sqlite3.Row, paths: list[str], visits: bool = True) -> bool:
+    """Whether session `s` sits in the checkout of one of `paths`, edited there or, with `visits`, ran a command on it."""
     places = [s["cwd"], *(r[0] for r in db.execute("SELECT DISTINCT value FROM activity WHERE session = ?"
-                                                   " AND kind IN ('worktree', 'visited')", (s["id"],)))]
+                                                   " AND kind IN ('worktree', ?)", (s["id"], "visited" if visits else "worktree")))]
     checkouts = {checkout_of(p) or os.path.realpath(p) for p in paths}
     return any(_under(os.path.realpath(place), c) for place in places if place for c in checkouts)
 
@@ -968,12 +976,14 @@ def is_abandoned(db, resource: str, observed: dict, me_id: str | None) -> bool:
             return False
     elif set(json.loads(last["observed"] or "{}").get("served_from") or []) != set(served):
         return False
-    repos = {repo_root(p) for p in served}
     for s in live_sessions(db):
+        asks = s["id"] == me_id  # it had to look at what runs, so its visits say nothing
+        if works_in(db, s, served, visits=not asks):
+            return False
         if s["pid"] == holder["pid"]:  # after `/clear` the same process goes on under a new session
             return False
-        if s["id"] != me_id and (works_in(db, s, served) or not latest(db, s["id"], "visited") and repo_root(s["repo"]) in repos):
-            return False  # one with no visit noted runs an older version, so it may work there unseen
+        if not asks and not latest(db, s["id"], "visited"):  # an older version, or a terminal: it may work there unseen
+            return False
     return True
 
 
