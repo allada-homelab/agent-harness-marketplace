@@ -943,13 +943,16 @@ def checkout_of(path: str) -> str | None:
 
 def note_visits(db, sid: str, command: str, cwd: str) -> None:
     """Note each checkout a Bash command runs in or names, before it runs: it may run for long."""
-    command = os.path.expandvars(command)
-    named = set()
-    for word in dict.fromkeys(re.split(r"[\s'\"`;|&()<>=]+", command)[:1000]):
-        path = os.path.join(cwd, os.path.expanduser(word))
-        if "/" in word or os.path.isdir(path):
-            named.add(checkout_of(path))
-    for top in sorted(({checkout_of(d) or os.path.normpath(d) for d in _command_dirs(command, cwd)} | named) - {None}):
+    bases, tops = [cwd], {checkout_of(cwd) or cwd}
+    for word in dict.fromkeys(re.split(r"[\s'\"`;|&()<>=]+", os.path.expandvars(command))[:1000]):
+        for path in {os.path.normpath(os.path.join(base, os.path.expanduser(word))) for base in bases}:
+            if os.path.isdir(path):
+                tops.add(checkout_of(path) or path)
+                if path not in bases and len(bases) < 6:  # a `cd` may enter it, and later words start there
+                    bases.append(path)
+            elif "/" in word:
+                tops.add(checkout_of(path))
+    for top in sorted(tops - {None}):
         note(db, sid, "visited", top, once=True)
 
 

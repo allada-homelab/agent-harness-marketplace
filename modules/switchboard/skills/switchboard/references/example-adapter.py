@@ -18,6 +18,7 @@ _OPTIONS = r"(\s+-\S+(\s+[^-\s]\S*)?)*"
 CHANGES = re.compile(_START + r"(make\s+(up|down|restart)\b"
                      r"|docker\s+compose" + _OPTIONS + r"\s+(up|down|start|stop|restart|kill|rm)\b)")
 MIGRATES = re.compile(_START + r"(uv\s+run\s+|docker\s+compose\s+(exec|run)\s[^;&|\n]*\s)?(\S*/)?alembic\s+(upgrade|downgrade|stamp)\b")
+_HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n(?:.*?\n)?[ \t]*\2[ \t]*(?=\n|$)", re.S)
 # Text that is no command: an escaped character, a quoted string, a comment.
 _QUOTED = re.compile(r"""\\[\s\S]|'[^']*'|"(?:[^"\\]|\\[\s\S])*"|(?<!\S)#[^\n]*""")
 _RUNS_IT = re.compile(r"(\b(ba|z)?sh(\s+-\S+)*\s+-\w*c|\beval)\s+$")  # but `bash -c "…"` runs its string
@@ -34,7 +35,7 @@ def applies(cwd: str) -> bool:
 
 def classify(command: str) -> str | None:
     """Runs before every Bash call: match text, start nothing."""
-    command = _QUOTED.sub(_unquoted, command)
+    command = _QUOTED.sub(_unquoted, _HEREDOC.sub(r"\3", command))
     if MIGRATES.search(command):
         return "migrates"
     return "starts or stops" if CHANGES.search(command) else None

@@ -303,6 +303,7 @@ class Switchboard(unittest.TestCase):
 
     def test_an_abandoned_stack_is_one_with_no_live_session_behind_it(self):
         wt = self.home / "wt"
+        wt.mkdir()
         (self.home / "state" / "adapters" / "demo.py").write_text(DEMO_ADAPTER.replace(
             '"running": False, "summary": "stopped", "served_from": []', f'"running": True, "summary": "up", "served_from": [{str(wt)!r}]'))
         def status(who="B"):
@@ -359,7 +360,9 @@ class Switchboard(unittest.TestCase):
         near = str(self.home / "near")
         for command, cwd in ((f"W={self.home}/link/app; cd $W && pytest e2e", self.cwd), ("make -C ../wt test", near),
                              ("uv --directory=../wt run pytest", near), ("make -C wt test", str(self.home)),
-                             ("cd $SWITCHBOARD_HOME/../wt && pytest", self.cwd), (f"uv run pytest '{wt}/tests'", self.cwd)):
+                             ("cd $SWITCHBOARD_HOME/../wt && pytest", self.cwd),
+                             (f"cd {self.home} && uv run pytest wt/tests", self.cwd),
+                             (f"cd {self.home.parent} && cd {self.home.name} && make -C wt test", self.cwd), (f"uv run pytest '{wt}/tests'", self.cwd)):
             with self.db() as db:
                 db.execute("DELETE FROM activity WHERE session = 'sid-C' AND value LIKE '%wt'")
             self.assertIn("ABANDONED", status())
@@ -427,7 +430,9 @@ class Switchboard(unittest.TestCase):
                                 ("docker compose run --rm web npm start", False),
                                 ("# Stop the app's stack\ndocker compose down\n# it's down", True), ("bash -lc 'cd x; make up'", True),
                                 ('bash -c "cd x && docker compose up -d"', True), ('echo "say \\"hi" && make up && echo "x"', True),
-                                ("echo don\\'t && make up && echo it\\'s", True), ('echo "a # b" && make up', True), ("git commit -m 'fix\n\nmake up'", False)):
+                                ("echo don\\'t && make up && echo it\\'s", True), ('echo "a # b" && make up', True),
+                                ("cat > n.md <<'EOF' && make up\nit's up\nEOF\ncurl -s 'x'", True), ("cat > n.md <<EOF\nmake up\nEOF", False),
+                                ("cat > n.md <<'EOF'\nit's up\nEOF\nmake up\ncurl -s 'x'", True), ("git commit -m 'fix\n\nmake up'", False)):
             data = {"session_id": "sid-A", "cwd": str(self.cwd), "tool_name": "Bash", "tool_input": {"command": command}}
             out = subprocess.run([sys.executable, str(BIN), "hook", "pre-tool"], input=json.dumps(data), capture_output=True,
                                  text=True, env=self.env("A", "demo", hook=True), cwd=self.cwd).stdout
