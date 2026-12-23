@@ -18,8 +18,9 @@ it with `timeout N` (`until grep -q '^rc=' gate.log; do sleep 5; done`): if the
 condition never comes true, the loop holds the turn forever. A `for` loop over a
 fixed count, or the `timeout … bash -c` form above, passes.
 
-Allowed: sleeps under 5s (settle delays), `sleep N &`, calls made with
-`run_in_background` (dsh's hook runner must pass that flag through — see the
+Allowed: sleeps under 5s (settle delays), `sleep N &`, calls of
+Claude Code's `Monitor`, which runs in the background with its own time limit;
+calls made with `run_in_background` (dsh's hook runner must pass that flag through — see the
 hook contract's `Bash` input shape), and any `sleep` that is not the first command
 outside a polling loop (`cmd; sleep 2; cmd`).
 
