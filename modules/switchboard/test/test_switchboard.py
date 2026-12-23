@@ -214,7 +214,7 @@ class Switchboard(unittest.TestCase):
         self.assertIn("first in the queue", self.cli("C", "lease", "box", "acquire", ok=False).stdout)
         nudge = self.hook("B", "prompt", prompt="?")
         self.assertIn("released box: pass: e2e green", nudge)
-        self.assertIn("box is free and you are first in the queue", nudge)
+        self.assertIn("nobody has a current lease on box and you are first in the queue", nudge)
         self.assertIn("acquired box", self.cli("B", "lease", "box", "wait", "--timeout", "1").stdout)
         # --note and --summary are what agents reach for; both record the result.
         self.cli("B", "lease", "box", "release", "--note", "fail: evals red", "--state", "NOT checked")
@@ -224,6 +224,82 @@ class Switchboard(unittest.TestCase):
         self.assertIn("release: [box] pass: e2e green", ledger)
         self.assertIn("release: [box] fail: evals red", ledger)
         self.assertIn("release: [box] aborted: smoke skipped", ledger)
+
+    def age(self, minutes, *columns):
+        """Move stored times back, as if `minutes` had passed: "table.column" names."""
+        with self.db() as db:
+            for table, column in (name.split(".") for name in columns):
+                db.execute(f"UPDATE {table} SET {column} = {column} - ?", (minutes * 60,))
+
+    def test_a_turn_nobody_takes_passes_down_the_queue(self):
+        for s in "ABC":
+            self.hook(s, "session-start")
+        def take(who, ok):
+            return self.cli(who, "lease", "box", "acquire", ok=ok).stdout
+        self.cli("A", "lease", "box", "join", "--est", "5", "--purpose", "first")
+        self.age(30, "queue.joined_at")
+        self.cli("B", "lease", "box", "join", "--est", "5", "--purpose", "second")
+        self.assertIn("not queued", take("C", False))  # B joined just now and has its own 12 minutes
+        self.assertIn("acquired box", take("B", True))  # A had its turn
+        self.cli("B", "lease", "box", "release", "--result", "pass")
+        self.assertIn("is first in the queue", take("C", False))  # A kept its place, and its turn starts again
+        self.age(13, "ledger.ts")
+        self.assertIn("acquired box", take("C", True))
+
+    def test_a_dead_holder_does_not_delay_the_queue(self):
+        for s in "ABC":
+            self.hook(s, "session-start")
+        self.cli("A", "lease", "box", "acquire", "--ttl", "8h")
+        for s in "BC":
+            self.cli(s, "lease", "box", "join", "--est", "5", "--purpose", "next")
+        self.procs["A"].kill()
+        self.procs["A"].wait()
+        self.age(50, "queue.joined_at", "sessions.last_seen")
+        self.assertIn("you are #2", self.cli("C", "lease", "box", "acquire", ok=False).stdout)  # B's 12 minutes start now
+        self.age(13, "leases.expires")
+        self.assertIn("took over from", self.cli("C", "lease", "box", "acquire").stdout)
+
+    def test_a_lapsed_lease_stays_while_its_stack_is_in_use(self):
+        probed = self.home / "probed.json"
+        (self.home / "state" / "adapters" / "demo.py").write_text(
+            DEMO_ADAPTER + f"def probe():\n    import json\n    return json.load(open({str(probed)!r}))\n")
+        def stack(running, served=()):
+            probed.write_text(json.dumps({"running": running, "summary": "state of /w", "served_from": served, "facts": {}}))
+        def cli(who, *args, ok=True):
+            return self.cli(who, "lease", "demo-stack", *args, ok=ok, adapters="demo").stdout
+        def lapse(quiet):
+            with self.db() as db:
+                db.execute("UPDATE sessions SET last_seen = ?", (time.time() - quiet * 60,))
+                db.execute("UPDATE leases SET expires = ?", (time.time() - 60,))
+        for s in "AB":
+            self.hook(s, "session-start")
+        stack(True, ["/w"])
+        cli("A", "acquire")
+        for running, served in ((True, ["/w"]), (None, [])):  # in use, or a probe that can't tell
+            stack(running, served)
+            lapse(quiet=61)
+            self.assertIn("stays theirs while", cli("B", "status"))
+            self.assertIn("held by", cli("B", "acquire", ok=False))
+            self.assertIn("held by", cli("B", "status"))
+        cli("B", "join", "--est", "5", "--purpose", "next")
+        stack(True, ["/w"])
+        lapse(quiet=0)
+        cli("A", "join", "--est", "90", "--purpose", "again")
+        self.assertIn("acquired demo-stack for 240m: new", cli("A", "acquire", "--ttl", "4h", "--purpose", "new"),
+                      "the holder comes before the queue while it uses the stack")
+        with self.db() as db:
+            self.assertEqual([name for name, in db.execute("SELECT session FROM queue")], ["sid-B"])
+        stack(True)  # shared databases alone serve no checkout's code
+        lapse(quiet=0)
+        got = cli("B", "acquire")
+        self.assertIn("whose lease had lapsed", got)
+        self.assertIn("still running: state of /w", got)
+        self.assertIn("I took demo-stack: your lease on it had lapsed", self.hook("A", "prompt", prompt="?"))
+        stack(None)
+        lapse(quiet=121)  # B was quiet for over 2h
+        got = cli("A", "acquire")
+        self.assertIn("whose lease had lapsed", got)
+        self.assertIn("unknown whether it runs", got)
 
     def test_release_requires_a_shared_state_statement(self):
         self.hook("A", "session-start")
