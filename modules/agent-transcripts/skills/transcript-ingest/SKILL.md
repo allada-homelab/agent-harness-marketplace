@@ -198,7 +198,8 @@ noticed rather than indexed twice.
   sensitive as the raw files. The worktree guard aborts when the resolved cache root's nearest
   existing ancestor is inside a git worktree (`git rev-parse --is-inside-work-tree`).
 - **Sources are read-only.** Host files are copied out, never written to or pruned. A docker
-  volume is read by a throwaway `alpine` container with the volume mounted `:ro`, streaming a
-  `tar`; nothing execs into a work container.
+  volume is read by a throwaway `alpine` container with the volume mounted `:ro`, which lists
+  its files and, when one is new or changed, streams a `tar`; nothing execs into a work
+  container.
 - Raw files in the cache are read, never rewritten; the exports stay the source of truth.
 - Fixtures in this repo are synthetic; real transcript text is never copied into it.

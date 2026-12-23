@@ -69,10 +69,11 @@ accumulated, by category, tool, project or week.
 `transcript-analyze` reads a whole session instead of a budgeted view of it, for the questions
 a rubric cannot answer: what the session set out to do, where it turned, why it ended the way
 it did, and what to change. Tool results are 53–75% of a session's characters, so `read` hides
-them, showing each as its size, except a short result, a failed result's first 160 characters
-and a subagent's report. It caps call arguments at 200 characters (a brief, or a follow-up to
+them, showing each as its size, except a short result, both ends of a failed result and a
+subagent's report. It caps call arguments at 200 characters (a brief, or a follow-up to
 a worker, at 1,500) and splits the rest into pages of about 26,000 characters, preferring to
-break at a user turn. `expand` shows any hidden text on demand. A session longer than four
+break at a user turn. `expand` shows the hidden text behind one or more
+messages on demand. A session longer than four
 pages, and the session's subagent transcripts, are split across child agents. `read --index`
 lists each worker a session dispatched, under the agent that really dispatched it, with its
 role and how closely to read it: one that built, fixed or tested something is analyzed in
@@ -119,7 +120,7 @@ anything.
 next session in that repo go right. It mines sessions that hold a lesson signal — a review
 finding a repo could have prevented, a short user correction, an analysis's
 recommendations — one at a time, and records each lesson with its repo, its home (`wiki`,
-`skill`, `hook` or `rule`, the narrowest that fits), a label and verbatim evidence.
+`skill`, `hook`, `rule` or `tool`, the narrowest that fits), a label and verbatim evidence.
 `learn-queue` works out a session's repo from the paths it touched rather than its working
 directory, which is often a parent directory, a scratch directory or a dev container path;
 a worktree path counts for its main checkout and `--map` rewrites a container prefix.
@@ -140,7 +141,8 @@ results and are capped, so none comes near the model's token limit. `calibrate` 
 battery's signals against the review's labels, because a decision model is only reliable on
 questions the text answers outright; its answers rank and label sessions, never exclude them.
 
-All four passes write `findings.db`, a small sqlite database beside the index in the cache root,
+The sweep, the review, the analysis, the learning pass and the decision labels all write
+`findings.db`, a small sqlite database beside the index in the cache root,
 keyed by `(harness, native_id)` so findings survive rebuilding the index. Like the index it
 is derived from private transcripts and never enters a git repo.
 

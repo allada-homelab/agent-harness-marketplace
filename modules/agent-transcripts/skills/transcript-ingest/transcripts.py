@@ -409,25 +409,47 @@ def _export_host(src: dict, dest_root: Path, dry_run: bool) -> dict:
     return {"copied": copied, "skipped": skipped, "task_outputs": outputs}
 
 
+def _in_volume(docker: str, name: str, *command: str) -> list[str]:
+    """A command in a throwaway container that sees the volume read-only at /v."""
+    return [docker, "run", "--rm", "-v", f"{name}:/v:ro", "alpine", *command]
+
+
+# Size, integer mtime and path of every file under a volume's subdirectory.
+VOLUME_LIST = 'cd /v && find "$1" -type f -exec stat -c "%s %Y %n" {} +'
+
+
+def _unchanged_volume(src: dict, base: Path, docker: str) -> int | None:
+    """How many files the volume holds when the cache already has every one of them, else None.
+    The tar stream reads every byte of a volume to learn the same: on two volumes of 0.8 and
+    0.6 GB the list took 0.2 s and the stream 5 s (2026-12-23)."""
+    listed = subprocess.run(
+        _in_volume(docker, src["name"], "sh", "-c", VOLUME_LIST, "sh", src["subdir"]),
+        capture_output=True, text=True, errors="replace")
+    if listed.returncode != 0:
+        return None
+    unchanged = 0
+    for line in filter(None, listed.stdout.split("\n")):
+        found = re.fullmatch(r"(\d+) (\d+) (.+)", line)
+        if not found:
+            return None
+        size, mtime, member = int(found[1]), int(found[2]), found[3]
+        if _skipped_member(src["harness"], Path(member)):
+            continue
+        if should_copy(size, mtime, base / member):
+            return None
+        unchanged += 1
+    return unchanged
+
+
 def _export_volume(src: dict, dest_root: Path, dry_run: bool, docker: str) -> dict:
     name = src["name"]
     base = dest_root / "raw" / src["harness"] / name
+    unchanged = _unchanged_volume(src, base, docker)
+    if unchanged is not None:
+        return {"copied": 0, "skipped": unchanged}
     copied = skipped = 0
     proc = subprocess.Popen(
-        [
-            docker,
-            "run",
-            "--rm",
-            "-v",
-            f"{name}:/v:ro",
-            "alpine",
-            "tar",
-            "-C",
-            "/v",
-            "-cf",
-            "-",
-            src["subdir"],
-        ],
+        _in_volume(docker, name, "tar", "-C", "/v", "-cf", "-", src["subdir"]),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
@@ -2174,6 +2196,8 @@ def ingest(dest_root: Path, rebuild: bool) -> IngestResult:
     Raises LockBusy when another run holds the lock."""
     with ingest_lock(dest_root):
         if rebuild or needs_full_build(dest_root):
+            print("full build: parsing every file in the cache, not only the changed ones",
+                  file=sys.stderr)
             return full_build(dest_root)
         conn = open_db(dest_root)
         result = _ingest_files(conn, dest_root, files_per_commit=1)

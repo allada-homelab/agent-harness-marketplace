@@ -1083,6 +1083,21 @@ def test_read_shows_the_start_of_a_failed_result(index, tmp_path, capsys):
     assert f"[{call + 1}] RESULT of Bash [{call}] ERR permission denied: /etc/shadow" in out
 
 
+def test_read_shows_both_ends_of_a_long_failed_result(index, tmp_path, capsys):
+    s = index.session("r2b")
+    # The end reaches past what the page query loads of a result's start.
+    index.call(s, "Bash", '{"command": "x"}', is_error=1,
+               result="Exit code 1 at step one " + "x" * 5000 + " cause: the port is taken")
+    index.call(s, "Bash", '{"command": "y"}', is_error=1,
+               result="Exit code 2 " + "y" * 600 + " cause: no such host")
+    index.close()
+
+    out = read(tmp_path, capsys, "r2b")
+    assert "ERR Exit code 1 at step one" in out and "cause: the port is taken" in out
+    assert "…[of 5,049 chars]…" in out and "x" * 700 not in out
+    assert "y" * 600 + " cause: no such host" in out  # 700 characters or less: shown whole
+
+
 def test_read_shows_a_subagent_report(index, tmp_path, capsys):
     s = index.session("r3")
     index.call(s, "Agent", '{"prompt": "run the suite"}', result="all 12 tests pass")
@@ -1171,6 +1186,22 @@ def test_expand_pages_through_a_long_result(index, tmp_path, capsys):
     rest = expand(tmp_path, capsys, "e1", call + 1, "--offset", "4000")
     assert "(next: --offset 4000)" in first and "THE-END" not in first
     assert "THE-END" in rest and "(end)" in rest
+
+
+def test_expand_prints_several_ords_and_names_the_ones_left_out(index, tmp_path, capsys):
+    s = index.session("e4")
+    index.assistant(s, "first message")
+    index.assistant(s, "second message")
+    for _ in range(3):
+        index.assistant(s, "b" * 12000)
+    index.close()
+
+    both = expand(tmp_path, capsys, "e4", 1, "2")
+    assert "first message" in both and "second message" in both
+    many = expand(tmp_path, capsys, "e4", 3, "4", "5", "--chars", "12000")
+    assert "ord 4 ·" in many and "ord 5 ·" not in many
+    assert "(not shown, expand them next: 5)" in many
+    assert rv.main(["--dest", str(tmp_path), "expand", "e4", "1", "2", "--offset", "5"]) == 2
 
 
 def test_expand_shows_a_calls_full_arguments(index, tmp_path, capsys):
@@ -1344,6 +1375,33 @@ def test_render_prints_a_recorded_analysis_as_a_report(index, store, tmp_path, c
     assert f"- [{bad}] read the lockfile first" in out
     assert "- doctrine → instructions file, Debugging: read the input after two failures" in out
     assert "- sub1: not analyzed in this run" in out
+
+
+def test_render_and_lessons_follow_a_quote_whose_message_was_renumbered(
+        index, store, tmp_path, capsys):
+    s = index.session("a1")
+    index.user(s, "fix the build")
+    bad = index.call(s, "Bash", '{"command": "npm i"}', is_error=1, result="npm ERR! a | b") + 1
+    index.conn.commit()
+    run_id = fi.start_run(store[0], "transcript-analyze", "m", None, "{}")
+    read_all(tmp_path, capsys, "a1", run_id)
+    assert record_analysis(tmp_path, "a1", analysis(bad, "npm ERR! a | b"), run_id) == 0
+    lesson = {"repo": "o/r", "home": "wiki", "label": "l", "statement": "s", "ord": bad,
+              "quote": "npm ERR! a | b", "note": "n"}
+    store[0].execute("INSERT INTO session_lessons (run_id, harness, native_id, body, created_at)"
+                     " VALUES (?, 'claude', 'a1', ?, 'now')", (run_id, json.dumps([lesson])))
+    store[0].commit()
+    # A newer parser indexes four more rows of the same log before the failed call.
+    index.conn.execute("UPDATE messages SET ord = ord + 4 WHERE session_id = ? AND ord > 1", (s,))
+    index.close()
+    capsys.readouterr()
+
+    out = rendered(tmp_path, capsys, "a1")
+    assert f"/ reinstall-loop | {bad + 4} |" in out
+    assert f"- [{bad + 4}] read the lockfile first" in out
+    assert rv.main(["--dest", str(tmp_path), "lessons", "--json"]) == 0
+    lesson = json.loads(capsys.readouterr().out)["lessons"][0]
+    assert lesson["ord"] == bad + 4
 
 
 def test_render_marks_fields_an_older_record_lacks(index, store, tmp_path, capsys):
@@ -1954,10 +2012,12 @@ def test_read_names_the_output_style_in_the_header_and_hides_its_text(index, tmp
 
 def test_read_shows_a_hook_hint_as_a_short_hook_line(index, tmp_path, capsys):
     s = index.session("w6")
-    index.system(s, "PreToolUse:Bash hook additional context: capture the exit code " + "x" * 400)
+    index.system(s, "PreToolUse:Bash hook additional context: capture the exit code " + "x" * 250
+                 + " or run it alone " + "z" * 400)
     index.close()
 
     out = read(tmp_path, capsys, "w6")
+    assert "or run it alone" in out and "z" * 200 not in out  # the way out follows the rule
     assert "HOOK PreToolUse:Bash hook additional context: capture" in out
     assert "SYSTEM PreToolUse" not in out
 
