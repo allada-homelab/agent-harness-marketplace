@@ -166,17 +166,32 @@ codex_failure_cause() {
 # those. Codex logs parallel calls as a batch — every `exec` header first, then
 # the results in completion order with no header — so a result cannot be tied
 # to its command; per batch, successes beyond the run-dir commands must have
-# read the worktree.
+# read the worktree. One command can do both (`sed … src/a.py; rg … $RUN_DIR/diff.patch`):
+# it counts as a worktree read when a part of it names a file and not the run dir,
+# unless its batch shows a failed read. `exited 1` is a success when it printed
+# something: a last `rg` without a match ends a command that read files.
 codex_worktree_execs() {
   local log="$1" run_dir="$2"
   [[ -f "$log" ]] || { echo 0; return; }
   awk -v rd="$run_dir" '
-    function close_hdr() { if (have) { if (index(cmd, rd)) hrd++; have = 0; cmd = "" } }
-    function close_batch() { close_hdr(); if (s > hrd) n += s - hrd; s = 0; hrd = 0 }
+    function names_code(c,   parts, i, k) {
+      sub(/ in \/[^\n]*\n*$/, "", c); sub(/^[^ ]*sh -lc /, "", c); gsub(/[0-9&]*> *\/dev\/null/, "", c)
+      k = split(c, parts, /&&|\|\||;|\n/)
+      for (i = 1; i <= k; i++) {
+        if (index(parts[i], rd) || parts[i] ~ /diff\.patch|pr\.json|changed_files\.txt/) continue
+        if (parts[i] ~ /^[ "\047({]*(cd|echo|printf) /) continue
+        if (parts[i] ~ /[A-Za-z0-9_.-]\/|[A-Za-z0-9_-]\.[a-z]/) return 1
+      }
+      return 0
+    }
+    function close_hdr() { if (have) { if (index(cmd, rd)) { if (names_code(cmd)) both++; else hrd++ }; have = 0; cmd = "" } }
+    function close_res() { if (res == "ok" || (res == "exit1" && printed && !denied)) s++; if (denied) bad = 1; res = ""; printed = denied = 0 }
+    function close_batch() { close_res(); close_hdr(); if (bad) hrd += both; if (s > hrd) n += s - hrd; s = hrd = both = bad = 0 }
     /^exec$/ { if (state == "res") close_batch(); else close_hdr(); have = 1; cmd = ""; state = "hdr"; next }
-    /^ succeeded in / { close_hdr(); s++; state = "res"; next }
-    /^ (exited|failed|declined)/ { close_hdr(); state = "res"; next }
+    /^ succeeded in / { close_res(); close_hdr(); res = "ok"; state = "res"; next }
+    /^ (exited|failed|declined)/ { close_res(); close_hdr(); if (/^ exited 1 in /) res = "exit1"; state = "res"; next }
     state == "hdr" && have { cmd = cmd $0 "\n" }
+    state == "res" && /[^ ]/ { printed = 1; if (/^[^ ]+: .*(Operation not permitted|Permission denied|No such file or directory)/) denied = 1 }
     END { close_batch(); print n + 0 }' "$log"
 }
 
@@ -243,7 +258,7 @@ cmd_preflight() {
     out=agy.stream.jsonl
   else
     probe=("$peer_bin" exec --skip-git-repo-check --ephemeral
-      --sandbox "$(codex_sandbox_mode)" --ignore-user-config -c approval_policy='"never"'
+      --model "$CODEX_DEFAULT_MODEL" --sandbox "$(codex_sandbox_mode)" --ignore-user-config -c approval_policy='"never"'
       --output-last-message "$probe_dir/codex.raw.json" "Reply with the single word OK.")
     out=codex.stdout
   fi
@@ -271,11 +286,14 @@ cmd_preflight() {
 
 # ── existing PR discussion ───────────────────────────────────────────────────
 # One GraphQL call gets inline threads with their resolved/outdated state, which
-# REST does not expose and which decides whether a comment is still live.
+# REST does not expose and which decides whether a comment is still live. GitHub
+# refuses this call at times with quota left, so it is tried three times; after
+# that it returns 1 with the last error in <out>.err.
 fetch_pr_comments() {
   local owner="$1" repo="$2" num="$3" out="$4"
-  local raw
-  raw=$(gh api graphql -F owner="$owner" -F repo="$repo" -F num="$num" -f query='
+  local raw pause
+  for pause in 5 15 0; do
+    raw=$(gh api graphql -F owner="$owner" -F repo="$repo" -F num="$num" -f query='
     query($owner:String!,$repo:String!,$num:Int!){
       repository(owner:$owner,name:$repo){
         pullRequest(number:$num){
@@ -283,8 +301,10 @@ fetch_pr_comments() {
             isResolved isOutdated path line originalLine
             comments(first:50){ nodes{ databaseId author{login} body url createdAt diffHunk } } } }
           reviews(first:100){ nodes{ author{login} body url createdAt state } }
-          comments(first:100){ nodes{ author{login} body url createdAt } } } } }' 2>/dev/null) \
-    || { echo '[]' > "$out"; return; }
+          comments(first:100){ nodes{ author{login} body url createdAt } } } } }' 2>"$out.err") && break
+    raw=""; sleep "$pause"
+  done
+  [[ -n "$raw" ]] || return 1
 
   jq '
     def person: (.author.login // "unknown");
@@ -325,17 +345,49 @@ render_pr_comments() {
     end' "$1"
 }
 
+# Writes comments.json/.md and the live subset: a full dump runs to six figures of
+# characters on an active PR, and the unresolved, current threads are what an
+# assessment round normally needs. When GitHub refuses, there is no comments.json,
+# both .md files say so, and this returns 1.
+read_pr_comments() {
+  local owner_repo="$1" num="$2" run_dir="$3" rc=0
+  if fetch_pr_comments "${owner_repo%%/*}" "${owner_repo##*/}" "$num" "$run_dir/comments.json"; then
+    render_pr_comments "$run_dir/comments.json" > "$run_dir/comments.md"
+    jq '[.[] | select(.resolved == false and .outdated == false)]' "$run_dir/comments.json" \
+      > "$run_dir/comments.live.json"
+    render_pr_comments "$run_dir/comments.live.json" > "$run_dir/comments.live.md"
+  else
+    rc=1; rm -f "${run_dir:?}/comments.json" "${run_dir:?}/comments.live.json"
+    printf '%s\n' "COMMENTS NOT READ — this PR may have some. GitHub answered: $(tail -1 "$run_dir/comments.json.err")" \
+      "Read them with: dual_review.sh comments $run_dir" | tee "$run_dir/comments.md" > "$run_dir/comments.live.md"
+  fi
+  rm -f "${run_dir:?}/comments.json.err"
+  return $rc
+}
+
+cmd_comments() {
+  local run_dir="${1:?run_dir}"
+  # shellcheck disable=SC1091
+  source "$run_dir/config.env"
+  read_pr_comments "$OWNER_REPO" "$PR_NUM" "$run_dir" || die "$(cat "$run_dir/comments.md")"
+  echo "$(jq length "$run_dir/comments.json") comments, $(jq length "$run_dir/comments.live.json") unresolved and current — $run_dir/comments.md"
+}
+
 # ── related PRs ──────────────────────────────────────────────────────────────
 # Two things the base branch alone does not reveal: commits on this branch that
 # belong to OTHER PRs (a parent that was squash-merged leaves its original
 # commits here, so the diff silently includes its work), and open PRs touching
 # the same files (a finding or a "follow-up" may already be handled there).
+# A PR based on this PR's own branch is neither: merged, its commits are this PR's
+# work; open, it is a child that repeats them. <head_ref> is empty for a fork,
+# whose branch no PR here can be based on.
 find_related_prs() {
-  local owner_repo="$1" num="$2" src_repo="$3" merge_base="$4" head_oid="$5" changed="$6" out="$7"
+  local owner_repo="$1" num="$2" src_repo="$3" merge_base="$4" head_oid="$5" changed="$6" out="$7" head_ref="$8"
   local sha prs="" others
   while read -r sha; do
-    others=$(gh api "repos/$owner_repo/commits/$sha/pulls" \
-      --jq ".[] | select(.number != $num) | \"#\(.number) (\(if .merged_at then \"merged\" else .state end)) \(.title)\"" 2>/dev/null) || continue
+    others=$(gh api "repos/$owner_repo/commits/$sha/pulls" 2>/dev/null \
+      | jq -r --argjson n "$num" --arg head "$head_ref" '.[] | select(.number != $n and .base.ref != $head)
+          | "#\(.number) (\(if .merged_at then "merged" else .state end)) \(.title)"') || continue
     [[ -n "$others" ]] && prs+="$others"$'\n'
   done < <(git -C "$src_repo" rev-list --max-count 60 "$merge_base..$head_oid" 2>/dev/null)
   local overlapping
@@ -408,6 +460,26 @@ write_prior() {
 > since — then say what changed."
 }
 
+# The diff as GitHub prints it, whatever the user's git config says about diffs.
+# Its a/ b/ prefixes and hunks are read by `anchors` and by other tools.
+pr_diff() {
+  git -C "$1" -c core.attributesFile=/dev/null -c core.quotePath=true diff --no-ext-diff --no-textconv --no-color \
+    --diff-algorithm=myers -M -U3 --src-prefix=a/ --dst-prefix=b/ "$2" "$3"
+}
+
+# Prints <template> with its {{KEY}}s filled from a JSON object file, in one jq
+# pass that never re-scans a value, so a diff's JSX `{{ }}`, `${VAR}` or `&` is
+# copied verbatim. A key with no value fails instead of reaching a reviewer as
+# literal text; an empty value counts as filled.
+fill_template() {
+  local template="$1" vals="$2" missing
+  missing=$(jq -rn --rawfile t "$template" --slurpfile v "$vals" \
+    '[$t | scan("\\{\\{([A-Z_]+)\\}\\}") | .[0]] | unique - ($v[0] | keys) | map("{{\(.)}}") | join(" ")')
+  [[ -z "$missing" ]] || die "render: unfilled placeholders in $template: $missing"
+  jq -jn --rawfile t "$template" --slurpfile v "$vals" \
+    '$v[0] as $v | $t | gsub("\\{\\{(?<k>[A-Z_]+)\\}\\}"; $v[.k] | tostring)'
+}
+
 # ── prepare ──────────────────────────────────────────────────────────────────
 # Builds the shared snapshot both reviewers see: PR metadata, the full diff, and
 # a detached worktree at the PR head so file reads land on the right revision.
@@ -466,21 +538,17 @@ cmd_prepare() {
   local num head_oid slug
   num=$(jq -r .number <<<"$meta")
   head_oid=$(jq -r .headRefOid <<<"$meta")
-  slug="$(basename "$src_repo")-pr${num}-$(date +%Y%m%d-%H%M%S)"
+  # Named after the PR's repository: the checkout may be a worktree named after a branch.
+  slug="${owner_repo##*/}-pr${num}-$(date +%Y%m%d-%H%M%S)"
 
   local run_dir="$RUNS_ROOT/$slug"
-  local wt="$WORKTREE_ROOT/$(basename "$src_repo")/pr-${num}-review"
+  local wt="$WORKTREE_ROOT/${owner_repo##*/}/pr-${num}-review"
   mkdir -p "$run_dir"
   # A prepare that dies halfway leaves a run dir that looks like a run; config.env
   # is written last, so its absence marks the dir as a stub to remove.
   PREP_RUN_DIR="$run_dir"
   trap '[[ -n "${PREP_RUN_DIR:-}" && ! -f "$PREP_RUN_DIR/config.env" ]] && rm -rf "$PREP_RUN_DIR"; true' EXIT
   jq . <<<"$meta" > "$run_dir/pr.json"
-  jq -r '.files[].path' <<<"$meta" > "$run_dir/changed_files.txt"
-
-  info "fetching diff…"
-  gh pr diff "$pr" --repo "$owner_repo" > "$run_dir/diff.patch"
-  [[ -s "$run_dir/diff.patch" ]] || die "PR diff is empty — wrong PR, or no permission to read it"
 
   info "checking out PR head $head_oid into a worktree…"
   local fetch_err
@@ -493,18 +561,30 @@ cmd_prepare() {
   # The diff must be against the PR's OWN base, not the default branch. On a
   # stacked PR those differ, and diffing against main would attribute the parent
   # branch's changes to this PR.
-  local base_ref base_oid default_branch merge_base="" base_local=""
+  local base_ref base_oid default_branch stacked=unknown merge_base="" base_local="refs/dual-review/base-${num}" base_err=""
   base_ref=$(jq -r .baseRefName <<<"$meta")
   base_oid=$(jq -r .baseRefOid <<<"$meta")
   default_branch=$(gh repo view "$owner_repo" --json defaultBranchRef -q .defaultBranchRef.name 2>/dev/null || echo "")
-  if git -C "$src_repo" fetch -q origin "+refs/heads/${base_ref}:refs/dual-review/base-${num}" 2>/dev/null; then
-    base_local="refs/dual-review/base-${num}"
-    merge_base=$(git -C "$src_repo" merge-base "$base_local" "$head_oid" 2>/dev/null || echo "")
-  fi
+  [[ -z "$default_branch" ]] || stacked=$([[ "$base_ref" == "$default_branch" ]] && echo no || echo yes)
+  # A head that is its own merge base was merged: that branch no longer shows where it left.
+  merge_base_with() { git -C "$src_repo" merge-base "$1" "$head_oid" 2>/dev/null | grep -vx "$head_oid"; }
+  if base_err=$(git -C "$src_repo" fetch -q origin "+refs/heads/${base_ref}:$base_local" 2>&1); then
+    merge_base=$(merge_base_with "$base_local" || true)
+  else base_local=""; fi
+  # The base commit GitHub names still gives the merge base when the branch is gone,
+  # merged into, or was refused once. It is a tip, never the merge base itself.
   if [[ -z "$merge_base" ]]; then
-    merge_base="$base_oid"
-    info "base branch '$base_ref' not fetchable (deleted, or on a fork) — using the API's base commit"
+    git -C "$src_repo" cat-file -e "$base_oid^{commit}" 2>/dev/null \
+      || base_err+=$'\n'$(git -C "$src_repo" fetch -q origin "$base_oid" 2>&1) || true
+    merge_base=$(merge_base_with "$base_oid" || true)
   fi
+  [[ -n "$merge_base" ]] || die "no merge base with the PR's base '$base_ref', so its scope is unknown: ${base_err:-the two share no commit here (a shallow clone?)}"
+
+  # From git, not from gh: GitHub cuts its file list at 100 and refuses a very large diff.
+  info "writing the diff…"
+  pr_diff "$src_repo" "$merge_base" "$head_oid" > "$run_dir/diff.patch"
+  [[ -s "$run_dir/diff.patch" ]] || die "PR diff is empty — wrong PR, or no permission to read it"
+  git -C "$src_repo" -c core.quotePath=false diff --name-only -M "$merge_base" "$head_oid" > "$run_dir/changed_files.txt"
 
   git -C "$src_repo" worktree remove --force "$wt" 2>/dev/null || true
   # hooksPath is redirected because repos commonly run a dependency sync on
@@ -512,31 +592,28 @@ cmd_prepare() {
   git -C "$src_repo" -c core.hooksPath=/dev/null worktree add -q --detach "$wt" "$head_oid" \
     || die "could not create worktree at $head_oid"
 
-  # Integrity check: what GitHub calls the diff and what merge-base..head says
-  # must agree. When they don't, the snapshot is lying about the PR's scope.
-  git -C "$src_repo" diff --name-only "$merge_base" "$head_oid" | sort > "$run_dir/.local_files"
-  sort "$run_dir/changed_files.txt" > "$run_dir/.api_files"
-  if ! diff -q "$run_dir/.local_files" "$run_dir/.api_files" >/dev/null; then
+  # Integrity check: GitHub's file list and count must agree with the local diff.
+  # When they don't, the snapshot is lying about the PR's scope.
+  jq -r '.files[].path' <<<"$meta" | sort > "$run_dir/.api_files"
+  sort "$run_dir/changed_files.txt" > "$run_dir/.local_files"
+  if [[ -n "$(comm -23 "$run_dir/.api_files" "$run_dir/.local_files")" \
+        || "$(wc -l < "$run_dir/.local_files")" -ne "$(jq .changedFiles <<<"$meta")" ]]; then
     diff "$run_dir/.api_files" "$run_dir/.local_files" > "$run_dir/diff_scope_mismatch.txt" || true
-    info "WARNING: gh's file list and merge-base..head disagree — see diff_scope_mismatch.txt"
+    info "WARNING: GitHub's file list and merge-base..head disagree — see diff_scope_mismatch.txt"
   fi
-  rm -f "$run_dir/.local_files" "$run_dir/.api_files"
+  rm -f "${run_dir:?}/.local_files" "${run_dir:?}/.api_files"
 
   info "fetching existing PR comments…"
-  fetch_pr_comments "${owner_repo%%/*}" "${owner_repo##*/}" "$num" "$run_dir/comments.json"
-  render_pr_comments "$run_dir/comments.json" > "$run_dir/comments.md"
-  # A full dump runs to six figures of characters on an active PR; the live
-  # subset is what an assessment round normally needs.
-  jq '[.[] | select(.resolved == false and .outdated == false)]' "$run_dir/comments.json" \
-    > "$run_dir/comments.live.json"
-  render_pr_comments "$run_dir/comments.live.json" > "$run_dir/comments.live.md"
-  local n_comments; n_comments=$(jq 'length' "$run_dir/comments.json")
-  local n_live; n_live=$(jq '[.[] | select(.resolved == false and .outdated == false)] | length' "$run_dir/comments.json")
+  local n_comments=unread n_live=unread
+  if read_pr_comments "$owner_repo" "$num" "$run_dir"; then
+    n_comments=$(jq length "$run_dir/comments.json") n_live=$(jq length "$run_dir/comments.live.json")
+  else info "WARNING: $(cat "$run_dir/comments.md")"; fi
 
   info "looking for related PRs…"
   local related_note=""
   if find_related_prs "$owner_repo" "$num" "$src_repo" "$merge_base" "$head_oid" \
-       "$run_dir/changed_files.txt" "$run_dir/related_prs.md"; then
+       "$run_dir/changed_files.txt" "$run_dir/related_prs.md" \
+       "$(jq -r 'select(.isCrossRepository | not) | .headRefName' <<<"$meta")"; then
     info "WARNING: commits from other PRs are in this diff — see related_prs.md (hidden stacking)"
     related_note="> **Commits from other pull requests are in this diff** — see
 > \`$run_dir/related_prs.md\`. If such a PR is already merged, its work arrived here
@@ -565,69 +642,62 @@ They are NOT at a revision matched to this PR; say which revision you read when 
 repository is tagged \`INFERRED:\` in \`evidence\`, which keeps its finding non-blocking."
   fi
 
-  cat > "$run_dir/config.env" <<EOF
-RUN_DIR=$run_dir
-SRC_REPO=$src_repo
-WORKTREE=$wt
-OWNER_REPO=$owner_repo
-PR_NUM=$num
-PR_URL=$(jq -r .url <<<"$meta")
-BASE_REF=$base_ref
-BASE_LOCAL_REF=$base_local
-MERGE_BASE=$merge_base
-DEFAULT_BRANCH=$default_branch
-STACKED=$([[ -n "$default_branch" && "$base_ref" != "$default_branch" ]] && echo yes || echo no)
-COMMENTS_TOTAL=$n_comments
-COMMENTS_LIVE=$n_live
-CLAUDE_MODEL=$claude_model
-CLAUDE_EFFORT=$claude_effort
-PEER=$PEER
-PEER_MODEL=$peer_model
-PEER_EFFORT=$peer_effort
-AGENT_TIMEOUT=$timeout_s
-SKILL_VERSION=$MODULE_VERSION
-PRIOR_RUN=$since
-PRIOR_HEAD=$prior_head
-EOF
+  # The other commands source this file, and a branch name may hold `$(…)`.
+  local kv
+  for kv in \
+    "RUN_DIR=$run_dir" \
+    "SRC_REPO=$src_repo" \
+    "WORKTREE=$wt" \
+    "OWNER_REPO=$owner_repo" \
+    "PR_NUM=$num" \
+    "PR_URL=$(jq -r .url <<<"$meta")" \
+    "BASE_REF=$base_ref" \
+    "BASE_LOCAL_REF=$base_local" \
+    "MERGE_BASE=$merge_base" \
+    "DEFAULT_BRANCH=$default_branch" \
+    "STACKED=$stacked" \
+    "COMMENTS_TOTAL=$n_comments" \
+    "COMMENTS_LIVE=$n_live" \
+    "CLAUDE_MODEL=$claude_model" \
+    "CLAUDE_EFFORT=$claude_effort" \
+    "PEER=$PEER" \
+    "PEER_MODEL=$peer_model" \
+    "PEER_EFFORT=$peer_effort" \
+    "AGENT_TIMEOUT=$timeout_s" \
+    "SKILL_VERSION=$MODULE_VERSION" \
+    "PRIOR_RUN=$since" \
+    "PRIOR_HEAD=$prior_head"
+  do printf '%s=%q\n' "${kv%%=*}" "${kv#*=}"; done > "$run_dir/config.env"
   printf '%s' "$task" > "$run_dir/task.txt"
 
-  # Round-1 briefs: byte-identical except the id prefix each reviewer must use.
-  local brief; brief=$(cat "$SKILL_DIR/references/review-brief.md")
-  mkdir -p "$run_dir/round1"
-  local key val
-  while IFS=$'\t' read -r key val; do
-    brief=${brief//"{{$key}}"/$val}
-  done < <(jq -r --arg rd "$run_dir" --arg mb "$merge_base" '
-      ["PR_URL", .url], ["PR_TITLE", .title], ["PR_AUTHOR", .author.login],
-      ["PR_BASE", .baseRefName], ["PR_BASE_OID", .baseRefOid],
-      ["PR_HEAD", .headRefName], ["PR_HEAD_OID", .headRefOid],
-      ["PR_CHANGED", (.changedFiles|tostring)],
-      ["PR_ADDITIONS", (.additions|tostring)], ["PR_DELETIONS", (.deletions|tostring)],
-      ["MERGE_BASE", $mb], ["RUN_DIR", $rd]
-      | @tsv' <<<"$meta")
-
-  local stacked_note
-  if [[ -n "$default_branch" && "$base_ref" != "$default_branch" ]]; then
+  local stacked_note="This PR targets \`$base_ref\`, and the diff is computed against merge base \`$merge_base\`."
+  if [[ $stacked == yes ]]; then
     stacked_note="> **This PR is stacked.** Its base is \`$base_ref\`, not the default
 > branch \`$default_branch\`. Your diff is this PR's own changes only, computed
 > against merge base \`$merge_base\`. Anything that arrived via the parent branch
 > is not this PR's work: do not review it, and do not report a defect the parent
 > introduced. If a defect here is only reachable because of how the parent branch
 > behaves, say so explicitly in your evidence."
-  else
-    stacked_note="This PR targets the default branch \`$base_ref\`, and the diff is computed
-against merge base \`$merge_base\`."
   fi
-  brief=${brief//"{{STACKED_NOTE}}"/$stacked_note}
-  brief=${brief//"{{RELATED_NOTE}}"/$related_note}
-  brief=${brief//"{{PRIOR_NOTE}}"/$prior_note}
-  brief=${brief//"{{CONTEXT_NOTE}}"/$context_note}
-  brief=${brief//"{{TASK}}"/$task}
-  printf '%s' "${brief//"{{ID_PREFIX}}"/CC-}" > "$run_dir/round1/claude.prompt.md"
-  local peer_prefix; peer_prefix=$([[ $PEER == agy ]] && echo AG- || echo CX-)
-  printf '%s' "${brief//"{{ID_PREFIX}}"/$peer_prefix}" > "$run_dir/round1/$PEER.prompt.md"
 
-  info "base=$base_ref  merge-base=$merge_base  stacked=$([[ "$base_ref" != "$default_branch" ]] && echo yes || echo no)"
+  # Round-1 briefs: byte-identical except the id prefix each reviewer must use.
+  mkdir -p "$run_dir/round1"
+  local who prefix
+  for who in claude "$PEER"; do
+    case "$who" in claude) prefix=CC- ;; agy) prefix=AG- ;; *) prefix=CX- ;; esac
+    jq --arg rd "$run_dir" --arg mb "$merge_base" --arg id "$prefix" --arg task "$task" \
+      --arg stacked "$stacked_note" --arg related "$related_note" --arg prior "$prior_note" --arg context "$context_note" '
+      {PR_URL: .url, PR_TITLE: .title, PR_AUTHOR: .author.login,
+       PR_BASE: .baseRefName, PR_BASE_OID: .baseRefOid, PR_HEAD: .headRefName, PR_HEAD_OID: .headRefOid,
+       PR_CHANGED: .changedFiles, PR_ADDITIONS: .additions, PR_DELETIONS: .deletions,
+       MERGE_BASE: $mb, RUN_DIR: $rd, ID_PREFIX: $id, TASK: $task,
+       STACKED_NOTE: $stacked, RELATED_NOTE: $related, PRIOR_NOTE: $prior, CONTEXT_NOTE: $context}' \
+      <<<"$meta" > "$run_dir/round1/.values.json"
+    fill_template "$SKILL_DIR/references/review-brief.md" "$run_dir/round1/.values.json" > "$run_dir/round1/$who.prompt.md"
+  done
+  rm -f "${run_dir:?}/round1/.values.json"
+
+  info "base=$base_ref  merge-base=$merge_base  stacked=$stacked"
   info "existing comments: $n_comments total, $n_live unresolved and current"
   [[ -z "$since" ]] || info "re-review of $since (prior head $prior_head) — see prior.md"
   info "skill version: $MODULE_VERSION"
@@ -661,7 +731,7 @@ archive_attempt() {
 
 # ── run ──────────────────────────────────────────────────────────────────────
 # Dispatches the reviewers in parallel and blocks until both settle. Call this
-# with run_in_background and poll `status`; a real review takes many minutes.
+# with run_in_background and poll `status`; a real review takes minutes.
 #
 # A side with no prompt file is skipped (an empty docket), and --only re-runs one
 # side while leaving the other's results alone. Any earlier attempt of a side
@@ -693,16 +763,19 @@ cmd_run() {
     fi
   done
   (( ${#sides[@]} )) || die "no prompts in $dir (write claude.prompt.md and/or $PEER.prompt.md first)"
+  # Lets `status` tell a round that is alive from one that was killed. A side can
+  # outlive a killed run and still record its result, so it gets its own file below.
+  echo $$ > "$dir/run.pid"
 
   # A prompt not built with `render` can carry an unfilled placeholder, which is
   # silent: the agent receives the literal {{DOCKET}} and answers around it.
-  # Cheaper to refuse the launch than to debug the verdicts. One character at
-  # least: a diff's JSX `style={{}}` is not a placeholder.
-  # `|| true` is load-bearing: grep exits 1 when it finds nothing, and under
-  # `set -euo pipefail` that would abort the run on the happy path.
+  # Cheaper to refuse the launch than to debug the verdicts. Only a line taken
+  # unchanged from a brief template counts: a finding may quote a {{NAME}}.
   local unfilled
-  unfilled=$(for who in "${sides[@]}"; do grep -oh '{{[A-Z_][A-Z_]*}}' "$dir/$who.prompt.md" 2>/dev/null; done | sort -u | tr '\n' ' ' || true)
-  [[ -z "${unfilled// /}" ]] || die "unfilled placeholders in $dir prompts: $unfilled"
+  unfilled=$(for who in "${sides[@]}"; do
+    grep -hFxf <(grep -hE '\{\{[A-Z_]+\}\}' "$SKILL_DIR"/references/*.md) "$dir/$who.prompt.md" || true
+  done | sort -u)
+  [[ -z "$unfilled" ]] || die "unfilled placeholders in $dir prompts: $unfilled"
 
   # Both reviewers read untrusted PR content (diff, description, comments) from a
   # worktree whose .claude/ and .codex/ the PR author controls, so claude and
@@ -747,8 +820,20 @@ Every other shell command (ls, cat, grep, find, rg, sed) is denied — read and 
       --output-format json --json-schema "$(cat "$schema_file")" \
       --settings "$settings" "${claude_iso[@]}" ${context_dirs[@]+"${context_dirs[@]}"}
   }
-  # claude wraps the answer in a result envelope.
-  claude_answer() { jq -e '.structured_output // (.result | fromjson) | objects' "$dir/$1.raw.json" > "$dir/$1.json" 2>/dev/null; }
+  # Records what a finished Claude reviewer on <who>'s files did; <ok> is the
+  # status line of a good answer. claude wraps the answer in a result envelope whose
+  # num_turns is its tool calls plus one, and the answer itself is one call, so two
+  # turns or fewer means it opened nothing.
+  settle_claude() {
+    local who="$1" name="$2" ok="$3" cause="gave no valid answer; see $1.log"
+    if jq -e '.structured_output // (.result | fromjson) | objects' "$dir/$who.raw.json" > "$dir/$who.json" 2>/dev/null \
+        && [[ -s "$dir/$who.json" ]]; then  # jq 1.6 exits 0 on an empty file
+      if jq -e '.num_turns > 2' "$dir/$who.raw.json" >/dev/null 2>&1; then echo "$ok" > "$dir/$who.status"; return; fi
+      cause="read no code: it answered without opening a file, so its answer is unfounded"
+    fi
+    rm -f "${dir:?}/${who:?}.json"
+    echo "failed (exit $(cat "$dir/$who.exit" 2>/dev/null || echo '?')): $name $cause" > "$dir/$who.status"
+  }
 
   # Every check that can refuse the launch is above this line; only now move an
   # earlier attempt of the sides about to run out of the way.
@@ -765,48 +850,39 @@ Every other shell command (ls, cat, grep, find, rg, sed) is denied — read and 
     [[ "$(cat "$dir/$who.status" 2>/dev/null)" == ok* ]] || echo "skipped (--only $only)" > "$dir/$who.status"
   fi
 
-  local pids=()
-  if [[ " ${sides[*]} " == *" claude "* ]]; then
+  run_claude() {
     launch_claude claude "$CLAUDE_MODEL" "$CLAUDE_EFFORT"
-    pids+=($!)
-  fi
-  if [[ " ${sides[*]} " == *" codex "* ]]; then
-    launch_side "$dir" codex "$dir/codex.stdout" \
-      "$peer_bin" exec "$(cat "$dir/codex.prompt.md")" \
-      --model "$PEER_MODEL" -c model_reasoning_effort="$PEER_EFFORT" \
-      "${codex_iso[@]}" \
-      --output-schema "$schema_file" \
-      --output-last-message "$dir/codex.raw.json"
-    pids+=($!)
-  fi
-  # No --sandbox: on Linux it did not confine writes outside the workspace
-  # (seen 2026-12-12, agy 1.5.29), and headless print mode cannot answer prompts.
-  if [[ " ${sides[*]} " == *" agy "* ]]; then
-    launch_side "$dir" agy "$dir/agy.stream.jsonl" \
-      "$peer_bin" -p "$(cat "$dir/agy.prompt.md")" \
-      --model "$PEER_MODEL" ${PEER_EFFORT:+--effort "$PEER_EFFORT"} \
-      --dangerously-skip-permissions --disable-slash-commands \
-      --add-dir "$RUN_DIR" ${context_dirs[@]+"${context_dirs[@]}"} \
-      --output-format stream-json --json-schema "$schema_file"
-    pids+=($!)
-  fi
-  local pid; for pid in "${pids[@]}"; do wait "$pid" || true; done
+    wait $! || true
+    settle_claude claude claude ok
+  }
 
-  # codex writes the bare message; agy's last stream event carries it, only when
-  # the turn succeeded.
-  [[ " ${sides[*]} " != *" claude "* ]] || claude_answer claude || true
-  [[ " ${sides[*]} " != *" codex "* ]] || jq -e . "$dir/codex.raw.json" > "$dir/codex.json" 2>/dev/null || true
-  [[ " ${sides[*]} " != *" agy "* ]] || jq -se 'map(select(.event == "result")) | last | .result
-      | select(.status == "SUCCESS") | .structured_output' "$dir/agy.stream.jsonl" > "$dir/agy.json" 2>/dev/null || true
-
-  for who in "${sides[@]}"; do
-    local valid=0
-    [[ -s "$dir/$who.json" ]] && jq -e 'type=="object"' "$dir/$who.json" >/dev/null 2>&1 && valid=1
-    if [[ $who == claude ]]; then
-      if [[ $valid == 1 ]]; then echo "ok" > "$dir/claude.status"
-      else echo "failed (exit $(cat "$dir/claude.exit" 2>/dev/null || echo '?'); see claude.log)" > "$dir/claude.status"; fi
-      continue
+  run_peer() {
+    local who="$PEER"
+    if [[ $who == codex ]]; then
+      launch_side "$dir" codex "$dir/codex.stdout" \
+        "$peer_bin" exec "$(cat "$dir/codex.prompt.md")" \
+        --model "$PEER_MODEL" -c model_reasoning_effort="$PEER_EFFORT" \
+        "${codex_iso[@]}" \
+        --output-schema "$schema_file" \
+        --output-last-message "$dir/codex.raw.json"
+    else
+      # No --sandbox: on Linux it did not confine writes outside the workspace
+      # (seen 2026-12-12, agy 1.5.29), and headless print mode cannot answer prompts.
+      launch_side "$dir" agy "$dir/agy.stream.jsonl" \
+        "$peer_bin" -p "$(cat "$dir/agy.prompt.md")" \
+        --model "$PEER_MODEL" ${PEER_EFFORT:+--effort "$PEER_EFFORT"} \
+        --dangerously-skip-permissions --disable-slash-commands \
+        --add-dir "$RUN_DIR" ${context_dirs[@]+"${context_dirs[@]}"} \
+        --output-format stream-json --json-schema "$schema_file"
     fi
+    wait $! || true
+
+    # codex writes the bare message; agy's last stream event carries it, only when
+    # the turn succeeded.
+    if [[ $who == codex ]]; then jq -e . "$dir/codex.raw.json" > "$dir/codex.json" 2>/dev/null || true
+    else jq -se 'map(select(.event == "result")) | last | .result
+        | select(.status == "SUCCESS") | .structured_output' "$dir/agy.stream.jsonl" > "$dir/agy.json" 2>/dev/null || true; fi
+
     # A reviewer that never ran a command in the worktree never read the code, and
     # the peer answers anyway when its sandbox cannot start or its account is dead.
     # Gate on evidence of reads rather than on one known error string.
@@ -815,38 +891,43 @@ Every other shell command (ls, cat, grep, find, rg, sed) is denied — read and 
     # otherwise void a good review.
     local execs cause
     execs=$(peer_worktree_execs "$dir" "$RUN_DIR")
-    if [[ $valid == 1 && $execs -gt 0 ]]; then
+    if [[ -s "$dir/$who.json" && $execs -gt 0 ]] && jq -e 'type=="object"' "$dir/$who.json" >/dev/null 2>&1; then
       local items floor
       items=$(jq '(.findings // .verdicts // .assessments // []) | length' "$dir/$who.json")
       floor=$(( (items + 2) / 3 ))
       if [[ $schema != findings && $execs -lt $floor ]]; then
         echo "ok (low evidence: $execs worktree command(s) for $items item(s) — spot-check its citations)" > "$dir/$who.status"
       else echo "ok" > "$dir/$who.status"; fi
-    else
-      rm -f "$dir/$who.json"
-      cause=$("${PEER}_failure_cause" "$dir")
-      [[ -n "$cause" ]] || if [[ $execs -eq 0 && -f "$dir/$who.log" ]]; then
-        cause="$who ran no successful read in the PR worktree — it read no code, so its findings are unfounded"
-      else cause="no valid JSON answer; see $who.log"; fi
-      echo "failed (exit $(cat "$dir/$who.exit" 2>/dev/null || echo '?')): $cause" > "$dir/$who.status"
-      peer_out_of_credits "$cause" || continue
-      # Out of credits: re-run the peer slot now as Claude, with the Claude side's
-      # flags but the peer's prompt and file names, so later rounds read it as the
-      # peer. It starts after the Claude side has written this round's answer, so
-      # it is denied that side's files.
-      local fb="$FALLBACK_MODEL/$FALLBACK_EFFORT (fallback: $who out of credits)"
-      archive_attempt "$dir" "$who"
-      info "$who: out of credits — re-running the peer as $fb"
-      launch_claude "$who" "$FALLBACK_MODEL" "$FALLBACK_EFFORT" "$dir/claude.*"
-      wait $! || true
-      if claude_answer "$who"; then
-        echo "ok — peer: $fb" > "$dir/$who.status"
-      else
-        rm -f "$dir/$who.json"
-        echo "failed (exit $(cat "$dir/$who.exit" 2>/dev/null || echo '?')): peer $fb gave no valid answer; see $who.log" > "$dir/$who.status"
-      fi
+      return
     fi
+    rm -f "${dir:?}/${who:?}.json"
+    cause=$("${PEER}_failure_cause" "$dir")
+    [[ -n "$cause" ]] || if [[ $execs -eq 0 && -f "$dir/$who.log" ]]; then
+      cause="$who ran no successful read in the PR worktree — it read no code, so its findings are unfounded"
+    else cause="no valid JSON answer; see $who.log"; fi
+    echo "failed (exit $(cat "$dir/$who.exit" 2>/dev/null || echo '?')): $cause" > "$dir/$who.status"
+    peer_out_of_credits "$cause" || return 0
+    # Out of credits: re-run the peer slot now as Claude, with the Claude side's
+    # flags but the peer's prompt and file names, so later rounds read it as the
+    # peer. The Claude side's answer may already be there, so it is denied those files.
+    local fb="$FALLBACK_MODEL/$FALLBACK_EFFORT (fallback: $who out of credits)"
+    archive_attempt "$dir" "$who"
+    info "$who: out of credits — re-running the peer as $fb"
+    launch_claude "$who" "$FALLBACK_MODEL" "$FALLBACK_EFFORT" "$dir/claude.*"
+    wait $! || true
+    settle_claude "$who" "peer $fb" "ok — peer: $fb"
+  }
+
+  # Each side settles on its own, so a peer out of credits starts its fallback at
+  # once instead of after the Claude side.
+  local pids=() pid
+  for who in "${sides[@]}"; do
+    if [[ $who == claude ]]; then run_claude & else run_peer & fi
+    pids+=($!); echo $! > "$dir/run.$who.pid"
   done
+  for pid in "${pids[@]}"; do wait "$pid" || true; done
+  rm -f "${dir:?}/run.pid" "${dir:?}/run.claude.pid" "${dir:?}/run.$PEER.pid"
+
   # Only the sides started this run decide its exit code.
   local rc=0
   for who in "${sides[@]}"; do
@@ -857,10 +938,8 @@ Every other shell command (ls, cat, grep, find, rg, sed) is denied — read and 
 }
 
 # ── render ───────────────────────────────────────────────────────────────────
-# Fills a later-round brief template. Only the template's own {{KEY}}s are
-# replaced, in one jq pass that never re-scans a value, so a diff's JSX `{{ }}`,
-# `${VAR}` or `&` is copied verbatim. A key with no value fails the render rather
-# than reaching a reviewer as literal text; an empty value (KEY=) counts as filled.
+# Fills a later-round brief template from the run's own facts, KEY=VALUE arguments
+# and --from files.
 cmd_render() {
   local template="${1:?template}" run_dir="${2:?run_dir}"; shift 2
   [[ -f "$template" ]] || die "render: no such template: $template"
@@ -882,12 +961,7 @@ cmd_render() {
       *) die "render: expected KEY=VALUE or --from <file>, got: $1" ;;
     esac
   done
-  local missing
-  missing=$(jq -rn --rawfile t "$template" --slurpfile v "$vals" \
-    '[$t | scan("\\{\\{([A-Z_]+)\\}\\}") | .[0]] | unique - ($v[0] | keys) | map("{{\(.)}}") | join(" ")')
-  [[ -z "$missing" ]] || die "render: unfilled placeholders in $template: $missing"
-  jq -jn --rawfile t "$template" --slurpfile v "$vals" \
-    '$v[0] as $v | $t | gsub("\\{\\{(?<k>[A-Z_]+)\\}\\}"; $v[.k] | tostring)'
+  fill_template "$template" "$vals"
 }
 
 cmd_status() {
@@ -899,8 +973,9 @@ cmd_status() {
     if [[ -f "$dir/$who.status" ]]; then
       local n; n=$(jq -r '(.findings // .verdicts // .assessments // []) | length' "$dir/$who.json" 2>/dev/null || echo 0)
       echo "$who: $(cat "$dir/$who.status") — $n item(s) — $dir/$who.json"
-    else
-      echo "$who: running"
+    elif kill -0 "$(cat "$dir/run.pid" 2>/dev/null)" 2>/dev/null \
+      || kill -0 "$(cat "$dir/run.$who.pid" 2>/dev/null)" 2>/dev/null; then echo "$who: running"
+    else echo "$who: NOT RUNNING — no result, and no run of this round is alive; start it with \`run\`"
     fi
   done
 }
@@ -913,8 +988,12 @@ cmd_anchors() {
   local run_dir="${1:?run_dir}" want_path="${2:-}" want_line="${3:-}"
   local ranges
   ranges=$(awk '
-    /^\+\+\+ / { path = ($2 == "/dev/null") ? "" : substr($2, 3); next }
+    # An added line that starts with `++ ` looks like a file header, so only the
+    # lines before the first hunk are one. git ends a path with a space in a tab.
+    /^diff --git / { header = 1; next }
+    header && /^\+\+\+ / { path = substr($0, 5); sub(/\t$/, "", path); path = (path == "/dev/null") ? "" : substr(path, 3); next }
     /^@@ / {
+      header = 0
       split($3, h, ","); start = substr(h[1], 2) + 0; len = (h[2] == "") ? 1 : h[2] + 0
       if (path != "" && len > 0) print path "\t" start "\t" start + len - 1
     }' "$run_dir/diff.patch")
@@ -938,15 +1017,8 @@ cmd_cleanup() {
   echo "run artifacts kept at $run_dir"
 }
 
-case "${1:-}" in
-  preflight) shift; cmd_preflight "$@" ;;
-  prepare)   shift; cmd_prepare "$@" ;;
-  run)       shift; cmd_run "$@" ;;
-  status)    shift; cmd_status "$@" ;;
-  render)    shift; cmd_render "$@" ;;
-  anchors)   shift; cmd_anchors "$@" ;;
-  cleanup)   shift; cmd_cleanup "$@" ;;
-  *) cat >&2 <<'USAGE'
+usage() {
+  cat <<'USAGE'
 usage: dual_review.sh <command>
   preflight [--peer codex|agy]
   prepare --pr <url|number> --task <text>
@@ -958,8 +1030,21 @@ usage: dual_review.sh <command>
   run     [--only claude|<peer>] <run_dir> <round> <findings|verdicts|comment-verdicts>
   status  <run_dir> <round>
   render  <template> <run_dir> [KEY=VALUE]... [--from <values.json>]
+  comments <run_dir>   reads the PR's comments again
   anchors <run_dir> [<path> <line>]
   cleanup <run_dir>
 USAGE
-     exit 2 ;;
+}
+
+if [[ "${1:-}" == -h || "${1:-}" == --help || "${2:-}" == -h || "${2:-}" == --help ]]; then usage; exit 0; fi
+case "${1:-}" in
+  preflight) shift; cmd_preflight "$@" ;;
+  prepare)   shift; cmd_prepare "$@" ;;
+  run)       shift; cmd_run "$@" ;;
+  status)    shift; cmd_status "$@" ;;
+  render)    shift; cmd_render "$@" ;;
+  comments)  shift; cmd_comments "$@" ;;
+  anchors)   shift; cmd_anchors "$@" ;;
+  cleanup)   shift; cmd_cleanup "$@" ;;
+  *) usage >&2; exit 2 ;;
 esac

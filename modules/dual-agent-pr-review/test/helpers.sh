@@ -5,7 +5,8 @@
 #                          (an assignment ending in a failed `$( … )` exits
 #                          under set -e, and prepare's trap then deletes the run)
 #   codex_worktree_execs — parallel exec batches log every header first, then
-#                          the results with no header
+#                          the results with no header; one command can read both
+#                          the code and the run dir
 #   codex_failure_cause  — a timeout is a timeout even when the log quotes "401"
 #   cmd_anchors          — GitHub rejects a whole review for one bad anchor
 # The functions are EXTRACTED from the real script and run under set -euo
@@ -87,6 +88,17 @@ output
 ls: src: Operation not permitted
 EOF
 check "a denied worktree read beside a run-dir read credits nothing" "0" "$(run codex_worktree_execs "$LOG" "$RUNDIR")"
+# One command, one exit status and its output, as codex logs it.
+one_exec() { printf 'exec\n/bin/zsh -lc "%s" in /wt\n %s in 0ms:\n%s\n' "$1" "$2" "$3" > "$LOG"; run codex_worktree_execs "$LOG" "$RUNDIR"; }
+check "one command that reads the code and the diff is a worktree read" "1" \
+  "$(one_exec "nl -ba src/a.py | sed -n 1,9p"$'\n'"rg -n foo $RUNDIR/diff.patch" succeeded "1 import os")"
+check "a last search without a match does not void the reads before it" "1" \
+  "$(one_exec "nl -ba src/a.py"$'\n'"rg -n foo $RUNDIR/diff.patch"$'\n'"rg -n foo src/b.py" "exited 1" "1 import os")"
+check "a search without a match on its own is no read" "0" "$(one_exec "rg -n foo src/" "exited 1" "")"
+check "a denied read in one command with a run-dir read credits nothing" "0" \
+  "$(one_exec "sed -n 1,9p src/a.py; cat $RUNDIR/diff.patch" succeeded "sed: src/a.py: Operation not permitted"$'\n'"diff --git a/src/a.py b/src/a.py")"
+check "searching the diff for a file name is no read of that file" "0" \
+  "$(one_exec "cd /wt && grep -n src/a.py $RUNDIR/diff.patch 2>/dev/null" succeeded "+++ b/src/a.py")"
 
 # ── codex_failure_cause ──
 D="$SANDBOX/cause"; mkdir -p "$D"
@@ -120,6 +132,9 @@ diff --git a/gone.py b/gone.py
 EOF
 run cmd_anchors "$A" src/a.py 15 && pass "a line inside a hunk is anchorable" || fail "a line inside a hunk is anchorable"
 run cmd_anchors "$A" src/a.py 16 && fail "a line past the hunk is not anchorable" || pass "a line past the hunk is not anchorable"
+printf 'diff --git a/my docs/a b.md b/my docs/a b.md\n--- a/my docs/a b.md\t\n+++ b/my docs/a b.md\t\n@@ -1 +1,3 @@\n x\n+++ y\n+z\n@@ -9 +11,2 @@\n q\n+r\n' >> "$A/diff.patch"
+run cmd_anchors "$A" "my docs/a b.md" 2 && pass "a path with spaces is anchorable" || fail "a path with spaces is anchorable"
+run cmd_anchors "$A" "my docs/a b.md" 12 && pass "an added line that starts with ++ is not a file header" || fail "an added line that starts with ++ is not a file header"
 run cmd_anchors "$A" gone.py 1 && fail "a deleted file has no head-side anchor" || pass "a deleted file has no head-side anchor"
 
 echo "Results: $PASS passed, $FAIL failed"
