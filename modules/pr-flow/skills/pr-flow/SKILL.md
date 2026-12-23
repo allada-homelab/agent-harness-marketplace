@@ -20,7 +20,7 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
 1. **Read first, on main.** Investigation, planning, and questions need no
    branch. The trigger for step 2 is the first edit, not the task start.
 2. **Start** — `pr-flow start <slug>` from the main checkout (`<slug>` becomes
-   `feat/<slug>`; give a full `fix/…` name to choose the prefix; `--base
+   `feat/<slug>`, and `fix-<x>`, `docs-<x>` or `chore-<x>` become `fix/<x>` and so on; `--base
    <branch>` builds off a non-default branch and is remembered for
    `open`/`watch`/`teardown`). It prints the worktree path under
    `.claude/worktrees/` (use that printed path, never a guessed one) and
@@ -33,9 +33,12 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
    `$VAR`). Run each `pr-flow` command bare (`pr-flow -C <path> watch --merge`):
    no `cd <path> &&`, no pipes (`| tail`), no `export` or inline `VAR=value`, so
    permission allow rules match and the verdict exit code is preserved.
-   A dirty main checkout makes `start` refuse by default — rerun with `--carry`
-   to move all uncommitted edits into the worktree, `--carry <path>...` for
-   specific paths, or `--leave-dirty` to leave them untouched on main.
+   Uncommitted edits to tracked files on main make `start` refuse by default — rerun with
+   `--carry` to move all uncommitted work into the worktree, `--carry <path>...` for
+   specific paths, or `--leave-dirty` to leave it untouched on main. Untracked files alone
+   stay on main with a line that names them. A branch that already has a worktree is
+   handed back, brought up to its PR's head or its base; `start` refuses when that
+   worktree holds other work: read what it holds, or pick another slug.
    Conflicted paths travel with their conflict markers, to resolve in the
    worktree. If
    worktree creation or setup fails after stashing, `start` restores the carried
@@ -43,7 +46,9 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
 3. **Work and commit** in the worktree. Stage only files you changed.
 4. **Open** — `pr-flow open [--title <title>] --body-file <path|-> [--draft]
    [--simplify-skipped "<reason>"]`.
-   A new PR's body must carry a `Verified by:` line naming the command(s) you
+   With `git config pr-flow.strictOpen` on, `open` refuses until a new PR's body
+   and the `/simplify` pass below are in order; with it off, they are good practice.
+   A new PR's body carries a `Verified by:` line naming the command(s) you
    ran and what they returned (`Verified by: pytest -q (84 passed)`), and a
    `Live:` line naming the entry point and scenario you exercised on the real
    path (`Live: curl /v1/chat with a 72k prompt -> coherent reply`) or why not
@@ -51,19 +56,18 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
    path, such as docs or a wiki capture). A unit test, synthetic input, cached
    state or a subset of consumers is `Verified by:`, not `Live:`. Each may
    also be a `## Verified by` / `## Live` heading with the content under it.
-   `open` refuses, before pushing, a body without either. Before `open` or a `gh pr
+   `open` checks all of this before it pushes and names everything missing in one
+   refusal. Before `open` or a `gh pr
    edit` of the body, check each factual claim in the draft file (a number,
    version, setting, what a command showed) against its source, or run a
    verifier agent on the draft; drop or mark as inferred any claim you did not
-   confirm. It also refuses when the
-   non-test diff against `origin/<base>` is over 50 added + deleted lines and
-   HEAD's commit has no `Simplified:` trailer. Test paths are any under a
-   `tests/`, `test/` or `__tests__/` directory, plus `test_*`, `*_test.*`,
-   `*.spec.*` and `*.test.*` files; prose does not count either (`*.md` files
-   and everything under `.wiki/`). Run /simplify, apply what it finds, then mark
-   HEAD with `git commit --trailer 'Simplified: <what it cut>'` (or `git commit
-   --amend --no-edit --trailer 'Simplified: <what it cut>'`). A later commit
-   needs the trailer again. To open anyway, pass `--simplify-skipped "<reason>"`;
+   confirm. In strict mode it also refuses when over 50 added
+   + deleted lines of code have had no /simplify pass: those of the commits after the
+   newest one with a `Simplified:` trailer, or of the whole branch without one. Tests,
+   stories, prose (`*.md`, `.wiki/`), lockfiles and lines that only moved do not count.
+   Run /simplify, apply what it finds, then mark the commit with `git commit --trailer
+   'Simplified: <what it cut>'` (or `git commit --amend --no-edit --trailer …`).
+   To open anyway, pass `--simplify-skipped "<reason>"`;
    a new PR's body gets a `Simplify skipped: <reason>` line. If the machine has a
    list of private names, `open` refuses to publish one to a public repo and says
    where it is: reword it, and rewrite the commit that holds it. `gh pr edit` and a
@@ -110,8 +114,12 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
      behind-the-base hint means sync as for `conflict` if branch protection
      requires up-to-date branches.
    - `merged` (0): already merged and torn down.
-   - `checks-failed` (10): failed job logs are printed. Fix in the worktree,
-     commit, push, watch again.
+   - `checks-failed` (10): every failed check is named (the others get 3 minutes to
+     finish) with its log. For one that `also fails on <base>`, compare the two
+     logs: the same failure is not this PR's, so say so instead of changing the PR. Else fix in the worktree, commit, push, watch again.
+     A check that GitHub itself failed (an API rate limit, an outage) is rerun
+     once by `watch` when nothing else failed; a failing test never is, so find its
+     cause and do not rerun it.
    - `conflict` (11): sync as the output directs (`git merge origin/<base>` and
      plain push; or `git rebase origin/<base>` and `git push --force-with-lease`
      only with the user's OK on rebase-only repos or stacked branches, then
@@ -159,7 +167,8 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
    teardown best-effort runs `devc down` first (translating to the host path via
    `LOCAL_WORKSPACE_FOLDER` inside dev containers), then stops each process still running
    from the worktree that its launching shell left behind (parent pid 1), so a background
-   dev server or watcher does not outlive it. `pr-flow gc` sweeps all
+   dev server or watcher does not outlive it. It refuses while a running container
+   mounts the worktree: stop that container only if you started it, else leave both. `pr-flow gc` sweeps all
    merged worktrees (`pr-flow gc --dry-run` previews without changing anything).
 
 ## Editing on main anyway
