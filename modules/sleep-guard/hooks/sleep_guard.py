@@ -1,52 +1,88 @@
 #!/usr/bin/env python3
-"""PreToolUse: block a Bash call that opens (after any `cd`) with a foreground `sleep N` (N >= 5 s) —
-a fixed polling wait that holds the turn and still guesses at timing — and point the
-model at a condition wait or the harness's background mechanism. It also blocks a foreground
-`until`/`while` loop that sleeps with no `timeout` bounding it. Exit 2 blocks with
-the reason on stderr; every other path (including bad stdin) exits 0.
-Claude Code blocks this pattern natively; the hook is for pi and dsh."""
+"""PreToolUse: block a foreground Bash call that waits by guessing, and name the better way to wait.
+
+Two shapes: a fixed `sleep` of 10 s or more before another command, and an `until`/`while` loop that
+sleeps and that nothing ends if its condition never comes true. Exit 2 blocks with the reason on
+stderr; every other path (bad stdin included) exits 0."""
 import json
+import os
 import re
 import sys
 
-THRESHOLD = 5  # seconds; shorter sleeps are settle delays (a port opening, a file flushing), not polling
-# A leading `cd <dir> &&` (or `;`) chain is skipped: agents prefix their polls with it as often as not.
-SLEEP = re.compile(r"^\s*(?:cd\s+(?:\"[^\"]*\"|'[^']*'|\S+)\s*(?:&&|;)\s*)*sleep\s+(\d+(?:\.\d+)?)([smhd]?)(?=[\s;&|]|$)")
+THRESHOLD = 10  # seconds; blocking a shorter sleep costs a model call and saves less time than that takes
 UNITS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
-# An `until`/`while` loop that sleeps waits forever when its condition never comes true (a log that
-# ends without the grepped line, a check that stays pending); a `timeout N` anywhere bounds it.
-POLL_LOOP = re.compile(r"(?:^|[;&|(\n{]|\b(?:then|do|else)\s)\s*(?:until|while)\s[\s\S]*?\bdo\b[\s\S]*?\bsleep\s+\d")
-BOUNDED = re.compile(r"\btimeout\s+(?:-\S+\s+)*\d")
+REDIRECTS = r"(?:\s*\d*[<>]+&?\s*[^\s;&|<>]+(?![^\s;&|<>]))*"  # the lookahead keeps `>>>>>>>>` linear
+BACKGROUND = REDIRECTS + r"\s*(&(?!&))?"
+HEREDOC = re.compile(r"(?<!<)<<-?[ \t]*(['\"]?)([\w-]+)(?![\w-])\1([^\n]*)\n(?:.*?\n)??[ \t]*\2[ \t]*(?=\n|$)", re.S)
+LITERAL = re.compile(r"\\.|'[^']*'|\"(?:\\.|[^\"\\])*\"|(?:^|(?<=\s))#[^\n]*", re.S)
+DETACHED = re.compile(r"\((?:[^()]|\([^()]*\))*\)" + REDIRECTS + r"\s*&(?!&)")
+DO, DONE = r"[;\n]\s*do\b", r"[;&\n]\s*done\b"
+# A loop with no other loop in its body.
+LOOP = re.compile(r"(^|[;&|({\n]|\b(?:then|do|else)\s)\s*(for|until|while)\b((?:(?!" + DO + ").)*" + DO +
+                  "(?:(?!" + DO + "|" + DONE + ").)*)" + DONE + BACKGROUND, re.S)
+# Arithmetic or a clock in a loop is its limit; `while read` ends with its input.
+LIMIT = re.compile(r"\(\(|SECONDS|date \+%s|^\s*(?:IFS=\S*\s+)?read\b")
+# A sleep that feeds a pipe, as in `(cmd; sleep 60) | server`, holds the server's input open.
+SLEEP = re.compile(r"(?:^|[;&|{\n])\s*sleep\s+(\d+(?:\.\d+)?)([smhd]?)(?=[\s;&|)]|$)(?!\s*\)?\s*\|(?!\|))" + BACKGROUND)
+
+
+def shell_only(cmd):
+    """The command without the text this shell does not run or wait for: heredoc bodies, quotes, comments, `(…) &`."""
+    text = LITERAL.sub(lambda m: " " if m[0][0] == "#" or m[0] == "\\\n" else "x", HEREDOC.sub(r"\3", cmd))
+    return DETACHED.sub("x;", re.sub(r"\n\s+", "\n", text))
+
+
+def blocked_wait(cmd, alone_ok):
+    """The wait to block: "loop", the length of a sleep ("60", "2m"), or None."""
+    if "sleep" not in cmd:
+        return None
+    text = shell_only(cmd)
+    while m := LOOP.search(text):  # innermost first
+        polls = re.search(r"\bsleep\s+[\d$.]", m[3]) and not m[4]
+        if polls and m[2] != "for" and not LIMIT.search(m[3]):
+            return "loop"
+        # The sleep of a loop with a limit is its interval, but a loop around it still sleeps.
+        text = text[:m.start()] + m[1] + (" sleep $x" if polls else " x") + ";" + text[m.end():]
+    for m in SLEEP.finditer(text):
+        last = not text[m.end():].strip(" \n;)}")
+        if float(m[1]) * UNITS[m[2]] >= THRESHOLD and not m[3] and not (last and alone_ok):
+            return m[1] + m[2]
+    return None
 
 
 def reason(ev):
     # hooks.json also names Monitor: Claude Code runs a hook for Bash alone on Monitor calls too, and calls them Bash.
-    if ev.get("tool_name") != "Bash":
-        return None
     ti = ev.get("tool_input") or {}
-    if ti.get("run_in_background"):
+    if ev.get("tool_name") != "Bash" or ti.get("run_in_background"):
         return None
     cmd = ti.get("command") or ""
-    if POLL_LOOP.search(cmd) and not BOUNDED.search(cmd):
-        return ("sleep-guard: blocked a foreground `until`/`while` polling loop with no `timeout`: if its "
-                "condition never comes true it holds the turn forever.\n"
-                "Bound it and exit on every terminal state: `timeout 300 bash -c 'until <check>; do sleep 5; done'`, "
-                "or a fixed count (`for i in $(seq 60); do <check> && break; sleep 5; done`), "
-                "or run it in the background.")
-    m = SLEEP.match(cmd)
-    if not m:
+    # The hook runners of pi and dsh export the session id that they also send.
+    pi, dsh = (bool(ev.get("session_id")) and os.environ.get(v) == ev["session_id"]
+               for v in ("PI_SESSION_ID", "DSH_SESSION_ID"))
+    claude = not pi and not dsh
+    wait = blocked_wait(cmd, alone_ok=claude)
+    if not wait:
         return None
-    rest = ti["command"][m.end():].lstrip()
-    if rest.startswith("&") and not rest.startswith("&&"):
-        return None  # `sleep N &` is already backgrounded
-    secs = float(m.group(1)) * UNITS[m.group(2)]
-    if secs < THRESHOLD:
-        return None
-    return (f"sleep-guard: blocked a foreground `sleep {m.group(1)}{m.group(2)}`.\n"
-            "Waiting for a subagent? Do not poll: end your turn; dsh delivers \"Background subagent … finished\" to you.\n"
-            "Waiting for a command or CI? Use its own watch (`pr-flow watch`, `gh pr checks --watch`) or "
-            "`timeout 300 bash -c 'until <check>; do sleep 5; done'`.\n"
-            "On dsh `job_output` is a tool, not a shell command. Fixed delays under 5s are allowed.")
+    # Not `timeout 300 bash -c '…'`: a stock Mac has no `timeout`, and the check would need a second quoting.
+    loop = "`for i in $(seq 60); do <check> && break; sleep 5; done`"
+    if wait == "loop":
+        lines = ["blocked a foreground polling loop without a limit: if its condition never comes true, it never "
+                 "ends. Nothing ran.", f"Give it a limit: {loop}."]
+    else:
+        lines = [f"blocked a foreground `sleep {wait}`: a fixed wait guesses the timing. Nothing ran.",
+                 f"Run the check now: often it is ready. If not, wait for it with a limit: {loop}."]
+    if dsh:
+        lines.insert(1, "Waiting for a subagent? Do not poll: end your turn; dsh delivers \"Background subagent … "
+                        "finished\" to you. `job_output` is a tool, not a shell command.")
+    if re.search(r"\bgh\s+(?:pr|run|api)\b|\bpr-flow\b", cmd):
+        lines.append("For a PR or CI use its own watch: `pr-flow watch`, `gh pr checks <pr> --watch` or "
+                     "`gh run watch <id>`; for a review, comment or merge `gh event listen` (recent gh).")
+    if claude and not ev.get("agent_id"):  # a foreground subagent loses its background tasks when it ends
+        lines.append("Longer than a few minutes: the same with `run_in_background: true`, then end your turn. "
+                     "You are told when it ends, as with every background task you started: never poll one.")
+    if claude and wait != "loop":
+        lines.append("Only for a rate limit: a `sleep` as its own call is allowed.")
+    return "sleep-guard: " + "\n".join(lines)
 
 
 def main():
