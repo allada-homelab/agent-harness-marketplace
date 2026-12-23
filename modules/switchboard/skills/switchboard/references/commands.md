@@ -22,7 +22,7 @@ it acts as `<user>-terminal`, which can hold leases and post like any session.
 | `lease <resource> join --est <dur> --purpose "<p>"` | Queue (FIFO). Re-joining updates your estimate and purpose. |
 | `lease <resource> leave` | Leave the queue. |
 | `lease <resource> wait [--timeout <dur>]` | Block until you hold it (polls every 15 s); exit 3 at the timeout (default 240m). Run it in the background. |
-| `lease <resource> acquire [--purpose P] [--ttl <dur>]` | Take it now if it is free and you are first in the queue (or the queue is empty). Exit 1 otherwise, with the reason. |
+| `lease <resource> acquire [--purpose P] [--ttl <dur>]` | Take it now if it is free and it is your turn (nobody is queued before you, or each of them let 12 minutes pass). Exit 1 otherwise, with the reason. |
 | `lease <resource> renew [--ttl <dur>]` | Extend your lease (default 60m). |
 | `lease <resource> release --result "<r>" --state "<s>"` | Give it up; records the result, the shared-state statement and an observed snapshot, posts them, and tells the next in queue. `--note` and `--summary` are aliases of `--result`. `--state` is what is left running or was reset, with the command that showed it, or the literal `NOT checked`. A release of an adapter's resource without it is refused. |
 | `lease <resource> kick --note "<why>"` | Remove someone else's lease and tell them directly. Ask them or the user first; it does not stop their processes. `--reason` and `--result` are aliases. |
@@ -36,10 +36,15 @@ resource is enforced and probed.
 
 - A lease lasts `max(est, 60)` minutes unless `--ttl` says otherwise. Each tool call by the holder
   renews it, so it lapses 60 minutes after the holder goes quiet.
+- A lapsed lease on an adapter's resource stays with its holder while the resource serves a
+  checkout's code or the probe can't tell. That ends when the holder was quiet for 2 hours, its
+  process ended, or someone `kick`s it. A session older than 0.14.0 does not check this.
+- Each place in the queue has 12 minutes to take a free resource, counted from the release or the
+  lapse; then the next one may take it. The one that missed its turn keeps its place.
 - It ends early when its holder's Claude Code or pi process exits (the pid is gone) or `/clear`
   (pi: `/new`, `/resume`, `/fork`) replaces the holder session in the same process. One dsh server
-  hosts many sessions, so a dsh session has no pid: it counts as live for 12h after it was last seen. An expired or ended holder's lease is free to the first
-  in the queue, and the takeover is recorded.
+  hosts many sessions, so a dsh session has no pid: it counts as live for 12h after it was last seen. An ended holder's lease is free to the first
+  in the queue. A takeover is recorded, tells the last holder, and prints what still runs.
 - Releasing or losing a lease never stops anything. The observed snapshot in the ledger says what
   was left running. `release` prints what is still running, and warns (and posts, as
   `UNACCOUNTED`) when an observed fact whose name contains `alembic` changed since your `acquire`,
