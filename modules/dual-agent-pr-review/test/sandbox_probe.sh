@@ -38,8 +38,8 @@ grep -q -- '--enable use_legacy_landlock' "$REPO_ROOT/$SCRIPT" \
     || pass "no launch passes --enable use_legacy_landlock"
 
 grep -q 'codex_sandbox_mode >/dev/null$' "$REPO_ROOT/$SCRIPT" \
-    && pass "require_tools calls the probe, so preflight, prepare and run all gate on it" \
-    || fail "require_tools does not call codex_sandbox_mode"
+    && pass "require_peer calls the probe, so preflight, prepare and run all gate on it" \
+    || fail "require_peer does not call codex_sandbox_mode"
 grep -qE -- '--sandbox "\$codex_sandbox"' "$REPO_ROOT/$SCRIPT" \
     && pass "the launch passes the probed mode, not a hard-coded one" \
     || fail "launch does not use the probed sandbox mode"

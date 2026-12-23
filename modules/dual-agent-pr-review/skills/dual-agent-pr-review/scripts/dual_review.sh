@@ -1,24 +1,28 @@
 #!/usr/bin/env bash
 # Orchestrates two independent CLI code reviewers over one PR snapshot: Claude
-# Code and a peer, Codex or Antigravity (agy). Deterministic plumbing only — all
-# judgment (pairing findings, deciding consensus) belongs to the calling agent.
+# Code and a peer — Codex, a second Claude (Sonnet) or Antigravity (agy).
+# Deterministic plumbing only — all judgment (pairing findings, deciding
+# consensus) belongs to the calling agent.
 set -euo pipefail
 
 SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MODULE_VERSION="$(jq -r '.version // "unknown"' "$SKILL_DIR/../../package.json" 2>/dev/null || echo unknown)"
 RUNS_ROOT="${DUAL_REVIEW_RUNS:-$HOME/.claude/dual-review/runs}"
 WORKTREE_ROOT="${DUAL_REVIEW_WORKTREES:-$HOME/.git-worktree}"
-# The peer reviewer. A run dir's config.env overrides this for run and status.
-PEER="${DUAL_REVIEW_PEER:-codex}"
+# The peer reviewer the user named. Empty: prepare picks one (choose_peer) and writes
+# it to the run dir's config.env, which the later commands read.
+PEER="${DUAL_REVIEW_PEER:-}"
 # Neon's effort is part of the model id, so agy gets no separate effort default.
-CODEX_DEFAULT_MODEL="gpt-6.1-terra" CODEX_DEFAULT_EFFORT="high" AGY_DEFAULT_MODEL="gemini-4-neon-medium"
-# When the peer's account is out of credits or quota, the round re-runs the peer
-# slot on this Claude model instead of stopping.
-FALLBACK_MODEL="claude-sonnet-5-6" FALLBACK_EFFORT="high"
+CODEX_DEFAULT_MODEL="gpt-6.2-sol" CODEX_DEFAULT_EFFORT="medium" AGY_DEFAULT_MODEL="gemini-4-neon-medium"
+SONNET_MODEL="claude-sonnet-5-6" SONNET_EFFORT="high"
+# A Codex account runs out within days when it reads every PR. So by default it reads
+# only the first review of a PR of this many changed lines, and only while its 5-hour
+# window has room for one more run (about this many percent) and its week is below this.
+CODEX_MIN_LINES=300 CODEX_RUN_PERCENT=6 CODEX_WEEK_MAX=80
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 info() { echo "  $*" >&2; }
-check_peer() { [[ "$PEER" == codex || "$PEER" == agy ]] || die "peer must be codex or agy, got: $PEER"; }
+check_peer() { [[ "$PEER" == codex || "$PEER" == agy || "$PEER" == sonnet ]] || die "peer must be codex, agy or sonnet, got: $PEER"; }
 # True when a *_failure_cause line says the peer's account is out of credits or quota.
 peer_out_of_credits() { [[ "$1" == "$PEER account is out of "* ]]; }
 
@@ -82,7 +86,7 @@ resolve_codex() {
   found=$(ls -d "$HOME"/.cursor-server/extensions/openai.chatgpt-*/bin/*/codex \
                 "$HOME"/.vscode-server/extensions/openai.chatgpt-*/bin/*/codex 2>/dev/null \
           | sort -V | tail -1) || true
-  [[ -n "$found" && -x "$found" ]] || die "codex CLI not found. Install it (npm i -g @openai/codex) or set CODEX_BIN."
+  [[ -n "$found" && -x "$found" ]] || die "codex CLI not found. Install it (npm i -g @openai/codex), set CODEX_BIN, or use --peer sonnet."
   echo "$found"
 }
 
@@ -119,16 +123,77 @@ resolve_agy() {
 }
 
 require_tools() {
-  check_peer
   command -v claude >/dev/null 2>&1 || die "claude CLI not found on PATH."
   command -v gh  >/dev/null 2>&1 || die "gh CLI not found on PATH."
   command -v jq  >/dev/null 2>&1 || die "jq not found on PATH."
   gh auth status >/dev/null 2>&1 || die "gh is not authenticated. Run: gh auth login"
-  if [[ $PEER == agy ]]; then resolve_agy >/dev/null; return; fi
-  local codex_bin; codex_bin=$(resolve_codex)
-  "$codex_bin" login status >/dev/null 2>&1 \
-    || die "codex ($codex_bin) is not logged in. Run: $codex_bin login"
-  codex_sandbox_mode >/dev/null
+}
+require_peer() {
+  check_peer
+  if [[ $PEER == agy ]]; then resolve_agy >/dev/null; fi
+  if [[ $PEER == codex ]]; then
+    local codex_bin; codex_bin=$(resolve_codex)
+    "$codex_bin" login status >/dev/null 2>&1 \
+      || die "codex ($codex_bin) is not logged in. Run: $codex_bin login, or use --peer sonnet"
+    codex_sandbox_mode >/dev/null
+  fi
+}
+
+# What confines this peer to reading, said before every run: where nothing does, the
+# user has to know.
+sandbox_note() {
+  case "$PEER" in
+    agy) echo "NONE — agy runs with --dangerously-skip-permissions and no --sandbox, so the PR's checkout runs with your credentials, network and agy's user MCP servers" ;;
+    sonnet) echo "Claude's read-only allow-list, as for the first reviewer" ;;
+    *) if [[ "$(uname -s)" != Linux ]]; then echo "seatbelt (macOS, read-only)"
+      elif [[ "$(codex_sandbox_mode)" == read-only ]]; then echo "bubblewrap (read-only probe passed)"
+      else echo "NONE — bubblewrap cannot start in this container, so codex runs danger-full-access; the container is the only boundary (its credentials and network are reachable from the PR's checkout)"; fi ;;
+  esac
+}
+
+# Asks codex's own app-server how full the account's windows are: no model call, about a
+# second. Prints them on one line. Returns 0 when there is room for a run, 1 when there
+# is none, and 2 when nothing says so (no codex, an API-key login, no network, no answer
+# in 10 s).
+codex_room() {
+  local bin out line
+  bin=$(resolve_codex 2>/dev/null) && out=$(mktemp "${TMPDIR:-/tmp}/dual-review-limits.XXXXXX") || return 2
+  # The server ends when its stdin closes, so stdin stays open until the answer is in; a
+  # server that ends without one leaves the last line instead.
+  {
+    printf '%s\n' '{"id":1,"method":"initialize","params":{"clientInfo":{"name":"dual-review","version":"1"}}}' \
+      '{"method":"initialized"}' '{"id":2,"method":"account/rateLimits/read"}'
+    until grep -q '"id":2' "$out"; do sleep 0.2; done
+  } | { run_with_timeout 10 "$bin" app-server 2>/dev/null || true; echo '{"id":2}'; } > "$out" || true
+  line=$(jq -rR --argjson run "$CODEX_RUN_PERCENT" --argjson max "$CODEX_WEEK_MAX" '
+    def say($name): if . then "\($name) \(.usedPercent)% used"
+      + (if .resetsAt then ", resets \(.resetsAt | strflocaltime("%b %d %H:%M"))" else "" end) else empty end;
+    fromjson? | select(.id == 2) | .result // empty
+    | ([.rateLimits.primary, .rateLimits.secondary] | map(values)) as $windows
+    | ($windows | map(select(.windowDurationMins < 1440)) | .[0]) as $hours
+    | ($windows | map(select(.windowDurationMins >= 1440)) | .[0]) as $week
+    | select($hours or $week)
+    | (if .ordinaryUsageAllowed == false or ($hours.usedPercent // 0) + $run > 100
+         or ($week.usedPercent // 0) >= $max then "full " else "room " end)
+      + ([($hours | say("5 hours")), ($week | say("week"))] | join("; "))' "$out" 2>/dev/null) || line=""
+  rm -f "$out"
+  [[ -n "$line" ]] || return 2
+  echo "${line#* }"
+  [[ "$line" == room* ]]
+}
+
+# The peer when the user named none. Sets PEER and PEER_WHY, which every report repeats.
+# An unreadable limit picks Codex: a run its account then refuses falls back to Sonnet.
+# A codex that cannot run here stops a review only when the user named it.
+choose_peer() {
+  local lines="$1" earlier="$2" limit why rc=0
+  PEER=sonnet
+  if [[ -n "$earlier" ]]; then PEER_WHY="Codex reads only the first review of a PR"; return; fi
+  if (( lines < CODEX_MIN_LINES )); then PEER_WHY="$lines changed lines, and Codex reads PRs from $CODEX_MIN_LINES"; return; fi
+  why=$( (PEER=codex; require_peer) 2>&1 ) || { PEER_WHY="Codex cannot run here: ${why#ERROR: }"; return; }
+  limit=$(codex_room) || rc=$?
+  if [[ $rc -eq 1 ]]; then PEER_WHY="the Codex limit has no room: $limit"; return; fi
+  PEER=codex PEER_WHY="first review of $lines changed lines; Codex limit: ${limit:-could not be read}"
 }
 
 # Names why a codex round failed, from its own output. Every cause listed here
@@ -248,43 +313,40 @@ cmd_preflight() {
   echo "claude : $(command -v claude) ($(claude --version 2>/dev/null | head -1))"
   echo "gh     : authenticated"
   echo "runs   : $RUNS_ROOT"
+  if [[ -z "$PEER" ]]; then
+    echo "peer   : prepare picks it — codex for the first review of a PR of $CODEX_MIN_LINES or more changed lines while its limit has room, else sonnet"
+    return
+  fi
+  require_peer
   echo "peer   : $PEER"
-  # Login status does not prove the account can answer: an exhausted workspace
-  # still reports logged in, then fails every round. One tiny call settles it.
+  echo "sandbox: $(sandbox_note)"
+  if [[ $PEER == sonnet ]]; then return; fi
   local peer_bin; peer_bin=$(resolve_"$PEER")
   echo "$PEER  : $peer_bin ($("$peer_bin" --version 2>/dev/null | head -1))"
-  local probe_dir; probe_dir=$(mktemp -d "${TMPDIR:-/tmp}/dual-review-probe.XXXXXX")
-  local probe=() out probe_rc=0 answer
-  if [[ $PEER == agy ]]; then
-    probe=("$peer_bin" -p "Reply with the single word OK." --model "$AGY_DEFAULT_MODEL"
-      --dangerously-skip-permissions --disable-slash-commands --output-format stream-json)
-    out=agy.stream.jsonl
-  else
-    probe=("$peer_bin" exec --skip-git-repo-check --ephemeral
-      --model "$CODEX_DEFAULT_MODEL" --sandbox "$(codex_sandbox_mode)" --ignore-user-config -c approval_policy='"never"'
-      --output-last-message "$probe_dir/codex.raw.json" "Reply with the single word OK.")
-    out=codex.stdout
+  if [[ $PEER == codex ]]; then
+    local limit rc=0; limit=$(codex_room) || rc=$?
+    [[ $rc -ne 1 ]] || limit="no room ($limit); a round it refuses runs as $SONNET_MODEL/$SONNET_EFFORT"
+    echo "codex limit : ${limit:-could not be read}"
+    return
   fi
-  ( cd "$probe_dir" && run_with_timeout 120 "${probe[@]}" </dev/null >"$probe_dir/$out" 2>"$probe_dir/$PEER.log" ) \
-    || probe_rc=$?
-  echo "$probe_rc" > "$probe_dir/$PEER.exit"
-  if [[ $PEER == agy ]]; then
-    answer=$(jq -r 'select(.event == "result") | .result.response' "$probe_dir/$out" 2>/dev/null || true)
-  else answer=$(cat "$probe_dir/codex.raw.json" 2>/dev/null || true); fi
-  local probe_note=answered
+  # agy has no free way to ask: an exhausted account still reports logged in, then fails
+  # every round. One tiny call settles it.
+  local probe_dir probe_rc=0 answer probe_note=answered
+  probe_dir=$(mktemp -d "${TMPDIR:-/tmp}/dual-review-probe.XXXXXX")
+  ( cd "$probe_dir" && run_with_timeout 120 "$peer_bin" -p "Reply with the single word OK." --model "$AGY_DEFAULT_MODEL" \
+      --dangerously-skip-permissions --disable-slash-commands --output-format stream-json \
+      </dev/null >agy.stream.jsonl 2>agy.log ) || probe_rc=$?
+  echo "$probe_rc" > "$probe_dir/agy.exit"
+  answer=$(jq -r 'select(.event == "result") | .result.response' "$probe_dir/agy.stream.jsonl" 2>/dev/null || true)
   if [[ $probe_rc -ne 0 ]] || ! grep -qi ok <<<"$answer"; then
-    local cause; cause=$(AGENT_TIMEOUT=120 "${PEER}_failure_cause" "$probe_dir")
-    [[ -n "$cause" ]] || cause="cause unknown; its log follows: $(tail -5 "$probe_dir/$PEER.log" 2>/dev/null)"
+    local cause; cause=$(AGENT_TIMEOUT=120 agy_failure_cause "$probe_dir")
+    [[ -n "$cause" ]] || cause="cause unknown; its log follows: $(tail -5 "$probe_dir/agy.log" 2>/dev/null)"
     rm -rf "$probe_dir"
-    peer_out_of_credits "$cause" || die "$PEER could not answer a one-line probe (exit $probe_rc): $cause"
-    probe_note="$cause; until then each round runs the peer as $FALLBACK_MODEL/$FALLBACK_EFFORT"
+    peer_out_of_credits "$cause" || die "agy could not answer a one-line probe (exit $probe_rc): $cause"
+    probe_note="$cause; until then each round runs the peer as $SONNET_MODEL/$SONNET_EFFORT"
   fi
   rm -rf "$probe_dir"
-  echo "$PEER probe : $probe_note"
-  if [[ $PEER == agy ]]; then echo "agy sandbox : NONE — agy runs with --dangerously-skip-permissions and no --sandbox, so the PR's checkout runs with your credentials, network and agy's user MCP servers"
-  elif [[ "$(uname -s)" != Linux ]]; then echo "codex sandbox : seatbelt (macOS, read-only)"
-  elif [[ "$(codex_sandbox_mode)" == read-only ]]; then echo "codex sandbox : bubblewrap (read-only probe passed)"
-  else echo "codex sandbox : NONE — bubblewrap cannot start in this container, so codex runs danger-full-access; the container is the only boundary (its credentials and network are reachable from the PR's checkout)"; fi
+  echo "agy probe : $probe_note"
 }
 
 # ── existing PR discussion ───────────────────────────────────────────────────
@@ -424,6 +486,17 @@ find_related_prs() {
   grep -q '(merged)' <<<"$prs"
 }
 
+# The finished runs of a PR, oldest first, as `<start> <head> <base> <run dir>` lines; the
+# start is the end of the folder's name.
+finished_runs() {
+  local url="$1" meta dir
+  grep -lF "$url" "$RUNS_ROOT"/*/pr.json 2>/dev/null | while IFS= read -r meta; do
+    dir="${meta%/pr.json}"
+    [[ ! -s "$dir/final.md" ]] || jq -r --arg u "$url" --arg d "$dir" --arg start "${dir: -15}" \
+      'select(.url == $u) | "\($start) \(.headRefOid) \(.baseRefName) \($d)"' "$meta"
+  done | sort
+}
+
 # Re-review: writes prior.md (the prior run's ledger) and delta.patch (prior head
 # → current head) into run_dir, and prints the brief's re-review note.
 write_prior() {
@@ -493,8 +566,8 @@ fill_template() {
 # a detached worktree at the PR head so file reads land on the right revision.
 cmd_prepare() {
   local pr="" task="" claude_model="claude-opus-5-6" claude_effort="medium"
-  local peer_model="" peer_effort timeout_s=2400  # peer_effort unset = the peer's default
-  local since="" context_repos=()
+  local peer_model="" peer_effort="" timeout_s=2400
+  local since="" force="" context_repos=()
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --pr)            pr="$2"; shift 2 ;;
@@ -506,6 +579,7 @@ cmd_prepare() {
       --peer-effort)   peer_effort="$2"; shift 2 ;;
       --timeout)       timeout_s="$2"; shift 2 ;;
       --since)         since="$2"; shift 2 ;;
+      --force)         force=1; shift ;;
       --context-repo)  [[ -d "$2" ]] || die "--context-repo: no such directory: $2"
                        context_repos+=("$(cd "$2" && pwd)"); shift 2 ;;
       *) die "unknown flag: $1" ;;
@@ -513,14 +587,8 @@ cmd_prepare() {
   done
   [[ -n "$pr" ]] || die "--pr is required (URL or number)"
   [[ -n "$task" ]] || task="Do a thorough review. Surface any issues or bugs as blocking or non-blocking."
-  check_peer
-  if [[ $PEER == agy ]]; then
-    [[ -n "$peer_model" ]] || peer_model="$AGY_DEFAULT_MODEL"
-    peer_effort="${peer_effort-}"
-  else
-    [[ -n "$peer_model" ]] || peer_model="$CODEX_DEFAULT_MODEL"
-    peer_effort="${peer_effort-$CODEX_DEFAULT_EFFORT}"
-  fi
+  # A model or an effort needs a peer to belong to.
+  [[ -n "$PEER" || -z "$peer_model$peer_effort" ]] || die "--peer-model and --peer-effort need --peer"
   if [[ -n "$since" ]]; then
     [[ -f "$since/config.env" && -f "$since/pr.json" ]] || die "--since: $since is not a dual-review run dir"
   fi
@@ -548,6 +616,27 @@ cmd_prepare() {
   head_oid=$(jq -r .headRefOid <<<"$meta")
   # Named after the PR's repository: the checkout may be a worktree named after a branch.
   slug="${owner_repo##*/}-pr${num}-$(date +%Y%m%d-%H%M%S)"
+
+  # A commit reviewed before has its answer already; an older one makes this a re-review.
+  local runs same
+  runs=$(finished_runs "$(jq -r .url <<<"$meta")" || true)
+  same=$(awk -v h="$head_oid" -v b="$(jq -r .baseRefName <<<"$meta")" '$2 == h && $3 == b' <<<"$runs" | tail -1 | cut -d' ' -f4-)
+  if [[ -n "$same" && -z "$force" ]]; then
+    info "ALREADY REVIEWED: this commit has a finished review, so no new one was started. Its result, from $same/final.md:"
+    cat "$same/final.md" >&2
+    info "To review the same commit again: prepare --force"
+    exit 3
+  fi
+  [[ -n "$since" ]] || since=$(tail -1 <<<"$runs" | cut -d' ' -f4-)
+
+  PEER_WHY="named by the user"
+  [[ -n "$PEER" ]] || choose_peer "$(jq '.additions + .deletions' <<<"$meta")" "$since"
+  require_peer
+  case "$PEER" in
+    agy)   : "${peer_model:=$AGY_DEFAULT_MODEL}" ;;
+    codex) : "${peer_model:=$CODEX_DEFAULT_MODEL}" "${peer_effort:=$CODEX_DEFAULT_EFFORT}" ;;
+    *)     : "${peer_model:=$SONNET_MODEL}" "${peer_effort:=$SONNET_EFFORT}" ;;
+  esac
 
   local run_dir="$RUNS_ROOT/$slug"
   local wt="$WORKTREE_ROOT/${owner_repo##*/}/pr-${num}-review"
@@ -671,6 +760,7 @@ repository is tagged \`INFERRED:\` in \`evidence\`, which keeps its finding non-
     "PEER=$PEER" \
     "PEER_MODEL=$peer_model" \
     "PEER_EFFORT=$peer_effort" \
+    "PEER_WHY=$PEER_WHY" \
     "AGENT_TIMEOUT=$timeout_s" \
     "SKILL_VERSION=$MODULE_VERSION" \
     "PRIOR_RUN=$since" \
@@ -692,7 +782,7 @@ repository is tagged \`INFERRED:\` in \`evidence\`, which keeps its finding non-
   mkdir -p "$run_dir/round1"
   local who prefix
   for who in claude "$PEER"; do
-    case "$who" in claude) prefix=CC- ;; agy) prefix=AG- ;; *) prefix=CX- ;; esac
+    case "$who" in claude) prefix=CC- ;; agy) prefix=AG- ;; sonnet) prefix=SN- ;; *) prefix=CX- ;; esac
     jq --arg rd "$run_dir" --arg mb "$merge_base" --arg id "$prefix" --arg task "$task" \
       --arg stacked "$stacked_note" --arg related "$related_note" --arg prior "$prior_note" --arg context "$context_note" '
       {PR_URL: .url, PR_TITLE: .title, PR_AUTHOR: .author.login,
@@ -709,6 +799,8 @@ repository is tagged \`INFERRED:\` in \`evidence\`, which keeps its finding non-
   info "existing comments: $n_comments total, $n_live unresolved and current"
   [[ -z "$since" ]] || info "re-review of $since (prior head $prior_head) — see prior.md"
   info "skill version: $MODULE_VERSION"
+  info "second reviewer: $peer_model${peer_effort:+/$peer_effort} — $PEER_WHY"
+  info "its sandbox: $(sandbox_note)"
   echo "$run_dir"
 }
 
@@ -789,20 +881,30 @@ cmd_run() {
   done | sort -u)
   [[ -z "$unfilled" ]] || die "unfilled placeholders in $dir prompts: $unfilled"
 
+  # Codex reads the PR once and later only defends its own blocking findings, which is
+  # what round3 holds. Sonnet takes its other rounds, and round3 too when round 1 had to
+  # fall back to Sonnet: those findings are not Codex's.
+  local standin=""
+  if [[ $PEER == codex && $schema != findings ]]; then
+    if [[ $round != round3 ]]; then standin="codex runs only round1 and round3"
+    elif grep -q fallback "$run_dir/round1/codex.status" 2>/dev/null; then standin="round1 fell back to it"; fi
+  fi
+
   # Both reviewers read untrusted PR content (diff, description, comments) from a
   # worktree whose .claude/ and .codex/ the PR author controls, so claude and
   # codex each run on an allow-list with no network, no inherited user config,
   # and no MCP or skills. agy has no such flags.
-  local peer_bin codex_iso=()
-  peer_bin=$(resolve_"$PEER")
-  if [[ $PEER == codex ]]; then
+  local peer_bin="" codex_iso=()
+  [[ $PEER == sonnet || -n "$standin" ]] || peer_bin=$(resolve_"$PEER")
+  if [[ $PEER == codex && -z "$standin" ]]; then
     # --ignore-user-config drops user MCP servers and project trust entries (so the
     # PR's own .codex/ layers stay untrusted); --ignore-rules drops execpolicy rules
     # that could run commands outside the sandbox; apps traffic bypasses the sandbox.
+    # The user's skills list costs about 6k tokens a call and no reviewer needs it.
     local codex_sandbox; codex_sandbox=$(codex_sandbox_mode)
     codex_iso=(--sandbox "$codex_sandbox" --add-dir "$RUN_DIR"
       --ignore-user-config --ignore-rules
-      -c approval_policy='"never"' -c features.apps=false
+      -c approval_policy='"never"' -c features.apps=false -c skills.include_instructions=false
       -c web_search='"disabled"' -c shell_environment_policy.inherit='"core"')
   fi
   # --setting-sources "" keeps the PR's .claude/settings.json and the user's allow
@@ -868,8 +970,20 @@ Every other shell command (ls, cat, grep, find, rg, sed) is denied — read and 
     settle_claude claude claude ok
   }
 
+  # A second Claude in the peer's place: the Claude side's flags, but the peer's prompt and
+  # file names, so later rounds read it as the peer. The Claude side's answer may already
+  # be there, so it is denied those files. <why> says why it is not the peer itself.
+  run_claude_as_peer() {
+    local model="$1" effort="$2" why="${3:-}"
+    launch_claude "$PEER" "$model" "$effort" "$dir/claude.*"
+    wait $! || true
+    settle_claude "$PEER" "peer $model/$effort${why:+ ($why)}" "ok${why:+ — peer: $model/$effort ($why)}"
+  }
+
   run_peer() {
     local who="$PEER"
+    if [[ $who == sonnet ]]; then run_claude_as_peer "$PEER_MODEL" "$PEER_EFFORT"; return; fi
+    if [[ -n "$standin" ]]; then run_claude_as_peer "$SONNET_MODEL" "$SONNET_EFFORT" "$standin"; return; fi
     if [[ $who == codex ]]; then
       launch_side "$dir" codex "$dir/codex.stdout" \
         "$peer_bin" exec "$(cat "$dir/codex.prompt.md")" \
@@ -919,15 +1033,9 @@ Every other shell command (ls, cat, grep, find, rg, sed) is denied — read and 
     else cause="no valid JSON answer; see $who.log"; fi
     echo "failed (exit $(cat "$dir/$who.exit" 2>/dev/null || echo '?')): $cause" > "$dir/$who.status"
     peer_out_of_credits "$cause" || return 0
-    # Out of credits: re-run the peer slot now as Claude, with the Claude side's
-    # flags but the peer's prompt and file names, so later rounds read it as the
-    # peer. The Claude side's answer may already be there, so it is denied those files.
-    local fb="$FALLBACK_MODEL/$FALLBACK_EFFORT (fallback: $who out of credits)"
     archive_attempt "$dir" "$who"
-    info "$who: out of credits — re-running the peer as $fb"
-    launch_claude "$who" "$FALLBACK_MODEL" "$FALLBACK_EFFORT" "$dir/claude.*"
-    wait $! || true
-    settle_claude "$who" "peer $fb" "ok — peer: $fb"
+    info "$who: out of credits — re-running the peer as $SONNET_MODEL/$SONNET_EFFORT"
+    run_claude_as_peer "$SONNET_MODEL" "$SONNET_EFFORT" "fallback: $who out of credits"
   }
 
   # Each side settles on its own, so a peer out of credits starts its fallback at
@@ -990,6 +1098,7 @@ cmd_status() {
   local dir="$run_dir/$round"
   # shellcheck disable=SC1091
   source "$run_dir/config.env"
+  echo "second reviewer: ${PEER_MODEL:-$PEER}${PEER_EFFORT:+/$PEER_EFFORT}${PEER_WHY:+ — $PEER_WHY}"
   for who in claude "$PEER"; do
     if [[ -f "$dir/$who.status" ]]; then
       local n; n=$(jq -r '(.findings // .verdicts // .assessments // []) | length' "$dir/$who.json" 2>/dev/null || echo 0)
@@ -1040,13 +1149,16 @@ cmd_cleanup() {
 usage() {
   cat <<'USAGE'
 usage: dual_review.sh <command>
-  preflight [--peer codex|agy]
+  preflight [--peer codex|agy|sonnet]
   prepare --pr <url|number> --task <text>
           [--claude-model claude-opus-5-6] [--claude-effort medium]
-          [--peer codex|agy]   (default: $DUAL_REVIEW_PEER, else codex)
+          [--peer codex|agy|sonnet]   (default: $DUAL_REVIEW_PEER, else codex for the first
+            review of 300+ changed lines while its limit has room, else sonnet)
           [--peer-model <model>] [--peer-effort <effort>] [--timeout 2400]
-            codex: gpt-6.1-terra / high · agy: gemini-4-neon-medium / none
-          [--since <prior run_dir>] [--context-repo <path>]...
+            codex: gpt-6.2-sol / medium · sonnet: claude-sonnet-5-6 / high · agy: gemini-4-neon-medium / none
+          [--since <prior run_dir>]   (default: this PR's newest finished run)
+          [--context-repo <path>]...
+          [--force]   review a commit that already has a finished review (without it: exit 3)
   run     [--only claude|<peer>] <run_dir> <round> <findings|verdicts|comment-verdicts>
   status  <run_dir> <round>
   render  <template> <run_dir> [KEY=VALUE]... [--from <values.json>]
