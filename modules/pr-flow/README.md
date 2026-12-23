@@ -174,14 +174,17 @@ not on a checkout, so a conflict leaves no half-done merge or rebase behind.
   meanwhile (`--force-with-lease` with the exact commit). A PR of somebody else, from a fork, or from a long-lived
   branch such as `dev` is named and left alone, and so is what stands on it.
 - **Commits of a merged PR below** (a squash merge leaves them out of the base) are not repeated; `sync` names them.
+  When that PR's change is not in the base now, as after a revert, it stops and asks.
 - **It stops at the first thing it cannot decide** (exit 11): the branches below are done and pushed, that one and
   those above are unchanged, and the output gives the commands to run by hand and the `sync` that goes on after
   them. That is a conflict; a change that only a merge commit holds, which a rebase drops; or commits that left the
-  branch below but are still here, as after a PR was split or a commit there amended.
+  branch below but are still here, as after a PR was split. (A commit that was only amended below is recognized by its
+  author, date and subject.)
 - **It checks first and changes nothing when** origin cannot be read, a branch and its copy on origin each have
   commits the other lacks, or a worktree could not follow (uncommitted changes to tracked files, an untracked
   file in the way, a rebase in progress, a folder that is gone). A commit made while it pushes stays on
-  its branch: `sync` exits 2 and gives the command that puts it on the new commits.
+  its branch: `sync` exits 2 and gives the command that puts it on the new commits. As with any git merge, a
+  gitignored file that the base now tracks is replaced.
 - **Backups**: the replaced commits stay under `refs/pr-flow-backup/<time>/<local|origin>/<branch>` in the local
   repo for 30 days. The next backup after that removes them.
 
@@ -215,7 +218,7 @@ reports `teardown ok`. `teardown` run from a shell inside the worktree it would 
 - `teardown <branch> --discard` is for work the user said to throw away: it also takes a branch that is not merged
   (a closed PR, an abandoned try) and uncommitted changes. It keeps the branch, origin's copy and the worktree's
   files as they are on disk as a backup (see Sync) and prints the command that brings them back; gitignored files are
-  not kept. It refuses when it cannot make that backup: origin cannot be read, a rebase is in progress, or a
+  not kept. It refuses when it cannot make that backup: origin cannot be read, the branch is checked out in the main checkout, a rebase is in progress, or a
   repository inside the worktree (a submodule, a clone) has work that is on no remote. It deletes origin's branch, which closes an open PR, only when a PR of the user's has it. `gc` never
   discards.
 - `gc --dry-run` reports which worktrees would be swept without removing anything or invoking

@@ -1454,14 +1454,18 @@ def copy_commits(root, commits, onto):
 def fork_point(root, tip, tracking, candidates):
     """(where the commits of `tip`'s own start, commits only the user can place). The start is the nearest of its meeting
     points with `candidates`, the commits it may have been built on. Commits after it that were once on origin's branch
-    `tracking` and are not in candidates[0] now were either replaced there or moved up into this branch."""
+    `tracking` and are not in candidates[0] now moved up into this branch, or were replaced there. A replaced commit keeps its
+    author, date and subject, unless somebody reworded it."""
     def nearest(commits):
         return min(filter(None, commits), key=lambda m: int(git("rev-list", "--count", f"{m}..{tip}", cwd=root)), default=None)
     start = nearest([git("merge-base", c, tip, cwd=root, check=False) for c in candidates])
     if not start:
         raise Fail(f"{tip[:7]} shares no history with {tracking}")
     once = nearest([start, git("merge-base", "--fork-point", tracking, tip, cwd=root, check=False)])
-    unclear = own_commits(root, candidates[0], once, start)
+    def identity(*commits):
+        return dict(line.split(" ", 1) for line in git("log", "--format=%H %an %ae %at %s", *commits, cwd=root).splitlines())
+    there = set(identity(f"{once}..{candidates[0]}").values()) if once != start else ()
+    unclear = [c for c in own_commits(root, candidates[0], once, start) if identity("--no-walk", c)[c] not in there]
     return (start if unclear else once), unclear
 
 
@@ -1488,11 +1492,11 @@ def busy_checkout(root, branch):
         for rebase in ("rebase-merge", "rebase-apply"):
             head = d / rebase / "head-name"   # git lists a worktree in a rebase as on no branch
             if head.is_file() and head.read_text().strip() == f"refs/heads/{branch}":
-                where = root if d == common else Path((d / "gitdir").read_text().strip()).parent
+                where = root if d == common else (d / (d / "gitdir").read_text().strip()).resolve().parent
                 return where, f"{where} is in the middle of a rebase of {branch}: finish it, or git rebase --abort"
     where = next((path for path, b in worktrees(root) if b == branch), None)
     if where is not None and not where.is_dir():
-        return where, f"{branch} is checked out in {where}, a folder that is gone from here"
+        return where, f"{branch} is checked out in {where}, a folder that is gone from here; if it was deleted: git -C {root} worktree remove {where}"
     return where, None
 
 
@@ -1579,13 +1583,15 @@ def cmd_sync(a):
                 break
             x.new = write_commit(root, tree, [x.source, below], f"Merge branch '{base}' into {branch}")
             continue
-        built_on = [below, *([c for c in (x.parent.origin, x.parent.source) if c] if x.parent else
-                             merged_heads(root, base, x.source, onto))]
+        merged, reverted = (None, False) if x.parent else merged_part(root, base, x.source, onto)
+        built_on = [below, *(c for c in ((x.parent.origin, x.parent.source) if x.parent else (merged,)) if c and not reverted)]
         fork, unclear = fork_point(root, x.source, f"refs/remotes/origin/{below_name}", built_on)
-        again = f"then pr-flow -C {root} sync {x.branch} --rebase"
+        ask = f"it holds commits that were on {below_name} and are not there now: %s. Do they belong to this PR?"
+        if reverted and (unclear := own_commits(root, below, merged, fork)):
+            ask = f"it holds commits of a merged PR whose change is not in {base} now, as after a revert: %s. Should it bring them back?"
+        again = f"then pr-flow -C {root} sync {branch} --rebase"
         if unclear:
-            stop = x, (f"it holds commits that were on {below_name} and are not there now: {named(root, unclear)}. "
-                       "Do they belong to this PR?"), (f"git rebase --onto {below[:12]} {fork[:12]} keeps them, "
+            stop = x, ask % named(root, unclear), (f"git rebase --onto {below[:12]} {fork[:12]} keeps them, "
                                                        f"git rebase --onto {below[:12]} {unclear[-1][:12]} leaves them out; {again}")
             break
         new, conflict = copy_commits(root, own_commits(root, below, x.source, fork), below)
@@ -1618,13 +1624,13 @@ def cmd_sync(a):
             wt, busy = busy_checkout(root, x.branch)
             if busy:
                 raise Fail(f"{busy}; nothing was changed")
-            if wt and git("status", "--porcelain", "--untracked-files=no", cwd=wt):
+            if wt and git("status", "--porcelain", "--untracked-files=no", "--ignore-submodules", cwd=wt):
                 raise Fail(f"{wt} has uncommitted changes on {x.branch}, which this would move; nothing was changed. Commit them first")
             if wt:
                 try:
                     git("read-tree", "-n", "-m", "-u", x.local, x.new, cwd=wt)
                 except Fail as e:
-                    raise Fail(f"{wt} cannot move to the new commits, nothing was changed: {e}") from e
+                    raise Fail(f"{wt} cannot move to the new commits, nothing was changed: {str(e).split('): ', 1)[-1]}") from e
             checkouts[x.branch] = wt
         if x.origin and x.source != x.origin and (hits := private_name_hits(base, x.branch, "", root, x.new)) and is_public(root):
             raise Fail(f"this repo is public and {x.branch} would publish names listed in {PRIVATE_WORDS}; nothing was changed:\n  "
@@ -1647,14 +1653,14 @@ def cmd_sync(a):
                 git("update-ref", f"refs/heads/{x.branch}", x.new, x.local, cwd=root)
             elif (now := commit_of(wt, "HEAD")) == x.local:
                 git("reset", "-q", "--keep", x.new, cwd=wt)
+                if re.search("^:[0-7]+ 160000 ", git("diff", "--raw", x.local, x.new, cwd=root), re.M):
+                    print(f"it moved a submodule; before you commit there: git -C {wt} submodule update")
             else:
                 raise Fail(f"it moved to {now[:7]} meanwhile")
         except (Fail, _Gone) as e:
             left_behind.append(f"{x.branch} ({e}). In {wt or 'a worktree of it'}: git rebase --onto {x.new[:12]} {x.local[:12]}")
     if kept:
         print(f"the commits before this are kept for {BACKUP_DAYS} days: git for-each-ref {kept}")
-    if left_behind:
-        raise Fail("pushed, but these local branches still hold the old commits:\n  " + "\n  ".join(left_behind))
     if stop:
         x, what, by_hand = stop
         wt = busy_checkout(root, x.branch)[0]
@@ -1667,12 +1673,15 @@ def cmd_sync(a):
         where = f"In {wt or f'a worktree ({make})'}: {by_hand}" if by_hand else ""
         left = [y.url for y in layers[layers.index(x) + 1:]]
         print(f"{x.url}: {what}. {where}".rstrip() + (f"\nnot reached: {', '.join(left)}" if left else ""))
+    if left_behind:
+        raise Fail("pushed, but these local branches still hold the old commits:\n  " + "\n  ".join(left_behind))
+    if stop:
         return done("sync", "conflict", x.url)
     return done("sync", "ok", "pushed; watch each PR again" if push else "moved here; nothing to push" if moved else "already up to date")
 
 
-def merged_heads(root, base, tip, onto):
-    """[the newest commit of `tip` that a PR merged into `base` holds], or []. A squash or rebase merge leaves such commits
+def merged_part(root, base, tip, onto):
+    """(the newest commit of `tip` that a PR merged into `base` holds, or None; whether that PR's change is gone from the base). A squash or rebase merge leaves such commits
     out of the base, so without this they would count as this branch's own. The PR may have got more commits since."""
     heads = [p["headRefOid"] for p in json.loads(gh("pr", "list", "--state", "merged", "--base", base, "--limit", "100", "--json",
                                                     "headRefOid", cwd=root))]
@@ -1680,9 +1689,14 @@ def merged_heads(root, base, tip, onto):
             if line.endswith(tuple("0123456789")) and " commit " in line]
     own = git("rev-list", "--topo-order", f"{onto}..{tip}", cwd=root).split()
     rest = set(git("rev-list", "--stdin", cwd=root, input="\n".join([tip, f"^{onto}", *(f"^{h}" for h in here)]) + "\n").split())
-    if found := [c for c in own if c not in rest][:1]:
-        print(f"left out, a merged PR has them: {named(root, own_commits(root, onto, found[0], onto)) or found[0][:7]}")
-    return found
+    found = next((c for c in own if c not in rest), None)
+    if not found:
+        return None, False
+    tree, conflicts = three_way(root, None, onto, next(h for h in here if is_ancestor(root, found, h)))
+    if not conflicts and tree != git("rev-parse", f"{onto}^{{tree}}", cwd=root):
+        return found, True
+    print(f"left out, a merged PR has them: {named(root, own_commits(root, onto, found, onto)) or found[:7]}")
+    return found, False
 
 
 def back_up_discarded(root, branch, wt):
@@ -1702,7 +1716,7 @@ def back_up_discarded(root, branch, wt):
                 if entry.startswith("160000 ") and (wt / (inner := entry.split("\t")[1]) / ".git").exists():
                     # A repository inside this one: git keeps only the number of its commit.
                     if (git("status", "--porcelain", cwd=wt / inner) or
-                            git("log", "--format=%h", "HEAD", "--branches", "--glob=refs/stash", "--not", "--remotes", cwd=wt / inner)):
+                            git("log", "--format=%h", "HEAD", "--branches", "--glob=refs/stash*", "--not", "--remotes", cwd=wt / inner)):
                         raise Fail(f"{wt / inner} is a repository of its own with work that is on no remote, which the backup "
                                    "cannot hold; nothing was deleted. Push it or move it out first")
             tree = git("write-tree", cwd=wt, env=env)
@@ -1890,16 +1904,16 @@ def teardown(ctx, branch, dry_run=False, already_merged=False, discard=False):
     if dry_run:
         print(f"would remove {wt}, delete {branch} locally and delete origin/{branch}")
         return
+    lease = ()
+    if discard:   # first, since it refuses what it cannot keep
+        origin = back_up_discarded(root, branch, wt)
+        lease = (f"--force-with-lease=refs/heads/{branch}:{origin or ''}",)   # delete only what the backup holds
     if wt is not None:
         devc_down(host_path(wt, root))
         if user := container_using(host_path(wt, root)):
             raise Fail(f"the running container {user} mounts {wt}; kept the worktree and the branch. Once nothing "
                        f"uses it: {teardown_command(ctx, branch)}")
         stop_worktree_procs(wt)
-    lease = ()
-    if discard:
-        origin = back_up_discarded(root, branch, wt)
-        lease = (f"--force-with-lease=refs/heads/{branch}:{origin or ''}",)   # delete only what the backup holds
     if wt is not None:
         git("worktree", "remove", "--force", wt, cwd=root)
     git("branch", "-D", branch, cwd=root)

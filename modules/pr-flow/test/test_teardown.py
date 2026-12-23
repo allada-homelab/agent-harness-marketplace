@@ -983,7 +983,7 @@ def test_teardown_discard_never_deletes_a_commit_pushed_after_the_backup(repo, t
     assert git("log", "-1", "--format=%s", "feat/w", cwd=origin) == "theirs"
 
 
-@pytest.mark.parametrize("work", ["none", "commit", "edit"])
+@pytest.mark.parametrize("work", ["none", "commit", "edit", "stash"])
 def test_teardown_discard_refuses_work_in_a_repository_inside_the_worktree(repo, tmp_path, work):
     root, _ = repo
     lib = tmp_path / "lib"
@@ -996,7 +996,11 @@ def test_teardown_discard_refuses_work_in_a_repository_inside_the_worktree(repo,
         git(*ids, "commit", "-q", "--allow-empty", "-m", "only here", cwd=wt / "lib")
     elif work == "edit":
         (wt / "lib" / "f").write_text("x\n")
-    r = discard(root, "w")
+    elif work == "stash":
+        git(*ids, "submodule", "--quiet", "foreach", "echo x > f && git add f && git -c user.name=t -c user.email=t@e stash -q", cwd=wt)
+    devc, log = fake_devc(tmp_path)
+    r = run("teardown", "w", "--discard", cwd=root, env={"PR_FLOW_DEVC": str(devc)}, replay={})
+    assert log.exists() == (work == "none")   # a refusal comes before the dev container is taken down
     assert (r.returncode, wt.exists()) == ((0, False) if work == "none" else (2, True)), r.stderr
     assert work == "none" or "repository of its own" in r.stderr
 

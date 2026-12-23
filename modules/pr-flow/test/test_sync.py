@@ -379,3 +379,70 @@ def test_sync_names_steps_that_work_when_the_local_branch_is_behind(repo, tmp_pa
 def test_sync_refuses_a_branch_that_is_not_a_prs(repo, branch):
     root, _ = repo
     assert sync(root, branch, open_prs=[]).returncode == 2
+
+
+def test_sync_takes_a_commit_amended_below_as_replaced(repo):
+    root, origin = repo
+    a = layer(root, "a", a1="a1\n", a2="a2\n")
+    layer(root, "b", "feat/a", b1="b1\n")
+    (a / "a2").write_text("a2, better\n")
+    git("commit", "-q", "-a", "--amend", "--no-edit", cwd=a)
+    git("push", "-q", "--force-with-lease", "origin", "feat/a", cwd=a)
+    r = sync(root, "a", "--rebase", open_prs=[row(1, "feat/a"), row(2, "feat/b", "feat/a")])
+    assert r.returncode == 0, r.stderr + r.stdout
+    assert subjects(origin, "feat/a..feat/b") == ["b1: b1"] and git("show", "feat/b:a2", cwd=origin) == "a2, better"
+
+
+def test_sync_goes_on_with_every_pr_on_the_same_parent_after_a_conflict(repo):
+    root, origin = repo
+    on_main(root, "f", "1\n2\n3\n4\n5\n")
+    layer(root, "a", f="1\n2\n3\n4\nfive\n")
+    b = layer(root, "b", "feat/a", v="mine\n")
+    layer(root, "c", "feat/a", c="c\n")
+    on_main(root, "f", "1\ntwo\n3\n4\n5\n")   # so that the rebase changes the patch of a's commit
+    on_main(root, "v", "main\n")
+    prs = [row(1, "feat/a"), row(2, "feat/b", "feat/a"), row(3, "feat/c", "feat/a")]
+    r = sync(root, "a", "--rebase", open_prs=prs)
+    assert r.returncode == 11 and "sync feat/a --rebase" in r.stdout, r.stdout + r.stderr
+    resolve(b, r.stdout, "v")
+    r = sync(root, "a", "--rebase", open_prs=prs)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert subjects(origin, "feat/a..feat/b") == ["v: mine"] and subjects(origin, "feat/a..feat/c") == ["c: c"]
+
+
+def test_sync_asks_about_a_merged_pr_that_was_reverted(repo):
+    root, origin = repo
+    layer(root, "a", a1="a1\n", a2="a2\n")
+    head = tip(origin, "feat/a")
+    git("merge", "-q", "--squash", "feat/a", cwd=root)
+    git("commit", "-q", "-m", "a, squashed", cwd=root)
+    git("revert", "--no-edit", "HEAD", cwd=root)
+    git("push", "-q", "origin", "main", cwd=root)
+    b = layer(root, "b", "feat/a", fix="fix\n")
+    old = tip(origin, "feat/b")
+    r = sync(root, "b", "--rebase", open_prs=[row(2, "feat/b")], merged_heads=[head])
+    assert r.returncode == 11 and "as after a revert" in r.stdout and "a1: a1; " in r.stdout and tip(origin, "feat/b") == old
+    git(*r.stdout.split(f"{b}: git ")[1].split(" keeps")[0].split(), cwd=b)
+    assert sync(root, "b", "--rebase", open_prs=[row(2, "feat/b")], merged_heads=[head]).returncode == 0
+    assert subjects(origin, "main..feat/b") == ["a1: a1", "a2: a2", "fix: fix"]
+
+
+def test_sync_of_a_repo_whose_base_moved_a_submodule(repo, tmp_path):
+    root, origin = repo
+    lib, ids = tmp_path / "lib", ("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "protocol.file.allow=always")
+    subprocess.run(["git", "init", "-q", str(lib)], check=True)
+    git(*ids, "commit", "-q", "--allow-empty", "-m", "one", cwd=lib)
+    git(*ids, "submodule", "add", "-q", str(lib), "lib", cwd=root)
+    git("commit", "-q", "-m", "add lib", cwd=root)
+    git("push", "-q", "origin", "main", cwd=root)
+    wt = layer(root, "w", w="w\n")
+    git(*ids, "submodule", "update", "-q", "--init", cwd=wt)
+    git(*ids, "commit", "-q", "--allow-empty", "-m", "two", cwd=lib)
+    git(*ids, "pull", "-q", cwd=root / "lib")
+    git("commit", "-q", "-a", "-m", "move lib", cwd=root)
+    git("push", "-q", "origin", "main", cwd=root)
+    r = sync(root, "w", open_prs=[row(1, "feat/w")])
+    assert r.returncode == 0 and f"git -C {wt} submodule update" in r.stdout, r.stderr
+    on_main(root, "news", "news\n")
+    assert sync(root, "w", open_prs=[row(1, "feat/w")]).returncode == 0   # the submodule itself was not updated in between
+    assert git("rev-parse", "feat/w:lib", cwd=origin) == git("rev-parse", "main:lib", cwd=origin)

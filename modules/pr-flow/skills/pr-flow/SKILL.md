@@ -128,7 +128,8 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
      once by `watch` when nothing else failed; a failing test never is, so find its
      cause and do not rerun it.
    - `conflict` (11): run the `pr-flow sync` command the output names, then resolve
-     what it stops at. `sync` merges the base in and pushes. With `--rebase` it
+     what it stops at. When it asks where a commit belongs and this task does
+     not tell you, ask the user. `sync` merges the base in and pushes. With `--rebase` it
      rebases the branch and the user's PRs stacked above it, and force-pushes them with a
      lease and a backup: only after the user's go to a rebase, which covers the whole
      stack. Never force-push by hand, except to finish a rebase `sync` stopped in.
