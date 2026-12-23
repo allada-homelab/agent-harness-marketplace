@@ -18,7 +18,8 @@
       "modules/*/skills/*",
       "!modules/dual-agent-pr-review/**",
       "!modules/best-practices-maintainer/**",
-      "!modules/local-workers/**"
+      "!modules/local-workers/**",
+      "!modules/mega-run/**"
     ]
   },
   "scripts": {

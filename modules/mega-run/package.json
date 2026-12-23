@@ -1,0 +1,18 @@
+{
+  "name": "@allada-homelab/mega-run",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Unattended fan-out over one repo: Claude Code orchestrates many parallel subagents until a clock time or a weekly-usage percent, then winds down, stops everything and reports.",
+  "license": "MIT",
+  "pi": {
+    "skills": [
+      "skills/*"
+    ]
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

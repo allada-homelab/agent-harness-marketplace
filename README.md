@@ -31,6 +31,8 @@ Content modules (skills only, no code):
 - **browser** — drive a browser from any harness: headless, or headed so a human
   logs in and the agent takes over.
 - **dual-agent-pr-review** — Claude Code only.
+- **mega-run** — Claude Code only: an unattended fan-out over one repo until a clock
+  time or a weekly-usage percent, then stop everything and report.
 - **best-practices** — domain rule libraries with citable rule IDs (containers,
   uv, Python, FastAPI, shell, Go, gRPC, QNAP QPKG) plus the checklist-driven `best-practices-audit`.
 
