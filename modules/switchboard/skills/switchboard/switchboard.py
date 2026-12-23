@@ -163,6 +163,11 @@ SCHEMA = [
     ALTER TABLE posts ADD COLUMN unseen_told REAL;
     PRAGMA user_version = 7;
     """,
+    # The session a subagent's row belongs to; NULL for a session.
+    """
+    ALTER TABLE sessions ADD COLUMN parent TEXT;
+    PRAGMA user_version = 8;
+    """,
 ]
 
 
@@ -423,6 +428,23 @@ def _proc_env(pid: int, var: str) -> str | None:
     return None
 
 
+AGENT_TAG = re.compile(r"^export SWITCHBOARD_AGENT=\S+; ")
+
+
+def my_agent(sid: str) -> tuple[str, str] | None:
+    """(agent id, type) when a subagent of session `sid` runs this command. Claude gives a subagent's
+    shell its parent's environment, so the pre-tool hook adds this variable to the command."""
+    of, _, agent = os.environ.get("SWITCHBOARD_AGENT", "").partition(":")
+    agent_id, _, kind = agent.partition(":")
+    return (agent_id, kind) if agent_id and of == sid else None  # not ours: inherited by a nested session
+
+
+def kin(a: str, b: str) -> bool:
+    """Whether two session ids are the same, or one is a subagent (`<session>/<agent>`) of the other.
+    Two subagents of one session are not."""
+    return a == b or a.startswith(b + "/") or b.startswith(a + "/")
+
+
 def my_session_id() -> str:
     # Each harness exports its session id to the agent's shell commands under its own name, and
     # a nested harness inherits the outer one's too. A pi, dsh or agy id wins over a Claude id
@@ -433,7 +455,11 @@ def my_session_id() -> str:
         sid = os.environ.get(var)
         if sid:
             pid = claude_pid() if claude else None
-            return claude if pid and _proc_env(pid, var) == sid else sid
+            if not (pid and _proc_env(pid, var) == sid):
+                return sid
+            break
+    if claude and (agent := my_agent(claude)):
+        return f"{claude}/{agent[0]}"
     return claude or os.environ.get("SWITCHBOARD_SESSION_ID") or f"human:{os.environ.get('USER', 'user')}"
 
 
@@ -478,9 +504,12 @@ def unique_name(db, want: str, sid: str) -> str:
 
 
 def upsert_session(db, sid: str, cwd: str | None, pid: int | None) -> sqlite3.Row:
+    parent, _, agent_id = sid.partition("/")
+    if agent_id:
+        up = db.execute("SELECT * FROM sessions WHERE id = ?", (parent,)).fetchone() or upsert_session(db, parent, cwd, pid)
     repo, branch = git_info(cwd)
     harness = None if sid.startswith("human:") else harness_of(sid)
-    reg_name = claude_registry(pid).get("name") if harness == "claude" else None
+    reg_name = claude_registry(pid).get("name") if harness == "claude" and not agent_id else None
     t = now()
     db.execute("BEGIN IMMEDIATE")
     try:
@@ -494,6 +523,9 @@ def upsert_session(db, sid: str, cwd: str | None, pid: int | None) -> sqlite3.Ro
         else:
             if sid.startswith("human:"):
                 want = f"{sid[6:]}-terminal"
+            elif agent_id:
+                kind = (my_agent(parent) or ("", ""))[1].rpartition(":")[2] or "agent"
+                want = f"{up['name']}/{kind}-{agent_id[:4]}"
             else:
                 # pi ids are UUIDv7: the leading chars are a timestamp every session shares.
                 tag = sid[-4:] if harness == "pi" else sid[:4]
@@ -501,9 +533,9 @@ def upsert_session(db, sid: str, cwd: str | None, pid: int | None) -> sqlite3.Ro
             # A new session sees posts from here on; the digest shows it the recent ones.
             cursor = db.execute("SELECT coalesce(max(id), 0) FROM posts").fetchone()[0]
             db.execute(
-                "INSERT INTO sessions (id, name, pid, cwd, repo, branch, started_at, last_seen, feed_cursor, harness)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?)",
-                (sid, unique_name(db, want, sid), pid, cwd, repo, branch, t, t, cursor, harness),
+                "INSERT INTO sessions (id, name, pid, cwd, repo, branch, started_at, last_seen, feed_cursor, harness, parent)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (sid, unique_name(db, want, sid), pid, cwd, repo, branch, t, t, cursor, harness, parent if agent_id else None),
             )
         db.execute("COMMIT")
     except BaseException:
@@ -534,7 +566,7 @@ def live_sessions(db) -> list[sqlite3.Row]:
 
 
 def _claude_reg_for(row: sqlite3.Row) -> dict:
-    if row["harness"] not in (None, "claude"):
+    if row["harness"] not in (None, "claude") or row["parent"]:  # the registry names the parent
         return {}
     return claude_registry(row["pid"])
 
@@ -556,9 +588,8 @@ def find_session(db, key: str, live: bool = True) -> sqlite3.Row:
     row = db.execute(f"SELECT * FROM sessions WHERE {alive} (name = ? OR id = ?) {order}", (key, key)).fetchone()
     if row:
         return row
-    rows = db.execute(
-        f"SELECT * FROM sessions WHERE {alive} substr(id, 1, length(?)) = ? {order}", (key, key)
-    ).fetchall()
+    rows = db.execute(f"SELECT * FROM sessions WHERE {alive} substr(id, 1, length(?1)) = ?1 AND (parent IS NULL OR instr(?1, '/'))"
+                      f" {order}", (key,)).fetchall()
     if len(rows) > 1:
         die(f"{key!r} matches {len(rows)} sessions: " + ", ".join(r["name"] for r in rows[:6]))
     if not rows:
@@ -688,7 +719,7 @@ def concerned(db, row: sqlite3.Row, posts: list[sqlite3.Row]) -> list[sqlite3.Ro
                       " AND kind IN ('ticket', 'pr', 'worktree')", (row["id"],)).fetchall()
     refs = {value for kind, value in seen if kind != "worktree"}
     repos = {repo_root(row["repo"])} | {repo_root(value) for kind, value in seen if kind == "worktree"}
-    used = {r[0] for r in db.execute("SELECT DISTINCT resource FROM ledger WHERE session = ?1"
+    used = {r[0] for r in db.execute("SELECT DISTINCT resource FROM ledger WHERE session = ?1 OR session LIKE ?1 || '/%'"
                                      " UNION SELECT resource FROM queue WHERE session = ?1", (row["id"],))}
     # A ledger entry names a database, and whoever used a leased stack worked on its databases.
     uses_stack = any(a.RESOURCE in used for a in load_adapters())
@@ -726,11 +757,11 @@ def unseen_lines(db, row: sqlite3.Row) -> list[str]:
 
 
 def unread(db, row: sqlite3.Row) -> list[sqlite3.Row]:
-    return db.execute(
-        "SELECT * FROM posts WHERE id > ? AND author != ? AND (to_session IS NULL OR to_session = ?)"
-        " ORDER BY id",
-        (row["feed_cursor"], row["id"], row["id"]),
-    ).fetchall()
+    """Posts to `row`, and posts to everyone from outside its session. A subagent gets only the first:
+    its parent gets the others."""
+    everyone = "0" if row["parent"] else "to_session IS NULL AND author != ?2 AND author NOT LIKE ?2 || '/%'"
+    return db.execute(f"SELECT * FROM posts WHERE id > ?1 AND (to_session = ?2 OR {everyone}) ORDER BY id",
+                      (row["feed_cursor"], row["id"])).fetchall()
 
 
 # ---------------------------------------------------------------- leases
@@ -800,7 +831,9 @@ def turn_starts(db, resource: str, lease: sqlite3.Row | None, ahead: list[sqlite
     return at
 
 
-def try_acquire(db, resource: str, row: sqlite3.Row, purpose: str | None, ttl_min: int | None) -> tuple[bool, str]:
+def try_acquire(db, resource: str, row: sqlite3.Row, purpose: str | None, ttl_min: int | None,
+                step_in: bool = False) -> tuple[bool, str]:
+    """Take the lease if it is this session's turn. With `step_in` a session also takes over its subagent's."""
     if ttl_min is not None and ttl_min <= 0:
         die("--ttl must be greater than 0")
     probed, reclaim = None, False  # the lapsed lease that was probed; whether it is ours and still in use
@@ -808,15 +841,25 @@ def try_acquire(db, resource: str, row: sqlite3.Row, purpose: str | None, ttl_mi
         db.execute("BEGIN IMMEDIATE")
         try:
             lease = lease_row(db, resource)
-            own = bool(lease) and lease["holder"] == row["id"]
+            own = bool(lease) and kin(lease["holder"], row["id"])
             if holder_live(db, lease):
-                if own and (ttl_min or purpose):  # never shortens it
-                    db.execute("UPDATE leases SET expires = max(expires, ?), purpose = coalesce(?, purpose) WHERE resource = ?",
-                               (now() + (ttl_min or 0) * 60, purpose, resource))
+                covered = lease["holder"] == row["parent"]  # it stays the session's: its other subagents use it too
+                own = covered or lease["holder"] == row["id"] or own and step_in
+                if own:  # never shortens it
+                    to = (lease["holder"], lease["holder_name"]) if covered else (row["id"], row["name"])
+                    db.execute("UPDATE leases SET expires = max(expires, ?), purpose = coalesce(?, purpose), holder = ?,"
+                               " holder_name = ? WHERE resource = ?",
+                               (now() + (ttl_min or 0) * 60, None if covered else purpose, *to, resource))
+                    db.execute("DELETE FROM queue WHERE resource = ? AND session = ?", (resource, row["id"]))
+                    was = lease
                     lease = lease_row(db, resource)
                 db.execute("COMMIT")
                 if own:
-                    return True, f"already yours until {hhmm(lease['expires'])}"
+                    if covered:
+                        return True, (f"your session {lease['holder_name']} holds it until {hhmm(lease['expires'])}, and that covers you: "
+                                      "go on, and leave the release to it")
+                    moved = f" (taken over from {was['holder_name']}, in the same session)" * (was["holder"] != row["id"])
+                    return True, f"already yours until {hhmm(lease['expires'])}{moved}"
                 return False, f"held by {lease['holder_name']} until {hhmm(lease['expires'])} ({lease['purpose'] or 'no purpose'})"
             if lease and lease["expires"] > now():  # its holder ended: free from now, when that is first seen
                 db.execute("UPDATE leases SET expires = ? WHERE resource = ?", (now(), resource))
@@ -861,15 +904,15 @@ def try_acquire(db, resource: str, row: sqlite3.Row, purpose: str | None, ttl_mi
     left = last_holder(db, resource)
     note = f"acquired {resource} for {minutes}m: {purpose or 'no purpose given'}"
     running = (observed or {}).get("running")
-    if prev and prev["holder"] != row["id"]:
+    if prev and not kin(prev["holder"], row["id"]):
         note += f" (took over from {prev['holder_name']}, whose lease had lapsed)"
         if observed and running is not False:
             post(db, row, f"I took {resource}: your lease on it had lapsed, and it may still run what you started. "
-                          "Tell me if you need it.", topic="lease", to=prev["holder"])
+                          "Tell me if you need it.", topic="lease", to=prev["holder"].partition("/")[0])
     elif running and left and left["session"] != row["id"]:
         note += f" (adopting what {left['name']} left running)"
         post(db, row, f"I took {resource}, which you left running ({left['body'][:200]}); tell me if you still need it.",
-             topic="lease", to=left["session"])
+             topic="lease", to=left["session"].partition("/")[0])
     ledger(db, row, "acquire", note, resource, observed=observed)
     post(db, row, note, topic="lease", resource=resource)
     if purpose and not row["doing"]:
@@ -903,15 +946,15 @@ def release_warnings(db, row: sqlite3.Row, resource: str, lease: sqlite3.Row, ob
     """What this lease changed in shared state that its holder has not accounted for."""
     out = []
     acquired = db.execute(
-        "SELECT * FROM ledger WHERE resource = ? AND session = ? AND kind = 'acquire' AND ts >= ? ORDER BY id DESC LIMIT 1",
-        (resource, row["id"], lease["since"] - 5),
+        "SELECT * FROM ledger WHERE resource = ? AND kind = 'acquire' AND ts >= ? ORDER BY id DESC LIMIT 1",
+        (resource, lease["since"] - 5),
     ).fetchone()
     before = json.loads(acquired["observed"]).get("facts", {}) if acquired and acquired["observed"] else {}
     after = (observed or {}).get("facts") or {}
     for key in sorted(k for k in after if "alembic" in k):
         if before.get(key) and after[key] != before[key]:
             out.append(f"{key} changed {before[key]} -> {after[key]} during this lease; restore it or say why it stays")
-    rows = db.execute("SELECT kind, resource FROM ledger WHERE session = ? AND ts >= ? AND kind IN ('write', 'note')",
+    rows = db.execute("SELECT kind, resource FROM ledger WHERE (session = ?1 OR session LIKE ?1 || '/%') AND ts >= ?2 AND kind IN ('write', 'note')",
                       (row["id"], lease["since"])).fetchall()
     noted = {r["resource"] for r in rows if r["kind"] == "note"}
     for res in sorted({r["resource"] for r in rows if r["kind"] == "write"} - noted):
@@ -980,6 +1023,8 @@ def is_abandoned(db, resource: str, observed: dict, me_id: str | None) -> bool:
     elif set(json.loads(last["observed"] or "{}").get("served_from") or []) != set(served):
         return False
     for s in live_sessions(db):
+        if s["parent"]:  # its session notes what it does
+            continue
         asks = s["id"] == me_id  # it had to look at what runs, so its visits say nothing
         if works_in(db, s, served, visits=not asks):
             return False
@@ -1040,11 +1085,12 @@ def lease_lines(db, resource: str, me_id: str | None = None) -> list[str]:
 
 
 def live_holders(db) -> dict[str, str]:
-    """session id -> comma-separated resource(s) whose live lease it holds."""
+    """session id -> comma-separated resource(s) whose live lease it, or a subagent of it, holds."""
     out: dict[str, list[str]] = {}
     for r in db.execute("SELECT * FROM leases ORDER BY resource"):
         if holder_live(db, r):
-            out.setdefault(r["holder"], []).append(r["resource"])
+            for sid in {r["holder"], r["holder"].partition("/")[0]}:
+                out.setdefault(sid, []).append(r["resource"])
     return {k: ", ".join(v) for k, v in out.items()}
 
 
@@ -1074,7 +1120,7 @@ def lease_report(db, resource: str, me_id: str) -> list[str]:
 def digest_text(db, row: sqlite3.Row, probe: bool) -> str:
     lines = [w for w in [adapter_warning()] if w]
     holders = live_holders(db)
-    others = [s for s in live_sessions(db) if s["id"] != row["id"]]
+    others = [s for s in live_sessions(db) if s["id"] != row["id"] and not s["parent"]]
     active = [s for s in others if not is_quiet(s, holders)]
     if others:
         quiet = f" (+{len(others) - len(active)} quiet for over {IDLE_HIDE_SECS // 3600}h)" if len(active) < len(others) else ""
@@ -1169,8 +1215,43 @@ def takes_lease_first(cmd: str, resource: str) -> bool:
                          r"(?!.*\s(?:-h|--help)\b)[^;&|\n$`<>()]*&&(?:(?!\|\|)[^;&\n]|&&|>&\d)+$", plain))
 
 
-def gate(db, row: sqlite3.Row, tool: str, tool_input: dict, cwd: str) -> str:
-    """Why this command must wait for a lease the session doesn't hold, or "" to let it run."""
+def end_agent(db, child: sqlite3.Row, parent: sqlite3.Row) -> None:
+    """A subagent finished: what it still held goes to its session, which is told to release it."""
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        held = [r["resource"] for r in db.execute("SELECT * FROM leases WHERE holder = ? AND expires > ?", (child["id"], now()))]
+        db.execute("UPDATE leases SET holder = ?, holder_name = ? WHERE holder = ?", (parent["id"], parent["name"], child["id"]))
+        db.execute("DELETE FROM queue WHERE session = ?", (child["id"],))
+        db.execute("UPDATE sessions SET ended_at = ?, end_reason = 'finished' WHERE id = ?", (now(), child["id"]))
+        db.execute("COMMIT")
+    except BaseException:
+        db.execute("ROLLBACK")
+        raise
+    for r in held:
+        post(db, child, f"I ended while I held {r}. The lease is yours now: release it, or use it.", topic="lease", to=parent["id"])
+
+
+def finished_agents(db, row: sqlite3.Row, data: dict) -> None:
+    """End the subagents this event says are done: one hands back its report, an Agent call returned
+    (a subagent can make one too), or the harness reported a background one."""
+    result, prompt = data.get("tool_response"), data.get("prompt") or ""
+    if data.get("tool_name") == "SubagentHandback" and data.get("agent_id"):
+        done = {data["agent_id"]}
+    elif data.get("tool_name") in ("Agent", "Task") and isinstance(result, dict) and result.get("status") == "completed":
+        done = {result.get("agentId")}
+    elif HARNESS_PROMPT.match(prompt):  # a status-less notification is only an event
+        done = set(re.findall(r"<task-id>(\w+)</task-id>(?:(?!</task-notification>).)*?<status>", prompt, re.S))
+    else:
+        return
+    for child in db.execute("SELECT * FROM sessions WHERE parent = ? AND ended_at IS NULL", (row["id"],)).fetchall():
+        if child["id"].partition("/")[2] in done:
+            end_agent(db, child, row)
+
+
+def gate(db, row: sqlite3.Row, tool: str, tool_input: dict, cwd: str, me_id: str) -> str:
+    """Why this command must wait for a lease that `me_id` (the session, or a subagent of it) can't use,
+    or "" to let it run. A subagent may use its session's lease, but not a sibling's; the session must
+    first take back one that its subagent holds."""
     # A dev container has its own empty state dir, so a lease taken there coordinates nothing.
     if tool != "Bash" or Path("/.dockerenv").exists():
         return ""
@@ -1182,14 +1263,14 @@ def gate(db, row: sqlite3.Row, tool: str, tool_input: dict, cwd: str) -> str:
         if not what or not any(_adapter_applies(adapter, d) for d in dirs):
             continue
         lease = lease_row(db, adapter.RESOURCE)
-        if holder_live(db, lease) and lease["holder"] == row["id"] or takes_lease_first(cmd, adapter.RESOURCE):
+        if holder_live(db, lease) and lease["holder"] in (me_id, row["id"]) or takes_lease_first(cmd, adapter.RESOURCE):
             continue
         state = lease_lines(db, adapter.RESOURCE)[0].partition(": ")[2]
         # Recorded so misfires can be found and turned into adapter tests.
         ledger(db, row, "deny", f"{what}: {' '.join(cmd.split())[:300]}", adapter.RESOURCE)
         cmd_prefix = "switchboard stack" if len(adapters) == 1 else f"switchboard lease {adapter.RESOURCE}"
         return (
-            f"switchboard: that command {what} the shared {adapter.RESOURCE}, whose lease this session doesn't hold "
+            f"switchboard: that command {what} the shared {adapter.RESOURCE}, whose lease {'this subagent' if me_id != row['id'] else 'this session'} doesn't hold "
             f"(now: {state}). Take it first with `{cmd_prefix} acquire --purpose \"...\"` (`… acquire … && <command>` in one "
             "call works); when it is held or others are queued, "
             f"`{cmd_prefix} join --est <min> --purpose \"...\"` then `{cmd_prefix} wait`. "
@@ -1233,7 +1314,8 @@ def cmd_hook(event: str) -> None:
     if event == "session-start":
         pid = session_pid(sid)
         # `/clear` starts a new session in the same process; the one it replaced is over.
-        for old in db.execute("SELECT * FROM sessions WHERE pid = ? AND id != ? AND ended_at IS NULL", (pid, sid)).fetchall() if pid else ():
+        for old in db.execute("SELECT * FROM sessions WHERE pid = ? AND id != ? AND coalesce(parent, '') != ? AND ended_at IS NULL",
+                              (pid, sid, sid)).fetchall() if pid else ():
             db.execute("UPDATE sessions SET ended_at=?, end_reason='replaced' WHERE id=?", (now(), old["id"]))
             for lease in db.execute("SELECT * FROM leases WHERE holder = ?", (old["id"],)).fetchall():
                 db.execute("DELETE FROM leases WHERE resource = ?", (lease["resource"],))
@@ -1260,6 +1342,11 @@ def cmd_hook(event: str) -> None:
         db.execute("UPDATE sessions SET last_seen=?, cwd=?, repo=?, branch=? WHERE id=?", (now(), cwd, repo, branch, sid))
     elif now() - row["last_seen"] >= LAST_SEEN_THROTTLE_SECS:
         db.execute("UPDATE sessions SET last_seen=? WHERE id=?", (now(), sid))
+    # A subagent has a row of its own once it has run a switchboard command.
+    me_id = f"{sid}/{data['agent_id']}" if data.get("agent_id") else sid
+    if data.get("tool_name") == "Bash" and isinstance(data.get("tool_input"), dict):  # it may come back with the tag we added
+        data["tool_input"]["command"] = AGENT_TAG.sub("", data["tool_input"].get("command") or "")
+    actor = db.execute("SELECT * FROM sessions WHERE id = ? AND ended_at IS NULL", (me_id,)).fetchone() or row
     if event == "stop":
         # A direct post that arrived during the turn reaches the session before it goes idle, where
         # nothing else could deliver it; broadcasts wait for the next prompt. Delivery advances the
@@ -1278,12 +1365,13 @@ def cmd_hook(event: str) -> None:
         note_refs(db, sid, prompt)
         note_place(db, sid, row["repo"], row["branch"])
         extra.append(adapter_warning())
+        finished_agents(db, row, data)
         if not HARNESS_PROMPT.match(prompt):
             note(db, sid, "prompt", " ".join(prompt.split())[:PROMPT_MAX_CHARS])
         extra.append(status_nudge(db, row))
     command = (data.get("tool_input") or {}).get("command") or "" if data.get("tool_name") == "Bash" else ""
     if event == "pre-tool":
-        reason = gate(db, row, data.get("tool_name") or "", data.get("tool_input") or {}, cwd)
+        reason = gate(db, row, data.get("tool_name") or "", data.get("tool_input") or {}, cwd, me_id)
         if reason:
             print(json.dumps({"hookSpecificOutput": {
                 "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}}))
@@ -1291,25 +1379,34 @@ def cmd_hook(event: str) -> None:
             note_visits(db, sid, command, cwd)
             # Advisory PreToolUse additionalContext is honored by Claude Code (ignored on pi/dsh).
             notes = [w for a in load_adapters() if _adapter_applies(a, cwd) for w in [_adapter_warn(a, command, cwd)] if w]
-            hook_out("PreToolUse", "\n".join(f"switchboard: {n}" for n in notes))
+            out = {"additionalContext": "\n".join(f"switchboard: {n}" for n in notes)} if notes else {}
+            if me_id != sid and "switchboard" in command and harness_of(sid) == "claude":
+                tag = re.sub(r"[^\w.:-]", "-", f"{sid}:{data['agent_id']}:{data.get('agent_type') or ''}")
+                out["updatedInput"] = {**data["tool_input"], "command": f"export SWITCHBOARD_AGENT={tag}; {command}"}
+            if out:
+                print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", **out}}))
         return
     if event == "post-tool":
         for text, repo in track_tool(db, row, data):
             post(db, row, text, topic="pr", repo=repo)
+        finished_agents(db, row, data)
         # Heartbeat: a holder that keeps working keeps its lease; one that goes quiet lapses
-        # MIN_LEASE_MIN later. Never shortens a longer --ttl, never revives an expired lease.
+        # MIN_LEASE_MIN later. Never shortens a longer --ttl, never revives an expired lease. A subagent's
+        # call also renews its session's leases; the session's call does not renew a subagent's.
         t = now()
         db.execute(
-            "UPDATE leases SET expires = ? WHERE holder = ? AND expires > ? AND expires < ?",
-            (t + MIN_LEASE_MIN * 60, row["id"], t, t + (MIN_LEASE_MIN - 5) * 60),
+            "UPDATE leases SET expires = ? WHERE holder IN (?, ?) AND expires > ? AND expires < ?",
+            (t + MIN_LEASE_MIN * 60, row["id"], me_id, t, t + (MIN_LEASE_MIN - 5) * 60),
         )
+        if actor["id"] != sid and t - actor["last_seen"] >= LAST_SEEN_THROTTLE_SECS:
+            db.execute("UPDATE sessions SET last_seen = ? WHERE id = ?", (t, me_id))
         if command:
             for res in sorted({r for a in load_adapters() for r in _adapter_shared_writes(a, command)}):
-                ledger(db, row, "write", " ".join(command.split())[:300], res)
+                ledger(db, actor, "write", " ".join(command.split())[:300], res)
                 extra.append(f"switchboard: that wrote to the shared {res}. Record what changed and its exact undo: "
                              f"`switchboard ledger add \"…\" --resource {res} --rollback \"…\"`.")
-    # A Claude subagent shares its parent's session_id; don't let its PostToolUse consume parent posts.
-    delivered = "" if (event == "post-tool" and data.get("agent_id")) else deliver(db, row)
+    # A subagent gets the posts to its own row, never its session's.
+    delivered = deliver(db, actor) if actor["id"] == me_id else ""
     hook_out("UserPromptSubmit" if event == "prompt" else "PostToolUse", "\n".join(filter(None, [*extra, delivered])))
 
 
@@ -1321,7 +1418,10 @@ def cmd_who(args) -> None:
     me_row = me(db)
     holders = live_holders(db)
     quiet = 0
-    for s in live_sessions(db):
+    live = live_sessions(db)
+    for s in live:
+        if s["parent"]:
+            continue
         if not args.all and s["id"] != me_row["id"] and is_quiet(s, holders):
             quiet += 1
             continue
@@ -1334,6 +1434,9 @@ def cmd_who(args) -> None:
         refs = [r["value"] for r in (latest(db, s["id"], "pr"), latest(db, s["id"], "ticket")) if r]
         if refs:
             print("    " + "  ".join(refs))
+        for c in live:
+            if c["parent"] == s["id"] and c["doing"] and (args.all or not is_quiet(c, holders)):
+                print(f"    subagent {c['name'].partition('/')[2]}, {ago(c['last_seen'])}: {c['doing']}")
     if quiet:
         print(f"(+{quiet} quiet for over {IDLE_HIDE_SECS // 3600}h: `switchboard who --all`)")
     for adapter in load_adapters():
@@ -1496,8 +1599,11 @@ def cmd_reply(args) -> None:
     asked = db.execute("SELECT * FROM posts WHERE id = ?", (args.id,)).fetchone()
     if not asked:
         die(f"no post #{args.id}")
-    pid = post(db, row, " ".join(args.text), "reply", asked["author"], reply_to=asked["id"])
-    print(f"replied #{pid} to {asked['author_name']}")
+    to = db.execute("SELECT * FROM sessions WHERE id = ?", (asked["author"],)).fetchone()
+    if to and to["parent"] and to["ended_at"]:  # a finished subagent: its session reads the answer
+        to = db.execute("SELECT * FROM sessions WHERE id = ?", (to["parent"],)).fetchone()
+    pid = post(db, row, " ".join(args.text), "reply", to["id"] if to else asked["author"], reply_to=asked["id"])
+    print(f"replied #{pid} to {to['name'] if to else asked['author_name']}")
 
 
 def cmd_feed(args) -> None:
@@ -1575,7 +1681,7 @@ def cmd_lease(args) -> None:
         print(f"left the {resource} queue")
         return
     if act == "acquire":
-        ok, msg = try_acquire(db, resource, row, args.purpose, args.ttl)
+        ok, msg = try_acquire(db, resource, row, args.purpose, args.ttl, step_in=True)
         print(msg)
         if ok:
             print("Each tool call you make keeps it alive; for a longer idle stretch, `renew --ttl 2h`. "
@@ -1585,7 +1691,7 @@ def cmd_lease(args) -> None:
     if act == "wait":
         if not db.execute("SELECT 1 FROM queue WHERE resource = ? AND session = ?", (resource, row["id"])).fetchone():
             cur_lease = lease_row(db, resource)
-            if not (cur_lease and cur_lease["holder"] == row["id"] and holder_live(db, cur_lease)):
+            if not (cur_lease and cur_lease["holder"] in (row["id"], row["parent"]) and holder_live(db, cur_lease)):
                 die(f"join the {resource} queue first: `switchboard lease {resource} join --est <min> --purpose ...`")
         deadline = now() + args.timeout * 60
         last = ""
@@ -1612,7 +1718,7 @@ def cmd_lease(args) -> None:
         try:
             cur = db.execute(
                 "UPDATE leases SET expires = ? WHERE resource = ? AND holder = ? AND expires > ?",
-                (new_expires, resource, row["id"], t),
+                (new_expires, resource, lease["holder"] if lease and kin(lease["holder"], row["id"]) else row["id"], t),
             )
             db.execute("COMMIT")
         except BaseException:
@@ -1623,8 +1729,10 @@ def cmd_lease(args) -> None:
         print(f"renewed {resource} until {hhmm(new_expires)}")
         return
     if act in ("release", "kick"):
-        if act == "release" and (not lease or lease["holder"] != row["id"]):
+        if act == "release" and (not lease or not kin(lease["holder"], row["id"])):
             die(f"you don't hold {resource}")
+        if act == "release" and lease["holder"] == row["parent"]:
+            die(f"your session {lease['holder_name']} holds {resource}, and others may use it under that lease: it releases it itself")
         # Only an adapter's resource needs a state: a claim on a ticket leaves nothing running.
         if act == "release" and not (args.state or "").strip() and (args.state is not None or adapter_for(resource)):
             die("--state needs what is left running or was reset, with the command that showed it, or `NOT checked`")
