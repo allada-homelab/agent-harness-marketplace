@@ -1,0 +1,77 @@
+# plugin-tuneup
+
+Makes one of your plugins or skills better, and can do it again next month
+without starting from zero. It reads the plugin's code, looks at how it did in
+your real sessions, walks the journeys it should serve, and proves each
+finding. You decide; it delivers what you approve and records all of it.
+
+```
+/plugin-tuneup:plugin-tuneup <plugin>            first run: everything. Later runs: what changed
+/plugin-tuneup:plugin-tuneup <plugin> full       everything again
+/plugin-tuneup:plugin-tuneup <plugin>/<skill>    one skill of a plugin that holds several tools
+```
+
+It never edits, merges, posts or deletes because it found something. Each of
+those needs your yes.
+
+## What makes a second run useful
+
+The ledger. It keeps, per plugin: every finding with its proof, what you
+approved or dropped and in which words, the version that has each fix, and a
+few numbers. The next run
+
+- first checks whether the shipped fixes worked, only in sessions that loaded
+  the version with the fix;
+- looks at sessions since the last run;
+- does not propose again what you dropped: `add` refuses a finding that looks
+  like a recorded one.
+
+It is one JSON file per plugin under `$XDG_STATE_HOME/plugin-tuneup/` (default
+`$HOME/.local/state/plugin-tuneup/`; `PLUGIN_TUNEUP_HOME` overrides it), beside
+the notes of each run.
+
+| Status | Meaning |
+|---|---|
+| `found` | noted, not yet proved |
+| `confirmed` | proved; waits for your decision |
+| `refuted` | not true, or not worth its cost; kept so that it does not come back |
+| `approved`, `dropped`, `later` | your decision, with your words |
+| `shipped` | in a version you can install |
+| `works`, `failed` | seen in real use after it shipped |
+
+## Commands
+
+```
+plugin-tuneup show <target>       parts, versions, size, and what ties it to one person or machine
+plugin-tuneup evidence <target>   uses, failures and hook actions in real sessions, per version
+plugin-tuneup around <file> <time>  read a session around a moment that evidence printed
+plugin-tuneup begin <target>      start a run, or go on with an open one
+plugin-tuneup add <target> <kind> "<title>" [--evidence E]
+plugin-tuneup set <target> <id>... <status> [--why W] [--evidence E] [--version V] [--pr URL]
+plugin-tuneup measure <target> "<name>" <value> --how "<how it was counted>"
+plugin-tuneup finish <target>     close the run
+plugin-tuneup status [<target>]
+```
+
+A target is an installed plugin's name, `<plugin>/<skill>`, or the path of a
+plugin's or a skill's folder.
+
+## Needs and limits
+
+- `python3` on macOS or Linux, standard library only. Nothing leaves the machine.
+- `evidence` reads Claude Code's transcripts (`projects` in `$CLAUDE_CONFIG_DIR`,
+  or in `.claude` in the home folder). Other harnesses' sessions are not read.
+- It finds a plugin by its skills, agents, commands, MCP tools and hook texts.
+  It does not see a hook that stayed silent, or a skill that worked only through
+  text that was already loaded.
+- A version with a `?` is taken from the install times, not from the session.
+- Optional: with agent-transcripts installed, whole sessions are read with that
+  plugin; with pr-flow, pull requests go through it. Without them the skill
+  uses the files and the repository's own way.
+
+## Install
+
+- Claude Code: `/plugin marketplace add allada-homelab/agent-harness-marketplace`
+  then `/plugin install plugin-tuneup@agent-harness-marketplace`
+- pi: install the marketplace package; the root manifest includes the skill.
+- dsh: add the bundle.
