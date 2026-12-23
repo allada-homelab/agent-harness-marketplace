@@ -15,8 +15,8 @@ that lease. The rest are yours to keep. Another skill may add rules for a specif
 
 Read `switchboard --help` (and `switchboard <subcommand> --help`) before your first call in a
 session instead of guessing. The subcommands are `who`, `show`, `find`, `whoami`, `doing`, `name`,
-`post`, `reply`, `inbox`, `feed`, `ledger`, `stack`, `lease` and `digest`: a message goes out with
-`post` or `reply`; there is no `send`.
+`post` (or `send`), `reply`, `inbox`, `feed`, `ledger`, `stack`, `lease` and `digest`. Type plain
+`switchboard`, not the path of its file: that path names one version and goes stale on an update.
 
 **On Hermes** the command is not on PATH and no hook runs. Call it as `./../../bin/switchboard`
 beside this skill, and start every call with `SWITCHBOARD_SESSION_ID=hermes-<id>`: one id you keep
@@ -33,10 +33,11 @@ and follow rule 1 by hand, because the lease rule is not enforced.
    Then `join --est <min> --purpose "<what you will prove>"`, run `wait` in the
    background where your shell tool can, and keep doing other work until it returns. Release as soon as you are done:
    `release --result "pass: … | fail: …" --state "<what is left running or was reset, and the
-   command that showed it>"`. `--state` is required. If you did not check, write `--state "NOT checked"`;
-   never guess. Join only when you can use it the
+   command that showed it>"`. `--state` is required for a resource an adapter defines. If you did not
+   check, write `--state "NOT checked"`; never guess. Join only when you can use it the
    moment it is yours; setup work (worktree bootstrap, a plain image build) happens before you
-   join. When it is free and nobody is queued, `acquire --purpose "…"` takes it at once.
+   join. When it is free and nobody is queued, `acquire --purpose "…"` takes it at once,
+   and `switchboard stack acquire --purpose "…" && <start command>` does both in one call.
    `switchboard stack <verb>` is shorthand for `switchboard lease <resource> <verb>` only when
    exactly one adapter is installed.
 2. **Never stop or take over what someone else runs.** If `status` shows it running under
