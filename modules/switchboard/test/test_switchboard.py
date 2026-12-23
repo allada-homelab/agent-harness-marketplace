@@ -403,12 +403,27 @@ class Switchboard(unittest.TestCase):
         self.cli("B", "lease", "box", "acquire", ok=False)
         self.cli("A", "lease", "box", "release", "--result", "x", "--state", "y")
 
+    def test_waiting_subagents_still_go_one_at_a_time_when_the_holder_ends(self):
+        self.hook("A", "session-start")
+        self.agent("A", "a1", "lease", "box", "acquire")
+        for a in ("a2", "a3"):
+            self.agent("A", a, "lease", "box", "join", "--est", "5", "--purpose", a)
+        self.hook("A", "post-tool", tool_name="Agent", tool_response={"status": "completed", "agentId": "a1"})
+        self.assertNotIn("yours now", self.hook("A", "prompt", prompt="?"))
+        self.agent("A", "a3", "lease", "box", "acquire", ok=False)
+        self.assertIn("acquired box", self.agent("A", "a2", "lease", "box", "wait"))
+        self.agent("A", "a3", "lease", "box", "acquire", ok=False)
+
     def test_the_session_hears_who_took_what_its_subagent_left_running(self):
         (self.home / "state" / "adapters" / "demo.py").write_text(DEMO_ADAPTER.replace('"running": False', '"running": True'))
         for s in "AB":
             self.hook(s, "session-start")
         self.agent("A", "a1", "lease", "demo-stack", "acquire")
         self.agent("A", "a1", "lease", "demo-stack", "release", "--result", "x", "--state", "left up")
+        self.cli("A", "lease", "demo-stack", "acquire", adapters="demo")
+        self.assertEqual(self.hook("A", "prompt", prompt="?"), "", "it needs no post from itself")
+        with self.db() as db:
+            db.execute("DELETE FROM leases")
         self.cli("B", "lease", "demo-stack", "acquire", adapters="demo")
         self.assertIn("which you left running", self.hook("A", "prompt", prompt="?"))
 

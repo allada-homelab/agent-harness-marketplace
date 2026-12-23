@@ -75,7 +75,8 @@ A subagent that runs a `switchboard` command is recorded under its own name, `<s
 - Its session can `acquire` a lease the subagent holds at once, without a queue. Agree on that in the
   brief; the subagent's next command on the resource still runs, under the session's lease.
 - It gets the posts sent to its name, at its next tool call. Posts to everyone go to its session.
-- When it finishes, a lease it still holds passes to its session, which gets a post about it. An
+- When it finishes, a lease it still holds passes to its session, which gets a post about it. When
+  another subagent of the session is queued for it, it is freed for the queue instead. An
   interrupted subagent may not count as finished: its session can `acquire` what it held.
 
 ## Adapters

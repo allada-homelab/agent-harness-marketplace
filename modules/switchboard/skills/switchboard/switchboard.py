@@ -909,7 +909,7 @@ def try_acquire(db, resource: str, row: sqlite3.Row, purpose: str | None, ttl_mi
         if observed and running is not False:
             post(db, row, f"I took {resource}: your lease on it had lapsed, and it may still run what you started. "
                           "Tell me if you need it.", topic="lease", to=prev["holder"].partition("/")[0])
-    elif running and left and left["session"] != row["id"]:
+    elif running and left and not kin(left["session"], row["id"]):
         note += f" (adopting what {left['name']} left running)"
         post(db, row, f"I took {resource}, which you left running ({left['body'][:200]}); tell me if you still need it.",
              topic="lease", to=left["session"].partition("/")[0])
@@ -1216,19 +1216,29 @@ def takes_lease_first(cmd: str, resource: str) -> bool:
 
 
 def end_agent(db, child: sqlite3.Row, parent: sqlite3.Row) -> None:
-    """A subagent finished: what it still held goes to its session, which is told to release it."""
+    """A subagent finished: what it still held goes to its session, which is told to release it. When
+    another of the session's subagents waits for it, it goes to the queue: the session's lease would let
+    all of them in at once."""
     db.execute("BEGIN IMMEDIATE")
     try:
         held = [r["resource"] for r in db.execute("SELECT * FROM leases WHERE holder = ? AND expires > ?", (child["id"], now()))]
-        db.execute("UPDATE leases SET holder = ?, holder_name = ? WHERE holder = ?", (parent["id"], parent["name"], child["id"]))
         db.execute("DELETE FROM queue WHERE session = ?", (child["id"],))
+        awaited = {r["resource"] for r in db.execute("SELECT * FROM queue WHERE session LIKE ? || '/%'", (parent["id"],))}
+        for r in awaited:
+            db.execute("DELETE FROM leases WHERE holder = ? AND resource = ?", (child["id"], r))
+        db.execute("UPDATE leases SET holder = ?, holder_name = ? WHERE holder = ?", (parent["id"], parent["name"], child["id"]))
         db.execute("UPDATE sessions SET ended_at = ?, end_reason = 'finished' WHERE id = ?", (now(), child["id"]))
         db.execute("COMMIT")
     except BaseException:
         db.execute("ROLLBACK")
         raise
     for r in held:
-        post(db, child, f"I ended while I held {r}. The lease is yours now: release it, or use it.", topic="lease", to=parent["id"])
+        if r in awaited:
+            text = f"released {r}: its holder ended (anything it started may still be running)"
+            ledger(db, child, "release", text, r)
+            post(db, child, text, topic="lease", resource=r)
+        else:
+            post(db, child, f"I ended while I held {r}. The lease is yours now: release it, or use it.", topic="lease", to=parent["id"])
 
 
 def finished_agents(db, row: sqlite3.Row, data: dict) -> None:
