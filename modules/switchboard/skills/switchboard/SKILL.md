@@ -1,6 +1,6 @@
 ---
 name: switchboard
-description: Coordinates concurrent agent sessions on this machine through the `switchboard` CLI — who is on what, messages between sessions, a todo board, a ledger of shared-state changes, and leases on shared local resources such as a dev stack. Use before starting, stopping or migrating a leased resource, when work may overlap or need another session, and when asked what sessions are running or which one touched a ticket, PR, branch or file.
+description: Coordinates concurrent agent sessions on this machine through the `switchboard` CLI — who is on what, messages between sessions, a ledger of shared-state changes, and leases on shared local resources such as a dev stack. Use before starting, stopping or migrating a leased resource, when work may overlap or need another session, and when asked what sessions are running or which one touched a ticket, PR, branch or file.
 tags: [coordination, sessions]
 ---
 
@@ -15,7 +15,7 @@ that lease. The rest are yours to keep. Another skill may add rules for a specif
 
 Read `switchboard --help` (and `switchboard <subcommand> --help`) before your first call in a
 session instead of guessing. The subcommands are `who`, `show`, `find`, `whoami`, `doing`, `name`,
-`post`, `reply`, `inbox`, `feed`, `todo`, `ledger`, `stack`, `lease` and `digest`: a message goes out with
+`post`, `reply`, `inbox`, `feed`, `ledger`, `stack`, `lease` and `digest`: a message goes out with
 `post` or `reply`; there is no `send`.
 
 **On Hermes** the command is not on PATH and no hook runs. Call it as `./../../bin/switchboard`
@@ -69,8 +69,6 @@ and follow rule 1 by hand, because the lease rule is not enforced.
    - A post addressed to you shows `→ you #<id>`: act on it, then answer with
      `switchboard reply <id> "<answer>"`. Never leave one unanswered.
    - `post` without `--to` broadcasts to every session, including later ones.
-6. **Use the board for work that outlives this conversation**: `todo add … --project <p>`,
-   `todo take <id>` before starting someone's item, `todo done <id> --note "<PR url>"`.
 
 New posts addressed to you or to everyone arrive in your context automatically; you don't poll.
 They arrive only at your next prompt or tool call, though. A session that sits waiting on other
@@ -87,7 +85,7 @@ Any session can oversee the others; there is no special one.
   running. `--all` adds sessions quiet for over 6h.
 - **What is session X doing / what did it do?** `switchboard show X` (a name, session id or id
   prefix; ended sessions too): status, last ask, history of worktrees, branches, PRs and tickets,
-  its posts, ledger entries, todos, and its transcript path. `--prompts` adds the user's prompts.
+  its posts, ledger entries, and its transcript path. `--prompts` adds the user's prompts.
   For detail beyond that, search the transcript with bounded greps; never read it whole.
 - **Which session worked on Y?** `switchboard find Y`: a ticket (`AI-3217`), PR URL or number,
   branch, worktree path, file name or word, matched against what sessions touched, asked,

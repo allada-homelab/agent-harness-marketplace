@@ -5,7 +5,6 @@ State is one SQLite file under $SWITCHBOARD_HOME (default ~/.switchboard). Comma
   who [--all] | show SESSION | find TERM | whoami | doing TEXT | name NEW
   post TEXT [--to NAME] [--topic T] [--wait DUR] | reply ID TEXT | inbox [--wait DUR]
   feed [-n N] [--all] [--id N]
-  todo add|ls|take|set|done|drop ...
   ledger add TEXT [--rollback R] [--resource RES] | ledger ls [-n N] [--resource RES] [-v]
   stack|lease RES  status|join|leave|wait|acquire|renew|release|kick ...
   digest
@@ -81,10 +80,8 @@ def opens_pr(cmd: str) -> bool:
     return False
 HOOK_EVENTS = ("session-start", "prompt", "pre-tool", "post-tool", "stop")
 
-TODO_STATUSES = ("todo", "doing", "blocked", "done", "dropped")
-OPEN_STATUSES = ("todo", "doing", "blocked")
-
-# SCHEMA[i] migrates user_version i to i + 1 and ends by setting that version.
+# SCHEMA[i] migrates user_version i to i + 1 and ends by setting that version. Nothing here uses
+# `todos` (the board is gone), but sessions still running a version before 0.11.0 read it.
 SCHEMA = [
     """
     CREATE TABLE sessions (
@@ -868,14 +865,9 @@ def digest_text(db, row: sqlite3.Row, probe: bool) -> str:
     if recent:
         lines.append("recent posts:")
         lines += [fmt_post(p, 160, me_id=row["id"]) for p in reversed(recent)]
-    mine = db.execute(
-        "SELECT * FROM todos WHERE owner = ? AND status IN ('todo','doing','blocked') ORDER BY id", (row["id"],)
-    ).fetchall()
-    if mine:
-        lines.append("your todos: " + "; ".join(f"#{t['id']} [{t['status']}] {t['title']}" for t in mine))
     if not lines:
         return ""
-    head = f"switchboard: you are {row['name']}. `switchboard who|feed|todo ls|stack status` for more."
+    head = f"switchboard: you are {row['name']}. `switchboard who|feed|stack status` for more."
     import shutil
 
     if not shutil.which("switchboard"):
@@ -1108,9 +1100,6 @@ def cmd_who(args) -> None:
         print(f"(+{quiet} quiet for over {IDLE_HIDE_SECS // 3600}h: `switchboard who --all`)")
     for adapter in load_adapters():
         print("\n".join(lease_report(db, adapter.RESOURCE, me_row["id"])))
-    open_todos = db.execute("SELECT count(*) FROM todos WHERE status IN ('todo', 'doing', 'blocked')").fetchone()[0]
-    if open_todos:
-        print(f"board: {open_todos} open item(s), `switchboard todo ls`")
 
 
 def cmd_show(args) -> None:
@@ -1145,10 +1134,6 @@ def cmd_show(args) -> None:
         print("ledger:")
         for r in entries:
             print(f"- {hhmm(r['ts'])} {r['kind']}: {('[' + r['resource'] + '] ') if r['resource'] else ''}{r['body'][:200]}")
-    todos = db.execute("SELECT * FROM todos WHERE owner = ? AND status IN ('todo', 'doing', 'blocked') ORDER BY id",
-                       (s["id"],)).fetchall()
-    if todos:
-        print("todos:\n" + "\n".join(f"- #{t['id']} [{t['status']}] {t['title']}" for t in todos))
 
 
 def _like_escape(term: str) -> str:
@@ -1161,8 +1146,6 @@ FIND_SOURCES = (
     ("asked", "SELECT session, ts, value FROM activity WHERE kind = 'prompt' AND value LIKE ? ESCAPE '\\'"),
     ("posted", "SELECT author, ts, body FROM posts WHERE body LIKE ? ESCAPE '\\'"),
     ("ledger", "SELECT session, ts, kind || ': ' || body FROM ledger WHERE body LIKE ? ESCAPE '\\'"),
-    ("todo", "SELECT owner, updated_at, title || ' ' || coalesce(link, '') FROM todos WHERE owner IS NOT NULL"
-             " AND (title LIKE ?1 ESCAPE '\\' OR link LIKE ?1 ESCAPE '\\' OR note LIKE ?1 ESCAPE '\\')"),
 )
 
 
@@ -1298,70 +1281,6 @@ def cmd_feed(args) -> None:
         print(fmt_post(p, 1000, me_id=row["id"], names=names))
     if posts:
         db.execute("UPDATE sessions SET feed_cursor = max(feed_cursor, ?) WHERE id = ?", (posts[-1]["id"], row["id"]))
-
-
-def todo_row(db, tid: int) -> sqlite3.Row:
-    t = db.execute("SELECT * FROM todos WHERE id = ?", (tid,)).fetchone()
-    if not t:
-        die(f"no todo #{tid}")
-    return t
-
-
-def cmd_todo(args) -> None:
-    db = connect()
-    row = me(db)
-    t = now()
-    if args.action == "add":
-        if args.owner:
-            other = find_session(db, args.owner)
-            owner = (other["id"], other["name"])
-        else:
-            owner = (row["id"], row["name"]) if args.take else (None, None)
-        status = "doing" if args.take else "todo"
-        cur = db.execute(
-            "INSERT INTO todos (title, project, status, owner, owner_name, link, note, created_by, created_at, updated_at)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?)",
-            (" ".join(args.title), args.project, status, *owner, args.link, args.note, row["name"], t, t),
-        )
-        print(f"added #{cur.lastrowid}")
-    elif args.action == "ls":
-        rows = db.execute(
-            "SELECT * FROM todos WHERE (? OR status IN ('todo','doing','blocked'))"
-            " AND (? IS NULL OR owner = ?) AND (? IS NULL OR project = ?) ORDER BY project, id",
-            (args.all, row["id"] if args.mine else None, row["id"], args.project, args.project),
-        )
-        for r in rows:
-            proj = f"{r['project']}: " if r["project"] else ""
-            owner = f" @{r['owner_name']}" if r["owner_name"] else ""
-            extra = "".join(f"\n      {k}: {r[k]}" for k in ("link", "note") if r[k])
-            print(f"#{r['id']} [{r['status']}] {proj}{r['title']}{owner}  ({ago(r['updated_at'])}){extra}")
-    else:
-        item = todo_row(db, args.id)
-        new = dict(item)
-        if args.action == "take":
-            if item["owner"] and item["owner"] != row["id"] and item["status"] in OPEN_STATUSES and not args.force:
-                owner_row = db.execute("SELECT * FROM sessions WHERE id = ?", (item["owner"],)).fetchone()
-                if owner_row and is_live(owner_row):
-                    die(f"#{item['id']} is owned by {item['owner_name']}; ask them, or --force")
-            new.update(owner=row["id"], owner_name=row["name"], status="doing")
-        elif args.action in ("done", "drop"):
-            new["status"] = "done" if args.action == "done" else "dropped"
-        elif args.action == "set":
-            new["status"] = args.status or new["status"]
-            new["title"] = args.title or new["title"]
-            new["link"] = args.link or new["link"]
-            if args.release:
-                new.update(owner=None, owner_name=None)
-        new["note"] = args.note or new["note"]
-        db.execute(
-            "UPDATE todos SET status = ?, title = ?, link = ?, note = ?, owner = ?, owner_name = ?, updated_at = ?"
-            " WHERE id = ?",
-            (new["status"], new["title"], new["link"], new["note"], new["owner"], new["owner_name"], t, item["id"]),
-        )
-        new = todo_row(db, item["id"])
-        if new["status"] != item["status"] and new["status"] in ("done", "blocked", "dropped"):
-            post(db, row, f"todo #{new['id']} {new['status']}: {new['title']}" + (f" — {new['note']}" if new["note"] else ""), topic="todo")
-        print(f"#{new['id']} [{new['status']}] {new['title']}" + (f" @{new['owner_name']}" if new["owner_name"] else ""))
 
 
 def cmd_ledger(args) -> None:
@@ -1563,32 +1482,6 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--all", action="store_true", help="include posts addressed to other sessions")
     s.add_argument("--id", type=int, help="one post, in full")
     s.set_defaults(fn=cmd_feed)
-
-    s = sub.add_parser("todo", help="the shared board")
-    tsub = s.add_subparsers(dest="action", required=True)
-    a = tsub.add_parser("add")
-    a.add_argument("title", nargs="+")
-    a.add_argument("--project")
-    a.add_argument("--link")
-    a.add_argument("--note")
-    a.add_argument("--take", action="store_true", help="own it and mark it doing")
-    a.add_argument("--owner", help="assign it to another session (name or id prefix)")
-    a = tsub.add_parser("ls")
-    a.add_argument("--all", action="store_true", help="include done and dropped")
-    a.add_argument("--mine", action="store_true")
-    a.add_argument("--project")
-    for name in ("take", "done", "drop", "set"):
-        a = tsub.add_parser(name)
-        a.add_argument("id", type=int)
-        a.add_argument("--note")
-        if name == "take":
-            a.add_argument("--force", action="store_true")
-        if name == "set":
-            a.add_argument("--status", choices=TODO_STATUSES)
-            a.add_argument("--title")
-            a.add_argument("--link")
-            a.add_argument("--release", action="store_true", help="clear the owner")
-    s.set_defaults(fn=cmd_todo)
 
     s = sub.add_parser("ledger", help="record or list changes to shared state")
     lsub = s.add_subparsers(dest="action", required=True)
