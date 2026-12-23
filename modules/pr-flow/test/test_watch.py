@@ -88,6 +88,13 @@ def run_check(conclusion, run_id, status="COMPLETED"):
             "workflowName": "wf"}
 
 
+def wf_run(run_id, state="success", name="wf", file=None, path=".github/workflows/ci.yml", event="pull_request"):
+    """One of the head's workflow runs. `state`: its conclusion if it has ended, else its status."""
+    ended = state.upper() in {"SUCCESS", "FAILURE", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"}
+    return {"id": run_id, "name": name, "path": path, "event": event, "workflow_id": file or name,
+            "status": "completed" if ended else state, "conclusion": state if ended else None}
+
+
 @pytest.mark.parametrize(("rerun_id", "rc", "verdict"), [
     (124, 0, "green"),           # a later run of the job replaced the cancelled one
     (122, 10, "checks-failed"),  # the cancelled run is the latest: a real failure
@@ -96,7 +103,7 @@ def test_cancelled_run_counts_only_when_not_superseded(repo, rerun_id, rc, verdi
     _, wt = opened(repo)
     checks = [run_check("CANCELLED", 123), run_check("SUCCESS", rerun_id)]
     r = run("watch", cwd=wt, replay={"pr_view": [pr(checks=checks)],
-                                     "runs": [{"id": 123, "name": "wf"}, {"id": rerun_id, "name": "wf"}]})
+                                     "runs": [wf_run(123), wf_run(rerun_id)]})
     assert r.returncode == rc, r.stderr
     assert last(r) == f"pr-flow: watch {verdict} https://github.com/o/r/pull/7"
 
@@ -108,10 +115,138 @@ def test_cancelled_run_whose_rerun_is_not_in_the_rollup_yet_keeps_polling(repo):
     views = [pr(checks=[run_check("CANCELLED", 123)]),
              pr(checks=[run_check("CANCELLED", 123), run_check("SUCCESS", 124)])]
     r = run("watch", "--interval", "0", cwd=wt,
-            replay={"pr_view": views, "runs": [{"id": 123, "name": "wf"}, {"id": 124, "name": "wf"}]})
+            replay={"pr_view": views, "runs": [wf_run(123), wf_run(124)]})
     assert r.returncode == 0, r.stderr
     assert "next poll" in r.stderr
     assert last(r) == "pr-flow: watch green https://github.com/o/r/pull/7"
+
+
+@pytest.mark.parametrize("waiting", ["queued", "pending", "in_progress"])
+def test_a_run_whose_jobs_are_not_in_the_rollup_yet_is_ci_still_to_come(repo, waiting):
+    # Two workflows and a second push: the short one is done, and the other's new run waits until its
+    # predecessor is cancelled, so the rollup does not name a single job of it (seen on a real PR).
+    _, wt = opened(repo)
+    audit = {**run_check("SUCCESS", 123), "name": "audit", "workflowName": "audit"}
+    views = [pr(checks=[audit]), pr(checks=[audit, run_check("FAILURE", 124)])]
+    r = run("watch", "--merge", "--interval", "0", cwd=wt,
+            replay={"pr_view": views, "runs": [wf_run(123, name="audit"), wf_run(124, waiting)]})
+    assert r.returncode == 10, r.stdout + r.stderr
+    assert not any(c[:2] == ["pr", "merge"] for c in gh_calls(wt))
+
+
+AUDIT = {**run_check("SUCCESS", 123), "name": "audit", "workflowName": "audit"}
+
+
+@pytest.mark.parametrize("state", ["cancelled", "startup_failure"])
+def test_a_run_that_ended_without_a_job_is_a_failure(repo, state):
+    # Cancelled while it waited for its concurrency group, or a workflow file that GitHub cannot run.
+    _, wt = opened(repo)
+    r = run("watch", "--merge", "--interval", "0", cwd=wt,
+            replay={"pr_view": [pr(checks=[AUDIT])], "runs": [wf_run(123, name="audit"), wf_run(124, state)]})
+    assert r.returncode == 10, r.stdout + r.stderr
+    assert f"wf ({state}, run 124)" in r.stdout
+    assert not any(c[:2] == ["pr", "merge"] for c in gh_calls(wt))
+
+
+def test_a_run_that_failed_after_the_checks_were_read_is_not_green(repo):
+    _, wt = opened(repo)
+    views = [pr(checks=[AUDIT]), pr(checks=[AUDIT, run_check("FAILURE", 124)])]
+    r = run("watch", "--merge", "--interval", "0", cwd=wt, env={"PR_FLOW_SLEEP": "0.01"},
+            replay={"pr_view": views, "runs": [wf_run(123, name="audit"), wf_run(124, "failure")]})
+    assert r.returncode == 10, r.stdout + r.stderr
+    assert "1 check(s) failed" in r.stdout
+
+
+def test_a_waiting_run_counts_beside_a_newer_one_of_another_file_with_the_same_name(repo):
+    _, wt = opened(repo)
+    r = run("watch", "--merge", "--interval", "0", "--timeout", "0", cwd=wt,
+            replay={"pr_view": [pr(checks=[run_check("SUCCESS", 124)])],
+                    "runs": [wf_run(123, "pending", file="a.yml"), wf_run(124, file="b.yml")]})
+    assert r.returncode == 14, r.stdout + r.stderr
+
+
+def test_a_run_that_waits_for_a_maintainers_approval_is_named_and_is_no_failure(repo):
+    _, wt = opened(repo)
+    r = run("watch", "--merge", "--interval", "0", "--timeout", "2", cwd=wt,
+            replay={"pr_view": [pr(checks=[AUDIT])], "runs": [wf_run(123, name="audit"), wf_run(124, "action_required")]})
+    assert r.returncode == 14, r.stdout + r.stderr
+    assert "not finished: wf (action_required, run 124)" in r.stdout
+
+
+def test_a_review_that_github_runs_by_itself_does_not_count(repo):
+    _, wt = opened(repo)
+    review = wf_run(124, "failure", "Running Copilot Code Review", path="dynamic/agents/copilot-pull-request-reviewer")
+    r = run("watch", "--interval", "0", cwd=wt,
+            replay={"pr_view": [pr(checks=[AUDIT])], "runs": [wf_run(123, name="audit"), review]})
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def build_failed(run_id, event="pull_request"):
+    """GitHub could not start an event's workflows: a run without a name or a job."""
+    return wf_run(run_id, "startup_failure", "", path="BuildFailed", event=event)
+
+
+@pytest.mark.parametrize(("runs", "rc"), [
+    ([build_failed(123)], 10),                                   # the one listed check is another app's
+    ([build_failed(123), wf_run(124)], 0),                       # the real runs came after it
+    ([wf_run(122), build_failed(123)], 0),                       # or before it: GitHub leaves one there too
+    ([build_failed(123), wf_run(124, event="push")], 10),        # a run for another event does not show it
+    ([build_failed(123), build_failed(124, "push"), wf_run(125, event="push")], 10),
+    ([wf_run(122), build_failed(123, "push")], 0),               # not the PR's, and stays for good
+])
+def test_workflows_that_github_could_not_start_are_a_failure_until_they_run(repo, runs, rc):
+    _, wt = opened(repo)
+    cla = {**check("SUCCESS"), "name": "license/cla"}
+    r = run("watch", "--merge", "--interval", "0", cwd=wt,
+            replay={"pr_view": [pr(checks=[cla], head=git("rev-parse", "HEAD", cwd=wt))], "runs": runs})
+    assert r.returncode == rc, r.stdout + r.stderr
+    assert ("BuildFailed (startup_failure, run 123)" in r.stdout) is (rc == 10)
+
+
+def test_checks_are_not_green_while_the_runs_cannot_be_read(repo):
+    _, wt = opened(repo)
+    r = run("watch", "--merge", "--interval", "0", "--timeout", "0", "--no-checks-grace", "0", cwd=wt,
+            replay={"pr_view": [pr(checks=[AUDIT])], "runs_fail": True})
+    assert r.returncode == 14, r.stdout + r.stderr
+    assert "could not list workflow runs" in r.stderr
+
+
+def test_a_run_that_was_seen_waiting_is_not_forgotten_when_the_runs_cannot_be_read(repo):
+    _, wt = opened(repo)
+    r = run("watch", "--interval", "0", "--timeout", "2", "--no-checks-grace", "0", cwd=wt,
+            replay={"pr_view": [pr(checks=[])], "runs": [[wf_run(123, "queued")], None]})
+    assert r.returncode == 14, r.stdout + r.stderr
+    assert "could not list workflow runs" in r.stderr
+
+
+def test_a_queued_run_replaced_by_a_newer_one_is_not_waited_for(repo):
+    _, wt = opened(repo)
+    r = run("watch", "--interval", "0", cwd=wt,
+            replay={"pr_view": [pr(checks=[run_check("SUCCESS", 124)])], "runs": [wf_run(123, "queued"), wf_run(124)]})
+    assert r.returncode == 0, r.stderr
+    assert last(r) == "pr-flow: watch green https://github.com/o/r/pull/7"
+
+
+def test_a_run_that_waits_for_a_human_gate_is_not_ci_still_to_come(repo):
+    _, wt = opened(repo)
+    gate = {**run_check("", 124, status="WAITING"), "name": "ownership", "workflowName": "gate"}
+    r = run("watch", "--interval", "0", cwd=wt,
+            replay={"pr_view": [pr(checks=[run_check("SUCCESS", 123), gate])],
+                    "runs": [wf_run(123), wf_run(124, "waiting", "gate")]})
+    assert r.returncode == 16, r.stdout + r.stderr
+
+
+def test_a_queued_run_outlasts_the_grace_of_an_empty_rollup_and_then_merges(repo):
+    # A repo with one workflow: nothing is reported while its run waits. That is CI to come, not
+    # an unverified green, and once it reports, the merge is as good as any.
+    _, wt = opened(repo)
+    head = git("rev-parse", "HEAD", cwd=wt)
+    r = run("watch", "--merge", "--interval", "0", "--no-checks-grace", "0", cwd=wt,
+            replay={"pr_view": [pr(checks=[], head=head), pr(checks=[run_check("SUCCESS", 123)], head=head)],
+                    "runs": [[wf_run(123, "queued")], [wf_run(123)]]})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "treating as green" not in r.stdout
+    assert any(c[:2] == ["pr", "merge"] for c in gh_calls(wt))
 
 
 def status(context, state="PENDING"):
@@ -466,7 +601,7 @@ def test_no_runs_is_not_proof_when_a_workflow_runs_on_every_pr(repo):
     assert "no CI applies" not in r.stdout
     assert "refusing --merge" in r.stdout
     calls = gh_calls(wt)
-    assert not any(c[0] == "api" and "/actions/runs" in c[1] for c in calls)
+    assert ".total_count" not in sum(calls, [])  # never asked whether there are no runs at all
 
 
 def test_paths_filtered_pr_workflow_still_allows_the_no_ci_green(repo):
@@ -489,7 +624,7 @@ def test_no_workflow_runs_but_not_clean_falls_back_to_unverified_grace(repo):
     assert r.returncode == 0, r.stderr
     assert "no checks reported" in r.stdout and "refusing --merge" in r.stdout
     calls = gh_calls(wt)
-    assert not any(c[0] == "api" and "/actions/runs" in c[1] for c in calls)
+    assert ".total_count" not in sum(calls, [])  # never asked whether there are no runs at all
 
 
 def test_workflow_runs_exist_keeps_polling_until_check_arrives(repo):
@@ -646,7 +781,7 @@ def test_workflow_runs_deferred_until_no_runs_confirm_elapsed(repo):
             replay={"pr_view": [pr(checks=[]), pr(checks=[check("SUCCESS")])], "workflow_runs": 0})
     assert r.returncode == 0, r.stderr
     calls = gh_calls(wt)
-    assert not any(c[0] == "api" and "/actions/runs" in c[1] for c in calls)
+    assert ".total_count" not in sum(calls, [])  # never asked whether there are no runs at all
 
 
 def test_attempts_exhausted_uses_dynamic_round_count_past_six(repo):

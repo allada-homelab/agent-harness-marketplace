@@ -608,7 +608,7 @@ modules:
     command: true
     summary: Tunes up an installed plugin or skill, again and again.
 - name: pr-flow
-  version: 0.5.0
+  version: 0.5.1
   kinds:
   - skills
   - dsh-plugin

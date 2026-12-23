@@ -107,8 +107,16 @@ elif argv[0] == "api" and "/actions/runs" in argv[1]:
         # registering", which keeps the pre-existing grace-window semantics for older tests.
         print(int(replay.get("workflow_runs", 1)))
     else:
-        # runs: the head's runs as [{"id": …, "name": <workflow name>}].
-        print(json.dumps(replay.get("runs", [])))
+        # runs: the head's runs as [{"id": …, "name": <workflow name>, "status": …}], or a list of
+        # such answers, one per read; the last repeats. None is a failed read.
+        runs = replay.get("runs", [])
+        if runs and not isinstance(runs[0], dict):
+            runs = runs.pop(0) if len(runs) > 1 else runs[0]
+            save()
+        if runs is None:
+            print("boom", file=sys.stderr)
+            sys.exit(1)
+        print(json.dumps(runs))
 elif argv[:2] == ["pr", "edit"]:
     pass
 elif argv[:2] == ["api", "graphql"] and any("latestOpinionatedReviews" in a for a in argv):
