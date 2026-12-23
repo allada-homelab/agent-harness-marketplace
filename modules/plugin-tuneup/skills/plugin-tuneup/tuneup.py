@@ -33,6 +33,7 @@ KINDS = ("bug", "improvement", "feature", "journey", "sharing")
 STATUSES = {"found": None, "confirmed": "evidence", "refuted": "why", "approved": "why", "dropped": "why", "later": "why",
             "shipped": "version", "works": "evidence", "failed": "evidence"}
 SETTLED = ("dropped", "refuted")
+SWEEPS = ("bugs", "features")   # a run that looks for one thing
 FIRST_WINDOW = 14   # days of sessions a first run looks at
 
 
@@ -469,24 +470,31 @@ def line(item):
     return f"  {item['id']} {item['status']} [{item['kind']}] {item['title']}" + (f"  ({', '.join(more)})" if more else "") + notes
 
 
+def kind_of(run):
+    return run["depth"] + (f" sweep for {run['only']}" if run.get("only") else "")
+
+
 def section(title, items):
     if items:
         print(f"\n{title}\n" + "\n".join(line(i) for i in items))
 
 
-def begin(target, depth, since):
+def begin(target, depth, since, only=None):
     with ledger(target.key) as data:
         items, runs = data["items"], data["runs"]
-        last = next((r for r in reversed(runs) if r.get("end")), None)
+        # A sweep for one thing did not look for the other, so a run starts from the last one that looked for the same.
+        last = next((r for r in reversed(runs) if r.get("end") and r.get("only") in (None, only)), None)
         if runs and not runs[-1].get("end"):
             run = runs[-1]
-            print(f"run {run['n']} is still open since {run['start']}; going on with it")
+            if only and run.get("only") != only:
+                raise Fail(f"run {run['n']}, {kind_of(run)}, is still open since {run['start']}; finish it first")
+            print(f"run {run['n']}, {kind_of(run)}, is still open since {run['start']}; going on with it")
         else:
             start = since or (last["start"] if last else (datetime.now(timezone.utc) - timedelta(days=FIRST_WINDOW)).isoformat(timespec="seconds"))
             run = {"n": len(runs) + 1, "start": now(), "version": target.version(), "since": start, "measures": {},
-                   "depth": depth or ("quick" if last else "full")}
+                   "depth": depth or ("quick" if last else "full"), "only": only}
             runs.append(run)
-            print(f"run {run['n']} of {target.key} at version {run['version']}, {run['depth']}")
+            print(f"run {run['n']} of {target.key} at version {run['version']}, {kind_of(run)}")
         if last:
             print(f"last run: {last['start'][:10]}, version {last['version']} -> {last['end_version']}")
         print(f"sessions to look at: since {run['since']}")
@@ -570,7 +578,7 @@ def status(target):
                 raise Fail(f"{target.key} never had a run")
             for r in data["runs"]:
                 measures = "".join(f"\n    {k}: {m['value']}  ({m['how']})" for k, m in r["measures"].items())
-                print(f"run {r['n']} {r['depth']} {r['start'][:10]} {r['version']} -> {r.get('end_version', 'still open')}{measures}")
+                print(f"run {r['n']} {kind_of(r)} {r['start'][:10]} {r['version']} -> {r.get('end_version', 'still open')}{measures}")
             for name in STATUSES:
                 section(name.upper(), [i for i in data["items"] if i["status"] == name])
         return
@@ -614,6 +622,7 @@ def main():
             c.add_argument("--exclude", action="append", default=[], metavar="SESSION")
         elif name == "begin":
             c.add_argument("--depth", choices=("quick", "full"), help="default: full for a first run, else quick")
+            c.add_argument("--only", choices=SWEEPS, help="a sweep for one thing")
         elif name == "add":
             c.add_argument("kind", choices=KINDS)
             c.add_argument("title")
@@ -641,7 +650,7 @@ def main():
                                 (datetime.now(timezone.utc) - timedelta(days=FIRST_WINDOW)).isoformat(timespec="seconds"))
         evidence(target, since, set(a.exclude), a.projects)
     elif a.cmd == "begin":
-        begin(target, a.depth, a.since)
+        begin(target, a.depth, a.since, a.only)
     elif a.cmd == "add":
         add(target, a.kind, a.title, a.evidence, a.new)
     elif a.cmd == "set":

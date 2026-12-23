@@ -1,8 +1,8 @@
 ---
 name: plugin-tuneup
-description: Tunes up an installed plugin or skill, again and again. Reads its code, how it did in real session transcripts and the user journeys it should serve, proves each finding, lets the user decide with one recommendation each, delivers what they approve in small pull requests, and keeps a ledger so the next run checks the earlier fixes and does not bring back dropped ideas. Use only when the user asks to audit, analyze, improve, tune up or re-check a plugin or skill they use. Not for writing a new one, or for reviewing a pull request.
+description: Tunes up an installed plugin or skill, again and again. Reads its code, how it did in real session transcripts and the user journeys it should serve, proves each finding, lets the user decide with one recommendation each, delivers what they approve in small pull requests, and keeps a ledger so the next run checks the earlier fixes and does not bring back dropped ideas. Can also sweep one plugin or several for only bugs or only new features. Use only when the user asks to audit, analyze, improve, tune up, re-check or sweep a plugin or skill they use. Not for writing a new one, or for reviewing a pull request.
 user-invocable: true
-argument-hint: "<plugin | plugin/skill | path> [quick | full]"
+argument-hint: "<plugin | plugin/skill | path | all> [bugs | features] [quick | full]"
 tags: [plugins, skills, quality, transcripts]
 ---
 
@@ -14,7 +14,8 @@ Arguments: $ARGUMENTS
 The `plugin-tuneup` command holds the facts and the ledger. If it is not on
 PATH, run `python3 <folder of this file>/tuneup.py` with the same arguments.
 `plugin-tuneup --help` lists the commands. No target given: run
-`plugin-tuneup status`, then ask which plugin. One plugin at a time.
+`plugin-tuneup status`, then ask which plugin. One plugin at a time, except in a
+sweep.
 
 ## Who decides
 
@@ -30,7 +31,7 @@ one, or as one item with what it would drop.
 ## 1. Begin
 
 ```
-plugin-tuneup begin <target> [--depth quick|full]    what the user said, else leave it out
+plugin-tuneup begin <target> [--depth quick|full] [--only bugs|features]    what the user said, else leave it out
 plugin-tuneup show <target>
 plugin-tuneup evidence <target>
 ```
@@ -45,7 +46,10 @@ without new evidence.
 | `quick` | the default when there was a run before | what changed: shipped fixes, commits and sessions since the last run. No agents. As a first run: all passes, from what `show`, `evidence` and one reading of the source tell. |
 | `full` | the default for a first run | all passes over the whole plugin, readers in parallel |
 
-Both go through all the steps below, and both stop for the user in step 4.
+With `--only` it is a sweep: read `./references/sweeps.md` now, it says which
+passes to do and what to add to them.
+
+All go through all the steps below, and all stop for the user in step 4.
 
 Say in two or three lines: target and version, run number and depth, what you
 will read, and how many agents that takes. More than six agents: ask first.

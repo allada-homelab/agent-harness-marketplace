@@ -203,8 +203,34 @@ def test_the_second_run_starts_from_the_first(machine):
 
 def test_begin_goes_on_with_an_open_run(machine):
     machine("begin", "demo")
-    assert "run 1 is still open" in machine("begin", "demo")
+    assert "run 1, full, is still open" in machine("begin", "demo")
     assert "run 1 quick" not in machine("status", "demo")
+
+
+def test_a_sweep_leaves_the_sessions_it_read_to_the_runs_that_look_for_something_else(machine):
+    def begin(*args):
+        out = machine("begin", "demo", *args)
+        machine("finish", "demo")
+        return out.splitlines()[0], out.split("since ")[1].split()[0]
+
+    long_ago = (NOW - timedelta(days=40)).isoformat(timespec="seconds")
+    assert begin("--only", "bugs", "--since", long_ago) == ("run 1 of demo at version 1.1.0, full sweep for bugs", long_ago)
+    ran, bugs_since = begin("--only", "bugs")
+    assert ran.endswith("quick sweep for bugs") and bugs_since >= NOW.isoformat(timespec="seconds")
+    ran, features_since = begin("--only", "features")
+    assert ran.endswith("full sweep for features") and features_since < bugs_since
+    assert begin()[0].endswith("1.1.0, full")                                 # neither sweep was a whole run
+
+
+def test_a_sweep_after_a_whole_run_starts_from_that_run(machine):
+    machine("begin", "demo")
+    machine("finish", "demo")
+    assert "run 2 of demo at version 1.1.0, quick sweep for bugs" in machine("begin", "demo", "--only", "bugs")
+
+
+def test_a_sweep_does_not_go_on_with_a_run_of_another_kind(machine):
+    machine("begin", "demo")
+    assert "run 1, full, is still open" in machine("begin", "demo", "--only", "bugs", ok=False)
 
 
 def test_add_refuses_what_is_recorded_unless_told_it_is_new(machine):

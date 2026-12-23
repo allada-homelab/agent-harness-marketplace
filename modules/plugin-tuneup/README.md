@@ -9,6 +9,9 @@ finding. You decide; it delivers what you approve and records all of it.
 /plugin-tuneup:plugin-tuneup <plugin>            first run: everything. Later runs: what changed
 /plugin-tuneup:plugin-tuneup <plugin> full       everything again
 /plugin-tuneup:plugin-tuneup <plugin>/<skill>    one skill of a plugin that holds several tools
+/plugin-tuneup:plugin-tuneup <plugin> bugs       a sweep for bugs only
+/plugin-tuneup:plugin-tuneup <plugin> features   a sweep for new features only
+/plugin-tuneup:plugin-tuneup all bugs            the same sweep over every plugin that had a run
 ```
 
 It never edits, merges, posts or deletes because it found something. Each of
@@ -45,7 +48,7 @@ the notes of each run.
 plugin-tuneup show <target>       parts, versions, size, and what ties it to one person or machine
 plugin-tuneup evidence <target>   uses, failures and hook actions in real sessions, per version
 plugin-tuneup around <file> <time>  read a session around a moment that evidence printed
-plugin-tuneup begin <target>      start a run, or go on with an open one
+plugin-tuneup begin <target> [--only bugs|features]   start a run, or go on with an open one
 plugin-tuneup add <target> <kind> "<title>" [--evidence E]
 plugin-tuneup set <target> <id>... <status> [--why W] [--evidence E] [--version V] [--pr URL]
 plugin-tuneup measure <target> "<name>" <value> --how "<how it was counted>"
