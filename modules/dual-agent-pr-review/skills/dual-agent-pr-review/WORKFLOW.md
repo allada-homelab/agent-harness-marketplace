@@ -273,9 +273,9 @@ has adjudicated is unverified, not agreed. If a side cannot run, present its doc
 
 **Round 3 dockets.** Only ids still open, and only for the side that rated them blocking:
 every blocker the other side REJECTed or REVISEd to non-blocking gets its owner's answer
-before anything is dropped or lowered. When the peer is codex, Sonnet wrote its round 2 and
-cannot withdraw for it: a `CX-*` blocker withdrawn there counts as REJECTed, and Codex
-answers in round 3.
+before anything is dropped or lowered. On a codex run Sonnet writes round 2, and round 3 if
+the account is empty by then. It cannot withdraw what Codex raised: that counts as REJECTed,
+and a blocker Codex itself never answers for is Unresolved.
 
 `{{PRIOR_EXCHANGE}}` carries the other side's reasoning and evidence verbatim so
 the owner is answering the argument, not the summary.
@@ -298,10 +298,8 @@ either: list it under Non-blocking as **needs check**, with the claim and what
 would confirm it. It becomes blocking only once someone — a reviewer in a later
 round, or you in Step 7 — reads the source and cites it.
 
-Cap yourself at two reconciliation rounds (round 2 and round 3) and stop even if
-something is still disputed — the loop is yours, not the script's, so nothing
-enforces this but you. Convergence is not guaranteed and stalling is not free; an
-unresolved finding reported honestly as unresolved is a fine outcome.
+Stop after round 3 even if something is still disputed; nothing enforces this but you. An
+unresolved finding reported as unresolved is a fine outcome.
 
 ## Step 7 — verify, then present
 
@@ -322,8 +320,7 @@ your own read, and say you dropped it.
 **Verify the fix as well as the defect.** When the recommended fix names a tool
 version, a flag, a command or a config value, check that it does what you say —
 run it, or read the docs or changelog that settles it. A wrong remedy costs the
-author a round (relocking with the uv version that writes the old lockfile
-revision re-broke the lock it was meant to fix).
+author a round.
 
 **Nobody argued the non-blocking findings, so filtering them is yours alone.** Read those
 with action `fix-before-merge` first: most minor findings that a debate used to raise to
@@ -372,9 +369,9 @@ Then present, in this order and with these headings:
 Lead the summary with what only came out of the cross-examination — the findings
 one agent missed and the confident findings that died. That is what this workflow
 bought over a single review. The summary's first line says who the second reviewer was and
-why; when Sonnet did round 1, it adds that both were Claude models, so their agreement is
-weaker evidence than a cross-family pair's. Put the full PR URL in the summary and in every
-later message about it. Then go to Step 8.
+why; when Sonnet did round 1, or was the only one to confirm a blocker, it adds that both were
+Claude models, so their agreement is weaker evidence than a cross-family pair's. Put the
+full PR URL in the summary and in every later message about it. Then go to Step 8.
 
 ## Step 8 — post
 
@@ -448,9 +445,10 @@ pushed fix broke something, revert that commit and push the revert first, then d
 
   `<reviewers>` is who did round 1, from its status lines: "two AI reviewers of different
   model families" (codex or agy), "two Claude models" (Sonnet, planned or as the fallback),
-  or "one AI reviewer" (a SINGLE-REVIEWER run) — then "; blocking findings were argued
-  between them" when a later round ran, and "every finding was checked against the code".
-  Leave out the last sentence when there is no inline comment.
+  or "one AI reviewer" (a SINGLE-REVIEWER run) — then, when a later round ran, "; blocking
+  findings were argued between them" (codex: "with a second Claude model"), and "every
+  finding was checked against the code". Leave out the last sentence when there is no
+  inline comment.
 
 Only with `no-post`: show the user the draft here, run the cleanup at the end of
 this step, and stop; post later only what they

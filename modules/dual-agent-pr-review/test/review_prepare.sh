@@ -194,6 +194,11 @@ SOL="codex gpt-6.2-sol/medium" SONNET="sonnet claude-sonnet-5-6/high"
 check "299 changed lines are read by Sonnet" "$SONNET — 299 changed lines" "$(CODEX_LOGGED_OUT=1 CODEX_USED="0 0 true" peer 20 299)"
 [[ ! -e "$GH_DIR/limit.reads" ]] && pass "without asking Codex anything" || fail "without asking Codex anything"
 check "a codex that cannot run does not stop a review nobody asked it for" "$SONNET — Codex cannot run here: codex (" "$(CODEX_LOGGED_OUT=1 peer 27 300)"
+# Every tool of this machine but codex.
+mkdir "$SANDBOX/no-codex"; tr : '\n' <<<"$PATH" | while IFS= read -r dir; do ln -s "$dir"/* "$SANDBOX/no-codex" 2>/dev/null; done; rm "$SANDBOX/no-codex/codex"
+got=$(CODEX_BIN="" PATH="$SANDBOX/no-codex" peer 19 300)
+check "nor does a codex that is not installed" "$SONNET — Codex cannot run here: codex CLI not found" "$got"
+refuse "and that is the only reason given" "not logged in" "$got"
 check "but a codex the user named does" "is not logged in" "$(CODEX_LOGGED_OUT=1 peer 28 300 --peer codex)"
 check "300 are read by Codex when its limit has room" "$SOL — first review of 300 changed lines; Codex limit: 5 hours 94% used, resets" "$(CODEX_USED="94 79 true" peer 21 300)"
 check "a 5-hour window without room for one run means Sonnet" "$SONNET — the Codex limit has no room: 5 hours 95% used" "$(CODEX_USED="95 0 true" peer 22 300)"
@@ -229,7 +234,7 @@ echo more >> "$ORIGIN/app.txt"; HEAD_OID=$(commit push); git -C "$ORIGIN" update
 pr_json changedFiles 103 additions 400; CODEX_USED="0 0 true" again
 check "a new commit finds the earlier review by itself" "$FIRST" "$(grep '^PRIOR_RUN=' "$RD/config.env" 2>/dev/null)"
 check "and a re-review is read by Sonnet, whatever its size" "PEER=sonnet" "$(cat "$RD/config.env" 2>/dev/null)"
-pr_json changedFiles 103 url '"https://example.test/acme/shop/pull/70"'; prepare 41; echo done > "$RD/final.md"
+pr_json changedFiles 103 url '"https://example.test/acme/shop/pull/70"'; prepare 41; echo x > "$RD/final.md"
 pr_json changedFiles 103; /bin/sleep 1.1; prepare 41
 check "PR 70's review is not PR 7's" "PRIOR_RUN=''" "$(cat "$RD/config.env" 2>/dev/null)"
 

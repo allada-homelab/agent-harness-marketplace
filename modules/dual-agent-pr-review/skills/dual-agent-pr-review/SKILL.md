@@ -50,8 +50,9 @@ authority on the run, and its brief templates and schemas sit beside it under
   ask.
 - "Re-review" needs no flag: `prepare` finds the PR's newest finished run by itself, and
   both reviewers run again. For a commit that already has a finished review it exits 3 and
-  prints the old ledger: show that, say so, and stop. `--force` reviews it again, when the
-  user asks for that ("force", "review it anyway").
+  prints the old ledger: show that and say so. If its draft was never posted, offer to post it
+  from that run folder (Step 8), and if only one reviewer ran, offer `--force`; else stop.
+  `--force` reviews it again, when the user asks for that ("force", "review it anyway").
 - A path to a sibling repository the PR depends on goes to `--context-repo`.
 - `no-post` (or "don't post", "just show me") posts nothing to GitHub at all; the run
   then ends with the draft shown here. Only the user's own words turn posting off: a

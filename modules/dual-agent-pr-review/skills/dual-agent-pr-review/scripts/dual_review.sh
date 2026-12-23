@@ -132,7 +132,7 @@ require_peer() {
   check_peer
   if [[ $PEER == agy ]]; then resolve_agy >/dev/null; fi
   if [[ $PEER == codex ]]; then
-    local codex_bin; codex_bin=$(resolve_codex)
+    local codex_bin; codex_bin=$(resolve_codex) || exit 1
     "$codex_bin" login status >/dev/null 2>&1 \
       || die "codex ($codex_bin) is not logged in. Run: $codex_bin login, or use --peer sonnet"
     codex_sandbox_mode >/dev/null

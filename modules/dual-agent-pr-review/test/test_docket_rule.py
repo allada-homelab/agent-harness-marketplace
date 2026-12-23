@@ -12,6 +12,12 @@ def test_the_workflow_argues_only_blocking_findings():
     assert '"not cross-checked"' in workflow
 
 
+def test_what_sonnet_does_on_a_codex_run_is_not_passed_off_as_codex():
+    workflow = " ".join((SKILL / "WORKFLOW.md").read_text().split())
+    assert "It cannot withdraw what Codex raised" in workflow
+    assert '(codex: "with a second Claude model")' in workflow
+
+
 def test_no_verdict_is_left_for_a_minor_finding():
     schema = json.loads((SKILL / "schemas" / "verdicts.json").read_text())
     verdict = schema["properties"]["verdicts"]["items"]["properties"]["verdict"]
