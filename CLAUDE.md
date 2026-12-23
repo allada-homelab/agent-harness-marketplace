@@ -77,8 +77,9 @@ This repo publishes; it installs nothing. The maintainer's dotfiles repo
 (`.davidallada-developer-setup`, private) consumes it through one file,
 `agents/modules.tsv` — a row per module pinning this repo at a **tag** and
 switching it on or off per harness — rendered by `render-modules.py` into
-`claude/settings.json`, `pi/settings.json` and every dsh profile. A change here
-is live on the fleet only after the paired dotfiles change. Six cases need one:
+`claude/settings.json`, `pi/settings.json` and every dsh profile. pi and dsh get a
+change only after the paired dotfiles change; Claude Code follows this repo's `main`
+and takes a module's new version at its next plugin refresh. Six cases need one:
 
 1. **New module** → a `modules.tsv` row, or the fleet never installs it.
 2. **Any merge under `modules/`** → it cuts a tag, and CI's `fleet-bump` job
