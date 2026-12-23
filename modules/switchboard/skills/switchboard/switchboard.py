@@ -936,7 +936,8 @@ def digest_text(db, row: sqlite3.Row, probe: bool) -> str:
             "you tell the user what another session is doing. `switchboard feed|stack status` for more.")
     import shutil
 
-    if not shutil.which("switchboard"):
+    # Claude Code puts a plugin's `bin` on the PATH of the shell it gives the agent, not of its hooks.
+    if not shutil.which("switchboard") and not os.environ.get("CLAUDE_PLUGIN_ROOT"):
         head += f" The CLI isn't on PATH here: run it as `python3 {Path(__file__).resolve().parents[2] / 'bin' / 'switchboard'}`."
     return "\n".join([head] + lines)
 
@@ -1000,6 +1001,13 @@ def _command_dirs(cmd: str, cwd: str) -> list[str]:
     return dirs
 
 
+def takes_lease_first(cmd: str, resource: str) -> bool:
+    """Whether `cmd` takes the lease and does the rest only if that worked: `… acquire … && …`."""
+    plain = re.sub(r"""'[^']*'|"[^"\\$`]*\"""", "''", cmd.strip())
+    return bool(re.match(rf"(?:python3\s+)?(?:\S*/)?switchboard\s+(?:stack|lease\s+{re.escape(resource)})\s+(?:acquire|wait)\b"
+                         r"(?!.*\s(?:-h|--help)\b)[^;&|\n$`<>()]*&&(?:(?!\|\|)[^;&\n]|&&|>&\d)+$", plain))
+
+
 def gate(db, row: sqlite3.Row, tool: str, tool_input: dict, cwd: str) -> str:
     """Why this command must wait for a lease the session doesn't hold, or "" to let it run."""
     # A dev container has its own empty state dir, so a lease taken there coordinates nothing.
@@ -1013,7 +1021,7 @@ def gate(db, row: sqlite3.Row, tool: str, tool_input: dict, cwd: str) -> str:
         if not what or not any(_adapter_applies(adapter, d) for d in dirs):
             continue
         lease = lease_row(db, adapter.RESOURCE)
-        if holder_live(db, lease) and lease["holder"] == row["id"]:
+        if holder_live(db, lease) and lease["holder"] == row["id"] or takes_lease_first(cmd, adapter.RESOURCE):
             continue
         state = f"held by {lease['holder_name']} until {hhmm(lease['expires'])}" if holder_live(db, lease) else "free"
         # Recorded so misfires can be found and turned into adapter tests.
@@ -1021,7 +1029,8 @@ def gate(db, row: sqlite3.Row, tool: str, tool_input: dict, cwd: str) -> str:
         cmd_prefix = "switchboard stack" if len(adapters) == 1 else f"switchboard lease {adapter.RESOURCE}"
         return (
             f"switchboard: that command {what} the shared {adapter.RESOURCE}, whose lease this session doesn't hold "
-            f"(it is {state}). Take it first with `{cmd_prefix} acquire --purpose \"...\"`; when it is held or others are queued, "
+            f"(it is {state}). Take it first with `{cmd_prefix} acquire --purpose \"...\"` (`… acquire … && <command>` in one "
+            "call works); when it is held or others are queued, "
             f"`{cmd_prefix} join --est <min> --purpose \"...\"` then `{cmd_prefix} wait`. "
             "If the command does not change it, the match is a bug in the adapter: tell the user, and don't take the lease to get past it."
         )
@@ -1451,12 +1460,15 @@ def cmd_lease(args) -> None:
     if act in ("release", "kick"):
         if act == "release" and (not lease or lease["holder"] != row["id"]):
             die(f"you don't hold {resource}")
-        if act == "release" and not args.state.strip():
+        # Only an adapter's resource needs a state: a claim on a ticket leaves nothing running.
+        if act == "release" and not (args.state or "").strip() and (args.state is not None or adapter_for(resource)):
             die("--state needs what is left running or was reset, with the command that showed it, or `NOT checked`")
         if act == "kick" and not lease:
             die(f"{resource} has no lease to kick")
         observed = observe(resource)
-        text = f"{args.result} | state: {args.state}" if act == "release" else f"kicked {lease['holder_name']}: {args.note}"
+        text = f"kicked {lease['holder_name']}: {args.note}" if act == "kick" else args.result
+        if act == "release" and args.state:
+            text += f" | state: {args.state}"
         warnings = release_warnings(db, row, resource, lease, observed) if act == "release" else []
         db.execute("BEGIN IMMEDIATE")
         try:
@@ -1528,7 +1540,7 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("new")
     s.set_defaults(fn=cmd_name)
 
-    s = sub.add_parser("post", help="post an update to the shared feed")
+    s = sub.add_parser("post", aliases=["send"], help="post an update to the shared feed")
     s.add_argument("text", nargs="+")
     s.add_argument("--to", help="a session name or id prefix: only that session gets it")
     s.add_argument("--topic")
@@ -1581,7 +1593,7 @@ def main(argv: list[str] | None = None) -> None:
         a = lsub.add_parser("release")
         a.add_argument("--result", "--note", "--summary", dest="result", required=True,
                        help="pass: … | fail: … | aborted: …")
-        a.add_argument("--state", required=True,
+        a.add_argument("--state",
                        help="shared state you leave: what is left running or was reset, with the command that "
                             "showed it; or the literal `NOT checked`")
         a = lsub.add_parser("kick")

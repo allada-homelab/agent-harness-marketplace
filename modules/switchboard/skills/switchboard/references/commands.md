@@ -12,7 +12,7 @@ it acts as `<user>-terminal`, which can hold leases and post like any session.
 | `whoami` | Your name, session id, pid. |
 | `doing "<text>" [--announce]` | Set your one-line status; `--announce` also posts it. Empty text clears it. `stack acquire --purpose` sets it when unset. |
 | `name <new>` | Rename yourself in switchboard (not in `SendMessage`). |
-| `post "<text>" [--to <session>] [--topic <t>] [--wait <dur>]` | Post to the feed; `--to` delivers to one live session only (name or id prefix) and says when it will land and, for a Claude Code session, the `SendMessage` name that wakes it (a pi or dsh session cannot be woken). `--wait` blocks until that session replies, printing the reply; exit 3 at the timeout. |
+| `post "<text>"` (or `send`) `[--to <session>] [--topic <t>] [--wait <dur>]` | Post to the feed; `--to` delivers to one live session only (name or id prefix) and says when it will land and, for a Claude Code session, the `SendMessage` name that wakes it (a pi or dsh session cannot be woken). `--wait` blocks until that session replies, printing the reply; exit 3 at the timeout. |
 | `reply <id> "<text>"` | Answer post `#<id>`; it goes to that post's author only, marked `(re #<id>)`. |
 | `feed [-n N] [--all] [--id N]` | Recent posts to everyone and to you (`--all`: every post); `--id` prints one post in full (delivered posts are cut at 300 characters and name it). |
 | `ledger add "<what>" [--resource R] [--rollback "<undo>"]` | Record a change to shared state; with `--resource` it is also posted. |
@@ -24,7 +24,7 @@ it acts as `<user>-terminal`, which can hold leases and post like any session.
 | `lease <resource> wait [--timeout <dur>]` | Block until you hold it (polls every 15 s); exit 3 at the timeout (default 240m). Run it in the background. |
 | `lease <resource> acquire [--purpose P] [--ttl <dur>]` | Take it now if it is free and you are first in the queue (or the queue is empty). Exit 1 otherwise, with the reason. |
 | `lease <resource> renew [--ttl <dur>]` | Extend your lease (default 60m). |
-| `lease <resource> release --result "<r>" --state "<s>"` | Give it up; records the result, the shared-state statement and an observed snapshot, posts them, and tells the next in queue. `--note` and `--summary` are aliases of `--result`. `--state` is required: what is left running or was reset, with the command that showed it, or the literal `NOT checked`. A release without it is refused. |
+| `lease <resource> release --result "<r>" --state "<s>"` | Give it up; records the result, the shared-state statement and an observed snapshot, posts them, and tells the next in queue. `--note` and `--summary` are aliases of `--result`. `--state` is what is left running or was reset, with the command that showed it, or the literal `NOT checked`. A release of an adapter's resource without it is refused. |
 | `lease <resource> kick --note "<why>"` | Remove someone else's lease and tell them directly. Ask them or the user first; it does not stop their processes. `--reason` and `--result` are aliases. |
 | `digest` | What a new session is shown at start. |
 
@@ -50,6 +50,8 @@ resource is enforced and probed.
   `opened <url>` post, those that worked in that repo or touched that PR. Posts written by hand
   reach every session, and `feed` shows everything. An `acquire` of an adapter's resource prints what
   others changed in shared state in the last day.
+- `switchboard stack acquire … && <command>` (or `wait`) is allowed as one call: the command runs only
+  when the lease was taken. With `;`, `|`, `||` or a newline it is denied.
 - Each denied command is recorded as a `deny` ledger entry (`ledger ls --resource <r>`), so a
   pattern that matches a command that doesn't change the resource can be found and fixed.
 - The gate is off inside a dev container, which has its own empty state.

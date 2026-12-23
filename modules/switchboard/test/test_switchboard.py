@@ -170,6 +170,13 @@ class Switchboard(unittest.TestCase):
         with mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}):
             digest = self.hook("B", "session-start")
         self.assertIn(f"run it as `python3 {BIN}`", digest)
+        # Claude Code puts the plugin's bin on the agent's PATH, not on its hooks'.
+        with mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}):
+            env = {**self.env("B", hook=True), "CLAUDE_PLUGIN_ROOT": str(BIN.parent.parent)}
+            out = subprocess.run([sys.executable, str(BIN), "hook", "session-start"], text=True, capture_output=True, env=env,
+                                 input=json.dumps({"session_id": "sid-B", "cwd": str(self.cwd)}), cwd=self.cwd).stdout
+        self.assertIn("you are", out)
+        self.assertNotIn("PATH", out)
 
     def test_hook_rejects_an_unknown_event(self):
         out = self.cli("A", "hook", "bogus", ok=False)
@@ -180,7 +187,7 @@ class Switchboard(unittest.TestCase):
             self.hook(s, "session-start")
         b_name = self.cli("B", "whoami").stdout.split()[0]
         self.cli("A", "post", "dev", "is", "broken", "--topic", "heads-up")
-        self.cli("A", "post", "only for B", "--to", b_name)
+        self.cli("A", "send", "only for B", "--to", b_name)
         got = self.hook("B", "prompt", prompt="hi")
         self.assertIn("2 new post", got)
         self.assertIn("[heads-up] dev is broken", got)
@@ -220,8 +227,13 @@ class Switchboard(unittest.TestCase):
 
     def test_release_requires_a_shared_state_statement(self):
         self.hook("A", "session-start")
+        self.cli("A", "lease", "demo-stack", "acquire", adapters="demo")
+        self.assertIn("--state", self.cli("A", "lease", "demo-stack", "release", "--result", "pass", ok=False,
+                                          adapters="demo").stderr)
+        self.cli("A", "lease", "ticket:AI-77", "acquire")  # a claim on a ticket leaves nothing running
+        self.cli("A", "lease", "ticket:AI-77", "release", "--result", "merged")
+        self.assertIn("release: [ticket:AI-77] merged\n", self.cli("A", "ledger", "ls").stdout + "\n")
         self.cli("A", "lease", "box", "acquire")
-        self.assertIn("--state", self.cli("A", "lease", "box", "release", "--result", "pass", ok=False).stderr)
         self.assertIn("NOT checked", self.cli("A", "lease", "box", "release", "--result", "pass", "--state", " ",
                                               ok=False).stderr)
         self.assertIn("held by", self.cli("A", "lease", "box", "status").stdout)  # still held after both refusals
@@ -471,6 +483,30 @@ class Switchboard(unittest.TestCase):
         self.assertEqual(self.pre_tool("A", start, demo), "deny", "an expired lease is not revived")
 
     # ------------------------------------------------------------ pi and dsh
+
+    def test_a_command_may_take_the_lease_and_then_start_the_stack(self):
+        demo = self.cwd / "demo"
+        demo.mkdir()
+        (demo / ".demo-root").touch()
+        self.hook("A", "session-start")
+        adapter = self.home / "state" / "adapters" / "demo.py"
+        adapter.write_text(DEMO_ADAPTER.replace('.get(command.strip())', '.get("make up" if "make up" in command else "")'))
+        take = "switchboard stack acquire --purpose 'e2e; login'"
+        for command, want in (
+            (f"{take} && make up", "allow"),
+            ("python3 /p/bin/switchboard lease demo-stack wait && cd x && make up 2>&1 | tail -3", "allow"),
+            (f"{take}; make up", "deny"),  # runs without the lease when the acquire fails, like the next five
+            (f"{take} && true || make up", "deny"),
+            (f"{take} | tail -1 && make up", "deny"),
+            (f"{take} && true\nmake up", "deny"),
+            (f"{take} && true & make up", "deny"),
+            ("switchboard stack acquire --help && make up", "deny"),
+            ('switchboard stack acquire --purpose "$(make up)" && true', "deny"),
+            ("switchboard lease other acquire && make up", "deny"),
+            ("switchboard stack status && make up", "deny"),
+            ("make up && switchboard stack acquire && true", "deny"),
+        ):
+            self.assertEqual(self.pre_tool("A", command, demo), want, command)
 
     def test_pi_and_dsh_hooks_and_cli_name_the_same_session(self):
         self.hook("B", "session-start", harness="pi")
