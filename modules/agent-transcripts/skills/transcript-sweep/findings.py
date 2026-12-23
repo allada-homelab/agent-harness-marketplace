@@ -24,7 +24,7 @@ from pathlib import Path
 FINDINGS_NAME = "findings.db"
 # Bumped whenever a CREATE TABLE here changes: the statements are IF NOT EXISTS, so an
 # existing file would otherwise keep the old shape forever. Stored in PRAGMA user_version.
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 FINDINGS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -64,6 +64,9 @@ CREATE TABLE IF NOT EXISTS review_flags (
     UNIQUE(run_id, harness, native_id, category)
 );
 
+-- What was read, as message ids (they outlive a re-parse that renumbers ords): `read_to` is
+-- the last message the analysis covers, NULL on rows older than version 7; `read_after` is the
+-- message it starts after, NULL when it starts at the session's first.
 CREATE TABLE IF NOT EXISTS session_analyses (
     id          INTEGER PRIMARY KEY,
     run_id      INTEGER NOT NULL REFERENCES runs(id),
@@ -74,6 +77,8 @@ CREATE TABLE IF NOT EXISTS session_analyses (
     summary     TEXT NOT NULL,
     body        TEXT NOT NULL,
     created_at  TEXT NOT NULL,
+    read_after  TEXT,
+    read_to     TEXT,
     UNIQUE(run_id, harness, native_id)
 );
 
@@ -171,7 +176,10 @@ def open_findings(dest: Path, *, readonly: bool = False) -> sqlite3.Connection:
     if readonly:
         if not db.exists():
             raise SystemExit(f"no findings store at {db}; run the transcript-sweep skill first")
-        return sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        if conn.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
+            open_findings(dest).close()  # readers name columns an older file lacks
+        return conn
     db.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(db)
     conn.execute("PRAGMA journal_mode=WAL")
@@ -189,6 +197,7 @@ def migrate(conn: sqlite3.Connection, db: Path) -> None:
     holds review findings is the user's data and this exits rather than guess.
     1 → 2 through 4 → 5 only add tables, which the IF NOT EXISTS schema creates; nothing to do here.
     5 → 6 adds `runs.agent`; older runs keep it NULL (not recorded).
+    6 → 7 adds `session_analyses.read_after` and `read_to`, NULL on older rows.
     """
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if version >= SCHEMA_VERSION:
@@ -209,9 +218,11 @@ def migrate(conn: sqlite3.Connection, db: Path) -> None:
             conn.close()
             raise SystemExit(2)
         conn.execute("DROP TABLE review_flags")
-    runs = {row[1] for row in conn.execute("PRAGMA table_info(runs)")}
-    if runs and "agent" not in runs:
-        conn.execute("ALTER TABLE runs ADD COLUMN agent TEXT")
+    for table, column in (("runs", "agent"), ("session_analyses", "read_after"),
+                          ("session_analyses", "read_to")):
+        have = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+        if have and column not in have:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 

@@ -1983,7 +1983,9 @@ def test_ingest_exits_75_and_changes_nothing_while_another_run_holds_the_lock(
 def test_ingest_says_when_it_parses_every_file_again(cache, capsys, monkeypatch):
     said = "full build: parsing every file"
     tr.ingest(cache, rebuild=False)
-    assert said in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert said in err and "several minutes" in err
+    assert "building the full-text index, which prints nothing until it is done" in err
     tr.ingest(cache, rebuild=False)
     assert said not in capsys.readouterr().err
     monkeypatch.setattr(tr, "PARSER_VERSION", tr.PARSER_VERSION + 1)

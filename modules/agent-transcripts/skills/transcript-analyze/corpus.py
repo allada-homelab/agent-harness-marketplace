@@ -229,6 +229,8 @@ def cmd_thread(conn, args) -> int:
     return 0
 
 
+# A session active this recently is likely still running, the one asking included.
+ACTIVE_MINUTES = 60
 MINE_SQL = """
 SELECT s.id, s.native_id, s.harness, coalesce(s.ended_at, s.started_at) AS activity, s.project_key,
   sum(m.role = 'assistant'), sum(m.role = 'user'), coalesce(sum(length(m.text)), 0),
@@ -272,7 +274,6 @@ def cmd_mine_plan(conn, args) -> int:
     if fconn.execute("SELECT 1 FROM mine_queue WHERE run = ?", (args.run,)).fetchone():
         raise SystemExit(f"run {args.run!r} exists; resume it with `mine-next --run {args.run}`")
     now = datetime.now(timezone.utc)
-    # A session active this recently is likely still running, the orchestrator's own included.
     cutoff = stamp(now - timedelta(minutes=args.skip_active_minutes))
     since = None if args.days == "all" else stamp(now - timedelta(days=args.days))
     analyzed = {(h, n): at for h, n, at in fconn.execute(
@@ -493,7 +494,7 @@ def main(argv: list[str] | None = None) -> int:
     mp.add_argument("--min-human-turns", type=int, default=2)
     mp.add_argument("--re-analyze", action="store_true",
                     help="queue sessions in the window even if they already have an analysis")
-    mp.add_argument("--skip-active-minutes", type=int, default=60,
+    mp.add_argument("--skip-active-minutes", type=int, default=ACTIVE_MINUTES,
                     help="leave out sessions active this recently (likely still running)")
     mp.add_argument("--sub-fanout", type=int, default=5,
                     help="child agents one reader may run (default 5); goes into every brief")

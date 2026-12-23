@@ -2244,6 +2244,37 @@ def cmd_labels(args) -> int:
     return 0
 
 
+def store_analysis(fconn, run_id: int, harness: str, native_id: str, analysis: dict,
+                   read_after: str | None, read_to: str | None) -> None:
+    """Put a run's one analysis of a session in the store, replacing it; the caller commits.
+    It covers the messages after id `read_after` (None: from the first) up to id `read_to`."""
+    fconn.execute(
+        "DELETE FROM session_analyses WHERE run_id = ? AND harness = ? AND native_id = ?",
+        (run_id, harness, native_id),
+    )
+    fconn.execute(
+        "INSERT INTO session_analyses (run_id, harness, native_id, goal, outcome, summary,"
+        " body, created_at, read_after, read_to) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (run_id, harness, native_id, analysis["goal"], analysis["outcome"], analysis["summary"],
+         json.dumps(analysis, ensure_ascii=False), now_iso(), read_after, read_to),
+    )
+
+
+def read_up_to(conn, fconn, session_id: int, harness: str, native_id: str) -> int:
+    """The last ord the session's newest analysis covers, or -1 when it has none. One recorded
+    without `read_to` covers the messages that existed when it was recorded."""
+    row = fconn.execute("SELECT read_to, created_at FROM session_analyses WHERE harness = ?"
+                        " AND native_id = ? ORDER BY id DESC LIMIT 1",
+                        (harness, native_id)).fetchone()
+    if row is None:
+        return -1
+    last, last_then = conn.execute(
+        "SELECT max(CASE WHEN native_id = ? THEN ord END),"
+        " max(CASE WHEN substr(ts, 1, 19) <= substr(?, 1, 19) THEN ord END)"
+        " FROM messages WHERE session_id = ?", (*row, session_id)).fetchone()
+    return next((o for o in (last, last_then) if o is not None), -1)
+
+
 def cmd_record_analysis(args) -> int:
     """Its last stdout line is `record-analysis: ok <harness>/<id> run <run id>` or
     `record-analysis: refused <session> run <run id>`, for a caller to match."""
@@ -2264,16 +2295,10 @@ def cmd_record_analysis(args) -> int:
         return 2
     warnings = analysis_warnings(fconn, run_id, harness, native_id, analysis)
 
-    fconn.execute(
-        "DELETE FROM session_analyses WHERE run_id = ? AND harness = ? AND native_id = ?",
-        (run_id, harness, native_id),
-    )
-    fconn.execute(
-        "INSERT INTO session_analyses (run_id, harness, native_id, goal, outcome, summary,"
-        " body, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        (run_id, harness, native_id, analysis["goal"], analysis["outcome"],
-         analysis["summary"], json.dumps(analysis, ensure_ascii=False), now_iso()),
-    )
+    conn = connect(resolve_dest(args.dest))
+    read_to = conn.execute("SELECT native_id FROM messages WHERE session_id = ? ORDER BY ord DESC"
+                           " LIMIT 1", (resolve_session(conn, args.session)[0],)).fetchone()[0]
+    store_analysis(fconn, run_id, harness, native_id, analysis, None, read_to)
     fconn.commit()
     print(f"recorded analysis of {harness}/{native_id} in run {run_id}: "
           f"outcome={analysis['outcome']}, " + ", ".join(
@@ -2311,12 +2336,10 @@ def cmd_themes(args) -> int:
     fconn = load_findings().open_findings(dest, readonly=True)
     conn = connect(dest)
 
-    latest: dict[tuple[str, str], tuple] = {}  # a re-analyzed session counts once
-    for run_id, harness, native_id, outcome, body in fconn.execute(
-        "SELECT run_id, harness, native_id, outcome, body FROM session_analyses ORDER BY id"
-    ):
-        if not args.run_id or run_id in args.run_id:
-            latest[(harness, native_id)] = (run_id, outcome, json.loads(body))
+    latest = {key: (run_id, outcome, body)  # a re-analyzed session counts once
+              for key, (run_id, _at, outcome, body) in whole_analyses(
+                  fconn, f"run_id IN ({','.join('?' * len(args.run_id))})" if args.run_id else "1",
+                  args.run_id or ()).items()}
     if args.harness:
         latest = {k: v for k, v in latest.items() if k[0] in args.harness}
     if args.since:
@@ -2451,13 +2474,33 @@ def cmd_analysis_shape(args) -> int:
     return 0
 
 
+def joined(earlier: dict, later: dict) -> dict:
+    """An analysis and the one that goes on where it stopped, as one: the later one's words
+    for the whole session, and both lists of evidence."""
+    return {**earlier, **later, **{key: earlier.get(key, []) + value
+                                   for key, value in later.items() if isinstance(value, list)}}
+
+
+def whole_analyses(fconn, where: str, params) -> dict[tuple[str, str], tuple]:
+    """(harness, native_id) -> (run_id, created_at, outcome, body) of each session's newest
+    analysis among the rows `where` selects, joined to those of them it goes on from: a
+    selection of one run has what that run read, and one of all runs the whole session."""
+    found: dict[tuple[str, str], tuple] = {}
+    for harness, native_id, run_id, created_at, outcome, body, read_after in fconn.execute(
+            "SELECT harness, native_id, run_id, created_at, outcome, body, read_after"
+            f" FROM session_analyses WHERE {where} ORDER BY id", params):
+        key, body = (harness, native_id), json.loads(body)
+        if read_after and key in found:
+            body = joined(found[key][3], body)
+        found[key] = (run_id, created_at, outcome, body)
+    return found
+
+
 def latest_analysis(fconn, harness: str, native_id: str, run_id: int | None):
     """(run_id, created_at, body) of the newest analysis of a session, in one run if given."""
-    row = fconn.execute(
-        "SELECT run_id, created_at, body FROM session_analyses WHERE harness = ? AND native_id = ?"
-        " AND (? IS NULL OR run_id = ?) ORDER BY id DESC LIMIT 1",
-        (harness, native_id, run_id, run_id)).fetchone()
-    return row and (row[0], row[1], json.loads(row[2]))
+    found = whole_analyses(fconn, "harness = ? AND native_id = ? AND (? IS NULL OR run_id = ?)",
+                           (harness, native_id, run_id, run_id)).get((harness, native_id))
+    return found and (*found[:2], found[3])
 
 
 def cmd_analyzed(args) -> int:

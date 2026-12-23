@@ -229,6 +229,22 @@ def test_start_run_records_the_analyzing_agent(tmp_path):
     conn.close()
 
 
+def test_reading_a_version_6_store_adds_the_read_marks_first(tmp_path):
+    conn = sqlite3.connect(tmp_path / "findings.db")
+    conn.executescript(fi.FINDINGS_SCHEMA.replace(
+        "    read_after  TEXT,\n    read_to     TEXT,\n", ""))
+    conn.execute("INSERT INTO session_analyses (run_id, harness, native_id, goal, outcome, summary,"
+                 " body, created_at) VALUES (1, 'pi', 'old', 'g', 'completed', 's', '{}', 'then')")
+    conn.execute("PRAGMA user_version = 6")
+    conn.commit()
+    conn.close()
+
+    conn = fi.open_findings(tmp_path, readonly=True)
+    assert conn.execute("SELECT native_id, read_after, read_to FROM session_analyses"
+                        ).fetchall() == [("old", None, None)]
+    conn.close()
+
+
 def test_a_version_5_store_gains_runs_agent_and_keeps_its_runs(tmp_path):
     conn = sqlite3.connect(tmp_path / "findings.db")
     conn.executescript(fi.FINDINGS_SCHEMA.replace("    agent       TEXT,\n", ""))
