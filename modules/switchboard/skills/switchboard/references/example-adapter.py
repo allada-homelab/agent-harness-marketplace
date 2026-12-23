@@ -14,8 +14,9 @@ PROJECT = "myapp"  # the compose project (`docker compose ls`)
 MARKER = "docker-compose.yml"  # a file at the root of each checkout that can run the stack
 
 _START = r"(^|[;&|(\n])\s*(\w+=\S*\s+)*"  # where a command starts, after any VAR=value
+_OPTIONS = r"(\s+-\S+(\s+[^-\s]\S*)?)*"
 CHANGES = re.compile(_START + r"(make\s+(up|down|restart)\b"
-                     r"|docker\s+compose\s([^;&|\n]*\s)?(up|down|start|stop|restart|kill|rm)\b)")
+                     r"|docker\s+compose" + _OPTIONS + r"\s+(up|down|start|stop|restart|kill|rm)\b)")
 MIGRATES = re.compile(_START + r"(uv\s+run\s+|docker\s+compose\s+(exec|run)\s[^;&|\n]*\s)?(\S*/)?alembic\s+(upgrade|downgrade|stamp)\b")
 
 
@@ -25,6 +26,7 @@ def applies(cwd: str) -> bool:
 
 def classify(command: str) -> str | None:
     """Runs before every Bash call: match text, start nothing."""
+    command = re.sub(r"'[^']*'|\"[^\"]*\"", "''", command.replace("\\\n", " "))  # quoted text is not a command
     if MIGRATES.search(command):
         return "migrates"
     return "starts or stops" if CHANGES.search(command) else None

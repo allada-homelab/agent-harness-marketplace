@@ -337,11 +337,26 @@ class Switchboard(unittest.TestCase):
             db.execute("UPDATE ledger SET kind = 'kick', session = 'sid-C' WHERE kind = 'release'")
         self.assertIn("MISMATCH", but("UPDATE sessions SET ended_at = CASE id WHEN 'sid-C' THEN 1 END"))
         self.assertIn("ABANDONED", status())
-        # C only runs a command there, through a symlink, in a turn that began elsewhere.
+        self.assertIn("MISMATCH", but("UPDATE sessions SET pid = NULL WHERE id = 'sid-A'"), "nothing shows a terminal is gone")
+        lapsed = "DELETE FROM ledger WHERE kind != 'acquire'"
+        self.assertIn("MISMATCH", but(lapsed), "the last holder never worked there")
         (wt / ".git").mkdir(parents=True)
+        with self.db() as db:
+            db.execute("INSERT INTO activity (session, ts, kind, value) VALUES ('sid-A', 1, 'worktree', ?)", (str(wt),))
+        self.assertIn("ABANDONED", but(lapsed), "it died holding the lease")
+        # C is on an older version, which notes no visits, in the same repo.
+        with self.db() as db:
+            db.execute("UPDATE sessions SET repo = ? WHERE id = 'sid-C'", (str(wt),))
+        self.assertIn("MISMATCH", status())
+        self.repo("other", "main")
+        self.pre_tool("C", f"cat {self.home}/other/.git/HEAD {self.home}/{'x' * 300}", self.cwd)
+        self.assertIn("ABANDONED", status(), "C notes its visits, and none was there")
+        self.pre_tool("B", f"git -C {wt} log", self.cwd)
+        self.assertIn("ABANDONED", status(), "B, who asks, only looked")
+        # C runs something on it without entering it, through a symlink, in a turn that began elsewhere.
         (wt / "app").mkdir()
         (self.home / "link").symlink_to(wt)
-        self.assertEqual(self.pre_tool("C", f"cd {self.home}/link/app && pytest e2e", self.cwd), "allow")
+        self.assertEqual(self.pre_tool("C", f"W={self.home}/link/app; cd $W && pytest e2e", self.cwd), "allow")
         self.assertIn("MISMATCH: demo-stack is running but nobody has a current lease; sessions working there: ", status())
         self.assertNotIn("visited", self.cli("B", "show", "sid-C").stdout)
 
@@ -400,7 +415,8 @@ class Switchboard(unittest.TestCase):
         for command, denied in (("cd x && docker compose up -d", True), ("set -e\n make restart", True), ("alembic upgrade head", True),
                                 ("A=1 docker compose -f x.yml rm -sf", True), ("docker compose exec api alembic upgrade head", True),
                                 ("uv run alembic stamp head", True), ("docker compose logs web", False), ("make test", False),
-                                ("git commit -m 'make up'", False)):
+                                ("docker compose \\\n -f 'a.yml' \\\n up -d", True), ("docker compose exec web rm -rf x", False),
+                                ("docker compose run --rm web npm start", False), ("git commit -m 'fix\n\nmake up'", False)):
             data = {"session_id": "sid-A", "cwd": str(self.cwd), "tool_name": "Bash", "tool_input": {"command": command}}
             out = subprocess.run([sys.executable, str(BIN), "hook", "pre-tool"], input=json.dumps(data), capture_output=True,
                                  text=True, env=self.env("A", "demo", hook=True), cwd=self.cwd).stdout

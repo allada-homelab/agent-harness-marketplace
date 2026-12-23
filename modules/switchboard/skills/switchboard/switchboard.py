@@ -932,40 +932,52 @@ def _under(path: str | None, root: str) -> bool:
     return path == root_norm or path.startswith(root_norm + "/")
 
 
-def checkout_of(path: str) -> str:
-    """The git checkout `path` lies in, symlinks resolved; the path itself outside git or when it is gone."""
+def checkout_of(path: str) -> str | None:
+    """The git checkout `path` lies in, symlinks resolved; None outside git."""
     real = Path(os.path.realpath(path))
-    if real.exists():
-        for p in (real, *real.parents):
-            if (p / ".git").exists():
-                return str(p)
-    return str(real)
+    return next((str(p) for p in (real, *real.parents) if os.path.exists(p / ".git")), None)
+
+
+def note_visits(db, sid: str, command: str, cwd: str) -> None:
+    """Note each checkout a Bash command runs in or names, before it runs: it may run for long."""
+    named = (os.path.expanduser(p) for p in re.findall(r"(?<![\w.])~?/[^\s'\"`;|&()<>$]+", command)[:50])
+    for top in sorted({checkout_of(p) for p in (*_command_dirs(command, cwd), *named)} - {None}):
+        note(db, sid, "visited", top, once=True)
 
 
 def works_in(db, s: sqlite3.Row, paths: list[str]) -> bool:
-    """Whether session `s` sits in the checkout of one of `paths`, edited there or ran a command there."""
+    """Whether session `s` sits in the checkout of one of `paths`, edited there or ran a command on it."""
     places = [s["cwd"], *(r[0] for r in db.execute("SELECT DISTINCT value FROM activity WHERE session = ?"
                                                    " AND kind IN ('worktree', 'visited')", (s["id"],)))]
-    checkouts = {checkout_of(p) for p in paths}
+    checkouts = {checkout_of(p) or os.path.realpath(p) for p in paths}
     return any(_under(os.path.realpath(place), c) for place in places if place for c in checkouts)
 
 
-def is_abandoned(db, resource: str, observed: dict) -> bool:
-    """Whether what runs is what a session that is gone left behind. Any doubt is a no: agents stop an
-    abandoned resource without asking, and a person may have started it by hand."""
+def is_abandoned(db, resource: str, observed: dict, me_id: str | None) -> bool:
+    """Whether what runs is what a session that is gone left behind, as far as session `me_id` can tell.
+    Any doubt is a no: agents stop an abandoned resource without asking."""
     served, last = observed.get("served_from") or [], last_holder(db, resource)
-    if not served or not last or any(works_in(db, s, served) for s in live_sessions(db)):
-        return False
-    if last["kind"] != "acquire":  # it must be what that lease's end saw running
-        if set(json.loads(last["observed"] or "{}").get("served_from") or []) != set(served):
-            return False
     holder = db.execute("SELECT s.* FROM ledger l JOIN sessions s ON s.id = l.session WHERE l.resource = ? AND l.kind = 'acquire'"
                         " ORDER BY l.id DESC LIMIT 1", (resource,)).fetchone()
-    # After `/clear` the same process goes on under a new session.
-    return bool(holder) and not is_live(holder) and not any(s["pid"] and s["pid"] == holder["pid"] for s in live_sessions(db))
+    # Without a pid (a terminal, dsh, agy) nothing shows that the holder is gone.
+    if not served or not holder or not holder["pid"] or is_live(holder):
+        return False
+    # Did it leave this? A lease's end saw what ran; after a lease that lapsed, it must have worked there.
+    if last["kind"] == "acquire":
+        if not works_in(db, holder, served):
+            return False
+    elif set(json.loads(last["observed"] or "{}").get("served_from") or []) != set(served):
+        return False
+    repos = {repo_root(p) for p in served}
+    for s in live_sessions(db):
+        if s["pid"] == holder["pid"]:  # after `/clear` the same process goes on under a new session
+            return False
+        if s["id"] != me_id and (works_in(db, s, served) or not latest(db, s["id"], "visited") and repo_root(s["repo"]) in repos):
+            return False  # one with no visit noted runs an older version, so it may work there unseen
+    return True
 
 
-def reality_lines(db, resource: str, observed: dict | None, lease: sqlite3.Row | None) -> list[str]:
+def reality_lines(db, resource: str, observed: dict | None, lease: sqlite3.Row | None, me_id: str | None = None) -> list[str]:
     if observed is None:
         return []
     lines = [f"observed: {observed.get('summary', '?')}"]
@@ -977,7 +989,7 @@ def reality_lines(db, resource: str, observed: dict | None, lease: sqlite3.Row |
         left = last_holder(db, resource)
         if left:
             hint += f"; last held by {left['name']} ({left['kind']} {ago(left['ts'])}: {left['body'][:120]})"
-        if is_abandoned(db, resource, observed):
+        if is_abandoned(db, resource, observed, me_id):
             lines.append(f"ABANDONED: {resource} runs with no lease, and neither its last holder nor a session that worked there is live{hint}. "
                          "Whoever takes the lease may stop it; post what you stopped.")
         else:
@@ -1043,7 +1055,7 @@ def status_of(db, s: sqlite3.Row) -> str:
 
 def lease_report(db, resource: str, me_id: str) -> list[str]:
     """A resource's lease, queue, and what its adapter observes running."""
-    return lease_lines(db, resource, me_id) + reality_lines(db, resource, observe(resource), lease_row(db, resource))
+    return lease_lines(db, resource, me_id) + reality_lines(db, resource, observe(resource), lease_row(db, resource), me_id)
 
 
 def digest_text(db, row: sqlite3.Row, probe: bool) -> str:
@@ -1263,8 +1275,7 @@ def cmd_hook(event: str) -> None:
             print(json.dumps({"hookSpecificOutput": {
                 "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}}))
         elif command:
-            for place in _command_dirs(command, cwd):  # before it runs: it may run for long
-                note(db, sid, "visited", checkout_of(place), once=True)
+            note_visits(db, sid, command, cwd)
             # Advisory PreToolUse additionalContext is honored by Claude Code (ignored on pi/dsh).
             notes = [w for a in load_adapters() if _adapter_applies(a, cwd) for w in [_adapter_warn(a, command, cwd)] if w]
             hook_out("PreToolUse", "\n".join(f"switchboard: {n}" for n in notes))

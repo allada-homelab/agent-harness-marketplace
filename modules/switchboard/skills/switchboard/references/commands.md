@@ -51,8 +51,9 @@ resource is enforced and probed.
   or when your shared-DB writes have no `ledger add` describing them.
 - While the resource runs with no lease, `status` and the session banner name the last holder and
   its release note. They call it `ABANDONED` when that session is gone, what runs is what it left (the
-  same checkouts, seen running when the lease ended), and no live session sits in, edited in or ran a
-  command in a checkout it serves. A resource somebody started by hand is not abandoned. Acquiring it then records that you adopted it and tells that session.
+  same checkouts, seen running when the lease ended), and no other live session sits in, edited in or
+  ran a command on a checkout it serves. One limit: a resource that somebody restarted by hand from that
+  same checkout, with no lease, looks the same. Acquiring it then records that you adopted it and tells that session.
 - A lease or ledger post reaches only sessions that touched its ticket or used its resource; an
   `opened <url>` post, those that worked in that repo or touched that PR. Posts written by hand
   reach every session, and `feed` shows everything. An `acquire` of an adapter's resource prints what
@@ -97,7 +98,7 @@ inside a dev container don't see it.
   and other sessions, which arrive the same way), ticket ids (`AI-3217`) and PR URLs in it,
   the worktree and branch of the cwd. After a session's first 10 minutes, a reminder (at most
   hourly) when it moved to another branch and `doing` is unset or older than that.
-- **Each Bash call:** the checkouts it runs in (its cwd, `cd` and `git -C`), the first time.
+- **Each Bash call:** the checkouts it runs in or names by an absolute path, the first time.
 - **Each tool call:** an Edit or Write into another git worktree notes that worktree and
   branch; `git checkout|switch|worktree add`, `pr-flow start` and `gh pr checkout` re-read the
   branch (from `pr-flow start ok <path>` when given); `gh pr create` and `pr-flow open` note the
