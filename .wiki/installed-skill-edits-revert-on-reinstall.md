@@ -16,7 +16,7 @@ sources:
 
 ## Symptom
 
-A dsh session edited `/home/davidallada/.dsh/profiles/web/node_modules/@allada-homelab/rea/skills/rea/SKILL.md` (84 → 130 lines, adding a Python-bytecode section) and reported "rea skill updated". Within two days the edit was gone: a plugin reinstall re-created the module from the marketplace repo at the pinned ref, and the installed file is byte-identical to origin/main's 84-line version.[^session-edit][^installed-copy]
+A dsh session edited `~/.dsh/profiles/web/node_modules/@allada-homelab/rea/skills/rea/SKILL.md` (84 → 130 lines, adding a Python-bytecode section) and reported "rea skill updated". Within two days the edit was gone: a plugin reinstall re-created the module from the marketplace repo at the pinned ref, and the installed file is byte-identical to origin/main's 84-line version.[^session-edit][^installed-copy]
 
 ## What fails
 
