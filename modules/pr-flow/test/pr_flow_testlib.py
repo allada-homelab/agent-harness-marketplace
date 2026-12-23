@@ -22,7 +22,8 @@ def _base_env():
     # PR_FLOW_DEVC names no executable by default, so teardown never reaches a real devc/docker.
     # LOCAL_WORKSPACE_FOLDER is dropped so a run inside a dev container tests the host behavior.
     env = {k: v for k, v in os.environ.items() if k != "LOCAL_WORKSPACE_FOLDER"}
-    return dict(env, PR_FLOW_GH=str(FAKE_GH), PR_FLOW_SLEEP="0", PR_FLOW_DEVC="pr-flow-test-no-devc")
+    return dict(env, PR_FLOW_GH=str(FAKE_GH), PR_FLOW_SLEEP="0", PR_FLOW_DEVC="pr-flow-test-no-devc",
+                XDG_CONFIG_HOME="/nonexistent")  # the machine's own private-words list must not reach a test
 
 
 def popen(*args, cwd):

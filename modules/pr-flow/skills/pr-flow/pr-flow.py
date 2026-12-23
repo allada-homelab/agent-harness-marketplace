@@ -45,10 +45,10 @@ class _Gone(Exception):
     """The directory a command was to run in no longer exists: a worktree removed mid-run."""
 
 
-def sh(*args, cwd=None, check=True, timeout=600, input=None):
+def sh(*args, cwd=None, check=True, timeout=600, input=None, errors=None):
     try:
         p = subprocess.run([str(a) for a in args], cwd=cwd, text=True, capture_output=True, timeout=timeout,
-                           input=input)
+                           input=input, errors=errors)
     except FileNotFoundError as e:
         if cwd is None or str(e.filename) != str(cwd):
             raise  # the program itself is missing
@@ -1653,6 +1653,42 @@ def non_test_diff_lines(base, cwd):
     return n
 
 
+# This machine's list of names that must not reach a public repo: one per line, `#` starts a comment.
+PRIVATE_WORDS = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "pr-flow" / "private-words"
+
+
+def private_name_hits(base, branch, text, cwd):
+    """`<place>: line <n>` for each PRIVATE_WORDS entry in what `open` would publish. It gives the list's line
+    number, not the name, so the refusal is safe to paste. Every commit is read, since a push publishes them all."""
+    try:
+        listed = PRIVATE_WORDS.read_text().splitlines()
+    except FileNotFoundError:
+        return []
+    names = [(n, re.compile(rf"(?<![^\W_]){re.escape(name)}(?![^\W_])", re.I))
+             for n, entry in enumerate(listed, 1) if (name := entry.split("#")[0].strip())]
+    if not names:
+        return []
+    commits = f"origin/{base}..HEAD"
+    lines = [("the branch name", branch), ("the PR title or body", text),
+             ("a commit message", git("log", "--format=%B", commits, cwd=cwd, errors="replace"))]
+    path = ""
+    for line in git("-c", "core.quotePath=false", "log", "-p", "-U0", "--format=", "--no-color", "--no-textconv",
+                    "--no-renames", "--no-prefix", commits, cwd=cwd, errors="replace").split("\n"):
+        if line.startswith("+++ "):
+            path = line[4:]
+        if line.startswith("+"):
+            lines.append((path, line))
+    return sorted({f"{place}: line {n}" for place, content in lines for n, name in names if name.search(content)})
+
+
+def is_public(cwd):
+    try:
+        return gh("repo", "view", "--json", "visibility", "--jq", ".visibility", cwd=cwd) == "PUBLIC"
+    except Fail as e:
+        warn(f"could not read the repo's visibility ({e}); treating it as public")
+        return True
+
+
 def cmd_open(a):
     cwd = Path.cwd()
     ctx = repo_ctx(cwd)
@@ -1710,6 +1746,10 @@ def cmd_open(a):
             body = body.rstrip("\n") + f"\n\nSimplify skipped: {a.simplify_skipped}\n"
     if a.simplify_skipped:
         print(f"simplify skipped: {a.simplify_skipped}")
+    hits = private_name_hits(base, ctx.branch, f"{a.title or ''}\n{body}", cwd)
+    if hits and is_public(cwd):
+        raise Fail(f"this repo is public and the PR would publish names listed in {PRIVATE_WORDS}:\n  "
+                   + "\n  ".join(hits) + "\nreword them; a name in an earlier commit needs that commit rewritten")
     git("push", "-q", "-u", "origin", ctx.branch, cwd=cwd)
     if not url or pr.get("state") == "CLOSED":
         args = ["pr", "create", "--head", head, "--base", base]
