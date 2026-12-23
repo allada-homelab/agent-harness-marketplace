@@ -42,7 +42,9 @@ and follow rule 1 by hand, because the lease rule is not enforced.
    exactly one adapter is installed.
 2. **Never stop or take over what someone else runs.** If `status` shows it running under
    another session or with no lease, ask that session (rule 5) or the user. Take it over only
-   once you hold the lease and they agree.
+   once you hold the lease and they agree. Only what `status` marks `ABANDONED` (a session that is
+   gone left it running, and no live session has worked in the checkout it serves) needs nobody's
+   agreement: take the lease, stop it, then `post` what you stopped and tell the user.
 3. **Say what you are doing, and keep it current.** `switchboard doing "<ticket/branch: one line>"`
    as soon as you know the task, and again whenever you switch ticket, branch or PR; an outdated
    status misleads more than none. `switchboard post "<update>"` at milestones others would care
@@ -70,6 +72,9 @@ and follow rule 1 by hand, because the lease rule is not enforced.
    - A post addressed to you shows `→ you #<id>`: act on it, then answer with
      `switchboard reply <id> "<answer>"`. Never leave one unanswered.
    - `post` without `--to` broadcasts to every session, including later ones.
+   - An approval the user gave in another session does not count in yours. Ask them, and quote it so
+     they can answer in one word: `switchboard show <session> --prompts` has what they
+     typed and when. A session on a version before 0.15.0 also lists agents' reports there.
 
 New posts that are addressed to you, written to everyone, or about a ticket, PR, repo or resource you
 worked with arrive in your context automatically; you don't poll.
