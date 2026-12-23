@@ -100,10 +100,17 @@ gives the place and the list's line number, not the name. Keep the list out of p
 Only `open` checks, so it misses `gh pr edit`, comments, a plain `git push` (including later pushes
 to an open PR), and text typed while resolving a merge.
 
-`watch` polls until a terminal verdict, for the checked-out branch's PR or the one named by
+`watch` waits for a terminal verdict, for the checked-out branch's PR or the one named by
 number or URL (`pr-flow watch 42`). On main without a PR named, it refuses and names
 `pr-flow -C <worktree> watch` for each worktree.
 
+- **Events**: `watch` reads the PR when `gh event listen` attaches, reconnects or reports an event (a check
+  suite ended, a push, a conflict, a merge), never taking an event for a verdict. In between it reads every
+  three minutes while check runs are running. What sends no event is read every 15 to 60 seconds: commit
+  statuses, GitHub's default CodeQL setup, required checks not reported yet, `UNKNOWN` mergeability, the wait
+  after a failure. So is everything while there are no events: an older `gh`, an account with 100 subscriptions,
+  GitHub Enterprise (the output says so once), or a lost connection. A failed job sends its event only when its
+  whole workflow run has ended, so its failure can be noticed three minutes late.
 - **Green means all done**: only the newest run of each workflow job counts (an older run
   that was cancelled, failed and re-run, or triggered twice says nothing about the head); a
   workflow run counts too when the PR lists none of its jobs: it is pending while it waits for its
@@ -122,11 +129,11 @@ number or URL (`pr-flow watch 42`). On main without a PR named, it refuses and n
   `UI Tests` (Chromatic) status, or a required review on a `BLOCKED` PR, ends
   `ci-green-awaiting-review` (16) instead of waiting out the timeout. `--merge` does not
   merge it.
-- **Waiting for approval**: `--merge --await-approval` keeps watching once CI is green, looks every five
-  minutes and merges when a person has approved, whether or not the repo requires it (a bot's approval does
-  not count). In a repo that requires none, the approval must be of the PR's newest commit; where reviews
-  are required, the repo's own rule says whether a push voids an approval. A failed check, a conflict or a requested change still ends it. The timeout is 24 hours
-  unless `--timeout` is given, and then it ends `ci-green-awaiting-review`.
+- **Waiting for approval**: `--merge --await-approval` keeps watching once CI is green and merges when a person
+  has approved, whether or not the repo requires it (a bot's approval does not count). In a repo that requires
+  none, the approval must be of the PR's newest commit; where reviews are required, the repo's own rule says
+  whether a push voids an approval. A failed check, a conflict or a requested change still ends it. The timeout is
+  24 hours unless `--timeout` is given, and then it ends `ci-green-awaiting-review`.
 - **Drafts**: `--draft` watches a draft PR's CI and reports failures as usual, but a green
   ends `ci-green-awaiting-review`, so it never merges (it excludes `--merge`). Under `--merge`,
   or `--merge-if-only` when every changed path is covered, a draft is marked ready

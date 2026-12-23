@@ -3,12 +3,37 @@
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
+import time
 
 argv = sys.argv[1:]
+if argv[0] == "event":
+    # FAKE_GH_EVENTS: what `gh event listen` does, in order: a string to print, {"reads": n} to wait until the PR was read
+    # n times, {"view": v} to make v the PR's view from now on, or an exit code. After the last step it stays until it is
+    # killed. Without the variable this is a gh that cannot listen.
+    script = os.environ.get("FAKE_GH_EVENTS")
+    for step in json.load(open(script)) if script else [1]:
+        if isinstance(step, int):
+            sys.exit(step)
+        if isinstance(step, str):
+            print(step, flush=True)
+        elif "reads" in step:
+            while open(os.environ["FAKE_GH_LOG"]).read().count('["pr", "view"') < step["reads"]:
+                time.sleep(0.02)
+        else:
+            with open(script + ".new", "w") as f:
+                json.dump(step["view"], f)
+            os.replace(script + ".new", script + ".view")
+    with open(script + ".pid", "w") as f:
+        json.dump([os.getpid(), argv, os.getcwd()], f)
+    signal.pause()
 replay_path = os.environ.get("FAKE_GH_REPLAY")
 replay = json.load(open(replay_path)) if replay_path and os.path.exists(replay_path) else {}
+now_view = os.environ.get("FAKE_GH_EVENTS", "") + ".view"
+if os.path.exists(now_view):
+    replay["pr_view"] = [json.load(open(now_view))]
 log = os.environ.get("FAKE_GH_LOG")
 if log:
     with open(log, "a") as f:
@@ -199,6 +224,8 @@ elif argv[:2] == ["pr", "merge"]:
         lag_opens = [dict(views[-1], state="OPEN")] * int(replay.get("merge_lag", 0))
         replay["pr_view"] = lag_fails + lag_opens + [merged]
         save()
+        if os.path.exists(now_view):
+            os.remove(now_view)
 elif argv[:2] == ["pr", "ready"]:
     replay["pr_view"] = [dict(v, isDraft=False) for v in replay.get("pr_view") or []]
     save()
