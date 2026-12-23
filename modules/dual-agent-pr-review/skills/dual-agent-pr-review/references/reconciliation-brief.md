@@ -11,7 +11,9 @@ out of consistency.
 
 Your working directory is the same read-only worktree at the PR head commit.
 `{{RUN_DIR}}/diff.patch`, `{{RUN_DIR}}/pr.json`, and `{{RUN_DIR}}/changed_files.txt`
-are still available. Re-open the code. Do not adjudicate from memory of the diff.
+are still available, as are `{{RUN_DIR}}/checks.md` (the failing checks) and
+`{{RUN_DIR}}/libraries.md` (library versions, installed and locked, and where their
+source is; source of another version than the PR locks confirms nothing). Re-open the code. Do not adjudicate from memory of the diff.
 "Pre-existing" means present at the merge base (`git show {{MERGE_BASE}}:<path>`),
 never at `HEAD^`: the PR may have more than one commit.
 
@@ -59,9 +61,12 @@ You are **{{SELF_LABEL}}**. The other reviewer is **{{OTHER_LABEL}}**.
    Plausible-and-wrong is the failure mode this process exists to kill.
 5. **Withdraw your own findings that do not survive re-reading.** Put their ids
    in `withdrawn`. Withdrawing is a success, not a loss.
-6. Severity disagreements are real disagreements. If you agree the defect exists
+6. Severity disagreements are real disagreements. Rate from who hits the defect today, how
+   often, and what they see. An authorization gap stays blocking unless you cite the
+   guard (`file:line`) that stops it. If you agree the defect exists
    but not that it blocks the merge, use REVISE and set `severity` — and name the
-   guard that makes it survivable. These are not guards: "it is untested" (a
+   guard that makes it survivable. A finding rated non-blocking that you would hold the
+   merge for is a REVISE to blocking. These are not guards: "it is untested" (a
    traced mechanism stands without a probe), "it only falls back silently" (a
    silent fallback is a silent failure), "it only affects some other surface"
    (broken anywhere is blocking), "the docs are just imprecise" (when the code

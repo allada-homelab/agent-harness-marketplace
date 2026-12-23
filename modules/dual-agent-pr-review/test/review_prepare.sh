@@ -44,13 +44,19 @@ cat > "$BIN/gh" <<'STUB'
 case "$1 $2" in
   "pr view") cat "$GH_DIR/pr.json" ;;
   "pr diff") cat "$GH_DIR/pr.diff" ;;
+  "pr checks") cat "$GH_DIR/checks.json" 2>/dev/null || { echo "no checks reported" >&2; exit 1; }; exit 8 ;; # as gh does when one fails
+  "run view") [[ "$*" == *"--job 42 --log-failed"* ]] || exit 1
+    for i in $(seq 100); do printf 'unit\tstep\t2026-01-01T00:00:00Z line %s%s\n' "$i" "$([[ $i != 30 ]] || echo ' FAIL: it broke')"; done ;;
   "pr list") echo '[]' ;;
   "repo view") [[ -z "${GH_NO_REPO:-}" ]] || exit 1; echo main ;;
   "api graphql")
     echo x >> "$GH_DIR/graphql.calls"
     if [[ $(wc -l < "$GH_DIR/graphql.calls") -le ${GH_REFUSALS:-0} ]]; then echo "gh: API rate limit already exceeded" >&2; exit 1; fi
-    echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]},"reviews":{"nodes":[]},"comments":{"nodes":[
-      {"author":{"login":"ann"},"body":"please rename","url":"u","createdAt":"2026-01-01"}]}}}}}' ;;
+    echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]},"reviews":{"nodes":[
+      {"author":{"login":"helper","__typename":"Bot"},"state":"COMMENTED","body":"0 findings <!-- app.py -->","url":"u","createdAt":"2026-01-01"}]},"comments":{"nodes":[
+      {"author":{"login":"ann","__typename":"User"},"body":"please rename","url":"u","createdAt":"2026-01-01"},
+      {"author":{"login":"cov","__typename":"Bot"},"body":"Patch coverage: 94.07%","url":"u","createdAt":"2026-01-02"},
+      {"author":{"login":"helper","__typename":"Bot"},"body":"`src/app.py` drops the lock","url":"u","createdAt":"2026-01-03"}]}}}}}' ;;
   "api repos/"*) # what `gh api … --jq <expr>` prints, or the raw answer without --jq
     if [[ "${3:-}" == --jq ]]; then jq -r "$4" "$GH_DIR/pulls.json"; else cat "$GH_DIR/pulls.json"; fi ;;
 esac
@@ -101,6 +107,10 @@ pr_json; prepare 1
 [[ $rc -eq 0 ]] && pass "a plain PR prepares" || fail "a plain PR prepares" "rc=$rc: $ERR"
 check "the merge base is where the branch left main" "MERGE_BASE=$FORK" "$(cat "$RD/config.env")"
 check "the comments are read" "please rename" "$(cat "$RD/comments.md")"
+check "a bot's claim about a file too" "drops the lock" "$(cat "$RD/comments.live.md")"
+check "but not what a status bot posts" "2 total, 2 unresolved" "$ERR"
+check "a PR without checks prepares, and says so" "checks could not be read, or it has none" "$(cat "$RD/checks.md")"
+refuse "a small change raises no extra question" "Questions this diff raises" "$(cat "$RD/round1/claude.prompt.md")"
 check "the diff has GitHub's a/ and b/ prefixes, whatever the user's config" "diff --git a/app.txt b/app.txt" "$(cat "$RD/diff.patch")"
 check "nor does it join two hunks" "3" "$(grep -c '^@@' "$RD/diff.patch")"
 "$BASH" "$SCRIPT" anchors "$RD" "my file.txt" 1 && pass "a new file with a space in its name is anchorable" || fail "a new file with a space in its name is anchorable"
@@ -179,6 +189,23 @@ check "every changed file is listed, past GitHub's 100" "103" "$(wc -l < "$RD/ch
 [[ -d "$RD" && ! -e "$RD/diff_scope_mismatch.txt" ]] && pass "and that is no scope mismatch" || fail "and that is no scope mismatch"
 pr_json changedFiles 104; prepare 14
 check "a count that differs from GitHub's is a scope mismatch" "disagree" "$ERR"
+
+# What the reviewers cannot look up: checks, installed libraries, and this diff's questions.
+printf 'import foo\n@app.get("/x")\n' > "$ORIGIN/api.py"; HEAD_OID=$(commit api); git -C "$ORIGIN" update-ref refs/pull/7/head "$HEAD_OID"
+SITE="$WORK/.venv/lib/python3.12/site-packages"; mkdir -p "$SITE/foo-1.2.dist-info"; echo "foo/__init__.py,," > "$SITE/foo-1.2.dist-info/RECORD"
+jq -n '[{name: "unit", bucket: "fail", link: "https://github.com/acme/shop/actions/runs/1/job/42"},
+  {name: "build", bucket: "fail", link: "https://ci.example.test/1"}, {name: "lint", bucket: "pass", link: "u"}, {name: "e2e", bucket: "pending", link: "u"}]' > "$GH_DIR/checks.json"
+pr_json changedFiles 104; prepare 15 --context-repo "$ORIGIN"
+check "prepare counts the failing checks" "2 of 4 checks fail, 1 still run" "$ERR"
+check "a failing check carries the lines about the failure, wherever they are" $'```\nline 30 FAIL: it broke\nline 31\nline 32\n[…]' "$(cat "$RD/checks.md")"
+check "and the end of its log" $'line 99\nline 100\n```' "$(cat "$RD/checks.md")"
+refuse "and no more than that" "line 50" "$(cat "$RD/checks.md")"
+check "one without a log is named with its link" $'## build\nhttps://ci.example.test/1' "$(cat "$RD/checks.md")"
+refuse "a passing one is not listed" "lint" "$(cat "$RD/checks.md")"
+check "an installed library is listed with its version" "foo 1.2" "$(cat "$RD/libraries.md")"
+check "and the reviewers may read its source, beside the user's context repos" "$SITE"$'\n'"$ORIGIN" "$(cat "$RD/context_repos.txt")"
+for who in claude sonnet; do check "$who is asked what this diff raises" "Which guard runs before it" "$(cat "$RD/round1/$who.prompt.md")"; done
+rm "$GH_DIR/checks.json"
 
 # ── who the second reviewer is ──
 # peer <n> <changed lines> [prepare flags]: prints "<peer> <model>/<effort> — <why>".

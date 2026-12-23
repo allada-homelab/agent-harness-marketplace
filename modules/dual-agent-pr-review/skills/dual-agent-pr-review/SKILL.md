@@ -12,7 +12,7 @@ harness: [claude]
 Run the dual-agent review over `$ARGUMENTS`.
 
 Two reviewers with different blind spots read the same diff independently, then argue
-what would block the merge to a verdict. What survives is the deliverable. The value is in
+what should be fixed before the merge to a verdict. What survives is the deliverable. The value is in
 the **disagreements**, not the overlap: findings both agents report are usually the
 obvious ones, while findings only one reports are half the best catches of the run and
 half confident nonsense. The rounds, and your own read of the code, tell you which.
