@@ -77,6 +77,12 @@ def test_background_flag_and_other_tools_pass():
     assert run("sleep 60", tool="Edit").returncode == 0
 
 
+def test_monitor_calls_arrive_under_their_own_name_and_pass():
+    hooks = json.loads((HOOK.parent / "hooks.json").read_text())["hooks"]["PreToolUse"]
+    assert [h["matcher"] for h in hooks] == ["Bash|Monitor"]   # with "Bash" alone they arrive as Bash
+    assert run("while true; do gh pr checks 1; sleep 30; done", tool="Monitor").returncode == 0
+
+
 def test_bad_stdin_fails_open():
     p = subprocess.run([sys.executable, str(HOOK)], input="{not json", text=True, capture_output=True)
     assert p.returncode == 0

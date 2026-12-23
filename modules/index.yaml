@@ -693,7 +693,7 @@ modules:
     summary: Review changed code for reuse, simplification, efficiency and altitude (code at the wrong
       layer) cleanups, then apply the fixes.
 - name: sleep-guard
-  version: 0.1.2
+  version: 0.1.3
   kinds:
   - dsh-plugin
   - hooks

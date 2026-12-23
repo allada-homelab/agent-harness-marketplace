@@ -20,6 +20,7 @@ BOUNDED = re.compile(r"\btimeout\s+(?:-\S+\s+)*\d")
 
 
 def reason(ev):
+    # hooks.json also names Monitor: Claude Code runs a hook for Bash alone on Monitor calls too, and calls them Bash.
     if ev.get("tool_name") != "Bash":
         return None
     ti = ev.get("tool_input") or {}
