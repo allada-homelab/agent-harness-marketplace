@@ -1651,7 +1651,7 @@ def cmd_sync(a):
         try:
             if wt is None:
                 git("update-ref", f"refs/heads/{x.branch}", x.new, x.local, cwd=root)
-            elif (now := commit_of(wt, "HEAD")) == x.local:
+            elif x.local == (now := commit_of(wt, "HEAD")):
                 git("reset", "-q", "--keep", x.new, cwd=wt)
                 if re.search("^:[0-7]+ 160000 ", git("diff", "--raw", x.local, x.new, cwd=root), re.M):
                     print(f"it moved a submodule; before you commit there: git -C {wt} submodule update")
