@@ -3,7 +3,7 @@
 Review a GitHub PR with Claude Code and a second reviewer in parallel, then reconcile their findings
 into one consensus set. Ships the `dual-agent-pr-review` skill (`/dual-agent-pr-review` on Claude Code):
 runs two independent CLI reviewers over the same PR snapshot, builds a Venn of agreed / claude-only
-/ peer-only findings, lets the two argue every finding one of them calls blocking, and verifies every
+/ peer-only findings, lets the two argue every finding one of them would fix before the merge, and verifies every
 survivor against the code before reporting.
 
 The second reviewer is Codex for the first review of a PR of 300 or more changed lines, while the

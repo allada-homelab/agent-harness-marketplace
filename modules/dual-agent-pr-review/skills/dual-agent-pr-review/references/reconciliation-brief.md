@@ -65,7 +65,8 @@ You are **{{SELF_LABEL}}**. The other reviewer is **{{OTHER_LABEL}}**.
    often, and what they see. An authorization gap stays blocking unless you cite the
    guard (`file:line`) that stops it. If you agree the defect exists
    but not that it blocks the merge, use REVISE and set `severity` — and name the
-   guard that makes it survivable. These are not guards: "it is untested" (a
+   guard that makes it survivable. A finding rated non-blocking that you would hold the
+   merge for is a REVISE to blocking. These are not guards: "it is untested" (a
    traced mechanism stands without a probe), "it only falls back silently" (a
    silent fallback is a silent failure), "it only affects some other surface"
    (broken anywhere is blocking), "the docs are just imprecise" (when the code

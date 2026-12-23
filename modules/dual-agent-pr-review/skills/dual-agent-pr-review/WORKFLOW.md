@@ -255,27 +255,28 @@ render leaves an empty prompt file behind — re-render before `run`.
 Again in the background, again in parallel. A side whose docket is empty gets no
 prompt file; `run` records it as skipped rather than failing.
 
-**Only what someone rates blocking is argued.** Any other finding goes on no docket, in
-either round. You still verify it in Step 7, and list one that only one side raised as
-"not cross-checked".
+**Only what someone would fix before the merge is argued:** a finding rated blocking, or one
+whose `action` is `fix-before-merge`. Any other goes on no docket, in either round. You still
+verify it in Step 7, and list one that only one side raised as "not cross-checked".
 
 **Round 2 dockets are mandatory:**
 
-- Claude's docket = every blocking peer finding with no pair; the peer's docket = every
-  blocking `CC-*` finding with no pair.
+- Claude's docket = every such peer finding with no pair; the peer's docket = every such
+  `CC-*` finding with no pair.
 - A pair that only one side rated blocking goes to **one side first**: the one that rated
   it non-blocking, with the other's evidence in front of it.
 - A carried-over blocking finding no one re-reported goes to both.
 
-Do not skip round 2 because "there is nothing to dispute": a one-sided blocker nobody else
-has adjudicated is unverified, not agreed. If a side cannot run, present its docket as
-**unadjudicated** (see *When the peer cannot run*).
+Do not skip round 2 because "there is nothing to dispute": a one-sided finding on a docket
+that nobody else has adjudicated is unverified, not agreed. If a side cannot run, present its
+docket as **unadjudicated** (see *When the peer cannot run*).
 
-**Round 3 dockets.** Only ids still open, and only for the side that rated them blocking:
-every blocker the other side REJECTed or REVISEd to non-blocking gets its owner's answer
-before anything is dropped or lowered. On a codex run Sonnet writes round 2, and round 3 if
-the account is empty by then. It cannot withdraw what Codex raised: that counts as REJECTed,
-and a blocker Codex itself never answers for is Unresolved.
+**Round 3 dockets.** Only ids still open. Every blocker the other side REJECTed or REVISEd to
+non-blocking goes back to the side that rated it blocking, whose answer comes before anything
+is dropped or lowered. A minor finding goes back to its owner only when the other side REVISEd
+it to blocking; one the other side REJECTed is yours to decide in Step 7. On a codex run Sonnet
+writes round 2, and round 3 if the account is empty by then. It cannot withdraw what Codex
+raised: that counts as REJECTed, and a blocker Codex itself never answers for is Unresolved.
 
 `{{PRIOR_EXCHANGE}}` carries the other side's reasoning and evidence verbatim so
 the owner is answering the argument, not the summary.
@@ -323,10 +324,8 @@ version, a flag, a command or a config value, check that it does what you say �
 run it, or read the docs or changelog that settles it. A wrong remedy costs the
 author a round.
 
-**Nobody argued the non-blocking findings, so filtering them is yours alone.** Read those
-with action `fix-before-merge` first: most minor findings that a debate used to raise to
-blocking had it. Then name for each the trigger that exists today — a caller, an input, a
-stored row. When there is none, or your checks show zero affected rows, pages or log
+**Filtering the non-blocking findings is yours alone;** nobody argued most of them. Name for
+each the trigger that exists today — a caller, an input, a stored row. When there is none, or your checks show zero affected rows, pages or log
 lines, it is not worth raising: mark it so and say what showed it. This never applies to a
 blocking finding: there the evidence goes to the user as Unresolved, per the severity rule
 above.
@@ -445,8 +444,8 @@ pushed fix broke something, revert that commit and push the revert first, then d
 
   `<reviewers>` is who did round 1, from its status lines: "two AI reviewers of different
   model families" (codex or agy), "two Claude models" (Sonnet, planned or as the fallback),
-  or "one AI reviewer" (a SINGLE-REVIEWER run) — then, when a later round ran, "; blocking
-  findings were argued between them" (codex: "with a second Claude model"), and "every
+  or "one AI reviewer" (a SINGLE-REVIEWER run) — then, when a later round ran, "; what
+  should be fixed before the merge was argued between them" (codex: "with a second Claude model"), and "every
   finding was checked against the code". Leave out the last sentence when there is no
   inline comment.
 
