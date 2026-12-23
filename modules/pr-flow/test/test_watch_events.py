@@ -7,7 +7,7 @@ import subprocess
 import time
 
 import pytest
-from pr_flow_testlib import SCRIPT, gh_calls, git, popen, run
+from pr_flow_testlib import gh_calls, git, popen, run
 from test_teardown import alive
 from test_watch import LIMIT, check, commit, job, last, opened, pr, status
 
@@ -139,7 +139,6 @@ def test_a_head_that_lags_the_push_is_polled(repo):
     assert r.returncode == 0 and waits(r) == ["5", "8"], r.stdout + r.stderr
 
 
-@pytest.mark.skipif("def silent_runs" not in SCRIPT.read_text(), reason="needs a verdict that reads the workflow runs")
 def test_the_event_of_one_workflow_is_not_green_while_another_waits_for_its_first_job(repo):
     # The long workflow waits for its concurrency group, so the PR lists no check of it when the short one ends.
     _, wt = opened(repo)
