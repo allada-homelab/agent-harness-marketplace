@@ -98,21 +98,12 @@ def test_templated_yaml_is_skipped(tmp_path, stubs):
     assert fire(tmp_path, f, stubs) is None and stubs.calls() == []
 
 
-def test_ansible_yaml_runs_offline_from_its_config_dir(tmp_path, stubs):
-    stubs("ansible-lint", out="roles/web/tasks/main.yml:4: name[missing] All tasks should be named", rc=2)
-    write(tmp_path / "infra" / ".ansible-lint", "")
-    f = write(tmp_path / "infra" / "roles" / "web" / "tasks" / "main.yml", "- ansible.builtin.ping:\n")
-    assert "name[missing]" in fire(tmp_path, f, stubs)
-    call = stubs.calls()[0]
-    assert call.startswith(f"{tmp_path / 'infra'}|ansible-lint") and "--offline" in call
-    play = write(tmp_path / "site.yml", "- hosts: all\n  tasks: []\n")
-    assert fire(tmp_path, play, stubs)
-
-
 def test_other_yaml_is_ignored(tmp_path, stubs):
     for name in ("shellcheck", "actionlint", "kubeconform", "ansible-lint"):
         stubs(name, out="x", rc=1)
     assert fire(tmp_path, write(tmp_path / "compose.yaml", "services: {}\n"), stubs) is None
+    # ansible-lint would run the rules that the edited repo names
+    assert fire(tmp_path, write(tmp_path / "roles" / "web" / "main.yml", "- hosts: all\n"), stubs) is None
     assert stubs.calls() == []
 
 
