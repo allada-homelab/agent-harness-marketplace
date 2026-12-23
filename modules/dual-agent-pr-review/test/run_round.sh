@@ -32,11 +32,17 @@ cat > "$BIN/claude" <<'STUB'
 [[ -z "${CLAUDE_ARGS_OUT:-}" ]] || printf '%s\n' "$@" >> "$CLAUDE_ARGS_OUT"
 [[ "${CLAUDE_MODE:-ok}" == ok ]] || exit 7
 [[ -z "${CLAUDE_FAIL_ON:-}" || " $* " != *" $CLAUDE_FAIL_ON "* ]] || exit 8
-echo '{"structured_output":{"summary":"s","findings":[]}}'
+if [[ -n "${FALLBACK_SEEN:-}" ]]; then
+  if [[ " $* " == *" claude-sonnet-5-6 "* ]]; then : > "$FALLBACK_SEEN"
+  else for _ in $(seq 100); do [[ -e "$FALLBACK_SEEN" ]] && break; sleep 0.1; done; [[ -e "$FALLBACK_SEEN" ]] || exit 9; fi
+fi
+[[ -z "${CLAUDE_HANG:-}" ]] || { echo $$ > "$CLAUDE_HANG"; exec sleep 60; }
+printf '{"num_turns":%s,"permission_denials":%s,"structured_output":{"summary":"s","findings":[]}}\n' "${CLAUDE_TURNS:-3}" "${CLAUDE_DENIED:-[]}"
 STUB
 cat > "$BIN/codex" <<'STUB'
 #!/usr/bin/env bash
 [[ "$1" == sandbox || "$1" == login || "$1" == --version ]] && exit 0
+[[ -z "${CODEX_ARGS_OUT:-}" ]] || printf '%s\n' "$@" > "$CODEX_ARGS_OUT"
 out=""; while [[ $# -gt 0 ]]; do [[ "$1" == --output-last-message ]] && out="$2"; shift; done
 answer='{"summary":"s","findings":[]}'
 [[ "${CODEX_ITEMS:-0}" -gt 0 ]] && answer=$(printf '{"verdicts":[%s],"withdrawn":[],"notes":""}' \
@@ -99,6 +105,8 @@ out=$(CODEX_MODE=credits "$BASH" "$SCRIPT" preflight 2>&1); rc=$?
 check "preflight names the fallback" "claude-sonnet-5-6/high" "$out"
 out=$(CODEX_MODE=auth "$BASH" "$SCRIPT" preflight 2>&1); rc=$?
 [[ $rc -ne 0 ]] && pass "preflight still fails a logged-out codex" || fail "preflight still fails a logged-out codex" "$out"
+CODEX_ARGS_OUT="$SANDBOX/probe.args" "$BASH" "$SCRIPT" preflight >/dev/null 2>&1
+check "preflight probes the model a round runs, not the CLI's own default" "gpt-6.1-terra" "$(grep -A1 -x -- --model "$SANDBOX/probe.args")"
 
 RD=$(new_run 4); RUN_DIR_UNDER_TEST="$RD" CODEX_MODE=rundir "$BASH" "$SCRIPT" run "$RD" round1 findings >/dev/null 2>&1
 check "reading only the run dir fails the evidence gate" "read no code" "$(status "$RD" codex)"
@@ -111,6 +119,36 @@ check "--only codex re-runs codex" "ok" "$(status "$RD" codex)"
 check "--only codex leaves claude's result alone" "$claude_before" "$(status "$RD" claude)"
 check "the failed attempt is archived, not overwritten" "out of credits" "$(cat "$RD/round1/attempt-1/codex.status" 2>/dev/null || echo '<none>')"
 [[ $rc -eq 0 ]] && pass "--only re-run exits 0 once both sides are ok" || fail "--only re-run exits 0 once both sides are ok" "rc=$rc"
+
+RD=$(new_run 30); CLAUDE_TURNS=2 "$BASH" "$SCRIPT" run "$RD" round1 findings >/dev/null 2>&1; rc=$?
+check "a claude that opened no file fails the evidence gate" "read no code" "$(status "$RD" claude)"
+[[ $rc -ne 0 && ! -f "$RD/round1/claude.json" ]] && pass "a void claude answer is discarded" || fail "a void claude answer is discarded" "rc=$rc"
+RD=$(new_run 34); CLAUDE_TURNS=3 CLAUDE_DENIED='[{"tool_name":"Bash"}]' "$BASH" "$SCRIPT" run "$RD" round1 findings >/dev/null 2>&1
+check "a claude whose only call was denied opened no file" "read no code" "$(status "$RD" claude)"
+RD=$(new_run 31); CLAUDE_TURNS=2 CODEX_MODE=credits "$BASH" "$SCRIPT" run --only codex "$RD" round1 findings >/dev/null 2>&1
+check "a fallback that opened no file fails the evidence gate" "read no code" "$(status "$RD" codex)"
+
+RD=$(new_run 32); FALLBACK_SEEN="$RD/seen" CODEX_MODE=credits "$BASH" "$SCRIPT" run "$RD" round1 findings >/dev/null 2>&1
+check "the fallback starts while the claude side is still running" "ok" "$(status "$RD" claude)"
+
+RD=$(new_run 33); CLAUDE_HANG="$RD/claude.pid" "$BASH" "$SCRIPT" run "$RD" round1 findings >/dev/null 2>&1 & run_pid=$!
+for _ in $(seq 100); do [[ -s "$RD/claude.pid" ]] && break; sleep 0.1; done
+check "status shows a live round as running" "claude: running" "$("$BASH" "$SCRIPT" status "$RD" round1 2>&1)"
+out=$("$BASH" "$SCRIPT" run --only codex "$RD" round1 findings 2>&1); rc=$?
+[[ $rc -ne 0 && "$out" == *"still going"* && ! -d "$RD/round1/attempt-1" ]] && pass "a second run of a live round is refused and touches nothing" \
+  || fail "a second run of a live round is refused and touches nothing" "rc=$rc: $out"
+kill -9 "$run_pid"; wait "$run_pid" 2>/dev/null
+check "a side that outlives its killed run is still running" "claude: running" "$("$BASH" "$SCRIPT" status "$RD" round1 2>&1)"
+side_pid=$(cat "$RD/round1/run.claude.pid" 2>/dev/null); [[ -z "$side_pid" ]] || kill -9 "$side_pid"
+kill "$(cat "$RD/claude.pid")"
+check "status shows a killed round as not running" "claude: NOT RUNNING" "$("$BASH" "$SCRIPT" status "$RD" round1 2>&1)"
+
+for cmd in "" preflight prepare run status render comments anchors cleanup; do
+  # shellcheck disable=SC2086
+  out=$("$BASH" "$SCRIPT" $cmd --help 2>&1); rc=$?
+  [[ $rc -eq 0 && "$out" == usage:* ]] || { fail "--help prints the usage: $cmd" "rc=$rc: $out"; continue; }
+  pass "--help prints the usage: ${cmd:-no command}"
+done
 
 RD=$(new_run 6); rm "$RD/round1/claude.prompt.md"
 CODEX_MODE=ok "$BASH" "$SCRIPT" run "$RD" round1 findings >/dev/null 2>&1; rc=$?
@@ -148,7 +186,10 @@ check "--only claude keeps codex's ok result" "ok" "$(status "$RD" codex)"
 RD=$(new_run 11); echo 'diff: <div style={{}} />' | tee "$RD/round1/claude.prompt.md" > "$RD/round1/codex.prompt.md"
 CODEX_MODE=ok "$BASH" "$SCRIPT" run "$RD" round1 findings >/dev/null 2>&1; rc=$?
 [[ $rc -eq 0 ]] && pass "a diff's JSX {{}} is not an unfilled placeholder" || fail "a diff's JSX {{}} is not an unfilled placeholder" "rc=$rc"
-RD=$(new_run 12); echo 'docket: {{DOCKET}}' > "$RD/round1/claude.prompt.md"
+RD=$(new_run 34); echo 'CC-1: the mail template renders {{USER_NAME}} and {{DOCKET}} unescaped' > "$RD/round1/claude.prompt.md"
+CODEX_MODE=ok "$BASH" "$SCRIPT" run "$RD" round1 findings >/dev/null 2>&1; rc=$?
+[[ $rc -eq 0 ]] && pass "a finding that quotes a {{NAME}} is not an unfilled placeholder" || fail "a finding that quotes a {{NAME}} is not an unfilled placeholder" "rc=$rc"
+RD=$(new_run 12); echo '{{DOCKET}}' > "$RD/round1/claude.prompt.md"
 out=$(CODEX_MODE=ok "$BASH" "$SCRIPT" run "$RD" round1 findings 2>&1)
 check "an unfilled placeholder still refuses the launch" "unfilled placeholders" "$out"
 
@@ -174,7 +215,7 @@ STUB
 chmod +x "$BIN/agy"
 new_agy_run() {
   local rd; rd=$(new_run "$1")
-  sed -i 's/^PEER=codex$/PEER=agy/' "$rd/config.env"
+  sed -i.bak 's/^PEER=codex$/PEER=agy/' "$rd/config.env"  # BSD sed needs a suffix
   mv "$rd/round1/codex.prompt.md" "$rd/round1/agy.prompt.md"
   echo "$rd"
 }

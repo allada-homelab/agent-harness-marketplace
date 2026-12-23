@@ -70,12 +70,21 @@ authority on the run, and its brief templates and schemas sit beside it under
   untagged claim is listed as non-blocking "needs check", never as blocking.
 - **No finding reaches the user unverified.** Open the cited `file:line` for every
   survivor yourself. A reviewer's CONFIRM is a hypothesis, not proof.
-- **A reviewer that ran no commands read no code.** The script rejects those rounds.
-  Never use the output anyway because it looks plausible.
-- **Both reviews run in the background** (`run_in_background: true`) — a real review
-  takes 5–20 minutes and will blow past a foreground timeout.
+- **A reviewer that opened no file read no code.** The script rejects those rounds, on
+  either side. Never use the output anyway because it looks plausible, and never
+  hand-write or edit a `.status` file.
+- **Both reviews run in the background** (`run_in_background: true`) — a round usually
+  takes 1–6 minutes, and a large PR longer than a foreground timeout.
+- **No verdict before both sides have spoken.** Never present "the PR is clean" or "safe
+  to merge" from one reviewer while the other is pending or failed.
 - **Severity disputes are not yours to settle alone.** A split the rounds did not
-  resolve is presented as Unresolved, never quietly downgraded to non-blocking.
+  resolve is presented as Unresolved, never quietly downgraded to non-blocking: every
+  real blocker this workflow lost was lost that way.
+- **Stay independent of the code under review.** If you wrote commits on this PR in this
+  session, say so up front. Apply no fix until reconciliation has finished, and then only
+  findings whose outcome is decided.
+- **Never relabel a finding as "intended" or "a design choice"** unless the user said so.
+  Carry it forward as open.
 - **Broken is blocking, wherever it breaks.** If merging leaves something a user or
   caller will hit that does not work — the PR's own feature or anything else it
   touches — it is blocking, whatever both reviewers labelled it. Use common sense
@@ -94,6 +103,6 @@ authority on the run, and its brief templates and schemas sit beside it under
   an existing thread already covers are not posted — the user sees them, and
   `final.md` records why.
 - **True is not enough.** A finding must also be worth the author's time: nothing
-  that exists today triggering it, unmeasured performance, and comment or layout
-  trivia are not worth raising (Step 6, Step 7). This never lowers a blocking
+  that exists today triggering it, unmeasured performance (a full scan inside a loop is
+  not that), and comment or layout trivia are not worth raising (Step 6, Step 7). This never lowers a blocking
   finding — that stays a severity dispute.

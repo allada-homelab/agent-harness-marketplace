@@ -48,7 +48,10 @@ independently rediscovered, and which ones only a human saw.
    wrong earlier, say so in `reasoning`.
 4. `NOT_A_CLAIM` is for praise, questions, approvals, and pure preference. Use it
    rather than stretching a non-assertion into a verdict.
-5. Do not raise new findings about the code here. Put anything like that in
+5. A concern that holds only if this PR ships before a PR it depends on is
+   `INVALID`: the author merges and deploys in order. Judge the code as it will
+   run once those have shipped.
+6. Do not raise new findings about the code here. Put anything like that in
    `notes`.
 
 ## Output
