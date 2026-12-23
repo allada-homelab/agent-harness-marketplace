@@ -32,6 +32,8 @@ importers:
 
   modules/local-workers: {}
 
+  modules/mega-run: {}
+
   modules/okf-wiki: {}
 
   modules/plan-for-dummies: {}

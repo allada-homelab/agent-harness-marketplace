@@ -467,6 +467,24 @@ modules:
     summary: Benchmark the local model on David's own codebase by replaying already-merged fixes — check
       out the commit before a fix, re-implement it with pi-run from the issue alone, and grade the result
       against the merged change as ground truth (MATCH / PARTIAL / MISS).
+- name: mega-run
+  version: 0.1.0
+  kinds:
+  - skills
+  - dsh-plugin
+  harness:
+  - claude
+  description: 'Unattended fan-out over one repo: Claude Code orchestrates many parallel subagents until
+    a clock time or a weekly-usage percent, then winds down, stops everything and reports.'
+  skills:
+  - name: mega-run
+    path: modules/mega-run/skills/mega-run/SKILL.md
+    harness:
+    - claude
+    tags: []
+    command: true
+    summary: Improve a repo unattended with many parallel subagents until a set time, then stop everything
+      and report.
 - name: okf-wiki
   version: 0.3.15
   kinds:
