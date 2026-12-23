@@ -365,14 +365,18 @@ fetch_pr_comments() {
           reviewThreads(first:100){ nodes{
             isResolved isOutdated path line originalLine
             comments(first:50){ nodes{ databaseId author{login} body url createdAt diffHunk } } } }
-          reviews(first:100){ nodes{ author{login} body url createdAt state } }
-          comments(first:100){ nodes{ author{login} body url createdAt } } } } }' 2>"$out.err") && break
+          reviews(first:100){ nodes{ author{login __typename} body url createdAt state } }
+          comments(first:100){ nodes{ author{login __typename} body url createdAt } } } } }' 2>"$out.err") && break
     raw=""; sleep "$pause"
   done
   [[ -n "$raw" ]] || return 1
 
   jq '
     def person: (.author.login // "unknown");
+    # A bot comment on the whole PR that names no source file reports a state (coverage, an
+    # owner, a ticket, "no findings"). It claims nothing about the code, so it is left out.
+    def status: .author.__typename == "Bot" and (.body | gsub("<!--[\\s\\S]*?-->"; "")
+      | test("[\\w/.-]+\\.(py|tsx?|jsx?|go|sql|ya?ml|sh|md|json|tf|rb|java|kt|rs|css|html|graphql|toml)\\b") | not);
     [ ( .data.repository.pullRequest.reviewThreads.nodes[] | . as $t
         | $t.comments.nodes[0] | select(. != null)
         | { kind: "inline", author: person, path: $t.path, comment_id: .databaseId,
@@ -381,11 +385,11 @@ fetch_pr_comments() {
             url: .url, created_at: .createdAt, body: .body,
             diff_hunk: (.diffHunk // ""),
             replies: [ $t.comments.nodes[1:][] | { author: person, body: .body } ] } )
-    , ( .data.repository.pullRequest.reviews.nodes[] | select((.body // "") != "")
+    , ( .data.repository.pullRequest.reviews.nodes[] | select((.body // "") != "" and (status | not))
         | { kind: ("review(" + (.state|ascii_downcase) + ")"), author: person,
             path: null, line: null, resolved: false, outdated: false,
             url: .url, created_at: .createdAt, body: .body, diff_hunk: "", replies: [] } )
-    , ( .data.repository.pullRequest.comments.nodes[]
+    , ( .data.repository.pullRequest.comments.nodes[] | select(status | not)
         | { kind: "conversation", author: person, path: null, line: null,
             resolved: false, outdated: false,
             url: .url, created_at: .createdAt, body: .body, diff_hunk: "", replies: [] } )
@@ -495,6 +499,25 @@ finished_runs() {
     [[ ! -s "$dir/final.md" ]] || jq -r --arg u "$url" --arg d "$dir" --arg start "${dir: -15}" \
       'select(.url == $u) | "\($start) \(.headRefOid) \(.baseRefName) \($d)"' "$meta"
   done | sort
+}
+
+# The failing checks of the PR's head, each with what its GitHub Actions log says about
+# the failure and how that log ends: a reviewer has no network to look for itself.
+# Prints the count.
+write_checks() {
+  local owner_repo="$1" num="$2" out="$3" all link name log
+  all=$(gh pr checks "$num" --repo "$owner_repo" --json name,bucket,link 2>/dev/null || true)
+  jq -r 'select(type == "array") | "\(map(select(.bucket == "fail")) | length) of \(length) checks fail, \(map(select(.bucket == "pending")) | length) still run"' \
+    <<<"$all" 2>/dev/null | tee "$out" || true
+  [[ -s "$out" ]] || { echo "the PR's checks could not be read, or it has none" | tee "$out"; return; }
+  jq -r '.[] | select(.bucket == "fail") | "\(.link)\t\(.name)"' <<<"$all" | while IFS=$'\t' read -r link name; do
+    printf '\n## %s\n%s\n' "$name" "$link"
+    [[ "$link" =~ ^https://github\.com/.*/job/([0-9]+) ]] || continue
+    # Each line is `job<tab>step<tab>time text`.
+    log=$(gh run view --repo "$owner_repo" --job "${BASH_REMATCH[1]}" --log-failed </dev/null 2>/dev/null \
+      | cut -f3- | cut -d' ' -f2- | cut -c1-400) || true
+    printf '```\n%s\n[…]\n%s\n```\n' "$(grep -A2 -E 'FAIL|[Ff]ailed|[Ee]rror' <<<"$log" | head -60)" "$(tail -20 <<<"$log")"
+  done >> "$out"
 }
 
 # Re-review: writes prior.md (the prior run's ledger) and delta.patch (prior head
@@ -706,6 +729,13 @@ cmd_prepare() {
     n_comments=$(jq length "$run_dir/comments.json") n_live=$(jq length "$run_dir/comments.live.json")
   fi
 
+  info "reading the PR's checks and libraries…"
+  local checks; checks=$(write_checks "$owner_repo" "$num" "$run_dir/checks.md")
+  # Its source folders join the context repos, so the reviewers may read them.
+  python3 "$SKILL_DIR/scripts/pr_facts.py" libraries "$src_repo" "$wt" "$run_dir/changed_files.txt" "$run_dir/libraries.md" \
+    > "$run_dir/context_repos.txt" || echo "The libraries could not be listed." > "$run_dir/libraries.md"
+  local questions; questions=$(python3 "$SKILL_DIR/scripts/pr_facts.py" questions "$run_dir/diff.patch") || questions=""
+
   info "looking for related PRs…"
   local related_note=""
   if find_related_prs "$owner_repo" "$num" "$src_repo" "$merge_base" "$head_oid" \
@@ -731,7 +761,7 @@ a follow-up, check whether one of them already does it."
 
   local context_note
   if (( ${#context_repos[@]} )); then
-    printf '%s\n' "${context_repos[@]}" > "$run_dir/context_repos.txt"
+    printf '%s\n' "${context_repos[@]}" >> "$run_dir/context_repos.txt"
     context_note="Read-only checkouts of related repositories you may read: $(printf '`%s` ' "${context_repos[@]}")
 They are NOT at a revision matched to this PR; say which revision you read when you cite one."
   else
@@ -784,19 +814,20 @@ repository is tagged \`INFERRED:\` in \`evidence\`, which keeps its finding non-
   for who in claude "$PEER"; do
     case "$who" in claude) prefix=CC- ;; agy) prefix=AG- ;; sonnet) prefix=SN- ;; *) prefix=CX- ;; esac
     jq --arg rd "$run_dir" --arg mb "$merge_base" --arg id "$prefix" --arg task "$task" \
-      --arg stacked "$stacked_note" --arg related "$related_note" --arg prior "$prior_note" --arg context "$context_note" '
+      --arg stacked "$stacked_note" --arg related "$related_note" --arg prior "$prior_note" --arg context "$context_note" --arg questions "$questions" '
       {PR_URL: .url, PR_TITLE: .title, PR_AUTHOR: .author.login,
        PR_BASE: .baseRefName, PR_BASE_OID: .baseRefOid, PR_HEAD: .headRefName, PR_HEAD_OID: .headRefOid,
        PR_CHANGED: .changedFiles, PR_ADDITIONS: .additions, PR_DELETIONS: .deletions,
        MERGE_BASE: $mb, RUN_DIR: $rd, ID_PREFIX: $id, TASK: $task,
-       STACKED_NOTE: $stacked, RELATED_NOTE: $related, PRIOR_NOTE: $prior, CONTEXT_NOTE: $context}' \
+       STACKED_NOTE: $stacked, RELATED_NOTE: $related, PRIOR_NOTE: $prior, CONTEXT_NOTE: $context, QUESTIONS_NOTE: $questions}' \
       <<<"$meta" > "$run_dir/round1/.values.json"
     fill_template "$SKILL_DIR/references/review-brief.md" "$run_dir/round1/.values.json" > "$run_dir/round1/$who.prompt.md"
   done
   rm -f "${run_dir:?}/round1/.values.json"
 
   info "base=$base_ref  merge-base=$merge_base  stacked=$stacked"
-  info "existing comments: $n_comments total, $n_live unresolved and current"
+  info "existing comments: $n_comments total, $n_live unresolved and current (status bots left out)"
+  info "$checks"
   [[ -z "$since" ]] || info "re-review of $since (prior head $prior_head) — see prior.md"
   info "skill version: $MODULE_VERSION"
   info "second reviewer: $peer_model${peer_effort:+/$peer_effort} — $PEER_WHY"

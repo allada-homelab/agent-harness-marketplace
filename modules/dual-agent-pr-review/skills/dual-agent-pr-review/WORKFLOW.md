@@ -65,10 +65,8 @@ removes its partial run dir.
 It resolves the PR's **own base branch**, fetches it, and computes the merge base
 and the diff locally — never assuming the default branch. When it cannot find that
 base it stops with git's error: a review against a wrong base reports other people's
-changes. Fix the cause and run it again. On a stacked PR those differ, and
-diffing against `main` would hand the reviewers the parent branch's changes as if
-they were this PR's. When the base is not the default branch, `prepare` says
-`stacked=yes` and both briefs carry an explicit warning not to review the
+changes. Fix the cause and run it again. When the base is not the default branch,
+`prepare` says `stacked=yes` and both briefs warn not to review the
 parent's work (`stacked=unknown`: GitHub did not name the default branch). It also
 cross-checks GitHub's file list and count against `merge-base..head`; a disagreement
 lands in `diff_scope_mismatch.txt` and means the snapshot is misrepresenting the PR's
@@ -100,7 +98,10 @@ not to re-raise ones already rejected, rebutted, or declined unless the code und
 them changed.
 
 Then it checks the head commit into a detached worktree, pulls the PR's existing
-comments, and writes both round-1 prompts. Pass on to the user its `base=…
+comments, and writes `checks.md` (failing checks with their logs), `libraries.md`
+(installed versions beside the locked ones) and both round-1 prompts, with an extra
+question where the diff raises one: a removed test, a changed query, a new route or
+tool, a new code file. Pass on to the user its `base=…
 merge-base=… stacked=…` line (a stacked PR changes how the findings should be read) and
 its `second reviewer:` line, which says who that is and why.
 
@@ -183,8 +184,8 @@ moment the run becomes interesting and it is worth surfacing before the debate.
 ## Step 5 — assess the PR's existing comments (optional)
 
 `prepare` already pulled every comment on the PR into `<RUN_DIR>/comments.json`
-and `comments.md`, with inline threads carrying their `RESOLVED` / `OUTDATED`
-state. `comments.live.*` is the same data filtered to threads that are still
+and `comments.md`, without the posts of status bots, and with inline threads carrying
+their `RESOLVED` / `OUTDATED` state. `comments.live.*` is the same data filtered to threads that are still
 unresolved and still current — usually what you want, since a full dump on an
 active PR runs to six figures of characters. **On a re-review use the full
 `comments.*`**: the resolved threads are where the author answered the last round.
@@ -196,8 +197,7 @@ this step then. Step 8 waits for it.
 Skip this step only when the PR has no comments, or when the user asked only
 about the code — and say which. Otherwise it is worth doing: it tells you which
 existing review comments still hold against the head commit, which are wrong, and
-which the PR has already fixed — and bot reviewers in particular are confidently
-wrong often enough that adjudicating them is real value. It is also how Step 8
+which the PR has already fixed. It is also how Step 8
 knows which findings an existing thread already covers.
 
 Render each side's prompt from `${CLAUDE_SKILL_DIR}/references/comment-brief.md`
@@ -296,7 +296,8 @@ repository) that is tagged `INFERRED`, or not tagged
 blocking finding, whatever the severity votes say, and it is not Unresolved
 either: list it under Non-blocking as **needs check**, with the claim and what
 would confirm it. It becomes blocking only once someone — a reviewer in a later
-round, or you in Step 7 — reads the source and cites it.
+round, or you in Step 7 — reads the source and cites it. The one exception is an
+**authorization gap**: it stays blocking until someone cites the guard that stops it.
 
 Stop after round 3 even if something is still disputed; nothing enforces this but you. An
 unresolved finding reported as unresolved is a fine outcome.
@@ -339,13 +340,12 @@ model.
 
 Then present, in this order and with these headings:
 
-- **Blocking** — one entry each: `file:line`, the claim, the concrete failure
-  scenario, **one** recommended fix (code when it is short; alternatives as a
+- **Blocking** — one entry each: `file:line`, the claim, who hits it, how often and what
+  they see, the concrete failure scenario, **one** recommended fix (code when it is short; alternatives as a
   sub-bullet, never a menu in place of an answer), and a provenance tag: `both`, or
   `claude only` / `<peer> only` with `confirmed` or `not cross-checked`.
 - **Non-blocking** — the same shape, terser, each tagged with its `category`
-  (e.g. `documentation`) so the reader can tell what kind of issue it is; say
-  "fine as a follow-up" on a `fix-later` one. A severity label and a
+  (e.g. `documentation`); say "fine as a follow-up" on a `fix-later` one. A severity label and a
   recommendation must agree: if you would hold the PR for it, it is blocking.
   A **needs check** entry (Step 6) names the INFERRED claim and what would
   confirm it.
@@ -401,8 +401,8 @@ pushed fix broke something, revert that commit and push the revert first, then d
   `[AI-Review]`, then its label — severity, then the finding's `category`:
   `[AI-Review] **[Blocking · correctness]**`,
   `[AI-Review] **[Non-blocking · documentation]**`. Never put the action in the label —
-  "Non-blocking · fix-before-merge" reads as a contradiction; when a non-blocking
-  fix can wait, say so in the comment text.
+  "Non-blocking · fix-before-merge" reads as a contradiction. The text says who hits it,
+  how often and what they see, and when a non-blocking fix can wait.
 - **Not posted, each recorded in `final.md` with its reason:** nits (an action of
   `nit` — in past runs none was significant, and authors fixed them anyway at a
   round's cost); not-worth-raising and author-deferred findings; and findings an

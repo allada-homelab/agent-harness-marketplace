@@ -22,6 +22,7 @@
           "line",
           "symbol",
           "claim",
+          "impact",
           "failure_scenario",
           "evidence",
           "confidence",
@@ -87,6 +88,10 @@
           "claim": {
             "type": "string",
             "description": "One sentence stating the defect."
+          },
+          "impact": {
+            "type": "string",
+            "description": "One sentence: who hits this today, how often, and what they see. The severity follows from it."
           },
           "failure_scenario": {
             "type": "string",

@@ -31,6 +31,9 @@ this PR. Nothing you find should be reported against the wrong revision.
 - `{{RUN_DIR}}/diff.patch` — the complete PR diff
 - `{{RUN_DIR}}/pr.json` — PR metadata including the description
 - `{{RUN_DIR}}/changed_files.txt` — every path the PR touches
+- `{{RUN_DIR}}/checks.md` — the PR's failing checks, with the end of their logs
+- `{{RUN_DIR}}/libraries.md` — the libraries the changed files import, the installed
+  version beside the one the PR locks, and the folder that holds their source
 - The worktree itself — read any file in the repo, not only the changed ones
 
 {{CONTEXT_NOTE}}
@@ -79,8 +82,16 @@ network access is not comparable.
    service's route — name the grant or config that must exist and where it is
    set. If that is outside these materials, say so and set `confidence: low`;
    the missing grant is the failure, not the code.
+9. **For every failing check in `checks.md`**, find out whether this PR causes it. If it
+   does, that is a finding, with the change that broke it; if not, say so in `summary`.
+
+{{QUESTIONS_NOTE}}
 
 ## Severity
+
+Write `impact` first: who hits this today (a role, a caller, a job), how often (every
+request, once a week, only when X), and what they then see. The rating follows from that
+sentence. If you cannot name who, it is not a finding.
 
 - **blocking** — merging this causes incorrect behavior, data loss, a security
   hole, a broken contract for an existing consumer, a crash, or a silent
@@ -95,6 +106,10 @@ Calibration that past reviews got wrong, toward blocking:
   failure, it is as blocking as its consequence; the missing probe is a merge
   precondition, not a reason to soften it.
 - **A silent fallback on every request is a silent failure**, not a heads-up.
+- **An authorization gap is blocking** until someone cites the guard (`file:line`) that
+  stops it: data or an action reachable without the check it needs. You need not prove
+  that no guard exists elsewhere; follow the request path and say where you looked. A
+  hidden button, a trusted caller or low odds is not a guard.
 - **Broken is blocking, wherever it breaks.** If merging leaves something a user
   or caller will hit that does not work — this PR's own feature, a shared
   component it touched, another surface that uses that component — it is
@@ -159,11 +174,11 @@ when re-read against the code. Two failure modes cost you:
   framework, API, CLI or browser, a deployed service, another module or
   repository — is written in `evidence` as
   `CONFIRMED (<cite>): <claim>`, the cite being a `file:line` you read (the
-  dependency's source in `node_modules/`, the virtualenv, a vendored copy, a
-  context repository), output of a command you ran, or a doc URL; or as
+  dependency's source where `libraries.md` says, a vendored copy, a context repository), output of a command you ran, or a doc URL; or as
   `INFERRED: <claim>` when you could not check it. A finding whose failure rests
   on an INFERRED or untagged claim cannot be blocking: rate it non-blocking,
-  `confidence: low`, `fix-later`, and say in `evidence` what would confirm it.
+  `confidence: low`, `fix-later`, and say in `evidence` what would confirm it. Source of
+  another version than the PR locks confirms nothing.
 
 Set `posting_line` to a line of the same `file` inside a changed hunk of
 `diff.patch` — that is where an inline review comment can attach. When the defect

@@ -10,7 +10,9 @@ and which the PR has since fixed.
 
 Your working directory is the same read-only worktree at the PR head commit.
 `{{RUN_DIR}}/diff.patch`, `{{RUN_DIR}}/pr.json`, and `{{RUN_DIR}}/changed_files.txt`
-are still available.
+are still available, as are `{{RUN_DIR}}/checks.md` (the failing checks) and
+`{{RUN_DIR}}/libraries.md` (library versions, installed and locked, and where their
+source is).
 
 Judge every comment against **the head commit**, not against the commit the
 comment was written on. A comment can be entirely correct about the code as it
