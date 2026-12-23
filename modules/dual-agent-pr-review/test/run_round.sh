@@ -7,10 +7,10 @@
 # the run dir passing the evidence gate, and a one-side re-run that wiped the
 # other side's result. `claude` and `codex` are stubs on PATH; CODEX_MODE picks
 # the codex behaviour. An out-of-credits peer is re-run in the same round as
-# Claude Sonnet, which CLAUDE_ARGS_OUT and CLAUDE_FAIL_ON observe.
+# Claude Sonnet, which CLAUDE_ARGS_OUT and CLAUDE_FAIL_ON observe. Sonnet is also the
+# planned peer of most runs, and stands in for codex outside round1 and round3.
 set -uo pipefail
-# The host's chosen peer (a user may set it to agy) would send preflight to the real CLI
-# instead of the codex stub every case here is written against.
+# The host's chosen peer (a user may set it to agy) would change what a bare preflight does.
 unset DUAL_REVIEW_PEER
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
@@ -41,7 +41,12 @@ printf '{"num_turns":%s,"permission_denials":%s,"structured_output":{"summary":"
 STUB
 cat > "$BIN/codex" <<'STUB'
 #!/usr/bin/env bash
+[[ "$1" != login || "${CODEX_MODE:-ok}" != auth ]] || exit 1
 [[ "$1" == sandbox || "$1" == login || "$1" == --version ]] && exit 0
+if [[ "$1" == app-server ]]; then
+  read -r _; read -r _; read -r _
+  printf '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":%s,"windowDurationMins":300},"secondary":null}}}\n' "${CODEX_USED:-0}"; exit 0
+fi
 [[ -z "${CODEX_ARGS_OUT:-}" ]] || printf '%s\n' "$@" > "$CODEX_ARGS_OUT"
 out=""; while [[ $# -gt 0 ]]; do [[ "$1" == --output-last-message ]] && out="$2"; shift; done
 answer='{"summary":"s","findings":[]}'
@@ -100,13 +105,14 @@ check "a 401 is named as not logged in" "not logged in" "$(status "$RD" codex)"
 ! grep -qx claude-sonnet-5-6 "$RD/claude.args" && pass "only out of credits falls back" || fail "only out of credits falls back"
 [[ $rc -ne 0 ]] && pass "a failed side makes run exit non-zero" || fail "a failed side makes run exit non-zero"
 
-out=$(CODEX_MODE=credits "$BASH" "$SCRIPT" preflight 2>&1); rc=$?
-[[ $rc -eq 0 ]] && pass "preflight passes an out-of-credits codex (rounds fall back)" || fail "preflight passes an out-of-credits codex" "rc=$rc: $out"
-check "preflight names the fallback" "claude-sonnet-5-6/high" "$out"
+out=$(CODEX_ARGS_OUT="$SANDBOX/probe.args" CODEX_USED=97 "$BASH" "$SCRIPT" preflight --peer codex 2>&1); rc=$?
+[[ $rc -eq 0 ]] && pass "preflight passes a codex without room (rounds fall back)" || fail "preflight passes a codex without room" "rc=$rc: $out"
+check "preflight prints the live limit and names the fallback" "no room (5 hours 97% used); a round it refuses runs as claude-sonnet-5-6/high" "$out"
+[[ ! -e "$SANDBOX/probe.args" ]] && pass "and calls no model for it" || fail "and calls no model for it"
+out=$(CODEX_MODE=auth "$BASH" "$SCRIPT" preflight --peer codex 2>&1); rc=$?
+[[ $rc -ne 0 && "$out" == *"not logged in"* ]] && pass "preflight still fails a logged-out codex" || fail "preflight still fails a logged-out codex" "$out"
 out=$(CODEX_MODE=auth "$BASH" "$SCRIPT" preflight 2>&1); rc=$?
-[[ $rc -ne 0 ]] && pass "preflight still fails a logged-out codex" || fail "preflight still fails a logged-out codex" "$out"
-CODEX_ARGS_OUT="$SANDBOX/probe.args" "$BASH" "$SCRIPT" preflight >/dev/null 2>&1
-check "preflight probes the model a round runs, not the CLI's own default" "gpt-6.1-terra" "$(grep -A1 -x -- --model "$SANDBOX/probe.args")"
+[[ $rc -eq 0 && "$out" == *"prepare picks it"* ]] && pass "but only when codex is the named peer" || fail "but only when codex is the named peer" "rc=$rc: $out"
 
 RD=$(new_run 4); RUN_DIR_UNDER_TEST="$RD" CODEX_MODE=rundir "$BASH" "$SCRIPT" run "$RD" round1 findings >/dev/null 2>&1
 check "reading only the run dir fails the evidence gate" "read no code" "$(status "$RD" codex)"
@@ -155,8 +161,39 @@ CODEX_MODE=ok "$BASH" "$SCRIPT" run "$RD" round1 findings >/dev/null 2>&1; rc=$?
 check "a side with no prompt is skipped as an empty docket" "skipped" "$(status "$RD" claude)"
 [[ $rc -eq 0 ]] && pass "an empty docket is not a failure" || fail "an empty docket is not a failure" "rc=$rc"
 
-RD=$(new_run 7); CODEX_MODE=ok CODEX_ITEMS=9 "$BASH" "$SCRIPT" run "$RD" round1 verdicts >/dev/null 2>&1
-check "one command for nine verdicts is flagged as low evidence" "low evidence" "$(status "$RD" codex)"
+# later_round <n> <round>: a run dir whose round1 has both results and whose <round> has prompts.
+later_round() { local rd; rd=$(new_run "$1"); mkdir -p "$rd/$2"; cp "$rd"/round1/*.prompt.md "$rd/$2/"; echo ok > "$rd/round1/codex.status"; echo "$rd"; }
+RD=$(later_round 7 round3); CODEX_ARGS_OUT="$RD/args" CODEX_MODE=ok CODEX_ITEMS=9 "$BASH" "$SCRIPT" run "$RD" round3 verdicts >/dev/null 2>&1
+check "one command for nine verdicts is flagged as low evidence" "low evidence" "$(cat "$RD/round3/codex.status")"
+[[ -s "$RD/args" ]] && pass "codex itself answers round3, where its own blockers are" || fail "codex itself answers round3, where its own blockers are"
+RD=$(later_round 40 round3); echo "ok — peer: claude-sonnet-5-6/high (fallback: codex out of credits)" > "$RD/round1/codex.status"
+CODEX_ARGS_OUT="$RD/args" "$BASH" "$SCRIPT" run "$RD" round3 verdicts >/dev/null 2>&1
+check "but not when round1 fell back: those findings are Sonnet's" "ok — peer: claude-sonnet-5-6/high (round1 fell back to it)" "$(cat "$RD/round3/codex.status")"
+[[ ! -e "$RD/args" ]] && pass "and codex is not started for it" || fail "and codex is not started for it"
+for round in "round2 verdicts" "comments_round comment-verdicts"; do
+  RD=$(later_round "41${round%% *}" "${round%% *}")
+  # shellcheck disable=SC2086
+  CODEX_ARGS_OUT="$RD/args" CLAUDE_ARGS_OUT="$RD/claude.args" "$BASH" "$SCRIPT" run "$RD" $round >/dev/null 2>&1; rc=$?
+  [[ $rc -eq 0 && ! -e "$RD/args" && -s "$RD/${round%% *}/codex.json" ]] && pass "Sonnet takes codex's place in ${round%% *}, under codex's file names" \
+    || fail "Sonnet takes codex's place in ${round%% *}, under codex's file names" "rc=$rc $(cat "$RD/${round%% *}/codex.status")"
+  check "and the status says so" "ok — peer: claude-sonnet-5-6/high (codex runs only round1 and round3)" "$(cat "$RD/${round%% *}/codex.status")"
+  check "denied the claude side's files" "Read(/$RD/${round%% *}/claude.*)" "$(cat "$RD/claude.args")"
+done
+
+RD=$(new_run 42); CODEX_ARGS_OUT="$RD/args" "$BASH" "$SCRIPT" run "$RD" round1 findings >/dev/null 2>&1
+check "codex runs without the user's skills list" "skills.include_instructions=false" "$(cat "$RD/args")"
+
+echo "── dual_review.sh run: Sonnet as the planned peer ──"
+RD=$(new_run 43); mv "$RD/round1/codex.prompt.md" "$RD/round1/sonnet.prompt.md"
+printf 'PEER=sonnet\nPEER_MODEL=claude-sonnet-5-6\nPEER_EFFORT=high\nPEER_WHY=%q\n' "9 changed lines (small)" >> "$RD/config.env"
+out=$(CODEX_BIN="$RD/none" CODEX_ARGS_OUT="$RD/args" CLAUDE_ARGS_OUT="$RD/claude.args" "$BASH" "$SCRIPT" run "$RD" round1 findings 2>&1); rc=$?
+[[ $rc -eq 0 && -s "$RD/round1/sonnet.json" && -s "$RD/round1/claude.json" && ! -e "$RD/args" ]] && pass "both sides run, and no codex is needed" || fail "both sides run, and no codex is needed" "rc=$rc: $out"
+check "the run says which reviewer it was and why" "second reviewer: claude-sonnet-5-6/high — 9 changed lines (small)" "$out"
+check "it runs the run's peer model" "claude-sonnet-5-6" "$(grep -A1 -x -- --model "$RD/claude.args")"
+[[ $(grep -cF "Read(/$RD/round1/claude.*)" "$RD/claude.args") -eq 1 ]] && pass "and only it is denied the claude side's files" || fail "and only it is denied the claude side's files"
+for flag in "--permission-mode dontAsk" "--strict-mcp-config" "--tools Read,Grep,Glob,Bash"; do
+  [[ $(tr '\n' ' ' < "$RD/claude.args" | grep -oF -- "$flag" | wc -l) -eq 2 ]] && pass "both sides keep $flag" || fail "both sides keep $flag"
+done
 
 RD=$(new_run 9); CODEX_MODE=mention "$BASH" "$SCRIPT" run "$RD" round1 findings >/dev/null 2>&1
 check "a good review of code that mentions failure strings stays ok" "ok" "$(status "$RD" codex)"
@@ -242,6 +279,8 @@ check "--only agy re-runs agy" "ok" "$(status "$RD" agy)"
 check "status names the agy side" "agy: ok" "$("$BASH" "$SCRIPT" status "$RD" round1 2>&1)"
 out=$("$BASH" "$SCRIPT" run --only codex "$RD" round1 findings 2>&1)
 check "--only codex is refused on an agy run" "--only takes claude or agy" "$out"
+out=$(AGY_MODE=quota "$BASH" "$SCRIPT" preflight --peer agy 2>&1); rc=$?
+[[ $rc -eq 0 && "$out" == *"out of quota"*"runs the peer as claude-sonnet-5-6/high"* ]] && pass "preflight passes an agy out of quota" || fail "preflight passes an agy out of quota" "rc=$rc: $out"
 
 echo "Results: $PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]

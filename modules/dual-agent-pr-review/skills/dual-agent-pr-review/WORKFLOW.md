@@ -5,15 +5,6 @@ file; the skill must be invoked explicitly (`/dual-agent-pr-review` on Claude Co
 
 **Contents:** Non-negotiables · Step 1 — preflight and parse the request · Step 2 — snapshot the PR · Step 3 — run both reviews in parallel · Step 4 — build the Venn diagram · Step 5 — assess the PR's existing comments (optional) · Step 6 — reconciliation rounds · Step 7 — verify, then present · Step 8 — post · When the peer cannot run · Failure modes worth knowing
 
-Two reviewers with different training and different blind spots read the same
-diff independently, then argue their disagreements to a verdict with evidence.
-What survives is the deliverable.
-
-The value is in the **disagreements**, not the overlap. Findings both agents
-report independently are usually the obvious ones. Findings only one reports are
-where the process earns its cost — half are the best findings of the run and half
-are confident nonsense, and the reconciliation rounds are how you tell which.
-
 ## Non-negotiables
 
 They are in `SKILL.md`, under the same heading, and bind every step below.
@@ -21,21 +12,18 @@ They are in `SKILL.md`, under the same heading, and bind every step below.
 ## Step 1 — preflight and parse the request
 
 ```bash
-${CLAUDE_SKILL_DIR}/scripts/dual_review.sh preflight
+${CLAUDE_SKILL_DIR}/scripts/dual_review.sh preflight [--peer <peer>]
 ```
 
-The second reviewer — **the peer** — is Codex or Antigravity (`agy`). It is
-`$DUAL_REVIEW_PEER` when set (the machine's profile sets it), else `codex`; a
-user who names one (`agy:…`, `codex:…`, "review it with agy") overrides that with
-`--peer` on both `preflight` and `prepare`. Run files and `--only` use the peer's
-name (`codex.json` or `agy.json`); its finding ids are `CX-*` (codex) or `AG-*`
-(agy). Below, "the peer" means whichever one this run uses.
+The second reviewer — **the peer** — is picked by `prepare` (`SKILL.md` has the rule)
+unless `$DUAL_REVIEW_PEER` or the user names one ("review it with agy"): pass that as
+`--peer` to both `preflight` and `prepare`. Run files and `--only` use the peer's name
+(`sonnet.json`, `codex.json`, `agy.json`); its finding ids are `SN-*`, `CX-*` or `AG-*`.
+Below, "the peer" means whichever one this run uses.
 
-Preflight checks the tools and gh login, and for codex its login and sandbox
-mode; it prints the skill version and the peer, and makes one tiny call to the
-peer — an exhausted or logged-out account otherwise passes every static check
-and then fails every round. Stop on any failure and report it with the fix
-preflight names.
+Preflight checks the tools and gh login and prints the skill version. A named codex is
+also checked for its login, sandbox mode and live limit (no model call), a named agy with
+one tiny call. Stop on any failure and report it with the fix preflight names.
 
 From the user's message extract the PR reference and their task wording. Pass
 their wording through verbatim as `--task`; it shapes both reviews identically.
@@ -46,26 +34,28 @@ Model and reasoning effort are per-agent and independently settable:
 |---|---|---|
 | `--claude-model` | `claude-opus-5-6` | `opus`, `sonnet`, `fable`, or a full model id |
 | `--claude-effort` | `medium` | `low`, `medium`, `high`, `xhigh`, `max` |
-| `--peer` | `$DUAL_REVIEW_PEER`, else `codex` | `codex`, `agy` |
-| `--peer-model` | codex `gpt-6.1-terra` · agy `gemini-4-neon-medium` | any model the peer's auth allows (`agy models` lists agy's) |
-| `--peer-effort` | codex `high` · agy none (Neon's effort is in its model id) | codex `low`…`ultra`; agy `none`…`max` |
+| `--peer` | `$DUAL_REVIEW_PEER`, else picked | `codex`, `sonnet`, `agy` |
+| `--peer-model` (needs `--peer`) | codex `gpt-6.2-sol` · sonnet `claude-sonnet-5-6` · agy `gemini-4-neon-medium` | any model the peer's auth allows (`agy models` lists agy's) |
+| `--peer-effort` (needs `--peer`) | codex `medium` · sonnet `high` · agy none (Neon's effort is in its model id) | codex `low`…`ultra`; agy `none`…`max` |
 | `--timeout` | `2400` | seconds, per agent per round |
 
 If the user names models or effort ("run codex at xhigh", "use sonnet for the
 Claude side"), map it onto these flags. If they don't, use the defaults and say
 which you used — don't ask.
 
-**Re-review.** When the user asks to re-review a PR that has an earlier run under
-`~/.claude/dual-review/runs/` (same repo and PR number), this is a re-review:
-pass the most recent such run dir as `--since`. Always run both reviewers on a
-re-review; a solo pass of the delta is not this workflow.
+**A PR reviewed before.** `prepare` finds its newest finished run (one with a `final.md`)
+and makes this a re-review; `--since` names another run. Always run both reviewers on it;
+a solo pass of the delta is not this workflow. When a finished run already reviewed this
+very commit, `prepare` starts nothing: it exits 3 and prints that run's ledger. Show it to
+the user, say so, and stop. Only when they ask for a new review of the same commit, add
+`--force`.
 
 ## Step 2 — snapshot the PR
 
 ```bash
 ${CLAUDE_SKILL_DIR}/scripts/dual_review.sh prepare \
   --pr <url-or-number> --task "<the user's wording>" [model/effort flags] \
-  [--since <prior RUN_DIR>] [--context-repo <path>]...
+  [--since <prior RUN_DIR>] [--force] [--context-repo <path>]...
 ```
 
 Run this from a checkout of the PR's repo. It prints a `RUN_DIR` — hold onto it,
@@ -91,7 +81,7 @@ this branch, `stacked=no`, and a diff that includes the parent's work. `prepare`
 warns and the briefs say so; tell the user, and treat findings in that code as
 out of scope. Use the second list before suggesting any follow-up PR.
 
-`--context-repo` gives the Claude reviewer read access to a sibling checkout (for
+`--context-repo` gives a Claude or agy reviewer read access to a sibling checkout (for
 example the service on the other side of an API this PR calls). Without one, both
 briefs tell the reviewers that cross-repo claims are low-confidence, and the
 reconciliation brief forbids CONFIRMing what a reviewer could not read. Before
@@ -103,16 +93,16 @@ infra repo — as `--context-repo` if one sits beside the PR's repo. Without it,
 missing grant is invisible to both reviewers; if there is none, list the grant as
 an unchecked precondition in Step 7.
 
-With `--since`, `prepare` writes `prior.md` (the prior run's `final.md` ledger,
+On a re-review `prepare` writes `prior.md` (the prior run's `final.md` ledger,
 or its Venn when it has none) and `delta.patch` (prior head → current head), and
 both briefs tell the reviewers to re-report every prior finding still present and
 not to re-raise ones already rejected, rebutted, or declined unless the code under
 them changed.
 
 Then it checks the head commit into a detached worktree, pulls the PR's existing
-comments, and writes both round-1 prompts. Read the `base=… merge-base=…
-stacked=…` line it prints and pass it on to the user; a stacked PR changes how
-the findings should be read.
+comments, and writes both round-1 prompts. Pass on to the user its `base=…
+merge-base=… stacked=…` line (a stacked PR changes how the findings should be read) and
+its `second reviewer:` line, which says who that is and why.
 
 Both reviewers get **the same commit, the same diff, and the same brief**. That
 is what makes the comparison mean anything.
@@ -134,12 +124,12 @@ Each agent lands in `<RUN_DIR>/round1/{claude,<peer>}.json`. A failed peer statu
 line names the cause (credits, not logged in, sandbox, timeout, read no code); a
 failed Claude line gives its exit code and points at `claude.log`, or says it read no
 code. `NOT RUNNING` means the round was killed or never started: `run` it again, with
-`--only <side>` when the other side has its result. A peer out of
-credits or quota is not a failure: `run` archives that attempt and re-runs the
-peer slot in the same round as Claude `claude-sonnet-5-6`/`high`, under the peer's
-file names and ids, denied this round's Claude files; its status reads `ok — peer:
-claude-sonnet-5-6/high (fallback: <peer> out of credits)`. Each later round tries
-the peer again first. If one side fails, wait for the other to end (`run` refuses a
+`--only <side>` when the other side has its result. A codex or agy out of credits is not a
+failure: `run` archives that attempt and re-runs the slot in the same round as Claude
+Sonnet, under the peer's file names and ids, denied this round's Claude files; its status
+reads `ok — peer: claude-sonnet-5-6/high (fallback: <peer> out of credits)`. The same line
+with `(codex runs only round1 and round3)` is the plan, not a failure: Sonnet takes
+Codex's place there. If one side fails, wait for the other to end (`run` refuses a
 round that is still going), fix the cause and re-run **only that side**:
 
 ```bash
@@ -173,12 +163,12 @@ Write `<RUN_DIR>/venn.md` with three sections:
 
 - **AGREED** — paired. Note any severity mismatch; that is still a dispute.
 - **CLAUDE ONLY** (`CC-*`) — the peer did not report it.
-- **CODEX ONLY** (`CX-*`) or **AGY ONLY** (`AG-*`) — Claude Code did not report it.
+- **PEER ONLY** (`SN-*`, `CX-*` or `AG-*`) — Claude did not report it.
 
 On a re-review add a fourth section, **CARRIED OVER**: every finding in
 `prior.md` that was not fixed, rejected, or declined, marked STILL PRESENT (a
 reviewer re-reported it, or you checked it yourself) or FIXED (cite the code that
-fixes it). A carried-over finding that neither reviewer re-reported and that you
+fixes it). A carried-over blocking finding that neither reviewer re-reported and that you
 cannot show fixed goes on the round-2 docket of both sides. Reviewer recall is
 noisy between runs; a finding does not disappear because a reviewer stopped
 mentioning it. Read the posted threads in the full `comments.md` first: a prior
@@ -265,25 +255,27 @@ render leaves an empty prompt file behind — re-render before `run`.
 Again in the background, again in parallel. A side whose docket is empty gets no
 prompt file; `run` records it as skipped rather than failing.
 
-**Round 2 dockets are mandatory.** Each side adjudicates what it did not raise, except
-findings whose `action` is `nit`: those go on no docket, and you list them under Nits as
+**Only what someone rates blocking is argued.** Any other finding goes on no docket, in
+either round. You still verify it in Step 7, and list one that only one side raised as
 "not cross-checked".
 
-- Claude's docket = every peer (`CX-*`/`AG-*`) finding with no pair, plus paired findings where
-  the two disagreed on severity, plus carried-over findings no one re-reported.
-- The peer's docket = every `CC-*` finding with no pair, plus the same severity
-  disputes and carry-overs.
+**Round 2 dockets are mandatory:**
 
-Do not skip round 2 because "there is nothing to dispute": a one-sided finding
-nobody else has adjudicated is unverified, not agreed. If a side cannot run,
-present its docket as **unadjudicated** (see *When the peer cannot run*).
+- Claude's docket = every blocking peer finding with no pair; the peer's docket = every
+  blocking `CC-*` finding with no pair.
+- A pair that only one side rated blocking goes to **one side first**: the one that rated
+  it non-blocking, with the other's evidence in front of it.
+- A carried-over blocking finding no one re-reported goes to both.
 
-**Round 3 dockets.** Only ids still open. A finding's *owner* now answers:
+Do not skip round 2 because "there is nothing to dispute": a one-sided blocker nobody else
+has adjudicated is unverified, not agreed. If a side cannot run, present its docket as
+**unadjudicated** (see *When the peer cannot run*).
 
-- every finding of its own the other side REJECTed or called NOT_WORTH_RAISING —
-  the owner gets a rebuttal before anything is dropped;
-- every finding of its own the other side REVISEd to a different severity, when
-  the owner has not yet accepted that severity.
+**Round 3 dockets.** Only ids still open, and only for the side that rated them blocking:
+every blocker the other side REJECTed or REVISEd to non-blocking gets its owner's answer
+before anything is dropped or lowered. On a codex run Sonnet writes round 2, and round 3 if
+the account is empty by then. It cannot withdraw what Codex raised: that counts as REJECTed,
+and a blocker Codex itself never answers for is Unresolved.
 
 `{{PRIOR_EXCHANGE}}` carries the other side's reasoning and evidence verbatim so
 the owner is answering the argument, not the summary.
@@ -306,17 +298,8 @@ either: list it under Non-blocking as **needs check**, with the claim and what
 would confirm it. It becomes blocking only once someone — a reviewer in a later
 round, or you in Step 7 — reads the source and cites it.
 
-**NOT_WORTH_RAISING** applies only to a non-blocking finding, so it is never a
-severity dispute. The id is **not worth raising** when the owner withdraws it or
-does not answer in round 3, or when the owner's rebuttal names no trigger that
-exists today — a caller, an input, a stored row. That last test is a fact you
-check in the code, not a lean. When the rebuttal does name a real trigger, the
-finding stays non-blocking.
-
-Cap yourself at two reconciliation rounds (round 2 and round 3) and stop even if
-something is still disputed — the loop is yours, not the script's, so nothing
-enforces this but you. Convergence is not guaranteed and stalling is not free; an
-unresolved finding reported honestly as unresolved is a fine outcome.
+Stop after round 3 even if something is still disputed; nothing enforces this but you. An
+unresolved finding reported as unresolved is a fine outcome.
 
 ## Step 7 — verify, then present
 
@@ -337,42 +320,41 @@ your own read, and say you dropped it.
 **Verify the fix as well as the defect.** When the recommended fix names a tool
 version, a flag, a command or a config value, check that it does what you say —
 run it, or read the docs or changelog that settles it. A wrong remedy costs the
-author a round (relocking with the uv version that writes the old lockfile
-revision re-broke the lock it was meant to fix).
+author a round.
 
-**Use your own evidence against non-blocking findings, too.** When your checks
-show a non-blocking finding's trigger occurs nowhere today — zero affected rows,
-pages or log lines, a monitor showing no fallbacks — it is not worth raising.
-Mark it so and say what showed it. This never applies to a blocking finding: there
-the evidence goes to the user as Unresolved, per the severity rule above.
+**Nobody argued the non-blocking findings, so filtering them is yours alone.** Read those
+with action `fix-before-merge` first: most minor findings that a debate used to raise to
+blocking had it. Then name for each the trigger that exists today — a caller, an input, a
+stored row. When there is none, or your checks show zero affected rows, pages or log
+lines, it is not worth raising: mark it so and say what showed it. This never applies to a
+blocking finding: there the evidence goes to the user as Unresolved, per the severity rule
+above.
 
 Write `<RUN_DIR>/final.md` — the ledger a later re-review reads. One line per id:
 id · `file:line` · severity · action · disposition (blocking / non-blocking / nit /
 unresolved / not-worth-raising / author-deferred / withdrawn / rejected /
-dropped-by-judge) · provenance. Step 8 appends what was posted. When any round's
-peer status names the fallback, the ledger's first line says which rounds ran the
-peer as `claude-sonnet-5-6/high (fallback: <peer> out of credits)`.
+dropped-by-judge) · provenance. Step 8 appends what was posted. The ledger's first line is
+the `second reviewer:` line of `status`, plus each round whose peer status names another
+model.
 
 Then present, in this order and with these headings:
 
 - **Blocking** — one entry each: `file:line`, the claim, the concrete failure
   scenario, **one** recommended fix (code when it is short; alternatives as a
-  sub-bullet, never a menu in place of an answer), and a provenance tag (`both` /
-  `claude only, confirmed` / `codex only, confirmed` or `agy only, confirmed`).
+  sub-bullet, never a menu in place of an answer), and a provenance tag: `both`, or
+  `claude only` / `<peer> only` with `confirmed` or `not cross-checked`.
 - **Non-blocking** — the same shape, terser, each tagged with its `category`
   (e.g. `documentation`) so the reader can tell what kind of issue it is; say
   "fine as a follow-up" on a `fix-later` one. A severity label and a
   recommendation must agree: if you would hold the PR for it, it is blocking.
   A **needs check** entry (Step 6) names the INFERRED claim and what would
   confirm it.
-- **Nits** — one line each, marked "not cross-checked" when no other reviewer saw it.
-  They are for you, not the author: Step 8 does not post them.
+- **Nits** — one line each. They are for you, not the author: Step 8 does not post them.
 - **Unresolved** — everything still disputed after the last round, including
   every severity split, with both positions and their evidence, and your read
   labelled as yours — framed as the user's call.
 - **Not worth raising / author-deferred** — one line each with what settled it
-  (the NOT_WORTH_RAISING evidence, your zero-impact check, or the author's
-  deferral).
+  (your check, or the author's deferral).
 - **Withdrawn** — findings their *owner* retracted, and by whom.
 - **Rejected** — findings the other side REJECTed and the owner did not defend,
   or that you dropped after your own read — say which. Withdrawn and Rejected are
@@ -386,10 +368,10 @@ Then present, in this order and with these headings:
 
 Lead the summary with what only came out of the cross-examination — the findings
 one agent missed and the confident findings that died. That is what this workflow
-bought over a single review. If the peer ran as the Sonnet fallback, say so in
-the summary's first line: both reviewers were Claude models, so their agreement is
-weaker evidence than a cross-family pair's. Put the full PR URL in the summary and in every
-later message about it. Then go to Step 8.
+bought over a single review. The summary's first line says who the second reviewer was and
+why; when Sonnet did round 1, or was the only one to confirm a blocker, it adds that both were
+Claude models, so their agreement is weaker evidence than a cross-family pair's. Put the
+full PR URL in the summary and in every later message about it. Then go to Step 8.
 
 ## Step 8 — post
 
@@ -405,8 +387,8 @@ on the user's behalf to leave out more than that.
 
 **The user's own PR** (the PR author is the user): there is no one to post to.
 Offer the findings as a fix list instead, blocking first; if they say fix,
-apply only decided findings, commit and push them, then re-run this workflow with
-`--since` before calling the PR done — `prepare` reviews the PR's pushed head, and
+apply only decided findings, commit and push them, then re-run this workflow
+before calling the PR done — `prepare` reviews the PR's pushed head, and
 fixes made by the judge introduce defects of their own. Since a fix is reviewed only after it
 is on the PR, check it before the push: run the tests that cover each changed line and find
 every caller of a changed route, function or contract. When a check or the re-review shows a
@@ -461,12 +443,12 @@ pushed fix broke something, revert that commit and push the revert first, then d
   > [@\<login\>](https://github.com/\<login\>)'s `/dual-agent-pr-review` — \<reviewers\>.
   > Once each comment has been addressed, I'll do a once-over myself.
 
-  `<reviewers>` is what ran, read from the status lines: "two independent AI reviewers
-  whose findings were cross-checked against each other and the code"; with the Sonnet
-  fallback in any round, "two Claude models whose findings were cross-checked against
-  each other and the code"; for a SINGLE-REVIEWER run, "one AI reviewer whose findings
-  were checked against the code". Leave out the last sentence when there is no inline
-  comment.
+  `<reviewers>` is who did round 1, from its status lines: "two AI reviewers of different
+  model families" (codex or agy), "two Claude models" (Sonnet, planned or as the fallback),
+  or "one AI reviewer" (a SINGLE-REVIEWER run) — then, when a later round ran, "; blocking
+  findings were argued between them" (codex: "with a second Claude model"), and "every
+  finding was checked against the code". Leave out the last sentence when there is no
+  inline comment.
 
 Only with `no-post`: show the user the draft here, run the cleanup at the end of
 this step, and stop; post later only what they
@@ -529,11 +511,11 @@ for the next `--since`.
 The default is always to finish the dual review. Recommending "just run Claude"
 is never the first option — the user has rejected it every time it was offered.
 
-1. Out of credits or quota is handled by the Sonnet fallback above; you get here
-   for it only when the fallback also failed (its status says so — read
-   `<peer>.log`). Otherwise read the cause from `status` (not logged in, sandbox, timeout). Give
-   the user the one-line fix — refill the workspace, `codex login` / `agy login`,
-   re-run preflight — and stop until it is done. Then `run --only <peer>` the round.
+1. Out of credits is handled by the Sonnet fallback; you get here for it only when that
+   failed too (its status says so — read `<peer>.log`). Otherwise read the cause from
+   `status` (not logged in, sandbox, timeout). Give the user the one-line fix — `codex
+   login` / `agy login`, re-run preflight — and stop until it is done. Then
+   `run --only <peer>` the round.
 2. Never work around a denied launch: no hand-built `codex exec` or `agy -p`, no patched copy
    of the script, no `--sandbox danger-full-access` you chose yourself. If a
    permission check denies the script, tell the user which command to allow.
@@ -551,11 +533,11 @@ is never the first option — the user has rejected it every time it was offered
   (codex dropped its landlock fallback by 0.160 — `use_legacy_landlock` now
   panics). Container seccomp policies deny that; codex then fails every command
   and *still returns confident, schema-valid findings* about code it never read.
-  `preflight` runs a command through codex's own read-only sandbox. Where that
-  cannot start **inside a container**, codex runs with `--sandbox
-  danger-full-access` and preflight says so: the dev containers get no seccomp
+  `prepare` and `preflight` run a command through codex's own read-only sandbox. Where
+  that cannot start **inside a container**, codex runs with `--sandbox
+  danger-full-access` and both say so (pass it on): the dev containers get no seccomp
   change, so the container is the only boundary — the PR's checkout can reach
-  that container's credentials and network. On a host, preflight fails instead.
+  that container's credentials and network. On a host, both fail instead.
   `run` additionally voids any round where codex ran no successful command in the
   worktree (reading only the run dir does not count), and flags a verdict round
   with fewer than one worktree command per three items as **low evidence** —
@@ -567,11 +549,11 @@ is never the first option — the user has rejected it every time it was offered
   same evidence gate applies: `run` counts agy's `read_file`, `grep_search`,
   `list_dir`, `find_by_name` and successful `run_command` steps outside the run
   dir, from its stream-json log (`agy.stream.jsonl`).
-- **The account, not the sandbox.** In a container codex is logged in per
-  container, and a workspace can run out of credits mid-run; both make codex
-  answer nothing or fail fast. Preflight's login check and one-line probe catch
-  a logged-out account up front and report an exhausted one without failing;
-  mid-run, `status` names either, and an exhausted one runs the Sonnet fallback.
+- **The account, not the sandbox.** In a container codex is logged in per container, and
+  an account can run out mid-run; both make codex answer nothing or fail fast. `prepare`
+  reads the live limit before it picks codex, from codex's own app-server, and picks
+  Sonnet when codex is missing or logged out. A limit it cannot read still picks codex: a
+  run the account refuses fails fast and falls back to Sonnet. `status` names the cause.
 - **Stacked PRs.** `prepare` detects them and warns both reviewers, but findings
   still arrive that belong to the parent branch. When a finding cites a line the
   diff does not touch, check it against `git diff <merge_base> <head>` before

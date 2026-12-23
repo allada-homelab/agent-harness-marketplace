@@ -42,8 +42,7 @@ You are **{{SELF_LABEL}}**. The other reviewer is **{{OTHER_LABEL}}**.
    **REJECT** means: you traced it and it cannot happen — say what prevents it
    (the guard, the caller, the type, the earlier return). **REVISE** means: a
    real defect is there but the description is wrong — wrong severity, wrong
-   line, or wrong mechanism. State the correction. **NOT_WORTH_RAISING** — see
-   rule 7.
+   line, or wrong mechanism. State the correction.
    **You cannot CONFIRM what you cannot read.** Every claim about external
    behaviour — a library, framework, API, CLI or browser, a deployed service,
    another module or repository — in the finding or in your own verdict is
@@ -69,15 +68,7 @@ You are **{{SELF_LABEL}}**. The other reviewer is **{{OTHER_LABEL}}**.
    does not do what they say, the behavior is the bug). A failure that happens
    only if this PR ships before a PR it depends on is not a defect at all: the
    author merges and deploys in order.
-7. **NOT_WORTH_RAISING** means: it is true, but nothing that exists today
-   triggers it, its cost is unmeasured (a full scan inside a loop is not that: its
-   cost is the shape), or it is comment or layout trivia — the
-   author's time on it buys nothing. Use it only on a finding rated
-   non-blocking; a blocking one you think trivial needs REVISE to non-blocking
-   first, with the guard named. Set `severity` to `none` and name in `evidence`
-   what shows there is no trigger (the caller search, the data, the guard). On
-   your own findings, withdraw instead.
-8. Do not raise new findings. If you notice one, describe it in `notes`; it will
+7. Do not raise new findings. If you notice one, describe it in `notes`; it will
    be handled outside this loop.
 
 ## Output

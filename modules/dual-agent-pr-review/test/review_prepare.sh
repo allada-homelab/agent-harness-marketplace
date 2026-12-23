@@ -55,7 +55,24 @@ case "$1 $2" in
     if [[ "${3:-}" == --jq ]]; then jq -r "$4" "$GH_DIR/pulls.json"; else cat "$GH_DIR/pulls.json"; fi ;;
 esac
 STUB
-printf '#!/usr/bin/env bash\nexit 0\n' | tee "$BIN/claude" > "$BIN/codex"
+printf '#!/usr/bin/env bash\nexit 0\n' | tee "$BIN/claude" > "$BIN/agy"
+# codex: `app-server` answers the limits question like codex 0.169.0, from CODEX_USED
+# ("<5-hour %> <week %> <ordinaryUsageAllowed>"), and ends when its stdin closes. Without
+# CODEX_USED it knows no such command.
+cat > "$BIN/codex" <<'STUB'
+#!/usr/bin/env bash
+[[ "$1" != login || -z "${CODEX_LOGGED_OUT:-}" ]] || exit 1
+[[ "$1" == app-server ]] || exit 0
+echo x >> "$GH_DIR/limit.reads"
+[[ -z "${CODEX_HANGS:-}" ]] || exec /bin/sleep 30
+[[ -n "${CODEX_USED:-}" ]] || exit 2
+read -r hours week allowed <<<"$CODEX_USED"
+read -r init; read -r _; read -r ask
+[[ "$init" == *'"initialize"'* && "$ask" == *'"account/rateLimits/read"'* ]] || exit 3
+echo '{"id":1,"result":{}}'
+printf '{"id":2,"result":{"ordinaryUsageAllowed":%s,"rateLimits":{"primary":{"usedPercent":%s,"windowDurationMins":300,"resetsAt":1798076733},"secondary":{"usedPercent":%s,"windowDurationMins":10080,"resetsAt":1798327647}}}}\n' "$allowed" "$hours" "$week"
+cat >/dev/null
+STUB
 printf '#!/usr/bin/env bash\necho "$1" >> "$GH_DIR/sleeps"\n' > "$BIN/sleep"
 chmod +x "$BIN"/*
 export PATH="$BIN:$PATH" CODEX_BIN="$BIN/codex" GH_DIR="$SANDBOX/gh"
@@ -124,7 +141,7 @@ git -C "$ORIGIN" reset -q --hard "$BASE_OID"
 pr_json title '"R&D: show {{USER_NAME}} \\1"'; prepare 7 --task "check A&B {{TASK}}"
 check "a title with & and {{NAME}} reaches the brief unchanged" 'Title: R&D: show {{USER_NAME}} \1' "$(cat "$RD/round1/claude.prompt.md")"
 check "so does the task" 'check A&B {{TASK}}' "$(cat "$RD/round1/claude.prompt.md")"
-check "each brief has its own id prefix" "prefix **CX-**" "$(cat "$RD/round1/codex.prompt.md")"
+check "each brief has its own id prefix" "prefix **SN-**" "$(cat "$RD/round1/sonnet.prompt.md")"
 out=$("$BASH" "$SCRIPT" run "$RD" round1 findings 2>&1); refuse "and the round starts" "unfilled placeholders" "$out"
 
 BAD='b$(touch${IFS}pwned)'
@@ -135,7 +152,7 @@ pr_json baseRefName "$(jq -n --arg b "$BAD" '$b')"; prepare 8
 [[ ! -e "$SANDBOX/cwd/pwned" ]] && pass "a branch name with \$(…) never runs" || fail "a branch name with \$(…) never runs"
 prepare "8 with space"; "$BASH" "$SCRIPT" status "$RD" round1 > "$SANDBOX/status.out" 2>&1; rc=$?
 [[ $rc -eq 0 ]] && pass "a run folder with a space in its path works" || fail "a run folder with a space in its path works" "$(cat "$SANDBOX/status.out")"
-check "PEER stays a plain line, which other tools read" $'\nPEER=codex\n' "$(cat "$RD/config.env")"
+check "PEER stays a plain line, which other tools read" $'\nPEER=sonnet\n' "$(cat "$RD/config.env")"
 check "a base that is not the default branch is stacked" "STACKED=yes" "$(cat "$RD/config.env")"
 
 pr_json; GH_NO_REPO=1 prepare 9
@@ -162,6 +179,64 @@ check "every changed file is listed, past GitHub's 100" "103" "$(wc -l < "$RD/ch
 [[ -d "$RD" && ! -e "$RD/diff_scope_mismatch.txt" ]] && pass "and that is no scope mismatch" || fail "and that is no scope mismatch"
 pr_json changedFiles 104; prepare 14
 check "a count that differs from GitHub's is a scope mismatch" "disagree" "$ERR"
+
+# ── who the second reviewer is ──
+# peer <n> <changed lines> [prepare flags]: prints "<peer> <model>/<effort> — <why>".
+peer() {
+  local n="$1" lines="$2"; shift 2
+  rm -f "$GH_DIR/limit.reads"
+  pr_json changedFiles 103 additions "$((lines - 1))" deletions 1
+  prepare "$n" "$@"
+  # shellcheck disable=SC1091
+  (PEER=none; [[ $rc -ne 0 ]] || source "$RD/config.env"; echo "$PEER ${PEER_MODEL:-}/${PEER_EFFORT:-} — ${PEER_WHY:-$ERR}")
+}
+SOL="codex gpt-6.2-sol/medium" SONNET="sonnet claude-sonnet-5-6/high"
+check "299 changed lines are read by Sonnet" "$SONNET — 299 changed lines" "$(CODEX_LOGGED_OUT=1 CODEX_USED="0 0 true" peer 20 299)"
+[[ ! -e "$GH_DIR/limit.reads" ]] && pass "without asking Codex anything" || fail "without asking Codex anything"
+check "a codex that cannot run does not stop a review nobody asked it for" "$SONNET — Codex cannot run here: codex (" "$(CODEX_LOGGED_OUT=1 peer 27 300)"
+# Every tool of this machine but codex.
+mkdir "$SANDBOX/no-codex"; tr : '\n' <<<"$PATH" | while IFS= read -r dir; do ln -s "$dir"/* "$SANDBOX/no-codex" 2>/dev/null; done; rm "$SANDBOX/no-codex/codex"
+got=$(CODEX_BIN="" PATH="$SANDBOX/no-codex" peer 19 300)
+check "nor does a codex that is not installed" "$SONNET — Codex cannot run here: codex CLI not found" "$got"
+refuse "and that is the only reason given" "not logged in" "$got"
+check "but a codex the user named does" "is not logged in" "$(CODEX_LOGGED_OUT=1 peer 28 300 --peer codex)"
+check "300 are read by Codex when its limit has room" "$SOL — first review of 300 changed lines; Codex limit: 5 hours 94% used, resets" "$(CODEX_USED="94 79 true" peer 21 300)"
+check "a 5-hour window without room for one run means Sonnet" "$SONNET — the Codex limit has no room: 5 hours 95% used" "$(CODEX_USED="95 0 true" peer 22 300)"
+check "so does a week at 80%" "week 80% used" "$(CODEX_USED="0 80 null" peer 23 300 | grep "^$SONNET")"
+check "so does an account that refuses ordinary use" "$SONNET" "$(CODEX_USED="0 0 false" peer 24 300)"
+check "a limit nobody can read does not stop the review: Codex, and the fallback behind it" "$SOL — first review of 300 changed lines; Codex limit: could not be read" "$(peer 25 300)"
+# A `timeout` that ends the limit read after one second, whatever it is asked for.
+printf '#!/usr/bin/env bash\nshift; [[ "$*" == *app-server ]] || exec "$@"\n"$@" <&0 & p=$!; /bin/sleep 1; kill $p; exit 124\n' > "$BIN/timeout"; chmod +x "$BIN/timeout"
+SECONDS=0; check "nor does a limit read that hangs" "could not be read" "$(CODEX_HANGS=1 peer 26 300)"
+[[ $SECONDS -lt 20 ]] && pass "and it is given up on, not waited for" || fail "and it is given up on, not waited for" "$SECONDS s"
+rm "$BIN/timeout"
+check "prepare says what confines the reviewer it picked" "its sandbox: " "$(cat "$SANDBOX/err")"
+check "a peer the user names wins over the rule" "$SOL — named by the user" "$(CODEX_USED="99 99 false" peer 27 10 --peer codex)"
+check "so does the machine's own setting" "agy gemini-4-neon-medium/ — named by the user" "$(DUAL_REVIEW_PEER=agy CODEX_USED="0 0 true" peer 28 300)"
+check "a model without its peer is refused" "need --peer" "$(peer 29 300 --peer-model gpt-6.1-sol)"
+
+# ── a PR reviewed before ──
+# Run folders are named by the second, so a case that starts a run waits for a new name.
+again() { /bin/sleep 1.1; prepare 40 "$@"; }
+pr_json changedFiles 103 additions 400; prepare 40 --peer codex; FIRST="$RD"
+again; [[ $rc -eq 0 ]] && pass "an unfinished run does not count as a review" || fail "an unfinished run does not count as a review" "$ERR"
+rm -rf "$RD"; echo "CC-1 blocking: the old ledger" > "$FIRST/final.md"
+again; [[ $rc -eq 3 && -z "$RD" && "$(ls "$SANDBOX/runs40")" == "${FIRST##*/}" ]] && pass "a commit with a finished review is not reviewed again" || fail "a commit with a finished review is not reviewed again" "rc=$rc RD=$RD"
+check "it says so" "ALREADY REVIEWED" "$ERR"
+check "and shows the old result" "CC-1 blocking: the old ledger" "$ERR"
+again --force; [[ $rc -eq 0 && "$RD" != "$FIRST" ]] && pass "--force reviews it again" || fail "--force reviews it again" "rc=$rc: $ERR"
+check "with the old result as the prior review" "the old ledger" "$(cat "$RD/prior.md" 2>/dev/null)"
+rm -rf "$RD"
+pr_json changedFiles 103 baseRefName '"other"'; git -C "$ORIGIN" branch -q other "$FORK"
+again; [[ $rc -eq 0 ]] && pass "the same commit against another base is another diff" || fail "the same commit against another base is another diff" "rc=$rc: $ERR"
+rm -rf "$RD"
+echo more >> "$ORIGIN/app.txt"; HEAD_OID=$(commit push); git -C "$ORIGIN" update-ref refs/pull/7/head "$HEAD_OID"
+pr_json changedFiles 103 additions 400; CODEX_USED="0 0 true" again
+check "a new commit finds the earlier review by itself" "$FIRST" "$(grep '^PRIOR_RUN=' "$RD/config.env" 2>/dev/null)"
+check "and a re-review is read by Sonnet, whatever its size" "PEER=sonnet" "$(cat "$RD/config.env" 2>/dev/null)"
+pr_json changedFiles 103 url '"https://example.test/acme/shop/pull/70"'; prepare 41; echo x > "$RD/final.md"
+pr_json changedFiles 103; /bin/sleep 1.1; prepare 41
+check "PR 70's review is not PR 7's" "PRIOR_RUN=''" "$(cat "$RD/config.env" 2>/dev/null)"
 
 echo "Results: $PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]

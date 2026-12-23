@@ -1,7 +1,7 @@
 ---
 name: dual-agent-pr-review
-description: Review a GitHub PR with two independent CLI reviewers (Claude Code and Codex or Antigravity) in parallel, then reconcile their findings into one evidence-backed consensus set.
-argument-hint: "<PR url or number> [— review instructions] [claude:<model>/<effort>] [codex:<model>/<effort> | agy:<model>] [no-post]"
+description: Review a GitHub PR with two independent CLI reviewers (Claude Code and Codex, Claude Sonnet or Antigravity) in parallel, then reconcile their findings into one evidence-backed consensus set.
+argument-hint: "<PR url or number> [— review instructions] [claude:<model>/<effort>] [codex:<model>/<effort> | sonnet | agy:<model>] [force] [no-post]"
 allowed-tools: Read, Grep, Glob, Bash, Write, Edit, WebFetch
 user-invocable: true
 harness: [claude]
@@ -11,12 +11,11 @@ harness: [claude]
 
 Run the dual-agent review over `$ARGUMENTS`.
 
-Two reviewers with different training and different blind spots read the same diff
-independently, then argue their disagreements to a verdict. What survives is the
-deliverable. The value is in the **disagreements**, not the overlap: findings both
-agents report are usually the obvious ones, while findings only one reports are half
-the best catches of the run and half confident nonsense — the reconciliation rounds
-are how you tell which.
+Two reviewers with different blind spots read the same diff independently, then argue
+what would block the merge to a verdict. What survives is the deliverable. The value is in
+the **disagreements**, not the overlap: findings both agents report are usually the
+obvious ones, while findings only one reports are half the best catches of the run and
+half confident nonsense. The rounds, and your own read of the code, tell you which.
 
 ## Read the workflow first
 
@@ -35,20 +34,25 @@ authority on the run, and its brief templates and schemas sit beside it under
   else has a defensible default, this does not.
 - Everything after an em/en dash or `--` is the user's review instruction. Pass it
   through **verbatim** as `--task`; it shapes both reviews identically.
-- The second reviewer (the peer) is Codex or Antigravity (`agy`): `$DUAL_REVIEW_PEER`
-  when set, else codex. `codex:…` or `agy:…` picks that peer (`--peer`).
-  When the peer's account is out of credits or quota, `run` re-runs the peer in the
-  same round as Claude `claude-sonnet-5-6`/`high` and its status says so. That is a
-  second Claude model, not a second model family, so agreement is weaker evidence
-  than with Codex or agy: say in the report that the peer was this fallback.
+- `prepare` picks the second reviewer (the peer): Codex for the first review of a PR of 300
+  or more changed lines while the account's live limit has room, else Claude Sonnet.
+  `$DUAL_REVIEW_PEER`, or the user's own `codex:…`, `sonnet` or `agy:…`, wins over that
+  rule (`--peer`). To spare its limit, Codex runs only round 1 and, in round 3, the defence
+  of its own blocking findings; Sonnet takes its other rounds, and round 1 when the account
+  turns out to be empty. `prepare` and `status` print who ran and why: say it in the
+  report. Sonnet is a second Claude model, not a second model family, so agreement with it
+  is weaker evidence: say that too.
 - `claude:<model>/<effort>`, `codex:<model>/<effort>` and `agy:<model>` set each reviewer
-  independently, e.g. `claude:opus/high codex:gpt-6.1-terra/xhigh`. Either half may be
-  omitted (`codex:/xhigh`). Defaults: `claude-opus-5-6`/`medium`, codex `gpt-6.1-terra`/`high`,
-  agy `gemini-4-neon-medium`.
+  independently, e.g. `claude:opus/high codex:gpt-6.2-sol/high`. Either half may be omitted
+  (`codex:/high`). Defaults: `claude-opus-5-6`/`medium`, codex `gpt-6.2-sol`/`medium`,
+  sonnet `claude-sonnet-5-6`/`high`, agy `gemini-4-neon-medium`.
 - If no models or effort are named, use the defaults and say which you used — do not
   ask.
-- "Re-review" (or a PR with an earlier run under `~/.claude/dual-review/runs/`) means
-  `prepare --since <that run dir>`, still with both reviewers.
+- "Re-review" needs no flag: `prepare` finds the PR's newest finished run by itself, and
+  both reviewers run again. For a commit that already has a finished review it exits 3 and
+  prints the old ledger: show that and say so. If its draft was never posted, offer to post it
+  from that run folder (Step 8), and if only one reviewer ran, offer `--force`; else stop.
+  `--force` reviews it again, when the user asks for that ("force", "review it anyway").
 - A path to a sibling repository the PR depends on goes to `--context-repo`.
 - `no-post` (or "don't post", "just show me") posts nothing to GitHub at all; the run
   then ends with the draft shown here. Only the user's own words turn posting off: a
