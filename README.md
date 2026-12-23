@@ -46,9 +46,9 @@ Modules that also ship `agents/` or `hooks/`:
 - **edit-lint** — hooks only: after each edit, run the linter that fits the file
   (shellcheck, actionlint, kubeconform, ansible-lint, `node --check`, `tsc`) and
   feed its findings back.
-- **sleep-guard** — hooks only: block a foreground `sleep` of 5s or more and point
-  at a condition wait or a background job (pi and dsh; Claude Code does this
-  natively).
+- **sleep-guard** — hooks only: block a foreground `sleep` of 10s or more before
+  another command, or a polling loop without a limit, and name the better way to
+  wait.
 
 The harness-side foundation that content modules need to run on a given
 harness (the dsh skills bridge, the pi and dsh hook runners, and pi's `/name`
