@@ -1,7 +1,7 @@
 # switchboard
 
 Coordination for concurrent agent sessions (Claude Code, pi, dsh) on one machine: a registry of who is doing what,
-threaded messages between sessions, a todo board, a ledger of shared-state changes, and leases on
+threaded messages between sessions, a ledger of shared-state changes, and leases on
 shared local resources such as a dev stack. It informs, and blocks one thing: a Bash command that
 changes a leased resource from a session that doesn't hold the lease. On pi and dsh the hooks run
 through the maintainer's dotfiles hook runners.

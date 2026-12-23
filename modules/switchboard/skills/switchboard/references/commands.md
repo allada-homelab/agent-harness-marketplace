@@ -6,20 +6,15 @@ it acts as `<user>-terminal`, which can hold leases and post like any session.
 
 | Command | Does |
 |---|---|
-| `who [--all]` | The overview. Each active session: name (and, for a Claude Code session, the `SendMessage` name when it differs), latest worktree@branch, last seen, busy/idle, held lease, its status or else its last prompt, its latest PR and ticket. Then each lease and what is observed running, and the open board count. Sessions quiet for over 6h are folded away unless `--all`. |
-| `show <session> [-n N] [--prompts]` | One session, live or ended, by name, id or id prefix: status, last prompt, cwd, transcript path, history (worktrees, branches, PRs, tickets; `--prompts` adds prompts), last posts and ledger entries, open todos. |
-| `find <term> [-n N]` | Sessions that touched `<term>` (ticket, PR, branch, worktree, file, word) in their history, prompts, status, posts, ledger entries or todos, newest first, with up to 3 matches each. |
+| `who [--all]` | The overview. Each active session: name (and, for a Claude Code session, the `SendMessage` name when it differs), latest worktree@branch, last seen, busy/idle, held lease, its status or else its last prompt, its latest PR and ticket. Then each lease and what is observed running. Sessions quiet for over 6h are folded away unless `--all`. |
+| `show <session> [-n N] [--prompts]` | One session, live or ended, by name, id or id prefix: status, last prompt, cwd, transcript path, history (worktrees, branches, PRs, tickets; `--prompts` adds prompts), last posts and ledger entries. |
+| `find <term> [-n N]` | Sessions that touched `<term>` (ticket, PR, branch, worktree, file, word) in their history, prompts, status, posts or ledger entries, newest first, with up to 3 matches each. |
 | `whoami` | Your name, session id, pid. |
 | `doing "<text>" [--announce]` | Set your one-line status; `--announce` also posts it. Empty text clears it. `stack acquire --purpose` sets it when unset. |
 | `name <new>` | Rename yourself in switchboard (not in `SendMessage`). |
 | `post "<text>" [--to <session>] [--topic <t>] [--wait <dur>]` | Post to the feed; `--to` delivers to one live session only (name or id prefix) and says when it will land and, for a Claude Code session, the `SendMessage` name that wakes it (a pi or dsh session cannot be woken). `--wait` blocks until that session replies, printing the reply; exit 3 at the timeout. |
 | `reply <id> "<text>"` | Answer post `#<id>`; it goes to that post's author only, marked `(re #<id>)`. |
 | `feed [-n N] [--all] [--id N]` | Recent posts to everyone and to you (`--all`: every post); `--id` prints one post in full (delivered posts are cut at 300 characters and name it). |
-| `todo add "<title>" [--project P] [--link URL] [--note N] [--take] [--owner <session>]` | Add a board item; `--take` owns it and marks it `doing`; `--owner` assigns it to another live session (combining `--owner` and `--take` assigns it to that session as `doing`). |
-| `todo ls [--mine] [--project P] [--all]` | Open items (`todo`, `doing`, `blocked`); `--all` adds `done` and `dropped`. |
-| `todo take <id> [--note N] [--force]` | Own an item. Refuses one another live owner has open, unless `--force`. |
-| `todo set <id> [--status S] [--title T] [--link URL] [--note N] [--release]` | Edit an item; `--release` clears its owner. |
-| `todo done <id> [--note N]`, `todo drop <id> [--note N]` | Close an item; posts it. |
 | `ledger add "<what>" [--resource R] [--rollback "<undo>"]` | Record a change to shared state; with `--resource` it is also posted. |
 | `ledger ls [-n N] [--resource R] [-v]` | Recent entries; `-v` shows the full observed snapshot. |
 | `stack <verb>` | `lease <resource> <verb>` for the one installed adapter's resource. |

@@ -321,13 +321,10 @@ class Switchboard(unittest.TestCase):
         self.assertIn("https://github.com/o/r/pull/9", who)
         self.cli("A", "doing", "AI-3217: stream reads")
         self.assertIn("doing: AI-3217: stream reads", self.cli("B", "who").stdout)
-        self.cli("B", "todo", "add", "rebase", "it", "--owner", a_name)
-        self.assertIn(f"rebase it @{a_name}", self.cli("B", "todo", "ls").stdout)
         self.cli("A", "lease", "ticket:AI-3217", "acquire", "--purpose", "factory: finish")
         self.assertIn(f"ticket:AI-3217: held by {a_name}", self.cli("B", "find", "AI-3217").stdout.splitlines()[0])
         self.procs["A"].kill()
         self.procs["A"].wait()
-        self.cli("B", "todo", "add", "x", "--owner", a_name, ok=False)  # only live sessions take work
         found = self.cli("B", "find", "AI-3217").stdout
         self.assertNotIn("held by", found, "a dead holder's lease is no claim")
         self.assertIn(f"{a_name} (ended", found)
@@ -389,19 +386,6 @@ class Switchboard(unittest.TestCase):
         self.assertIn("box: free", self.cli("B", "lease", "box", "status").stdout)
         with self.db() as db:
             self.assertEqual(db.execute("SELECT end_reason FROM sessions WHERE id = 'sid-A'").fetchone()[0], "replaced")
-
-    def test_todo_board(self):
-        self.hook("A", "session-start")
-        self.hook("B", "session-start")
-        self.cli("A", "todo", "add", "port", "the", "eval", "--project", "albus", "--take")
-        self.cli("A", "todo", "add", "write", "docs")
-        self.assertIn("is owned by", self.cli("B", "todo", "take", "1", ok=False).stderr)
-        self.cli("B", "todo", "take", "2")
-        self.cli("B", "todo", "done", "2", "--note", "merged")
-        board = self.cli("A", "todo", "ls").stdout
-        self.assertIn("[doing] albus: port the eval", board)
-        self.assertNotIn("write docs", board)
-        self.assertIn("todo #2 done: write docs — merged", self.hook("A", "prompt", prompt="?"))
 
     def test_ledger_rollback(self):
         self.hook("A", "session-start")
@@ -615,18 +599,16 @@ class Switchboard(unittest.TestCase):
         self.assertIn(f"→ {b_name} #", c_show)
         self.assertNotIn("→ you", c_show)
 
-    def test_dead_owner_liveness_in_find_show_and_todo_take(self):
+    def test_dead_session_liveness_in_find_and_show(self):
         self.hook("A", "session-start")
         self.hook("B", "session-start")
         a_name = self.cli("A", "whoami").stdout.split()[0]
         self.hook("A", "prompt", prompt="working on AI-777")
-        self.cli("A", "todo", "add", "finish AI-777", "--take")
         self.procs["A"].kill()
         self.procs["A"].wait()
-        # Without running `who` first, find/show/todo take must reconcile A's dead pid.
+        # Without running `who` first, find and show must reconcile A's dead pid.
         self.assertIn(f"{a_name} (ended", self.cli("B", "find", "AI-777").stdout)
         self.assertIn("ended", self.cli("B", "show", a_name).stdout)
-        self.cli("B", "todo", "take", "1")  # succeeds without --force
 
     def test_track_tool_list_response_and_relative_file_path(self):
         other = self.repo("relrepo", "feat/rel")

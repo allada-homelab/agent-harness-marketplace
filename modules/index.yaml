@@ -709,7 +709,7 @@ modules:
     summary: Write prose about 80% of the way to ASD-STE100 (Simplified Technical English), the controlled
       language from aerospace maintenance documentation.
 - name: switchboard
-  version: 0.10.1
+  version: 0.11.0
   kinds:
   - skills
   - dsh-plugin
@@ -719,8 +719,8 @@ modules:
   - pi
   - dsh
   description: 'Coordination for concurrent agent sessions (Claude Code, pi, dsh) on one machine: who
-    is doing what, threaded messages between sessions, a todo board, a ledger of shared-state changes,
-    and enforced leases on shared resources.'
+    is doing what, threaded messages between sessions, a ledger of shared-state changes, and enforced
+    leases on shared resources.'
   skills:
   - name: switchboard
     path: modules/switchboard/skills/switchboard/SKILL.md
@@ -733,5 +733,5 @@ modules:
     - sessions
     command: false
     summary: Coordinates concurrent agent sessions on this machine through the `switchboard` CLI — who
-      is on what, messages between sessions, a todo board, a ledger of shared-state changes, and leases
-      on shared local resources such as a dev stack.
+      is on what, messages between sessions, a ledger of shared-state changes, and leases on shared local
+      resources such as a dev stack.
