@@ -20,6 +20,7 @@ def repo(tmp_path):
         f.write(".gh-log\n.gh-replay.json\n")
     git("config", "user.email", "t@example.com", cwd=main_root)
     git("config", "user.name", "t", cwd=main_root)
+    git("config", "pr-flow.strictOpen", "true", cwd=main_root)
     (main_root / "README.md").write_text("hello\n")
     git("add", "README.md", cwd=main_root)
     git("commit", "-q", "-m", "init", cwd=main_root)

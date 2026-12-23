@@ -38,10 +38,17 @@ so parallel starts in one repo queue instead of failing on git's no-retry locks
   a worktree path collision with another branch.
 - Untracked Finder `.DS_Store` files never count as uncommitted work (here and in
   `teardown`'s dirty-worktree check), and `--carry` leaves them on main.
-- Refuses on a dirty main checkout by default — pass `--carry` to move all uncommitted
+- `<slug>` becomes `feat/<slug>`; one that starts with `fix-`, `docs-`, `chore-`, `refactor-`,
+  `test-`, `perf-`, `ci-` or `build-` becomes that kind of branch (`fix-login` is `fix/login`).
+- A branch that already has a worktree: `start` hands it back, moved up to `origin/<base>` (or, with
+  `--pr`, to the PR's head). It refuses when the worktree has commits or edits of its own, and with
+  `--pr` only when it is also behind the PR's head. It also refuses a `--base` other than the
+  recorded one, and `--carry`.
+- Refuses when tracked files on main have uncommitted edits — pass `--carry` to move all uncommitted
   changes into the new worktree, `--carry <path>...` for specific paths, or `--leave-dirty`
   to branch anyway and leave them untouched on main. If creating or seeding the worktree
   fails after stashing, `start` restores the carried work to main before failing.
+  Untracked files alone do not block: they stay on main, and `start` names them.
   Conflicted (unmerged) paths, which `git stash` refuses, are staged with their conflict
   markers and carried for resolution in the worktree; `--carry <path>...` that leaves one
   out is refused with the command that carries it too.
@@ -56,16 +63,23 @@ so parallel starts in one repo queue instead of failing on git's no-retry locks
 
 ## Open, watching & merging
 
-`open` refuses, before pushing, a new PR whose body (`--body-file <path>`, or `-` for stdin)
-has no `Verified by:` line naming the command(s) run, or no `Live:` line naming the entry point and
-scenario exercised on the real path (or `Live: NOT run — <why>` / `Live: n/a — <why>`), each as a
-`<label>:` line or a `## <label>` heading with content under it; reusing an open PR sets no body and
-skips the check. Before pushing it also refuses a diff whose non-test part (`git diff --numstat
-origin/<base>...HEAD`, minus paths under `tests/`, `test/`, `__tests__/` and `test_*`, `*_test.*`,
-`*.spec.*`, `*.test.*` files, and prose: `*.md` files and everything under `.wiki/`) is over 50 added + deleted lines when HEAD's commit carries no
-`Simplified:` trailer (written by `git commit --trailer 'Simplified: <what /simplify cut>'`);
-`--simplify-skipped <reason>` overrides it, prints the reason, and adds `Simplify skipped: <reason>`
-to a new PR's body. It also refuses detached `HEAD`, protected branches, branches with no commits ahead of their
+`open` checks everything before it pushes and names all that is missing in one refusal.
+
+**Strict mode** is off by default. `git config --global pr-flow.strictOpen true` turns it on for
+every repo (without `--global`, for one). `open` then also asks for:
+
+- a `Verified by:` line in a new PR's body (`--body-file <path>`, or `-` for stdin) naming the
+  commands run, and a `Live:` line naming the entry point and scenario exercised on the real path
+  (or `Live: NOT run — <why>` / `Live: n/a — <why>`), each as a `<label>:` line or a `## <label>`
+  heading with content under it. Reusing an open PR sets no body and skips this check.
+- a `/simplify` pass over more than 50 added + deleted lines of code, marked by a `Simplified:`
+  trailer (`git commit --trailer 'Simplified: <what /simplify cut>'`). Only the commits after the
+  newest one with that trailer count, and merges of the base do not. Tests, stories, prose (`*.md`,
+  `.wiki/`), lockfiles and lines that only moved are left out. `--simplify-skipped <reason>` opens
+  anyway and adds `Simplify skipped: <reason>` to a new PR's body.
+
+A GitHub 5xx while creating the PR is retried three times, after a look for a PR it made all the same.
+It also refuses detached `HEAD`, protected branches, branches with no commits ahead of their
 base, and branches whose PR is already `MERGED` (checked before pushing); run on main, it names
 `pr-flow -C <worktree> open` for each worktree. It warns when the PR changes `.wiki/` beside
 other files (a wiki capture goes in its own PR). From a fork clone it owner-qualifies `--head`.
@@ -87,6 +101,12 @@ number or URL (`pr-flow watch 42`). On main without a PR named, it refuses and n
   check the base branch requires (classic protection or a ruleset) is pending until it
   reports (a private repo on GitHub Free answers the rulesets endpoint 403 and has none); `mergeStateStatus: DIRTY` is a conflict; `UNKNOWN` mergeability is re-polled at
   most ten times (capped at `--no-checks-poll`) and then ends `timeout`, never green.
+- **Failures**: once a check fails, the others get three minutes to finish, so one `checks-failed`
+  names every failure. It says which of them also fail on the base branch's last commits. When every
+  error line in the log of every failed job is GitHub's own (an API rate limit, a runner shut down, a
+  5xx on fetch), `watch` reruns those runs once: 20 minutes after a rate limit, 1 minute after an
+  outage. One failed job with any other error, such as a failing test or a gate job that reports the
+  others, means no rerun; the output then gives the command to run by hand.
 - **Human gates**: once every automated check passed, a pending `ownership`, `UI Review` or
   `UI Tests` (Chromatic) status, or a required review on a `BLOCKED` PR, ends
   `ci-green-awaiting-review` (16) instead of waiting out the timeout. `--merge` does not
@@ -111,7 +131,8 @@ number or URL (`pr-flow watch 42`). On main without a PR named, it refuses and n
 - **Review verdict**: reports unresolved review threads and `CHANGES_REQUESTED`,
   and `mergeStateStatus: BLOCKED` by branch protection when no required review explains it.
 - **Merging**: `--merge` binds to the green commit (`gh pr merge --match-head-commit`),
-  chooses the repo's allowed method (merge commit, else rebase, else squash), and tolerates
+  chooses the repo's allowed method (merge commit, else rebase, else squash), tries again when another
+  PR merged in the same moment ("Base branch was modified"), and tolerates
   post-merge read-after-write lag (five reads, two seconds apart). A PR still `OPEN` after those
   that GitHub holds in a merge queue (`isInMergeQueue`) or for auto-merge (`autoMergeRequest`) is
   waited on every 15s for what is left of `--timeout`; `UNMERGEABLE` in the queue fails, and running
@@ -132,7 +153,7 @@ a worktree the calling shell is inside and prints the `teardown` to run), only
 after verifying it is merged — either an ancestor of `origin/<base>` or a `MERGED` PR on
 GitHub whose head holds the local branch tip: `headRefOid` is the tip or a descendant of it,
 as after GitHub's Update branch (with no `OPEN` PR for that branch). `teardown <slug>` resolves
-to `feat/<slug>` when no branch is named exactly `<slug>`, as `start` does. A branch never
+to the branch `start` made for it when no branch is named exactly `<slug>`. A branch never
 pushed (e.g. a PR branch with the base merged in locally for an e2e run) is also removed when
 every commit on it that origin's branch and PR heads lack is a clean two-parent merge, so no
 work is lost; a hand-resolved conflict or any other local commit still refuses. A branch with no
@@ -146,6 +167,9 @@ reports `teardown ok`. `teardown` run from a shell inside the worktree it would 
   process-group timeout) before removing the worktree. Inside a dev container that exports
   `LOCAL_WORKSPACE_FOLDER`, `pr-flow` translates the worktree path to its host path so `devc`
   matches the container's host-path label.
+- If a running container still mounts the worktree or a folder in it (a shared stack started from
+  it), teardown refuses, names the container and keeps the worktree and the branch. When docker does
+  not answer within 15 s it says so and goes on.
 - Then it stops each process tree whose top process names the worktree path and has parent
   pid 1 (a dev server or watcher whose shell is gone), TERM then KILL after 5 s, naming each on
   stderr. It cannot see one started by a relative path from inside the worktree, or one left by

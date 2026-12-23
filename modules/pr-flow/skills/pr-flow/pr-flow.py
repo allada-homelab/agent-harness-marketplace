@@ -18,13 +18,16 @@ import signal
 import subprocess
 import sys
 import time
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
 GH = os.environ.get("PR_FLOW_GH", "gh")
 GIT = os.environ.get("PR_FLOW_GIT", "git")
 DEVC = os.environ.get("PR_FLOW_DEVC", "devc")
+DOCKER = os.environ.get("PR_FLOW_DOCKER", "docker")
 DEVC_DOWN_TIMEOUT = float(os.environ.get("PR_FLOW_DEVC_TIMEOUT", "300"))
+BRANCH_PREFIXES = {"feat", "fix", "docs", "chore", "refactor", "test", "perf", "ci", "build"}
 PROTECTED = {"main", "master", "dev", "develop", "production", "release"}
 EXIT = {"ok": 0, "green": 0, "merged": 0, "checks-failed": 10, "conflict": 11, "review": 12,
         "closed": 13, "timeout": 14, "attempts-exhausted": 15, "ci-green-awaiting-review": 16}
@@ -313,6 +316,46 @@ def _in_worktreeinclude(rel, include):
     return any(rel == inc or rel.is_relative_to(inc) for inc in include)
 
 
+def branch_name(slug):
+    """The branch `start` makes for a slug: `fix-login` is `fix/login`, and a slug without a known prefix is `feat/<slug>`."""
+    if "/" in slug:
+        return slug
+    prefix, _, rest = slug.partition("-")
+    return f"{prefix}/{rest}" if prefix in BRANCH_PREFIXES and rest else f"feat/{slug}"
+
+
+def refresh_existing(root, wt, branch, a):
+    """Make the worktree `branch` already has what a new one would be: at the PR's head, or a branch off the
+    base with nothing on it yet. Refuses when that would lose or hide work it holds."""
+    if not wt.is_dir():
+        raise Fail(f"{branch} is registered to a worktree whose folder is gone ({wt}): pr-flow teardown {branch}, then start again")
+    if a.carry is not None:
+        raise Fail(f"{branch} already has a worktree ({wt}); --carry moves edits into a new one only")
+    target = branch if a.pr else branch_base(root, branch)
+    if a.base and a.base != target:
+        raise Fail(f"{branch} already has a worktree, based on {target} and not on {a.base}: {wt}")
+    try:
+        fetch_tracking(target, root)
+    except Fail:
+        if a.pr or target == default_base(root):
+            raise
+        target = default_base(root)   # a stacked base that merged is gone from origin
+        fetch_tracking(target, root)
+    behind, ahead = map(int, git("rev-list", "--left-right", "--count", f"origin/{target}...HEAD", cwd=wt).split())
+    dirty = len(git("status", "--porcelain", "--", ".", NOT_WORK, cwd=wt).splitlines())
+    holds = f"{ahead} commit(s) that origin/{target} lacks and {dirty} uncommitted path(s)"
+    if a.pr and behind and (ahead or dirty):
+        raise Fail(f"{wt} has {branch} checked out, but not at the PR's head: it is {behind} commit(s) behind and "
+                   f"holds {holds}. Look at them first; then bring it to origin/{branch} yourself")
+    if not a.pr and (ahead or dirty):
+        url = pr_for_head(root, branch).get("url")
+        raise Fail(f"{branch} already has a worktree with work in it ({holds}{f', PR {url}' if url else ''}): {wt}\n"
+                   "to continue that work, use it as it is; for other work, pick another slug")
+    if behind:
+        git("merge", "-q", "--ff-only", f"origin/{target}", cwd=wt)
+    warn(f"worktree for {branch} already exists{f'; moved it {behind} commit(s) up to origin/{target}' if behind else ''}")
+
+
 def cmd_start(a):
     cwd = Path.cwd()
     ctx = repo_ctx(cwd)
@@ -337,13 +380,13 @@ def cmd_start(a):
             base = a.base or default_base(root)
             if protected(root, a.slug):
                 raise Fail(f"{a.slug} is a protected branch name")
-            branch = a.slug if "/" in a.slug else f"feat/{a.slug}"
+            branch = branch_name(a.slug)
         if protected(root, branch):
             raise Fail(f"{branch} is a protected branch name")
         real = ensure_worktree_dirs(root)
         existing = worktree_for_branch(root, branch)
         if existing:
-            warn(f"worktree for {branch} already exists")
+            refresh_existing(root, existing, branch, a)
             print(existing)
             return done("start", "ok", existing)
         fetch_tracking(base, root)
@@ -365,9 +408,10 @@ def cmd_start(a):
             raise Fail("--leave-dirty and --carry are mutually exclusive")
         if ctx.is_main:
             dirty = git("status", "--porcelain", "--", ".", *excludes, cwd=root)
-            if dirty and a.leave_dirty:
-                # Someone else's in-flight edits: the worktree branches off origin/<base>, so they
-                # neither travel with it nor get touched on main.
+            untracked = all(line.startswith("??") for line in dirty.splitlines())
+            if dirty and (a.leave_dirty or (untracked and a.carry is None)):
+                # Someone else's in-flight edits, or stray untracked files: the worktree branches off
+                # origin/<base>, so they neither travel with it nor get touched on main.
                 warn(f"left on main (not carried):\n{dirty}")
             elif dirty:
                 if a.carry is None:
@@ -958,6 +1002,99 @@ def save_state(ctx, branch, st):
     os.replace(tmp, path)
 
 
+# What an `##[error]` line opens with when GitHub failed and not the change. A failing test leaves an error line of
+# its own (`Process completed with exit code 1.`), so a job counts only when every one of them is GitHub's.
+GITHUB_FAULTS = {
+    "limit": re.compile(r"(HttpError: )?(API rate limit exceeded for|You have exceeded a secondary rate limit)"),
+    "outage": re.compile(r"The runner has received a shutdown signal|No server is currently available to service your request|"
+                         r"fatal: unable to access 'https://github\.com/[^']*': The requested URL returned error: 5\d\d")}
+GIT_EXITED = re.compile(r"The process '[^']*/git' failed with exit code \d+")   # follows actions/checkout's own error line
+FAIL_SETTLE = 180          # seconds other checks get to finish once one failed, so one round names them all
+RERUN_WAIT = {"limit": 1200, "outage": 60}   # seconds from the failure to its one rerun
+
+
+def job_log(cwd, job, owner, repo):
+    args = ["api", f"repos/{owner}/{repo}/actions/jobs/{job}/logs"]
+    try:
+        # A runner echoes each script in colour, and gh 2.108 refuses to print that without the flag.
+        return gh(*args, "--allow-escape-sequences", cwd=cwd, errors="replace", timeout=60)
+    except Fail as e:
+        if "unknown flag" not in str(e):
+            raise
+        return gh(*args, cwd=cwd, errors="replace", timeout=60)
+
+
+def github_fault(cwd, c, owner, repo):
+    """"limit" or "outage" when every error a failed Actions job logged is GitHub's own, else None."""
+    job = _run_job(c)[1]
+    if not (job and owner):
+        return None
+    try:
+        log = job_log(cwd, job, owner, repo)
+    except (Fail, subprocess.TimeoutExpired) as e:
+        warn(f"could not read the log of {check_name(c)} ({e}); taking its failure as the change's")
+        return None
+    errors = [line for line in re.findall(r"##\[error\](.*)", log) if not GIT_EXITED.match(line)]
+    kinds = {next((kind for kind, said in GITHUB_FAULTS.items() if said.match(line)), None) for line in errors}
+    return None if not kinds or None in kinds else "limit" if "limit" in kinds else "outage"
+
+
+def run_attempt(cwd, run, owner, repo):
+    """(attempt, ended) of a workflow run."""
+    attempt, status = gh("api", f"repos/{owner}/{repo}/actions/runs/{run}", "--jq", "[.run_attempt, .status] | @tsv",
+                         cwd=cwd, timeout=60).split("\t")
+    return int(attempt), status == "completed"
+
+
+BASE_CHECKS_Q = ("query($o:String!,$r:String!,$b:String!){repository(owner:$o,name:$r){ref(qualifiedName:$b){target{"
+                 "... on Commit{history(first:10){nodes{statusCheckRollup{contexts(first:100){nodes{"
+                 "... on CheckRun{name conclusion checkSuite{workflowRun{workflow{name}}}}"
+                 "... on StatusContext{context state}}}}}}}}}}}")
+
+
+def red_on_base(cwd, base, owner, repo):
+    """{(workflow, check name)} whose newest result on `base`'s last commits is a failure (a skipped or cancelled
+    run is no result)."""
+    try:
+        out = json.loads(gh("api", "graphql", "-f", f"query={BASE_CHECKS_Q}", "-f", f"o={owner}", "-f", f"r={repo}",
+                            "-f", f"b=refs/heads/{base}", cwd=cwd))
+        commits = out["data"]["repository"]["ref"]["target"]["history"]["nodes"]
+    except (Fail, subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as e:
+        warn(f"could not read the checks on {base} ({e})")
+        return set()
+    newest = {}
+    for commit in commits:
+        for c in ((commit.get("statusCheckRollup") or {}).get("contexts") or {}).get("nodes") or []:
+            if (outcome := check_outcome(c)) in (BAD | {"SUCCESS"}) - {"CANCELLED", "STALE"}:
+                run = (c.get("checkSuite") or {}).get("workflowRun") or {}
+                newest.setdefault(((run.get("workflow") or {}).get("name"), check_name(c)), outcome)
+    return {key for key, outcome in newest.items() if outcome in BAD}
+
+
+def split_checks(pr):
+    """(failed, still running) checks of the head; an approval check waits on a person, it does not run."""
+    checks = live_checks(pr)
+    return ([c for c in checks if check_outcome(c) in BAD],
+            [c for c in checks if check_outcome(c) not in BAD | OK and check_name(c) not in HUMAN_GATES])
+
+
+def print_failed_checks(pr, cwd, base, faults):
+    """What failed, what is still running, and which failures are not this change's."""
+    failed, running = split_checks(pr)
+    names = ", ".join(str(check_name(c)) for c in running[:5]) + (", ..." if len(running) > 5 else "")
+    print(f"{len(failed)} check(s) failed: {', '.join(str(check_name(c)) for c in failed)}"
+          + (f"\n{len(running)} still running, which may fail too: {names}" if running else ""))
+    owner, repo = pr_owner_repo(pr)
+    red = red_on_base(cwd, base, owner, repo) if owner else set()
+    for c in failed:
+        if (c.get("workflowName"), check_name(c)) in red:
+            print(f"{check_name(c)} also fails on {base}: look there before changing this PR")
+        if fault := faults.get(c.get("detailsUrl")):
+            print(f"{check_name(c)} failed on a GitHub {fault}, not on the change; once GitHub answers again: "
+                  f"gh run rerun {run_id(c)} --failed -R {owner}/{repo}")
+    print_failed_logs(pr, cwd)
+
+
 def print_failed_logs(pr, cwd):
     seen = set()
     owner, repo = pr_owner_repo(pr)
@@ -1022,18 +1159,29 @@ def sync_hint(ctx, cwd, base):
     return f"git fetch origin && git merge origin/{base}, push"
 
 
+def merge_refused(ctx, cwd, method, e):
+    rebase_cause = (", a merge commit on the branch (a rebase merge cannot replay one; "
+                    f"{sync_hint(ctx, cwd, branch_base(ctx.main_root, ctx.branch))})") if method == "rebase" else ""
+    raise Fail(f"gh pr merge --{method} refused: {e}\nlikely causes: the head moved since watch saw it green "
+               f"(run watch again){rebase_cause}, or a branch-protection rule is unmet (approval, up-to-date "
+               "branch, required check)")
+
+
 def do_merge(ctx, cwd, pr, deadline):
     method = merge_method(cwd, pr)
-    try:
-        # The URL, not the number: a bare number resolves in the cwd's repo, which may hold its own
-        # already-merged PR of that number — gh then warns and exits 0 without merging this one.
-        gh("pr", "merge", pr.get("url") or str(pr["number"]), f"--{method}", "--match-head-commit", pr["headRefOid"], cwd=cwd)
-    except Fail as e:
-        rebase_cause = (", a merge commit on the branch (a rebase merge cannot replay one; "
-                        f"{sync_hint(ctx, cwd, branch_base(ctx.main_root, ctx.branch))})") if method == "rebase" else ""
-        raise Fail(f"gh pr merge --{method} refused: {e}\nlikely causes: the head moved since watch saw it green "
-                   f"(run watch again){rebase_cause}, or a branch-protection rule is unmet (approval, up-to-date "
-                   "branch, required check)")
+    for left in (2, 1, 0):
+        try:
+            # The URL, not the number: a bare number resolves in the cwd's repo, which may hold its own
+            # already-merged PR of that number — gh then warns and exits 0 without merging this one.
+            gh("pr", "merge", pr.get("url") or str(pr["number"]), f"--{method}", "--match-head-commit", pr["headRefOid"], cwd=cwd)
+            break
+        except Fail as e:
+            if left and "Base branch was modified" in str(e):
+                # Another PR merged in the same second; GitHub asks for the same call again.
+                warn("the base moved while merging; trying again")
+                time.sleep(3 * SLEEP_SCALE)
+                continue
+            merge_refused(ctx, cwd, method, e)
     # gh reported the merge done, but the PR object can lag the write for a few seconds — the
     # same read-after-write gap watch guards against on headRefOid. Give it a few reads.
     last_state = None
@@ -1304,6 +1452,27 @@ def stop_worktree_procs(wt):
             return
 
 
+def container_using(wt):
+    """The name of a running container that mounts `wt` or a folder in it, or None. Removing the worktree
+    would take the files from under it (a shared stack started from this checkout)."""
+    docker = shutil.which(DOCKER)
+    if docker is None:
+        return None
+    try:
+        ids = sh(docker, "ps", "-q", timeout=15).split()
+        # check=False: a container that ended since `ps` fails the call, which still prints the others.
+        rows = sh(docker, "inspect", "--format", "{{.Name}}{{range .Mounts}}\t{{.Source}}{{end}}", *ids,
+                  timeout=15, check=False).splitlines() if ids else []
+    except (Fail, subprocess.TimeoutExpired) as e:
+        warn(f"could not ask docker what mounts {wt} ({e}); continuing")
+        return None
+    for name, *sources in (row.split("\t") for row in rows):
+        # Docker Desktop may show a host path under /host_mnt.
+        if any(Path(src.removeprefix("/host_mnt")).is_relative_to(wt) for src in sources):
+            return name.lstrip("/")
+    return None
+
+
 def alive(pid):
     try:
         os.kill(pid, 0)
@@ -1358,6 +1527,9 @@ def teardown(ctx, branch, dry_run=False, already_merged=False):
         return
     if wt is not None:
         devc_down(host_path(wt, root))
+        if user := container_using(host_path(wt, root)):
+            raise Fail(f"the running container {user} mounts {wt}; kept the worktree and the branch. Once nothing "
+                       f"uses it: {teardown_command(ctx, branch)}")
         stop_worktree_procs(wt)
         git("worktree", "remove", "--force", wt, cwd=root)
     git("branch", "-D", branch, cwd=root)
@@ -1413,6 +1585,59 @@ def cmd_watch(a):
     stale_since = None
     grace_expired = False
     required, required_read, unknown_polls = None, False, 0
+    fail_since, faults, told = None, {}, set()
+    rerunning = {}   # {run: its attempt before the rerun}
+
+    def hold_failure(base, owner, repo):
+        """Whether to keep polling a head with a failed check: until the others finish, for FAIL_SETTLE at most;
+        and when every failure is GitHub's own, until each failed run was rerun, once, and reports."""
+        nonlocal fail_since
+        failed, running = split_checks(pr)
+        now = time.time()
+        for c in failed:
+            if (url := c.get("detailsUrl")) not in faults:
+                faults[url] = github_fault(cwd, c, owner, repo)
+        kinds = {faults[c.get("detailsUrl")] for c in failed}
+        if None in kinds:
+            return bool(running) and now - fail_since < FAIL_SETTLE * SLEEP_SCALE
+        st = load_state(ctx, ctx.branch, pr.get("number"))
+        runs = {run_id(c) for c in failed}
+        at = fail_since + max(RERUN_WAIT[k] for k in kinds) * SLEEP_SCALE
+        if runs & set(st.get("reran", [])) or at >= deadline:
+            return False
+        if now < at or runs & {run_id(c) for c in running}:   # GitHub reruns only a run that has ended
+            if not runs <= told:
+                warn(f"{', '.join(str(check_name(c)) for c in failed)} failed on a GitHub {'/'.join(sorted(kinds))}, not on "
+                     f"the change; rerunning it once in {max(0, at - now) / 60:.0f} min, when its run has ended")
+                told.update(runs)
+            return True
+        save_state(ctx, ctx.branch, {**st, "reran": [*st.get("reran", []), *runs]})
+        for run in runs:
+            try:
+                before, _ = run_attempt(cwd, run, owner, repo)
+                gh("run", "rerun", str(run), "--failed", "-R", f"{owner}/{repo}", cwd=cwd)
+                rerunning[run] = before
+            except (Fail, subprocess.TimeoutExpired) as e:
+                warn(f"could not rerun {run}: {e}")
+                return False
+        print(f"reran {', '.join(str(check_name(c)) for c in failed)} once: a GitHub {'/'.join(sorted(kinds))} failed it, not the change")
+        fail_since = None
+        return True
+
+    def queue_reruns(owner, repo):
+        """Show every check of a rerun run as queued until the run ends: a job skipped because the failed one failed
+        runs again too, and its old skip reads as passed until GitHub lists the new job."""
+        for c in pr.get("statusCheckRollup") or []:
+            if run_id(c) in rerunning:
+                c.update(status="QUEUED", conclusion="")
+        for run, before in list(rerunning.items()):
+            try:
+                attempt, ended = run_attempt(cwd, run, owner, repo)
+            except (Fail, subprocess.TimeoutExpired):
+                continue
+            if ended and attempt > before:
+                del rerunning[run]   # from the next poll on, whose snapshot is newer than the end of the run
+
     while True:
         try:
             pr = poll(cwd, a.pr)
@@ -1436,6 +1661,7 @@ def cmd_watch(a):
         else:
             consecutive_fails = 0
             owner, repo = pr_owner_repo(pr)
+            queue_reruns(owner, repo)
             if a.pr:
                 ctx.branch = pr.get("headRefName") or ctx.branch
             base = pr.get("baseRefName") or branch_base(ctx.main_root, ctx.branch)
@@ -1445,6 +1671,7 @@ def cmd_watch(a):
                 interval, last_head = a.interval, pr.get("headRefOid")
                 no_checks_since = None
                 grace_expired = False
+                fail_since = None
             expected = pushed_head(cwd, ctx.branch) if pr.get("state") not in ("MERGED", "CLOSED") else None
             stale = bool(expected) and pr.get("headRefOid") != expected
             if stale:
@@ -1489,6 +1716,10 @@ def cmd_watch(a):
                     return None
 
             verdict = None if stale or readied else judge()
+            if verdict == "checks-failed":
+                fail_since = fail_since or time.time()
+                if hold_failure(base, owner, repo):
+                    verdict = None
 
             unknown_polls = unknown_polls + 1 if verdict == "mergeable-unknown" else 0
             if unknown_polls >= MAX_UNKNOWN_POLLS:
@@ -1536,7 +1767,7 @@ def cmd_watch(a):
         if verdict:
             break
         if time.time() >= deadline:
-            verdict = "timeout"
+            verdict = "checks-failed" if fail_since else "timeout"
             break
         if no_checks_since is not None or unknown_polls or (stale_since is not None and not grace_expired):
             # An empty rollup, UNKNOWN mergeability or lagging PR head resolves within seconds either way; backing off
@@ -1554,7 +1785,7 @@ def cmd_watch(a):
         st["attempts"] += 1
         save_state(ctx, ctx.branch, st)
         if verdict == "checks-failed":
-            print_failed_logs(pr, cwd)
+            print_failed_checks(pr, cwd, base, faults)
         elif verdict == "review":
             blocked = pr.get("mergeStateStatus") == "BLOCKED"
             if threads["n"] > 0 or pr.get("reviewDecision") == "CHANGES_REQUESTED" or not blocked:
@@ -1635,22 +1866,45 @@ def _body_line(label):
 # synthetic input cannot pass for a live run.
 VERIFIED_BY = _body_line("Verified by")
 LIVE = _body_line("Live")
-# A non-test diff over SIMPLIFY_LINES needs a /simplify pass first, marked by a `Simplified:` trailer on HEAD.
+BODY_TEMPLATE = """<what changes for whom, and why>
+
+Verified by: <each command you ran> (<what it returned>)
+Live: <entry point and scenario on the real path> -> <what you saw>"""
+# A non-test diff over SIMPLIFY_LINES needs a /simplify pass first, marked by a `Simplified:` trailer.
 SIMPLIFY_LINES = 50
-TEST_PATH = re.compile(r"(^|/)(tests?|__tests__)/|(^|/)test_[^/]*$|_test\.[^/]*$|\.(spec|test)\.[^/]*$")
-# Prose is not what /simplify reviews: Markdown anywhere and everything under a repo's .wiki/.
-PROSE_PATH = re.compile(r"(^|/)\.wiki/|\.md$")
+# What /simplify does not review: tests and stories, prose (Markdown, a repo's .wiki/) and lockfiles.
+NOT_SIMPLIFIED = re.compile(
+    r"(^|/)(tests?|__tests__)/|(^|/)test_[^/]*$|_test\.[^/]*$|\.(spec|test|stories)\.[^/]*$"
+    r"|(^|/)\.wiki/|\.md$"
+    r"|\.lock$|(^|/)(package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|bun\.lockb|go\.sum)$")
 
 
-def non_test_diff_lines(base, cwd):
-    """Added + deleted lines vs origin/<base>, outside test and prose paths (binary files count 0)."""
-    n = 0
-    for line in git("-c", "core.quotePath=false", "diff", "--numstat", "--no-renames", f"origin/{base}...HEAD",
-                    cwd=cwd).splitlines():
-        added, deleted, path = line.split("\t", 2)
-        if added != "-" and not TEST_PATH.search(path) and not PROSE_PATH.search(path):
-            n += int(added) + int(deleted)
-    return n
+def strict_open(cwd):
+    """Whether `open` asks for the evidence lines and the /simplify trailer: `git config pr-flow.strictOpen true`,
+    with --global for every repo."""
+    return git("config", "--type=bool", "--default=false", "pr-flow.strictOpen", cwd=cwd) == "true"
+
+
+def unsimplified_lines(base, cwd):
+    """Added + deleted lines /simplify has not seen: those of the commits after the newest one with a `Simplified:`
+    trailer, else of the whole branch. Lines that only moved, and NOT_SIMPLIFIED files, do not count."""
+    commits = git("log", "--format=%H %(trailers:key=Simplified,valueonly,separator=%x20)", f"origin/{base}..HEAD",
+                  cwd=cwd).splitlines()
+    seen = next((sha for sha, _, trailer in (c.partition(" ") for c in commits) if trailer.strip()), None)
+    what = ["log", "-p", "--no-merges", "--format=", f"{seen}..HEAD", f"^origin/{base}"] if seen else ["diff", f"origin/{base}...HEAD"]
+    added, deleted, header, counts = Counter(), Counter(), False, False
+    for line in git("-c", "core.quotePath=false", *what[:1], "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
+                    "--no-renames", "--no-prefix", *what[1:], cwd=cwd, errors="replace").split("\n"):
+        if line.startswith("diff --git "):
+            header, counts = True, False
+        elif line.startswith("@@"):
+            header = False
+        elif header and line.startswith(("--- ", "+++ ")):
+            path = line[4:].rstrip("\t")
+            counts = counts or (path != "/dev/null" and not NOT_SIMPLIFIED.search(path))
+        elif counts and not header and line[:1] in ("+", "-"):
+            (added if line[0] == "+" else deleted)[line[1:].strip()] += 1
+    return sum(((added - deleted) + (deleted - added)).values())
 
 
 # This machine's list of names that must not reach a public repo: one per line, `#` starts a comment.
@@ -1689,6 +1943,26 @@ def is_public(cwd):
         return True
 
 
+GITHUB_5XX = re.compile(r"HTTP 5\d\d|50[0234] (?:Bad Gateway|Service|Gateway|Internal)|Something went wrong")
+
+
+def create_pr(args, cwd, head):
+    """The URL `gh pr create` prints. A GitHub error is retried, after a look for a PR it made all the same."""
+    for wait in (5, 15, 45, None):
+        try:
+            return gh(*args, cwd=cwd).splitlines()[-1]
+        except Fail as e:
+            said = str(e).rpartition("failed (rc ")[2]   # what gh said, without the body it was given
+            if not GITHUB_5XX.search(said):
+                raise
+            if wait is None:
+                raise Fail(f"GitHub failed 4 times to create the PR ({said}). The branch is pushed; run the same open again later")
+            warn(f"GitHub failed to create the PR ({said}); trying again in {wait}s")
+            time.sleep(wait * SLEEP_SCALE)
+            if (made := pr_for_head(cwd, head)).get("state") == "OPEN":
+                return made["url"]
+
+
 def cmd_open(a):
     cwd = Path.cwd()
     ctx = repo_ctx(cwd)
@@ -1701,13 +1975,12 @@ def cmd_open(a):
     if git("rev-list", "--count", f"origin/{base}..HEAD", cwd=cwd) == "0":
         raise Fail(f"{ctx.branch} has no commits ahead of origin/{base}; did the commit fail "
                    "(e.g. a pre-commit hook)? Commit, then open again")
-    if not a.simplify_skipped:
-        lines = non_test_diff_lines(base, cwd)
-        if lines > SIMPLIFY_LINES and not git("log", "-1", "--format=%(trailers:key=Simplified,valueonly)", cwd=cwd):
-            raise Fail(f"the non-test diff vs origin/{base} is {lines} lines (> {SIMPLIFY_LINES}) and HEAD has no "
-                       "`Simplified:` trailer; run /simplify, apply what it finds, then commit with "
-                       "`git commit --trailer 'Simplified: <what it cut>'` (or `git commit --amend --no-edit "
-                       "--trailer ...`), or pass --simplify-skipped \"<reason>\"")
+    gaps, strict = [], strict_open(cwd)
+    if strict and not a.simplify_skipped and (lines := unsimplified_lines(base, cwd)) > SIMPLIFY_LINES:
+        gaps.append(f"{lines} lines of code (> {SIMPLIFY_LINES}) have had no /simplify pass, so no commit after them has "
+                    "a `Simplified:` trailer: run /simplify, apply what it finds, then commit with "
+                    "`git commit --trailer 'Simplified: <what it cut>'` (or `git commit --amend --no-edit "
+                    "--trailer ...`), or pass --simplify-skipped \"<reason>\"")
     changed = git("-c", "core.quotePath=false", "diff", "--name-only", f"origin/{base}...HEAD", cwd=cwd).splitlines()
     wiki = [p for p in changed if p.startswith(".wiki/")]
     if wiki and len(wiki) < len(changed):
@@ -1732,36 +2005,39 @@ def cmd_open(a):
             body = (sys.stdin.read() if a.body_file == "-" else Path(a.body_file).read_text()) if a.body_file else ""
         except OSError as e:
             raise Fail(f"--body-file {a.body_file}: {e.strerror}")
-        if not VERIFIED_BY.search(body):
-            raise Fail("the PR body needs a `Verified by:` line naming the command(s) you ran and what they "
-                       "returned (e.g. `Verified by: pytest -q (84 passed)`); write it to a file and pass "
-                       "--body-file <path> (or - for stdin)")
-        if not LIVE.search(body):
-            raise Fail("the PR body needs a `Live:` line beside `Verified by:`, naming the entry point and scenario "
-                       "you exercised on the real path (e.g. `Live: curl /v1/chat with a 72k prompt -> coherent "
-                       "reply`), or saying why not: `Live: NOT run — <why>`, or `Live: n/a — <why>` for a change "
-                       "with no runtime path (docs, wiki); a unit test or synthetic input is `Verified by:`, not "
-                       "`Live:`")
+        unstated = len(gaps)
+        if strict and not VERIFIED_BY.search(body):
+            gaps.append("the PR body needs a `Verified by:` line naming the command(s) you ran and what they returned "
+                        "(e.g. `Verified by: pytest -q (84 passed)`)")
+        if strict and not LIVE.search(body):
+            gaps.append("the PR body needs a `Live:` line naming the entry point and scenario you exercised on the real "
+                        "path (e.g. `Live: curl /v1/chat with a 72k prompt -> coherent reply`), or saying why not: "
+                        "`Live: NOT run — <why>`, or `Live: n/a — <why>` for a change with no runtime path (docs, wiki); "
+                        "a unit test or synthetic input is `Verified by:`, not `Live:`")
+        if len(gaps) > unstated and not body.strip():
+            gaps.append(f"so write the body to a file and pass --body-file <path> (or - for stdin):\n{BODY_TEMPLATE}")
         if a.simplify_skipped:
-            body = body.rstrip("\n") + f"\n\nSimplify skipped: {a.simplify_skipped}\n"
+            body = f"{body.rstrip()}\n\nSimplify skipped: {a.simplify_skipped}\n".lstrip()
     if a.simplify_skipped:
         print(f"simplify skipped: {a.simplify_skipped}")
     hits = private_name_hits(base, ctx.branch, f"{a.title or ''}\n{body}", cwd)
     if hits and is_public(cwd):
-        raise Fail(f"this repo is public and the PR would publish names listed in {PRIVATE_WORDS}:\n  "
-                   + "\n  ".join(hits) + "\nreword them; a name in an earlier commit needs that commit rewritten")
+        gaps.append(f"this repo is public and the PR would publish names listed in {PRIVATE_WORDS}:\n  "
+                    + "\n  ".join(hits) + "\n  reword them; a name in an earlier commit needs that commit rewritten")
+    if gaps:
+        raise Fail("not opened, nothing pushed. Fix all of this, then run it again:\n- " + "\n- ".join(gaps))
     git("push", "-q", "-u", "origin", ctx.branch, cwd=cwd)
     if not url or pr.get("state") == "CLOSED":
         args = ["pr", "create", "--head", head, "--base", base]
         if a.title:
             args += ["--title", a.title]
-        if a.body_file:
+        if body:
             args += ["--body", body]
-        if not (a.title and a.body_file):
+        if not (a.title and body):
             args.append("--fill")
         if a.draft:
             args.append("--draft")
-        url = gh(*args, cwd=cwd).splitlines()[-1]
+        url = create_pr(args, cwd, head)
     print(url)
     return done("open", "ok", url)
 
@@ -1770,9 +2046,9 @@ def cmd_teardown(a):
     cwd = Path.cwd()
     ctx = repo_ctx(cwd)
     branch = a.branch or ctx.branch
-    # The slug given to `start` names feat/<slug>; accept it here the same way.
-    if "/" not in branch and not has_branch(ctx.main_root, branch) and has_branch(ctx.main_root, f"feat/{branch}"):
-        branch = f"feat/{branch}"
+    # The slug given to `start` names a branch; accept it here the same way.
+    if "/" not in branch and not has_branch(ctx.main_root, branch):
+        branch = next((b for b in (branch_name(branch), f"feat/{branch}") if has_branch(ctx.main_root, b)), branch)
     if branch == "HEAD":
         raise Fail("HEAD is detached; name the branch: pr-flow teardown <branch>")
     wt = worktree_for_branch(ctx.main_root, branch)
@@ -1837,10 +2113,12 @@ def main(argv=None):
     s.set_defaults(fn=cmd_start)
     o = sub.add_parser("open", help="push the branch and open (or reuse) its PR")
     o.add_argument("--title")
-    o.add_argument("--body-file")
+    o.add_argument("--body-file", metavar="PATH",
+                   help="the PR body, or - for stdin; with git config pr-flow.strictOpen a new PR's needs a `Verified by: <command> (<result>)` line and a "
+                        "`Live: <what you exercised on the real path>` line (or `Live: NOT run — <why>`, `Live: n/a — <why>`)")
     o.add_argument("--draft", action="store_true")
     o.add_argument("--simplify-skipped", metavar="REASON",
-                   help=f"open a non-test diff over {SIMPLIFY_LINES} lines whose HEAD has no `Simplified:` trailer; "
+                   help=f"with git config pr-flow.strictOpen, open with over {SIMPLIFY_LINES} lines of code that no commit's `Simplified:` trailer covers; "
                         "the reason goes into a new PR's body")
     o.set_defaults(fn=cmd_open)
     w = sub.add_parser("watch", help="poll the PR until a terminal verdict")
@@ -1881,7 +2159,16 @@ def main(argv=None):
             try:
                 os.chdir(a.chdir)
             except OSError as e:
-                raise Fail(f"-C {a.chdir}: {e.strerror}")
+                gone = Path(os.path.abspath(a.chdir))
+                if a.fn is not cmd_teardown or gone.parent.parts[-2:] != (".claude", "worktrees") or gone.exists():
+                    raise Fail(f"-C {a.chdir}: {e.strerror}")
+                # `watch --merge` removed it already: finish from the main checkout, if a branch is left.
+                os.chdir(gone.parents[2])
+                left = git("for-each-ref", "--format=%(refname:short)", "refs/heads").splitlines()
+                a.branch = a.branch or next((b for b in left if b.replace("/", "-") == gone.name), None)
+                if not a.branch:
+                    warn(f"{gone} and its branch are already gone")
+                    return done("teardown", "ok", gone)
         return a.fn(a)
     except Fail as e:
         warn(str(e))

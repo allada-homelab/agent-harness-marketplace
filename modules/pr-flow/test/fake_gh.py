@@ -49,6 +49,13 @@ if argv[:2] == ["pr", "view"]:
         sys.exit(1)
     print(json.dumps(cur))
 elif argv[:2] == ["pr", "create"]:
+    # create_errors: what each call prints on stderr before one works. create_made: the PR exists after the first all the same.
+    if errors := replay.get("create_errors"):
+        print(errors.pop(0), file=sys.stderr)
+        if replay.get("create_made"):
+            replay["pr_url"] = "https://github.com/o/r/pull/8"
+        save()
+        sys.exit(1)
     print("https://github.com/o/r/pull/7")
 elif argv[:2] == ["repo", "view"]:
     if any("isFork" in a for a in argv):
@@ -77,6 +84,13 @@ elif argv[0] == "api" and "/branches/" in argv[1]:
               file=sys.stderr)
         sys.exit(1)
     print("\n".join(replay.get("ruleset_checks" if "/rules/" in argv[1] else "required_checks", [])))
+elif argv[0] == "api" and argv[1].split("/")[-1].isdigit() and "/actions/runs/" in argv[1]:
+    # A run's attempt goes up with each rerun; run_busy: how many reads after a rerun still find it running.
+    attempt, busy = 1 + replay.get("reran", {}).get(argv[1].split("/")[-1], 0), replay.get("run_busy", 0)
+    if attempt > 1 and busy:
+        replay["run_busy"] = busy - 1
+        save()
+    print(attempt, "in_progress" if attempt > 1 and busy else "completed", sep="\t")
 elif argv[0] == "api" and "/actions/runs" in argv[1]:
     if replay.get("runs_fail"):
         print("boom", file=sys.stderr)
@@ -97,6 +111,23 @@ elif argv[:2] == ["api", "graphql"] and any("isInMergeQueue" in a for a in argv)
         print("boom", file=sys.stderr)
         sys.exit(1)
     print(json.dumps({"data": {"repository": {"pullRequest": cur}}}))
+elif argv[:2] == ["api", "graphql"] and any("history(first:" in a for a in argv):
+    # base_checks: the check nodes of the base's last commits, newest commit first.
+    print(json.dumps({"data": {"repository": {"ref": {"target": {"history": {"nodes": [
+        {"statusCheckRollup": {"contexts": {"nodes": nodes}}} for nodes in replay.get("base_checks", [])]}}}}}}))
+elif argv[0] == "api" and "/actions/jobs/" in argv[1]:
+    # job_logs: {job id: its log}. gh_old: a gh without the flag; a newer one refuses colour without it.
+    if replay.get("gh_old") and "--allow-escape-sequences" in argv:
+        sys.exit("unknown flag: --allow-escape-sequences")
+    if not replay.get("gh_old") and "--allow-escape-sequences" not in argv:
+        sys.exit("the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway")
+    print(replay.get("job_logs", {}).get(argv[1].split("/")[-2], ""))
+elif argv[:2] == ["run", "rerun"]:
+    if argv[2] in replay.get("rerun_refused", []):
+        print("run cannot be rerun", file=sys.stderr)
+        sys.exit(1)
+    replay.setdefault("reran", {})[argv[2]] = 1
+    save()
 elif argv[:2] == ["api", "graphql"]:
     gql_resps = replay.get("graphql_responses")
     if gql_resps:
@@ -119,6 +150,11 @@ elif argv[:2] == ["pr", "merge"]:
     if replay.get("cwd_pr_merged") and not argv[2].startswith("https://"):
         print(f"! Pull request other/repo#{argv[2]} was already merged", file=sys.stderr)
         sys.exit(0)
+    if replay.get("merge_races"):
+        replay["merge_races"] -= 1
+        save()
+        print("GraphQL: Base branch was modified. Review and try the merge again. (mergePullRequest)", file=sys.stderr)
+        sys.exit(1)
     if replay.get("merge_fails"):
         print("boom", file=sys.stderr)
         sys.exit(1)

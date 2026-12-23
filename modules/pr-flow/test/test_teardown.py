@@ -865,3 +865,60 @@ def test_teardown_says_why_a_remote_branch_could_not_be_deleted(repo):
     assert r.returncode == 0, r.stderr
     assert "could not delete remote branch feat/w" in r.stderr and "continuing" in r.stderr
     assert git("ls-remote", "origin", "refs/heads/feat/w", cwd=root)
+
+
+def fake_docker(tmp_path, source, rc=0):
+    """A docker with one running container, `stack-1`, that mounts `source`."""
+    docker = tmp_path / "docker"
+    docker.write_text(f"#!/bin/sh\n[ {rc} = 0 ] || exit {rc}\n[ \"$1\" = ps ] && echo abc && exit\nprintf '/stack-1\\t/var/lib/x\\t{source}\\n'\n")
+    docker.chmod(0o755)
+    return {"PR_FLOW_DOCKER": str(docker)}
+
+
+@pytest.mark.parametrize("prefix", ["", "/host_mnt"])
+def test_teardown_keeps_a_worktree_a_running_container_mounts(repo, tmp_path, prefix):
+    root, _ = repo
+    assert run("start", "w", cwd=root).returncode == 0
+    wt = root / ".claude" / "worktrees" / "feat-w"
+    r = run("teardown", "feat/w", cwd=root, env=fake_docker(tmp_path, f"{prefix}{wt.resolve()}/src"))
+    assert r.returncode == 2 and "stack-1 mounts" in r.stderr and "pr-flow teardown" in r.stderr
+    assert wt.is_dir() and git("branch", "--list", "feat/w", cwd=root)
+
+
+@pytest.mark.parametrize("suffix, rc", [("-other", 0), ("", 1)])
+def test_teardown_goes_on_when_no_container_mounts_the_worktree_or_docker_fails(repo, tmp_path, suffix, rc):
+    root, _ = repo
+    assert run("start", "w", cwd=root).returncode == 0
+    wt = root / ".claude" / "worktrees" / "feat-w"
+    r = run("teardown", "feat/w", cwd=root, env=fake_docker(tmp_path, f"{wt.resolve()}{suffix}", rc))
+    assert r.returncode == 0 and not wt.exists(), r.stderr
+
+
+def test_teardown_from_a_worktree_that_is_already_gone(repo):
+    root, wt = merged_branch(repo)
+    assert run("teardown", "feat/w", cwd=root).returncode == 0
+    r = run("-C", str(wt), "teardown", cwd=root)
+    assert r.returncode == 0 and "already gone" in r.stderr, r.stderr
+    assert run("-C", str(wt), "watch", cwd=root).returncode == 2
+
+
+@pytest.mark.parametrize("merged", [True, False])
+def test_teardown_from_a_removed_worktree_still_checks_the_branch_it_left(repo, merged):
+    root, wt = merged_branch(repo)
+    if not merged:
+        git("commit", "-q", "--allow-empty", "-m", "unmerged", cwd=wt)
+    git("worktree", "remove", "--force", str(wt), cwd=root)
+    r = run("-C", str(wt), "teardown", cwd=root)
+    assert r.returncode == (0 if merged else 2), r.stderr
+    assert bool(git("branch", "--list", "feat/w", cwd=root)) != merged
+
+
+def test_teardown_reads_the_mounts_docker_still_prints_when_another_container_just_ended(repo, tmp_path):
+    root, _ = repo
+    assert run("start", "w", cwd=root).returncode == 0
+    wt = root / ".claude" / "worktrees" / "feat-w"
+    env = fake_docker(tmp_path, wt.resolve())
+    with (tmp_path / "docker").open("a") as f:
+        f.write("echo 'no such object: def' >&2\nexit 1\n")
+    r = run("teardown", "feat/w", cwd=root, env=env)
+    assert r.returncode == 2 and "stack-1 mounts" in r.stderr and wt.is_dir()

@@ -1032,3 +1032,130 @@ def test_a_list_at_its_keys_indent_still_allows_the_no_ci_green_for_a_docs_chang
     assert r.returncode == 0, r.stderr
     assert "no CI applies" in r.stdout and last(r).startswith("pr-flow: watch merged")
 
+
+
+def job(name, conclusion, run=1, id=11, workflow="ci", status="COMPLETED"):
+    return {"__typename": "CheckRun", "name": name, "workflowName": workflow, "status": status, "conclusion": conclusion,
+            "detailsUrl": f"https://github.com/o/r/actions/runs/{run}/job/{id}"}
+
+
+LIMIT = "2026-12-09T23:03:50Z ##[error]API rate limit exceeded for installation. If you reach out to GitHub Support"
+OUTAGE = "x ##[error]fatal: unable to access 'https://github.com/o/r/': The requested URL returned error: 503"
+
+
+def reruns(wt):
+    return [c[2] for c in gh_calls(wt) if c[:2] == ["run", "rerun"]]
+
+
+def test_a_failure_waits_for_the_other_checks_and_names_them_all(repo):
+    _, wt = opened(repo)
+    r = run("watch", cwd=wt, env={"PR_FLOW_SLEEP": "0.005"}, replay={"pr_view": [
+        pr(checks=[job("a", "FAILURE"), job("b", "", id=12, status="IN_PROGRESS")]),
+        pr(checks=[job("a", "FAILURE"), job("b", "FAILURE", id=12)])]})
+    assert r.returncode == 10 and "2 check(s) failed: a, b" in r.stdout, r.stdout
+
+
+def test_a_failure_does_not_wait_past_the_settle_time(repo):
+    _, wt = opened(repo)
+    r = run("watch", cwd=wt, replay={"pr_view": [pr(checks=[job("a", "FAILURE"), job("b", "", id=12, status="QUEUED")])]})
+    assert r.returncode == 10 and "1 still running, which may fail too: b" in r.stdout
+
+
+def test_a_failure_that_the_base_has_too_is_named(repo):
+    _, wt = opened(repo)
+    ran = lambda name, conclusion: {"name": name, "conclusion": conclusion,
+                                    "checkSuite": {"workflowRun": {"workflow": {"name": "ci"}}}}
+    r = run("watch", cwd=wt, replay={
+        "pr_view": [pr(checks=[job("a", "FAILURE"), job("b", "FAILURE", id=12)])],
+        "base_checks": [[ran("a", ""), ran("b", "SUCCESS")], [ran("a", "SKIPPED")], [ran("a", "FAILURE"), ran("b", "FAILURE")]]})
+    assert "a also fails on main" in r.stdout and "b also fails" not in r.stdout
+
+
+@pytest.mark.parametrize("log", [LIMIT, OUTAGE, OUTAGE + "\nx ##[error]The process '/usr/bin/git' failed with exit code 128"])
+def test_a_github_failure_is_rerun_once_and_then_watched(repo, log):
+    _, wt = opened(repo)
+    old = pr(checks=[job("a", "FAILURE")])
+    r = run("watch", cwd=wt, replay={"pr_view": [old, old, pr(checks=[job("a", "SUCCESS", id=21)])], "job_logs": {"11": log},
+                                     "gh_old": log == OUTAGE})
+    assert r.returncode == 0 and "reran a once" in r.stdout, r.stdout + r.stderr
+    assert reruns(wt) == ["1"]
+
+
+def test_a_github_failure_that_comes_back_after_its_rerun_is_reported(repo):
+    _, wt = opened(repo)
+    replay = {"pr_view": [pr(checks=[job("a", "FAILURE")]), pr(checks=[job("a", "FAILURE", id=21)])],
+              "job_logs": {"11": LIMIT, "21": LIMIT}}
+    r = run("watch", cwd=wt, replay=replay)
+    assert r.returncode == 10 and "a failed on a GitHub limit, not on the change" in r.stdout
+    (wt / ".gh-log").unlink()
+    assert run("watch", cwd=wt, replay=replay).returncode == 10   # nor by the next watch
+    assert reruns(wt) == []
+
+
+@pytest.mark.parametrize("log", [
+    "x ##[error]Process completed with exit code 1.",
+    "FAILED test_limits.py - API rate limit exceeded for installation\nx ##[error]Process completed with exit code 1.",
+    LIMIT + "\nx ##[error]Unhandled error: TypeError",
+    "x ##[error]Process completed with exit code 1.\n" + LIMIT, LIMIT + "\nx ##[error]Process completed with exit code 1.",
+    "x ##[error]AssertionError: expected 'ok' got 'API rate limit exceeded for user'", "x ##[error]The operation was canceled.", ""])
+def test_a_failure_that_may_be_the_changes_is_never_rerun(repo, log):
+    _, wt = opened(repo)
+    r = run("watch", cwd=wt, replay={"pr_view": [pr(checks=[job("a", "FAILURE")])], "job_logs": {"11": log}})
+    assert r.returncode == 10 and reruns(wt) == []
+
+
+def test_a_github_failure_beside_a_real_one_is_not_rerun(repo):
+    _, wt = opened(repo)
+    r = run("watch", cwd=wt, replay={"pr_view": [pr(checks=[job("a", "FAILURE"), job("b", "FAILURE", id=12)])], "job_logs": {"11": LIMIT}})
+    assert r.returncode == 10 and reruns(wt) == [] and "gh run rerun 1 --failed" in r.stdout
+
+
+def test_a_run_is_rerun_only_once_it_has_ended(repo):
+    _, wt = opened(repo)
+    r = run("watch", cwd=wt, replay={"job_logs": {"11": LIMIT}, "pr_view": [
+        pr(checks=[job("a", "FAILURE"), job("b", "", id=12, status="IN_PROGRESS")]),
+        pr(checks=[job("a", "FAILURE"), job("b", "SUCCESS", id=12)]), pr(checks=[job("a", "SUCCESS", id=21)])]})
+    calls = gh_calls(wt)
+    assert r.returncode == 0 and sum(c[:2] == ["pr", "view"] for c in calls[:next(i for i, c in enumerate(calls) if c[:2] == ["run", "rerun"])]) == 2
+
+
+def test_a_failed_approval_check_alone_is_a_failure_and_no_crash(repo):
+    _, wt = opened(repo)
+    r = run("watch", cwd=wt, replay={"pr_view": [pr(checks=[status("UI Tests", "FAILURE")])]})
+    assert r.returncode == 10 and "1 check(s) failed: UI Tests" in r.stdout, r.stderr
+
+
+def test_merge_tries_again_when_another_pr_merged_first(repo):
+    _, wt = opened(repo)
+    view = [pr(checks=[check("SUCCESS")])]
+    r = run("watch", "--merge", cwd=wt, replay={"pr_view": view, "merge_races": 2})
+    assert r.returncode == 0 and "watch merged" in last(r), r.stderr
+    r = run("watch", "--merge", cwd=wt, replay={"pr_view": view, "merge_races": 3})
+    assert r.returncode == 2 and "Base branch was modified" in r.stderr
+
+
+def test_a_refused_rerun_does_not_make_the_next_watch_rerun_the_others_again(repo):
+    _, wt = opened(repo)
+    replay = {"pr_view": [pr(checks=[job("a", "FAILURE"), job("b", "FAILURE", run=2, id=12)])],
+              "job_logs": {"11": LIMIT, "12": LIMIT}, "rerun_refused": ["1", "2"]}
+    assert "could not rerun" in run("watch", cwd=wt, replay=replay).stderr
+    assert run("watch", cwd=wt, replay=replay).returncode == 10
+    assert len(reruns(wt)) == 1
+
+
+@pytest.mark.parametrize("log", ["", LIMIT])
+def test_a_known_failure_at_the_deadline_is_not_a_timeout(repo, log):
+    _, wt = opened(repo)
+    view = pr(checks=[job("a", "FAILURE"), job("b", "", id=12, status="IN_PROGRESS")])
+    r = run("watch", "--timeout", "0.5", "--interval", "0.1", cwd=wt, env={"PR_FLOW_SLEEP": "0.0001" if log else "1"},
+            replay={"pr_view": [view], "job_logs": {"11": log}})
+    assert r.returncode == 10 and "check(s) failed: a" in r.stdout, r.stdout + r.stderr
+
+
+def test_a_job_skipped_behind_a_rerun_one_is_not_a_pass_until_the_run_ends(repo):
+    _, wt = opened(repo)
+    old = [job("a", "FAILURE"), job("b", "SKIPPED", id=12)]
+    early, end = [job("a", "SUCCESS", id=21), old[1]], [job("a", "SUCCESS", id=21), job("b", "FAILURE", id=22)]
+    r = run("watch", "--merge", cwd=wt, replay={"job_logs": {"11": LIMIT, "22": ""}, "run_busy": 1, "pr_view": [
+        pr(checks=old), pr(checks=early), pr(checks=early), pr(checks=end)]})
+    assert r.returncode == 10 and "1 check(s) failed: b" in r.stdout, r.stdout + r.stderr

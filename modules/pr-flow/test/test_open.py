@@ -277,12 +277,105 @@ def test_open_accepts_a_big_diff_whose_head_has_a_simplified_trailer(repo):
     assert r.returncode == 0, r.stderr
 
 
-def test_open_needs_the_trailer_on_head_not_an_earlier_commit(repo):
-    wt = big_worktree(repo, "stale", trailer="cut x")
-    (wt / "more.py").write_text("y\n")
-    git("add", "more.py", cwd=wt)
-    git("commit", "-q", "-m", "more", cwd=wt)
-    assert run("open", *body(wt), cwd=wt, replay={"pr_url": ""}).returncode == 2
+def add(wt, path, text, *commit_args):
+    (wt / path).parent.mkdir(parents=True, exist_ok=True)
+    (wt / path).write_text(text)
+    git("add", "-A", cwd=wt)
+    git("commit", "-q", "-m", path, *commit_args, cwd=wt)
+
+
+def lines(n, word="y"):
+    return "".join(f"{word}{i}\n" for i in range(n))
+
+
+@pytest.mark.parametrize("n, rc", [(50, 0), (51, 2)])
+def test_open_counts_only_the_code_after_the_last_simplified_commit(repo, n, rc):
+    wt = big_worktree(repo, "after", lines=300, trailer="cut x")
+    add(wt, "more.py", lines(n))
+    r = run("open", *body(wt), cwd=wt, replay={"pr_url": ""})
+    assert r.returncode == rc and (rc == 0 or "51 lines" in r.stderr), r.stderr
+
+
+def test_open_does_not_count_a_base_merged_in_after_the_simplified_commit(repo):
+    root, _ = repo
+    wt = big_worktree(repo, "synced", trailer="cut x")
+    add(root, "base.py", lines(200))
+    git("push", "-q", "origin", "main", cwd=root)
+    git("fetch", "-q", "origin", cwd=wt)
+    git("merge", "-q", "--no-ff", "--no-edit", "origin/main", cwd=wt)
+    assert run("open", *body(wt), cwd=wt, replay={"pr_url": ""}).returncode == 0
+
+
+@pytest.mark.parametrize("path", ["uv.lock", "web/package-lock.json", "pnpm-lock.yaml", "go.sum", "src/Card.stories.tsx"])
+def test_open_does_not_count_lockfiles_and_stories(repo, path):
+    wt = big_worktree(repo, "generated", path=path)
+    r = run("open", *body(wt), cwd=wt, replay={"pr_url": ""})
+    assert r.returncode == 0, r.stderr
+
+
+def test_open_does_not_count_moved_code_but_counts_what_changed_in_it(repo):
+    root, _ = repo
+    add(root, "old.py", lines(200))
+    git("push", "-q", "origin", "main", cwd=root)
+    wt = big_worktree(repo, "moved", path="new.py", lines=0)
+    (wt / "old.py").unlink()
+    add(wt, "new.py", "class A:\n" + "".join(f"    y{i}\n" for i in range(200)))
+    assert run("open", *body(wt), cwd=wt, replay={"pr_url": ""}).returncode == 0
+    add(wt, "new.py", lines(200, "z"))
+    r = run("open", *body(wt), cwd=wt, replay={"pr_url": ""})
+    assert r.returncode == 2 and "400 lines" in r.stderr, r.stderr
+
+
+def test_open_names_everything_missing_at_once_with_a_body_to_fill_in(repo):
+    root, origin = repo
+    wt = big_worktree(repo, "gaps")
+    r = run("open", cwd=wt, replay={"pr_url": ""})
+    assert r.returncode == 2
+    for part in ("51 lines", "`Verified by:` line", "`Live:` line", "\nVerified by: <each command"):
+        assert part in r.stderr
+    assert not git("ls-remote", "--heads", str(origin), "feat/gaps", cwd=root)
+
+
+def test_open_simplify_skipped_without_a_body_still_records_the_reason(repo):
+    git("config", "pr-flow.strictOpen", "false", cwd=repo[0])
+    wt = big_worktree(repo, "why")
+    r = run("open", "--title", "T", "--simplify-skipped", "generated", cwd=wt, replay={"pr_url": ""})
+    create = next(c for c in gh_calls(wt) if c[:2] == ["pr", "create"])
+    assert r.returncode == 0 and create[create.index("--body") + 1] == "Simplify skipped: generated\n"
+
+
+@pytest.mark.parametrize("setting", [None, "false"])
+def test_open_asks_for_no_evidence_or_simplify_pass_unless_the_setting_is_on(repo, setting):
+    root, _ = repo
+    git("config", "--unset", "pr-flow.strictOpen", cwd=root)
+    if setting:
+        git("config", "pr-flow.strictOpen", setting, cwd=root)
+    wt = big_worktree(repo, "lax")
+    r = run("open", cwd=wt, replay={"pr_url": ""}, env={"GIT_CONFIG_GLOBAL": "/dev/null"})
+    assert r.returncode == 0, r.stderr
+    assert "--fill" in next(c for c in gh_calls(wt) if c[:2] == ["pr", "create"])
+
+
+def test_open_retries_when_github_fails_to_create_the_pr(repo):
+    wt = committed_worktree(repo, "outage")
+    r = run("open", *body(wt), cwd=wt, replay={"pr_url": "", "create_errors": ["HTTP 502: Bad Gateway", "HTTP 500: x"]})
+    assert r.returncode == 0 and r.stdout.strip().endswith("pull/7"), r.stderr
+    r = run("open", *body(wt), cwd=wt, replay={"pr_url": "", "create_errors": ["HTTP 500: x"] * 9})
+    assert r.returncode == 2 and "The branch is pushed" in r.stderr
+
+
+def test_open_finds_the_pr_a_failed_create_made_all_the_same(repo):
+    wt = committed_worktree(repo, "made")
+    r = run("open", *body(wt), cwd=wt, replay={"pr_url": "", "create_errors": ["HTTP 504: x"], "create_made": True})
+    assert r.returncode == 0 and r.stdout.strip().endswith("pull/8"), r.stderr
+    assert sum(c[:2] == ["pr", "create"] for c in gh_calls(wt)) == 1
+
+
+def test_open_does_not_retry_a_refusal_whose_body_mentions_a_500(repo):
+    wt = committed_worktree(repo, "refused")
+    text = "Fixes the HTTP 500.\n\nVerified by: x (ok)\nLive: n/a — docs\n"
+    r = run("open", *body(wt, text), cwd=wt, replay={"pr_url": "", "create_errors": ["No commits between main and x"]})
+    assert r.returncode == 2 and sum(c[:2] == ["pr", "create"] for c in gh_calls(wt)) == 1
 
 
 def test_open_simplify_skipped_puts_the_reason_in_the_new_pr_body(repo):

@@ -70,6 +70,46 @@ def test_start_refuses_dirty_main_without_carry(repo):
     assert git("stash", "list", cwd=root) == ""
 
 
+def test_start_leaves_untracked_files_on_main_without_a_flag(repo):
+    root, _ = repo
+    (root / "notes.txt").write_text("mine\n")
+    r = run("start", "widget", cwd=root)
+    assert r.returncode == 0 and "left on main" in r.stderr and "notes.txt" in r.stderr
+    assert (root / "notes.txt").exists() and not (root / ".claude" / "worktrees" / "feat-widget" / "notes.txt").exists()
+
+
+@pytest.mark.parametrize("slug, branch", [("fix-login", "fix/login"), ("docs-x-y", "docs/x-y"), ("feat-a", "feat/a"),
+                                          ("fixture-a", "feat/fixture-a"), ("fix", "feat/fix")])
+def test_start_and_teardown_read_a_known_prefix_in_the_slug(repo, slug, branch):
+    root, _ = repo
+    r = run("start", slug, cwd=root)
+    assert r.returncode == 0 and git("branch", "--list", branch, cwd=root)
+    assert run("teardown", slug, cwd=root).returncode == 0 and not git("branch", "--list", branch, cwd=root)
+
+
+@pytest.mark.parametrize("work", ["commit", "edit"])
+def test_start_refuses_a_slug_whose_worktree_holds_work(repo, work):
+    root, _ = repo
+    assert run("start", "widget", cwd=root).returncode == 0
+    wt = root / ".claude" / "worktrees" / "feat-widget"
+    (wt / "a.txt").write_text("a\n")
+    if work == "commit":
+        git("add", "a.txt", cwd=wt)
+        git("commit", "-q", "-m", "a", cwd=wt)
+    r = run("start", "widget", cwd=root, replay={"pr_url": "https://github.com/o/r/pull/3"})
+    assert r.returncode == 2 and str(wt) in r.stderr and "pull/3" in r.stderr and "pick another slug" in r.stderr
+
+
+def test_start_brings_an_untouched_worktree_up_to_the_base(repo):
+    root, _ = repo
+    assert run("start", "widget", cwd=root).returncode == 0
+    git("commit", "-q", "--allow-empty", "-m", "later", cwd=root)
+    git("push", "-q", "origin", "main", cwd=root)
+    r = run("start", "widget", cwd=root)
+    assert r.returncode == 0 and "moved it 1 commit(s)" in r.stderr
+    assert git("rev-parse", "HEAD", cwd=root / ".claude" / "worktrees" / "feat-widget") == git("rev-parse", "main", cwd=root)
+
+
 def test_start_leave_dirty_leaves_main_untouched(repo):
     root, _ = repo
     (root / "README.md").write_text("edited\n")
@@ -495,3 +535,56 @@ def test_start_leaves_a_new_branch_without_an_upstream(repo):
     wt = root / ".claude" / "worktrees" / "feat-w"
     p = subprocess.run(["git", "rev-parse", "--abbrev-ref", "feat/w@{upstream}"], cwd=wt, capture_output=True, text=True)
     assert p.returncode != 0, p.stdout
+
+
+@pytest.mark.parametrize("state, ok", [("same", True), ("behind", True), ("ahead", True), ("behind with an edit", False), ("diverged", False)])
+def test_start_pr_checks_a_worktree_that_is_already_there_against_the_prs_head(repo, tmp_path, state, ok):
+    root, origin = repo
+    assert run("start", "x", cwd=root).returncode == 0
+    wt = root / ".claude" / "worktrees" / "feat-x"
+    empty = ["commit", "-q", "--allow-empty", "-m", "c"]
+    git(*empty, cwd=wt)
+    git("push", "-q", "origin", "feat/x", cwd=wt)
+    if state not in ("same", "ahead"):   # someone else pushes to the PR
+        git("clone", "-q", "-b", "feat/x", str(origin), str(tmp_path / "other"), cwd=root)
+        git("-c", "user.name=o", "-c", "user.email=o@example.com", *empty, cwd=tmp_path / "other")
+        git("push", "-q", cwd=tmp_path / "other")
+    if state in ("ahead", "diverged"):
+        git(*empty, cwd=wt)
+    if state == "behind with an edit":
+        (wt / "README.md").write_text("edited\n")
+    before = git("rev-parse", "HEAD", cwd=wt)
+    info = {"headRefName": "feat/x", "baseRefName": "main", "state": "OPEN", "isCrossRepository": False}
+    r = run("start", "--pr", "5", cwd=root, replay={"pr_info": info})
+    assert (r.returncode == 0) == ok, r.stderr
+    after, head = git("rev-parse", "HEAD", cwd=wt), git("rev-parse", "feat/x", cwd=origin)
+    assert after == (head if state in ("same", "behind") else before)
+    if not ok:
+        assert "not at the PR's head" in r.stderr
+
+
+@pytest.mark.parametrize("args, said", [(["--base", "rel"], "based on main and not on rel"), (["--carry"], "into a new one only")])
+def test_start_refuses_options_an_existing_worktree_cannot_take(repo, args, said):
+    root, _ = repo
+    assert run("start", "widget", cwd=root).returncode == 0
+    r = run("start", "widget", *args, cwd=root)
+    assert r.returncode == 2 and said in r.stderr
+
+
+def test_start_hands_back_a_worktree_whose_base_merged_and_is_gone(repo):
+    root, _ = repo
+    git("push", "-q", "origin", "main:refs/heads/par", cwd=root)
+    assert run("start", "widget", "--base", "par", cwd=root).returncode == 0
+    git("push", "-q", "origin", "--delete", "par", cwd=root)
+    r = run("start", "widget", cwd=root)
+    assert r.returncode == 0, r.stderr
+
+
+def test_start_names_the_way_out_when_a_worktrees_folder_is_gone(repo):
+    root, _ = repo
+    assert run("start", "widget", cwd=root).returncode == 0
+    subprocess.run(["rm", "-r", str(root / ".claude" / "worktrees" / "feat-widget")], check=True)
+    r = run("start", "widget", cwd=root)
+    assert r.returncode == 2 and "pr-flow teardown feat/widget" in r.stderr
+    assert run("teardown", "feat/widget", cwd=root).returncode == 0
+    assert run("start", "widget", cwd=root).returncode == 0
