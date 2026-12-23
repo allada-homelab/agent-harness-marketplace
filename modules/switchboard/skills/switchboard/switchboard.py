@@ -53,7 +53,11 @@ STATUS_NUDGE_AFTER_SECS = 10 * 60
 STATUS_NUDGE_EVERY_SECS = 3600
 EXPIRED_LEASE_WARN_EVERY_SECS = 15 * 60
 LAST_SEEN_THROTTLE_SECS = 30
-PROMPT_MAX_CHARS = 300
+PROMPT_MAX_CHARS = 1000
+# A direct post its reader has not seen after this long is reported to its author, once.
+UNSEEN_AFTER_SECS = 15 * 60
+# Text the harness submits as a prompt: a background task's or another session's report, not the user.
+HARNESS_PROMPT = re.compile(r"\s*(<(task-notification|agent-message|cross-session-message)\b|\[Cross-session idle notice\])")
 
 TICKET = re.compile(r"\b(?!(?:UTF|SHA|ISO|RFC|HTTP|TLS|PEP|GPT|CVE)-)[A-Z][A-Z0-9]{1,5}-\d{2,6}\b")
 AUTO_TOPICS = ("lease", "ledger", "pr")  # the posts switchboard writes itself
@@ -153,6 +157,11 @@ SCHEMA = [
     ALTER TABLE posts ADD COLUMN repo TEXT;
     ALTER TABLE posts ADD COLUMN resource TEXT;
     PRAGMA user_version = 6;
+    """,
+    # When the author of a direct post was told that its reader has not seen it.
+    """
+    ALTER TABLE posts ADD COLUMN unseen_told REAL;
+    PRAGMA user_version = 7;
     """,
 ]
 
@@ -318,6 +327,7 @@ def claude_registry(pid: int | None) -> dict:
 
 
 _ADAPTER_CACHE: dict[tuple[Path, str], list] = {}
+_ADAPTER_ERRORS: list[str] = []
 
 
 def load_adapters() -> list:
@@ -341,6 +351,7 @@ def load_adapters() -> list:
                 mods.append(mod)
             except Exception as exc:
                 print(f"switchboard: adapter {path.name} failed to load: {exc}", file=sys.stderr)
+                _ADAPTER_ERRORS.append(f"{path} failed to load ({type(exc).__name__}: {exc})")
     _ADAPTER_CACHE[key] = mods
     return mods
 
@@ -375,6 +386,13 @@ def _adapter_shared_writes(adapter, cmd: str) -> list[str]:
         return list(adapter.shared_writes(cmd) or ())
     except Exception:
         return []
+
+
+def adapter_warning() -> str:
+    """Said to the agent, because nothing guards the resource of an adapter that failed to load."""
+    load_adapters()
+    return "\n".join(f"switchboard: WARNING: adapter {e}. Commands on its resource run WITHOUT a lease check: tell the user."
+                   for e in _ADAPTER_ERRORS)
 
 
 def adapter_for(resource: str):
@@ -687,6 +705,26 @@ def concerned(db, row: sqlite3.Row, posts: list[sqlite3.Row]) -> list[sqlite3.Ro
     return [p for p in posts if keep(p)]
 
 
+def unseen_lines(db, row: sqlite3.Row) -> list[str]:
+    """Direct posts by session `row` that their reader has not seen yet; each is reported once."""
+    marks = ",".join("?" * len(AUTO_TOPICS))
+    t = now()
+    posts = db.execute("SELECT p.id, p.ts, p.to_session FROM posts p JOIN sessions s ON s.id = p.to_session"
+                       " WHERE p.author = ? AND p.unseen_told IS NULL AND p.ts BETWEEN ? AND ? AND s.feed_cursor < p.id"
+                       f" AND coalesce(p.topic, '') NOT IN ({marks}) ORDER BY p.id",
+                       (row["id"], t - 86400, t - UNSEEN_AFTER_SECS, *AUTO_TOPICS)).fetchall()
+    out = []
+    for p in posts:
+        if not db.execute("UPDATE posts SET unseen_told = ? WHERE id = ? AND unseen_told IS NULL", (t, p["id"])).rowcount:
+            continue  # a parallel hook of this session said it
+        reader = db.execute("SELECT * FROM sessions WHERE id = ?", (p["to_session"],)).fetchone()
+        name = _claude_reg_for(reader).get("name")
+        what = "that session has ended" if not is_live(reader) else \
+            f"wake it with SendMessage to {name!r}" if name else "it sees it at its next prompt"
+        out.append(f"switchboard: {reader['name']} has not seen your post #{p['id']} from {ago(p['ts'])}: {what}.")
+    return out
+
+
 def unread(db, row: sqlite3.Row) -> list[sqlite3.Row]:
     return db.execute(
         "SELECT * FROM posts WHERE id > ? AND author != ? AND (to_session IS NULL OR to_session = ?)"
@@ -772,9 +810,13 @@ def try_acquire(db, resource: str, row: sqlite3.Row, purpose: str | None, ttl_mi
             lease = lease_row(db, resource)
             own = bool(lease) and lease["holder"] == row["id"]
             if holder_live(db, lease):
+                if own and (ttl_min or purpose):  # never shortens it
+                    db.execute("UPDATE leases SET expires = max(expires, ?), purpose = coalesce(?, purpose) WHERE resource = ?",
+                               (now() + (ttl_min or 0) * 60, purpose, resource))
+                    lease = lease_row(db, resource)
                 db.execute("COMMIT")
                 if own:
-                    return True, "already yours"
+                    return True, f"already yours until {hhmm(lease['expires'])}"
                 return False, f"held by {lease['holder_name']} until {hhmm(lease['expires'])} ({lease['purpose'] or 'no purpose'})"
             if lease and lease["expires"] > now():  # its holder ended: free from now, when that is first seen
                 db.execute("UPDATE leases SET expires = ? WHERE resource = ?", (now(), resource))
@@ -890,19 +932,81 @@ def _under(path: str | None, root: str) -> bool:
     return path == root_norm or path.startswith(root_norm + "/")
 
 
-def reality_lines(db, resource: str, observed: dict | None, lease: sqlite3.Row | None) -> list[str]:
+def checkout_of(path: str) -> str | None:
+    """The git checkout `path` lies in, symlinks resolved; None outside git."""
+    try:
+        real = Path(os.path.realpath(path))
+    except ValueError:  # a NUL or a broken character: no such path
+        return None
+    return next((str(p) for p in (real, *real.parents) if os.path.exists(p / ".git")), None)
+
+
+def note_visits(db, sid: str, command: str, cwd: str) -> None:
+    """Note each checkout a Bash command runs in or names, before it runs: it may run for long."""
+    bases, tops = [cwd], {checkout_of(cwd) or cwd}
+    for word in dict.fromkeys(re.split(r"[\s'\"`;|&()<>=]+", os.path.expandvars(command))[:1000]):
+        for path in {os.path.normpath(os.path.join(base, os.path.expanduser(word))) for base in bases}:
+            if os.path.isdir(path):
+                tops.add(checkout_of(path) or path)
+                if path not in bases and len(bases) < 6:  # a `cd` may enter it, and later words start there
+                    bases.append(path)
+            elif "/" in word:
+                tops.add(checkout_of(path))
+    for top in sorted(tops - {None}):
+        note(db, sid, "visited", top, once=True)
+
+
+def works_in(db, s: sqlite3.Row, paths: list[str], visits: bool = True) -> bool:
+    """Whether session `s` sits in the checkout of one of `paths`, edited there or, with `visits`, ran a command on it."""
+    places = [s["cwd"], *(r[0] for r in db.execute("SELECT DISTINCT value FROM activity WHERE session = ?"
+                                                   " AND kind IN ('worktree', ?)", (s["id"], "visited" if visits else "worktree")))]
+    checkouts = {checkout_of(p) or os.path.realpath(p) for p in paths}
+    return any(_under(os.path.realpath(place), c) for place in places if place for c in checkouts)
+
+
+def is_abandoned(db, resource: str, observed: dict, me_id: str | None) -> bool:
+    """Whether what runs is what a session that is gone left behind, as far as session `me_id` can tell.
+    Any doubt is a no: agents stop an abandoned resource without asking."""
+    served, last = observed.get("served_from") or [], last_holder(db, resource)
+    holder = db.execute("SELECT s.* FROM ledger l JOIN sessions s ON s.id = l.session WHERE l.resource = ? AND l.kind = 'acquire'"
+                        " ORDER BY l.id DESC LIMIT 1", (resource,)).fetchone()
+    # Without a pid (a terminal, dsh, agy) nothing shows that the holder is gone.
+    if not served or not holder or not holder["pid"] or is_live(holder):
+        return False
+    # Did it leave this? A lease's end saw what ran; after a lease that lapsed, it must have worked there.
+    if last["kind"] == "acquire":
+        if not works_in(db, holder, served):
+            return False
+    elif set(json.loads(last["observed"] or "{}").get("served_from") or []) != set(served):
+        return False
+    for s in live_sessions(db):
+        asks = s["id"] == me_id  # it had to look at what runs, so its visits say nothing
+        if works_in(db, s, served, visits=not asks):
+            return False
+        if s["pid"] == holder["pid"]:  # after `/clear` the same process goes on under a new session
+            return False
+        if not asks and not latest(db, s["id"], "visited"):  # an older version, or a terminal: it may work there unseen
+            return False
+    return True
+
+
+def reality_lines(db, resource: str, observed: dict | None, lease: sqlite3.Row | None, me_id: str | None = None) -> list[str]:
     if observed is None:
         return []
     lines = [f"observed: {observed.get('summary', '?')}"]
     served = observed.get("served_from") or []
     live = holder_live(db, lease)
     if observed.get("running") and not live:
-        users = [s["name"] for s in live_sessions(db) if any(_under(s["cwd"], p) for p in served)]
+        users = [s["name"] for s in live_sessions(db) if works_in(db, s, served)]
         hint = f"; sessions working there: {', '.join(users)}" if users else ""
         left = last_holder(db, resource)
         if left:
             hint += f"; last held by {left['name']} ({left['kind']} {ago(left['ts'])}: {left['body'][:120]})"
-        lines.append(f"MISMATCH: {resource} is running but nobody has a current lease{hint}")
+        if is_abandoned(db, resource, observed, me_id):
+            lines.append(f"ABANDONED: {resource} runs with no lease, and neither its last holder nor a session that worked there is live{hint}. "
+                         "Whoever takes the lease may stop it; post what you stopped.")
+        else:
+            lines.append(f"MISMATCH: {resource} is running but nobody has a current lease{hint}")
     elif live and served:
         holder = db.execute("SELECT * FROM sessions WHERE id = ?", (lease["holder"],)).fetchone()
         repo = holder["repo"] if holder else None
@@ -964,11 +1068,11 @@ def status_of(db, s: sqlite3.Row) -> str:
 
 def lease_report(db, resource: str, me_id: str) -> list[str]:
     """A resource's lease, queue, and what its adapter observes running."""
-    return lease_lines(db, resource, me_id) + reality_lines(db, resource, observe(resource), lease_row(db, resource))
+    return lease_lines(db, resource, me_id) + reality_lines(db, resource, observe(resource), lease_row(db, resource), me_id)
 
 
 def digest_text(db, row: sqlite3.Row, probe: bool) -> str:
-    lines = []
+    lines = [w for w in [adapter_warning()] if w]
     holders = live_holders(db)
     others = [s for s in live_sessions(db) if s["id"] != row["id"]]
     active = [s for s in others if not is_quiet(s, holders)]
@@ -1008,7 +1112,7 @@ def hook_out(event: str, context: str) -> None:
 
 def deliver(db, row: sqlite3.Row) -> str:
     posts = unread(db, row)
-    lines = []
+    lines = unseen_lines(db, row)
     if posts:
         db.execute("UPDATE sessions SET feed_cursor = ? WHERE id = ?", (posts[-1]["id"], row["id"]))
         posts = concerned(db, row, posts)
@@ -1086,7 +1190,7 @@ def gate(db, row: sqlite3.Row, tool: str, tool_input: dict, cwd: str) -> str:
         cmd_prefix = "switchboard stack" if len(adapters) == 1 else f"switchboard lease {adapter.RESOURCE}"
         return (
             f"switchboard: that command {what} the shared {adapter.RESOURCE}, whose lease this session doesn't hold "
-            f"(it is {state}). Take it first with `{cmd_prefix} acquire --purpose \"...\"` (`… acquire … && <command>` in one "
+            f"(now: {state}). Take it first with `{cmd_prefix} acquire --purpose \"...\"` (`… acquire … && <command>` in one "
             "call works); when it is held or others are queued, "
             f"`{cmd_prefix} join --est <min> --purpose \"...\"` then `{cmd_prefix} wait`. "
             "If the command does not change it, the match is a bug in the adapter: tell the user, and don't take the lease to get past it."
@@ -1170,9 +1274,12 @@ def cmd_hook(event: str) -> None:
     extra = []
     if event == "prompt":
         row = db.execute("SELECT * FROM sessions WHERE id = ?", (sid,)).fetchone()  # repo/branch just refreshed
-        note(db, sid, "prompt", " ".join((data.get("prompt") or "").split())[:PROMPT_MAX_CHARS])
-        note_refs(db, sid, data.get("prompt") or "")
+        prompt = data.get("prompt") or ""
+        note_refs(db, sid, prompt)
         note_place(db, sid, row["repo"], row["branch"])
+        extra.append(adapter_warning())
+        if not HARNESS_PROMPT.match(prompt):
+            note(db, sid, "prompt", " ".join(prompt.split())[:PROMPT_MAX_CHARS])
         extra.append(status_nudge(db, row))
     command = (data.get("tool_input") or {}).get("command") or "" if data.get("tool_name") == "Bash" else ""
     if event == "pre-tool":
@@ -1181,6 +1288,7 @@ def cmd_hook(event: str) -> None:
             print(json.dumps({"hookSpecificOutput": {
                 "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}}))
         elif command:
+            note_visits(db, sid, command, cwd)
             # Advisory PreToolUse additionalContext is honored by Claude Code (ignored on pi/dsh).
             notes = [w for a in load_adapters() if _adapter_applies(a, cwd) for w in [_adapter_warn(a, command, cwd)] if w]
             hook_out("PreToolUse", "\n".join(f"switchboard: {n}" for n in notes))
@@ -1247,7 +1355,7 @@ def cmd_show(args) -> None:
     print(f"    cwd: {s['cwd'] or '-'}")
     if s["transcript"]:
         print(f"    transcript: {s['transcript']}")
-    history = db.execute("SELECT * FROM (SELECT * FROM activity WHERE session = ? AND (? OR kind != 'prompt')"
+    history = db.execute("SELECT * FROM (SELECT * FROM activity WHERE session = ? AND (? OR kind != 'prompt') AND kind != 'visited'"
                          " ORDER BY id DESC LIMIT ?) ORDER BY id", (s["id"], args.prompts, args.n)).fetchall()
     if history:
         print("history:")
@@ -1272,7 +1380,7 @@ def _like_escape(term: str) -> str:
 
 # Where `find` looks: (label, SQL selecting session id, ts, text where text matches ?).
 FIND_SOURCES = (
-    ("touched", "SELECT session, ts, kind || ': ' || value FROM activity WHERE kind != 'prompt' AND value LIKE ? ESCAPE '\\'"),
+    ("touched", "SELECT session, ts, kind || ': ' || value FROM activity WHERE kind NOT IN ('prompt', 'visited') AND value LIKE ? ESCAPE '\\'"),
     ("asked", "SELECT session, ts, value FROM activity WHERE kind = 'prompt' AND value LIKE ? ESCAPE '\\'"),
     ("posted", "SELECT author, ts, body FROM posts WHERE body LIKE ? ESCAPE '\\'"),
     ("ledger", "SELECT session, ts, kind || ': ' || body FROM ledger WHERE body LIKE ? ESCAPE '\\'"),
@@ -1545,14 +1653,17 @@ def cmd_lease(args) -> None:
         tail += "".join(f" | UNACCOUNTED: {w}" for w in warnings)
         post(db, row, f"{'released' if act == 'release' else 'kicked'} {resource}: {text}{tail}", topic="lease", resource=resource)
         if act == "kick" and lease["holder"] != row["id"]:
-            post(db, row, f"you no longer hold {resource}: {row['name']} kicked you ({args.note}). Stop using it; "
-                          f"`switchboard lease {resource} join` to get it back.", topic="lease", to=lease["holder"])
+            runs = f" It still runs: {observed.get('summary')}." if (observed or {}).get("running") else ""
+            post(db, row, f"you no longer hold {resource}: {row['name']} kicked you. Stop using it, stop the servers and "
+                          f"background tasks you started for it, and `reply` when that is done. `switchboard lease {resource} "
+                          f"join` to get it back. Why: {args.note}.{runs}", topic="lease", to=lease["holder"])
         queue = prune_queue(db, resource)
         if queue:
             post(db, row, f"{resource} is free and you are first in the queue: `switchboard lease {resource} acquire`", topic="lease", to=queue[0]["session"])
         print(f"{act}d {resource}" + (f"; next: {queue[0]['name']}" if queue else ""))
         if (observed or {}).get("running"):
-            print(f"still running: {observed.get('summary')}. If you meant to leave it, your --state should say so.")
+            unsaid = act == "release" and (args.state or "").strip(" .").lower() == "not checked"
+            print(f"still running: {observed.get('summary')}" + ". Your --state did not say so." * unsaid)
         for w in warnings:
             print(f"warning: {w}")
         return

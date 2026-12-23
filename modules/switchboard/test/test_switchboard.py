@@ -133,7 +133,7 @@ class Switchboard(unittest.TestCase):
         self.assertIn("yes, merge", out)
         self.cli("A", "lease", "box", "acquire")
         self.cli("B", "lease", "box", "kick", "--note", "user asked")
-        self.assertIn(f"you no longer hold box: {b_name} kicked you (user asked)", self.hook("A", "prompt", prompt="?"))
+        self.assertIn(f"you no longer hold box: {b_name} kicked you. Stop using it", self.hook("A", "prompt", prompt="?"))
 
     def test_inbox_waits_for_a_post_to_this_session(self):
         for s in "AB":
@@ -300,6 +300,143 @@ class Switchboard(unittest.TestCase):
         got = cli("A", "acquire")
         self.assertIn("whose lease had lapsed", got)
         self.assertIn("unknown whether it runs", got)
+
+    def test_an_abandoned_stack_is_one_with_no_live_session_behind_it(self):
+        wt = self.home / "wt"
+        wt.mkdir()
+        (self.home / "state" / "adapters" / "demo.py").write_text(DEMO_ADAPTER.replace(
+            '"running": False, "summary": "stopped", "served_from": []', f'"running": True, "summary": "up", "served_from": [{str(wt)!r}]'))
+        def status(who="B"):
+            return self.cli(who, "lease", "demo-stack", "status", adapters="demo").stdout
+        for s in "ABC":
+            self.hook(s, "session-start")
+        self.assertIn("MISMATCH", status(), "somebody started it by hand")
+        self.cli("A", "lease", "demo-stack", "acquire", adapters="demo")
+        out = self.cli("A", "lease", "demo-stack", "release", "--result", "pass", "--state", "left up, docker ps", adapters="demo").stdout
+        self.assertIn("still running: up", out)
+        self.assertNotIn("--state", out)
+        self.assertNotIn("ABANDONED", status(), "its last holder is live")
+        with self.db() as db:
+            db.execute("UPDATE sessions SET ended_at = 1 WHERE id = 'sid-A'")
+        self.assertIn("MISMATCH", status(), "C may run an older version, which notes no visits")
+        self.pre_tool("C", f"cat a\0/b {self.home}/{'x' * 300}/y", self.cwd)
+        self.assertIn("ABANDONED", status(), "C notes its visits, and none was there")
+        self.pre_tool("C", f"cd {wt} && pytest", self.cwd)
+        self.assertIn("MISMATCH", status(), "C works in a served directory outside git")
+        with self.db() as db:
+            db.execute("DELETE FROM activity WHERE session = 'sid-C' AND value LIKE '%wt'")
+        def but(sql, *params, who="B"):
+            """The status with one change to the database, which is then undone."""
+            with self.db() as db, sqlite3.connect(self.home / "saved") as saved:
+                db.backup(saved)
+                db.execute(sql, params)
+            got = status(who)
+            with self.db() as db, sqlite3.connect(self.home / "saved") as saved:
+                saved.backup(db)
+            return got
+        seen = "UPDATE ledger SET observed = ? WHERE kind = 'release'"
+        self.assertIn("MISMATCH", but(seen, json.dumps({"running": False, "served_from": []})), "it was down when the lease ended")
+        self.assertIn("MISMATCH", but(seen, json.dumps({"running": True, "served_from": ["/other"]})))
+        self.assertIn("MISMATCH", but("UPDATE sessions SET pid = (SELECT pid FROM sessions WHERE id = 'sid-A') WHERE id = 'sid-C'"),
+                      "the holder's process lives on after /clear")
+        # A kicked holder that is live: the kick is another, ended session's entry.
+        with self.db() as db:
+            db.execute("UPDATE ledger SET kind = 'kick', session = 'sid-C' WHERE kind = 'release'")
+        self.assertIn("MISMATCH", but("UPDATE sessions SET ended_at = CASE id WHEN 'sid-C' THEN 1 END"))
+        self.assertIn("ABANDONED", status())
+        self.assertIn("MISMATCH", but("UPDATE sessions SET pid = NULL WHERE id = 'sid-A'"), "nothing shows a terminal is gone")
+        lapsed = "DELETE FROM ledger WHERE kind != 'acquire'"
+        self.assertIn("MISMATCH", but(lapsed), "the last holder never worked there")
+        (wt / ".git").mkdir(parents=True)
+        with self.db() as db:
+            db.execute("INSERT INTO activity (session, ts, kind, value) VALUES ('sid-A', 1, 'worktree', ?)", (str(wt),))
+        self.assertIn("ABANDONED", but(lapsed), "it died holding the lease")
+        self.pre_tool("B", f"git -C {wt} log", self.cwd)
+        self.assertIn("ABANDONED", status(), "B, who asks, only looked")
+        self.assertIn("MISMATCH", but("UPDATE sessions SET cwd = ? WHERE id = 'sid-B'", str(wt)), "B sits there itself")
+        # C runs something on it without entering it, in a turn that began elsewhere.
+        (wt / "app").mkdir()
+        (self.home / "link").symlink_to(wt)
+        near = str(self.home / "near")
+        for command, cwd in ((f"W={self.home}/link/app; cd $W && pytest e2e", self.cwd), ("make -C ../wt test", near),
+                             ("uv --directory=../wt run pytest", near), ("make -C wt test", str(self.home)),
+                             ("cd $SWITCHBOARD_HOME/../wt && pytest", self.cwd),
+                             (f"cd {self.home} && uv run pytest wt/tests", self.cwd),
+                             (f"cd {self.home.parent} && cd {self.home.name} && make -C wt test", self.cwd), (f"uv run pytest '{wt}/tests'", self.cwd)):
+            with self.db() as db:
+                db.execute("DELETE FROM activity WHERE session = 'sid-C' AND value LIKE '%wt'")
+            self.assertIn("ABANDONED", status())
+            self.assertEqual(self.pre_tool("C", command, cwd), "allow")
+            self.assertIn("MISMATCH", status(), command)
+        self.assertIn("MISMATCH: demo-stack is running but nobody has a current lease; sessions working there: ", status())
+        self.assertNotIn("visited", self.cli("B", "show", "sid-C").stdout)
+
+    def test_a_broken_adapter_is_said_to_the_agent(self):
+        (self.home / "state" / "adapters" / "demo.py").write_text("raise RuntimeError('boom')")
+        warning = "demo.py failed to load (RuntimeError: boom). Commands on its resource run WITHOUT a lease check"
+        self.assertIn(warning, self.hook("A", "session-start", adapters="demo"))
+        (self.home / "state" / "adapters" / "other.py").write_text("raise RuntimeError('bang')")
+        got = self.hook("A", "prompt", adapters="demo,other", prompt="hi").splitlines()
+        self.assertEqual([warning in got[0], "other.py failed to load (RuntimeError: bang)" in got[1]], [True, True])
+
+    def test_what_the_harness_submits_is_not_the_users_ask(self):
+        self.hook("A", "session-start")
+        self.hook("A", "prompt", prompt="fix AI-3217 " + "x" * 400)
+        for text in ("<task-notification> <task-id>b1</task-id> AI-4001", '<agent-message from="a1">done</agent-message>',
+                     "<cross-session-message from='x'>hi</cross-session-message>", "[Cross-session idle notice] web-1"):
+            self.hook("A", "prompt", prompt=text)
+        with self.db() as db:
+            prompts = [v for v, in db.execute("SELECT value FROM activity WHERE kind = 'prompt'")]
+            tickets = [v for v, in db.execute("SELECT value FROM activity WHERE kind = 'ticket' ORDER BY id")]
+        self.assertEqual(prompts, ["fix AI-3217 " + "x" * 400])
+        self.assertEqual(tickets, ["AI-3217", "AI-4001"])
+
+    def test_the_author_of_an_unseen_post_is_told_once(self):
+        for s in "ABC":
+            self.hook(s, "session-start")
+        for s in "BC":
+            self.cli("A", "post", "please look", "--to", self.cli(s, "whoami").stdout.split()[0])
+        self.assertEqual(self.hook("A", "prompt", prompt="?"), "")  # too soon to say
+        self.hook("B", "prompt", prompt="?")  # B sees its post
+        self.age(16, "posts.ts")
+        self.procs["C"].kill()
+        self.procs["C"].wait()
+        told = self.hook("A", "prompt", prompt="?")
+        self.assertIn("has not seen your post #2 from 16m ago: that session has ended", told)
+        self.assertNotIn("#1", told)
+        self.assertEqual(self.hook("A", "prompt", prompt="?"), "")
+
+    def test_acquiring_a_lease_you_hold_extends_it(self):
+        self.hook("A", "session-start")
+        self.cli("A", "lease", "box", "acquire", "--purpose", "one")
+        def left():
+            with self.db() as db:
+                expires, purpose = db.execute("SELECT expires, purpose FROM leases").fetchone()
+            return round((expires - time.time()) / 60), purpose
+        self.assertIn("already yours until", self.cli("A", "lease", "box", "acquire", "--ttl", "4h", "--purpose", "two").stdout)
+        self.assertEqual(left(), (240, "two"))
+        self.cli("A", "lease", "box", "acquire", "--ttl", "5m")
+        self.assertEqual(left(), (240, "two"))
+
+    def test_the_example_adapter_works(self):
+        (self.home / "state" / "adapters" / "demo.py").write_text((MODULE.parent / "references" / "example-adapter.py").read_text())
+        (self.cwd / "docker-compose.yml").touch()
+        self.hook("A", "session-start", adapters="demo")
+        self.assertIn("dev-stack", self.cli("A", "who", adapters="demo").stdout)
+        for command, denied in (("cd x && docker compose up -d", True), ("set -e\n make restart", True), ("alembic upgrade head", True),
+                                ("A=1 docker compose -f x.yml rm -sf", True), ("docker compose exec api alembic upgrade head", True),
+                                ("uv run alembic stamp head", True), ("docker compose logs web", False), ("make test", False),
+                                ("docker compose \\\n -f 'a.yml' \\\n up -d", True), ("docker compose exec web rm -rf x", False),
+                                ("docker compose run --rm web npm start", False),
+                                ("# Stop the app's stack\ndocker compose down\n# it's down", True), ("bash -lc 'cd x; make up'", True),
+                                ('bash -c "cd x && docker compose up -d"', True), ('echo "say \\"hi" && make up && echo "x"', True),
+                                ("echo don\\'t && make up && echo it\\'s", True), ('echo "a # b" && make up', True),
+                                ("cat > n.md <<'EOF' && make up\nit's up\nEOF\ncurl -s 'x'", True), ("cat > n.md <<EOF\nmake up\nEOF", False),
+                                ("cat > n.md <<'EOF'\nit's up\nEOF\nmake up\ncurl -s 'x'", True), ("git commit -m 'fix\n\nmake up'", False)):
+            data = {"session_id": "sid-A", "cwd": str(self.cwd), "tool_name": "Bash", "tool_input": {"command": command}}
+            out = subprocess.run([sys.executable, str(BIN), "hook", "pre-tool"], input=json.dumps(data), capture_output=True,
+                                 text=True, env=self.env("A", "demo", hook=True), cwd=self.cwd).stdout
+            self.assertEqual("deny" in out, denied, command)
 
     def test_release_requires_a_shared_state_statement(self):
         self.hook("A", "session-start")

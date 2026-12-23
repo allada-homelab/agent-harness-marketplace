@@ -23,9 +23,9 @@ it acts as `<user>-terminal`, which can hold leases and post like any session.
 | `lease <resource> leave` | Leave the queue. |
 | `lease <resource> wait [--timeout <dur>]` | Block until you hold it (polls every 15 s); exit 3 at the timeout (default 240m). Run it in the background. |
 | `lease <resource> acquire [--purpose P] [--ttl <dur>]` | Take it now if it is free and it is your turn (nobody is queued before you, or each of them let 12 minutes pass). Exit 1 otherwise, with the reason. |
-| `lease <resource> renew [--ttl <dur>]` | Extend your lease (default 60m). |
+| `lease <resource> renew [--ttl <dur>]` | Extend your lease (default 60m). `acquire --ttl` on a lease you hold extends it too. |
 | `lease <resource> release --result "<r>" --state "<s>"` | Give it up; records the result, the shared-state statement and an observed snapshot, posts them, and tells the next in queue. `--note` and `--summary` are aliases of `--result`. `--state` is what is left running or was reset, with the command that showed it, or the literal `NOT checked`. A release of an adapter's resource without it is refused. |
-| `lease <resource> kick --note "<why>"` | Remove someone else's lease and tell them directly. Ask them or the user first; it does not stop their processes. `--reason` and `--result` are aliases. |
+| `lease <resource> kick --note "<why>"` | Remove someone else's lease and tell them directly to stop what they started for it. Ask them or the user first; it does not stop their processes. `--reason` and `--result` are aliases. |
 | `digest` | What a new session is shown at start. |
 
 A duration `<dur>` is minutes (`90`) or `90m`, `2h`, `1h30m`; `--ttl`, `--minutes` and `--est` are
@@ -50,7 +50,10 @@ resource is enforced and probed.
   `UNACCOUNTED`) when an observed fact whose name contains `alembic` changed since your `acquire`,
   or when your shared-DB writes have no `ledger add` describing them.
 - While the resource runs with no lease, `status` and the session banner name the last holder and
-  its release note. Acquiring it then records that you adopted it and tells that session.
+  its release note. They call it `ABANDONED` when that session is gone, what runs is what it left (the
+  same checkouts, seen running when the lease ended), and no live session sits in, edited in or ran a
+  command on a checkout it serves. A live session that has noted no command yet counts as working there. One limit: a resource that somebody restarted by hand from that
+  same checkout, with no lease, looks the same. Acquiring it then records that you adopted it and tells that session.
 - A lease or ledger post reaches only sessions that touched its ticket or used its resource; an
   `opened <url>` post, those that worked in that repo or touched that PR. Posts written by hand
   reach every session, and `feed` shows everything. An `acquire` of an adapter's resource prints what
@@ -65,7 +68,10 @@ resource is enforced and probed.
 
 An adapter is a Python file in `$SWITCHBOARD_HOME/adapters/` (default `~/.switchboard/adapters/`)
 that defines one leased resource. Every `*.py` there is loaded; `SWITCHBOARD_ADAPTERS=a,b` loads
-only those stems, and `none` loads none. With no adapter, everything but enforcement and probing
+only those stems, and `none` loads none. An adapter that fails to load guards nothing, so every
+session is warned at its start and at each prompt. [example-adapter.py](example-adapter.py) is a
+working one for a compose project: copy it, set its first lines, extend its patterns with your
+project's own start and stop commands, and check it with `switchboard stack status`. With no adapter, everything but enforcement and probing
 still works.
 
 | Name | Required | Contract |
@@ -88,13 +94,17 @@ inside a dev container don't see it.
 - **Session start:** cwd, git worktree and branch, transcript path. A different session that ran
   in the same process (before `/clear`, or pi's `/new`) is ended and its leases released. A
   subagent with its own session id (dsh) is not registered.
-- **Each prompt:** the prompt (first 300 characters), ticket ids (`AI-3217`) and PR URLs in it,
+- **Each prompt:** what the user typed (first 1,000 characters; not the reports of background tasks
+  and other sessions, which arrive the same way), ticket ids (`AI-3217`) and PR URLs in it,
   the worktree and branch of the cwd. After a session's first 10 minutes, a reminder (at most
   hourly) when it moved to another branch and `doing` is unset or older than that.
+- **Each Bash call:** the checkouts it runs in or names, the first time.
 - **Each tool call:** an Edit or Write into another git worktree notes that worktree and
   branch; `git checkout|switch|worktree add`, `pr-flow start` and `gh pr checkout` re-read the
   branch (from `pr-flow start ok <path>` when given); `gh pr create` and `pr-flow open` note the
   PR URL from the output and post `opened <url>`.
+- **Your unseen posts:** when a session has not seen a post you sent it with `--to` after 15
+  minutes, you are told once, with how to wake it.
 - **Turn end (Stop):** when a direct post to the session arrived during the turn, the turn
   continues with the unread posts so it can act or reply before going idle; broadcasts alone
   wait for the next prompt, and so do replies alone in a turn the hook already continued.
