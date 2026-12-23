@@ -37,7 +37,7 @@ if [[ -n "${FALLBACK_SEEN:-}" ]]; then
   else for _ in $(seq 100); do [[ -e "$FALLBACK_SEEN" ]] && break; sleep 0.1; done; [[ -e "$FALLBACK_SEEN" ]] || exit 9; fi
 fi
 [[ -z "${CLAUDE_HANG:-}" ]] || { echo $$ > "$CLAUDE_HANG"; exec sleep 60; }
-printf '{"num_turns":%s,"structured_output":{"summary":"s","findings":[]}}\n' "${CLAUDE_TURNS:-3}"
+printf '{"num_turns":%s,"permission_denials":%s,"structured_output":{"summary":"s","findings":[]}}\n' "${CLAUDE_TURNS:-3}" "${CLAUDE_DENIED:-[]}"
 STUB
 cat > "$BIN/codex" <<'STUB'
 #!/usr/bin/env bash
@@ -123,6 +123,8 @@ check "the failed attempt is archived, not overwritten" "out of credits" "$(cat 
 RD=$(new_run 30); CLAUDE_TURNS=2 "$BASH" "$SCRIPT" run "$RD" round1 findings >/dev/null 2>&1; rc=$?
 check "a claude that opened no file fails the evidence gate" "read no code" "$(status "$RD" claude)"
 [[ $rc -ne 0 && ! -f "$RD/round1/claude.json" ]] && pass "a void claude answer is discarded" || fail "a void claude answer is discarded" "rc=$rc"
+RD=$(new_run 34); CLAUDE_TURNS=3 CLAUDE_DENIED='[{"tool_name":"Bash"}]' "$BASH" "$SCRIPT" run "$RD" round1 findings >/dev/null 2>&1
+check "a claude whose only call was denied opened no file" "read no code" "$(status "$RD" claude)"
 RD=$(new_run 31); CLAUDE_TURNS=2 CODEX_MODE=credits "$BASH" "$SCRIPT" run --only codex "$RD" round1 findings >/dev/null 2>&1
 check "a fallback that opened no file fails the evidence gate" "read no code" "$(status "$RD" codex)"
 
@@ -132,6 +134,9 @@ check "the fallback starts while the claude side is still running" "ok" "$(statu
 RD=$(new_run 33); CLAUDE_HANG="$RD/claude.pid" "$BASH" "$SCRIPT" run "$RD" round1 findings >/dev/null 2>&1 & run_pid=$!
 for _ in $(seq 100); do [[ -s "$RD/claude.pid" ]] && break; sleep 0.1; done
 check "status shows a live round as running" "claude: running" "$("$BASH" "$SCRIPT" status "$RD" round1 2>&1)"
+out=$("$BASH" "$SCRIPT" run --only codex "$RD" round1 findings 2>&1); rc=$?
+[[ $rc -ne 0 && "$out" == *"still going"* && ! -d "$RD/round1/attempt-1" ]] && pass "a second run of a live round is refused and touches nothing" \
+  || fail "a second run of a live round is refused and touches nothing" "rc=$rc: $out"
 kill -9 "$run_pid"; wait "$run_pid" 2>/dev/null
 check "a side that outlives its killed run is still running" "claude: running" "$("$BASH" "$SCRIPT" status "$RD" round1 2>&1)"
 side_pid=$(cat "$RD/round1/run.claude.pid" 2>/dev/null); [[ -z "$side_pid" ]] || kill -9 "$side_pid"

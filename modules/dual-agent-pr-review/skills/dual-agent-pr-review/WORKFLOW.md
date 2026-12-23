@@ -133,12 +133,14 @@ ${CLAUDE_SKILL_DIR}/scripts/dual_review.sh status <RUN_DIR> round1
 Each agent lands in `<RUN_DIR>/round1/{claude,<peer>}.json`. A failed peer status
 line names the cause (credits, not logged in, sandbox, timeout, read no code); a
 failed Claude line gives its exit code and points at `claude.log`, or says it read no
-code. `NOT RUNNING` means the round was killed or never started: `run` it again. A peer out of
+code. `NOT RUNNING` means the round was killed or never started: `run` it again, with
+`--only <side>` when the other side has its result. A peer out of
 credits or quota is not a failure: `run` archives that attempt and re-runs the
 peer slot in the same round as Claude `claude-sonnet-5-6`/`high`, under the peer's
 file names and ids, denied this round's Claude files; its status reads `ok — peer:
 claude-sonnet-5-6/high (fallback: <peer> out of credits)`. Each later round tries
-the peer again first. If one side fails, fix the cause and re-run **only that side**:
+the peer again first. If one side fails, wait for the other to end (`run` refuses a
+round that is still going), fix the cause and re-run **only that side**:
 
 ```bash
 ${CLAUDE_SKILL_DIR}/scripts/dual_review.sh run --only <peer> <RUN_DIR> round1 findings

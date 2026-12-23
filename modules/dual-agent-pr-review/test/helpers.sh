@@ -99,6 +99,13 @@ check "a denied read in one command with a run-dir read credits nothing" "0" \
   "$(one_exec "sed -n 1,9p src/a.py; cat $RUNDIR/diff.patch" succeeded "sed: src/a.py: Operation not permitted"$'\n'"diff --git a/src/a.py b/src/a.py")"
 check "searching the diff for a file name is no read of that file" "0" \
   "$(one_exec "cd /wt && grep -n src/a.py $RUNDIR/diff.patch 2>/dev/null" succeeded "+++ b/src/a.py")"
+check "a run-dir file read by a relative path is no worktree read" "0" \
+  "$(one_exec "cd $RUNDIR && cat prior.md && sed -n 1,9p related_prs.md" succeeded "earlier findings")"
+check "a script that opens only a run-dir file is no worktree read" "0" \
+  "$(one_exec "python3 -c 'import json"$'\n'"d = json.load(open(\\\"$RUNDIR/pr.json\\\"))"$'\n'"print(d.title)'" succeeded "Add x")"
+check "what codex says after a failed command is not its output" "0" \
+  "$(one_exec "ls" "exited 1" $'\ncodex\nEvery file read failed.')"
+check "nor is its final answer" "0" "$(one_exec "ls" "exited 1" '{"summary":"Every file-read command failed.","findings":[]}')"
 
 # ── codex_failure_cause ──
 D="$SANDBOX/cause"; mkdir -p "$D"

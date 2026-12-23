@@ -27,12 +27,13 @@ export HOME="$SANDBOX/home" GIT_CONFIG_NOSYSTEM=1; mkdir -p "$HOME"
 unset XDG_CONFIG_HOME
 git config --global user.email t@example.test; git config --global user.name t
 git config --global init.defaultBranch main; git config --global diff.noprefix true
+git config --global diff.interHunkContext 50
 
 ORIGIN="$SANDBOX/origin" WORK="$SANDBOX/a-branch-name"
 git init -q "$ORIGIN"
 commit() { git -C "$ORIGIN" add -A && git -C "$ORIGIN" commit -qm "$1" && git -C "$ORIGIN" rev-parse HEAD; }
 seq 20 > "$ORIGIN/app.txt"; FORK=$(commit base)
-git -C "$ORIGIN" checkout -qb feature; echo x >> "$ORIGIN/app.txt"; echo n > "$ORIGIN/my file.txt"; HEAD_OID=$(commit work)
+git -C "$ORIGIN" checkout -qb feature; { echo first; seq 2 20; echo x; } > "$ORIGIN/app.txt"; echo n > "$ORIGIN/my file.txt"; HEAD_OID=$(commit work)
 git -C "$ORIGIN" update-ref refs/pull/7/head "$HEAD_OID"
 git -C "$ORIGIN" checkout -q main; echo z > "$ORIGIN/foreign.txt"; BASE_OID=$(commit "moved on")
 git clone -q "$ORIGIN" "$WORK"
@@ -84,6 +85,7 @@ pr_json; prepare 1
 check "the merge base is where the branch left main" "MERGE_BASE=$FORK" "$(cat "$RD/config.env")"
 check "the comments are read" "please rename" "$(cat "$RD/comments.md")"
 check "the diff has GitHub's a/ and b/ prefixes, whatever the user's config" "diff --git a/app.txt b/app.txt" "$(cat "$RD/diff.patch")"
+check "nor does it join two hunks" "3" "$(grep -c '^@@' "$RD/diff.patch")"
 "$BASH" "$SCRIPT" anchors "$RD" "my file.txt" 1 && pass "a new file with a space in its name is anchorable" || fail "a new file with a space in its name is anchorable"
 check "the run folder is named after the PR's repository, not the checkout" "/shop-pr7-" "$RD"
 check "so is the worktree" "/shop/pr-7-review" "$(grep '^WORKTREE=' "$RD/config.env")"
@@ -98,6 +100,9 @@ check "the run says the comments were not read, with GitHub's answer" "rate limi
 check "prepare warns about it" "COMMENTS NOT READ" "$ERR"
 rm -f "$GH_DIR/graphql.calls"; "$BASH" "$SCRIPT" comments "$RD" >/dev/null 2>&1
 check "the comments command reads them later" "please rename" "$(cat "$RD/comments.md")"
+rm -f "$GH_DIR/graphql.calls"; out=$(GH_REFUSALS=9 "$BASH" "$SCRIPT" comments "$RD" 2>&1); rc=$?
+[[ $rc -ne 0 && "$out" == *"COMMENTS NOT READ"* ]] && pass "a refused re-read says so" || fail "a refused re-read says so" "rc=$rc: $out"
+check "and keeps the comments read before" "please rename" "$(cat "$RD/comments.md" "$RD/comments.json")"
 
 # The base branch cannot be fetched. Its commit is on this machine: same merge base.
 git -C "$ORIGIN" config uploadpack.hideRefs refs/heads/main

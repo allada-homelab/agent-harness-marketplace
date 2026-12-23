@@ -167,19 +167,21 @@ codex_failure_cause() {
 # the results in completion order with no header — so a result cannot be tied
 # to its command; per batch, successes beyond the run-dir commands must have
 # read the worktree. One command can do both (`sed … src/a.py; rg … $RUN_DIR/diff.patch`):
-# it counts as a worktree read when a part of it names a file and not the run dir,
-# unless its batch shows a failed read. `exited 1` is a success when it printed
-# something: a last `rg` without a match ends a command that read files.
+# it counts as a worktree read when a part of it that runs a reading command names a
+# file outside the run dir, unless its batch shows a failed read. `exited 1` is a
+# success when it printed something: a last `rg` without a match ends a command that
+# read files. What codex says after a result is not that result's output.
 codex_worktree_execs() {
   local log="$1" run_dir="$2"
   [[ -f "$log" ]] || { echo 0; return; }
   awk -v rd="$run_dir" '
-    function names_code(c,   parts, i, k) {
+    function names_code(c,   parts, i, k, in_rd) {
       sub(/ in \/[^\n]*\n*$/, "", c); sub(/^[^ ]*sh -lc /, "", c); gsub(/[0-9&]*> *\/dev\/null/, "", c)
       k = split(c, parts, /&&|\|\||;|\n/)
       for (i = 1; i <= k; i++) {
-        if (index(parts[i], rd) || parts[i] ~ /diff\.patch|pr\.json|changed_files\.txt/) continue
-        if (parts[i] ~ /^[ "\047({]*(cd|echo|printf) /) continue
+        if (parts[i] ~ /^[ "\047({]*cd /) { in_rd = index(parts[i], rd); continue }
+        if (in_rd || index(parts[i], rd) || parts[i] ~ /diff\.patch|pr\.json|changed_files\.txt/) continue
+        if (parts[i] !~ /^[ "\047({]*((do|then) )?(cat|sed|nl|head|tail|rg|grep|ls|find|git|awk|wc) /) continue
         if (parts[i] ~ /[A-Za-z0-9_.-]\/|[A-Za-z0-9_-]\.[a-z]/) return 1
       }
       return 0
@@ -187,10 +189,11 @@ codex_worktree_execs() {
     function close_hdr() { if (have) { if (index(cmd, rd)) { if (names_code(cmd)) both++; else hrd++ }; have = 0; cmd = "" } }
     function close_res() { if (res == "ok" || (res == "exit1" && printed && !denied)) s++; if (denied) bad = 1; res = ""; printed = denied = 0 }
     function close_batch() { close_res(); close_hdr(); if (bad) hrd += both; if (s > hrd) n += s - hrd; s = hrd = both = bad = 0 }
-    /^exec$/ { if (state == "res") close_batch(); else close_hdr(); have = 1; cmd = ""; state = "hdr"; next }
+    /^exec$/ { if (state == "hdr") close_hdr(); else close_batch(); have = 1; cmd = ""; state = "hdr"; next }
     /^ succeeded in / { close_res(); close_hdr(); res = "ok"; state = "res"; next }
     /^ (exited|failed|declined)/ { close_res(); close_hdr(); if (/^ exited 1 in /) res = "exit1"; state = "res"; next }
     state == "hdr" && have { cmd = cmd $0 "\n" }
+    state == "res" && /^(codex|user|tokens used|\{"summary".*)$/ { state = "said" }
     state == "res" && /[^ ]/ { printed = 1; if (/^[^ ]+: .*(Operation not permitted|Permission denied|No such file or directory)/) denied = 1 }
     END { close_batch(); print n + 0 }' "$log"
 }
@@ -347,8 +350,9 @@ render_pr_comments() {
 
 # Writes comments.json/.md and the live subset: a full dump runs to six figures of
 # characters on an active PR, and the unresolved, current threads are what an
-# assessment round normally needs. When GitHub refuses, there is no comments.json,
-# both .md files say so, and this returns 1.
+# assessment round normally needs. When GitHub refuses, this prints its answer to
+# stderr and returns 1; what an earlier call read stays, and without one there is no
+# comments.json and both .md files say so.
 read_pr_comments() {
   local owner_repo="$1" num="$2" run_dir="$3" rc=0
   if fetch_pr_comments "${owner_repo%%/*}" "${owner_repo##*/}" "$num" "$run_dir/comments.json"; then
@@ -357,9 +361,12 @@ read_pr_comments() {
       > "$run_dir/comments.live.json"
     render_pr_comments "$run_dir/comments.live.json" > "$run_dir/comments.live.md"
   else
-    rc=1; rm -f "${run_dir:?}/comments.json" "${run_dir:?}/comments.live.json"
-    printf '%s\n' "COMMENTS NOT READ — this PR may have some. GitHub answered: $(tail -1 "$run_dir/comments.json.err")" \
-      "Read them with: dual_review.sh comments $run_dir" | tee "$run_dir/comments.md" > "$run_dir/comments.live.md"
+    rc=1
+    local note
+    note="COMMENTS NOT READ — this PR may have some. GitHub answered: $(tail -1 "$run_dir/comments.json.err")
+Read them with: dual_review.sh comments $run_dir"
+    info "WARNING: $note"
+    [[ -f "$run_dir/comments.json" ]] || tee "$run_dir/comments.md" > "$run_dir/comments.live.md" <<<"$note"
   fi
   rm -f "${run_dir:?}/comments.json.err"
   return $rc
@@ -369,7 +376,7 @@ cmd_comments() {
   local run_dir="${1:?run_dir}"
   # shellcheck disable=SC1091
   source "$run_dir/config.env"
-  read_pr_comments "$OWNER_REPO" "$PR_NUM" "$run_dir" || die "$(cat "$run_dir/comments.md")"
+  read_pr_comments "$OWNER_REPO" "$PR_NUM" "$run_dir" || exit 1
   echo "$(jq length "$run_dir/comments.json") comments, $(jq length "$run_dir/comments.live.json") unresolved and current — $run_dir/comments.md"
 }
 
@@ -463,8 +470,9 @@ write_prior() {
 # The diff as GitHub prints it, whatever the user's git config says about diffs.
 # Its a/ b/ prefixes and hunks are read by `anchors` and by other tools.
 pr_diff() {
-  git -C "$1" -c core.attributesFile=/dev/null -c core.quotePath=true diff --no-ext-diff --no-textconv --no-color \
-    --diff-algorithm=myers -M -U3 --src-prefix=a/ --dst-prefix=b/ "$2" "$3"
+  git -C "$1" -c core.attributesFile=/dev/null -c core.quotePath=true -c diff.suppressBlankEmpty=false \
+    -c diff.orderFile=/dev/null diff --no-ext-diff --no-textconv --no-color --submodule=short \
+    --diff-algorithm=myers -M -U3 --inter-hunk-context=0 --src-prefix=a/ --dst-prefix=b/ "$2" "$3"
 }
 
 # Prints <template> with its {{KEY}}s filled from a JSON object file, in one jq
@@ -607,7 +615,7 @@ cmd_prepare() {
   local n_comments=unread n_live=unread
   if read_pr_comments "$owner_repo" "$num" "$run_dir"; then
     n_comments=$(jq length "$run_dir/comments.json") n_live=$(jq length "$run_dir/comments.live.json")
-  else info "WARNING: $(cat "$run_dir/comments.md")"; fi
+  fi
 
   info "looking for related PRs…"
   local related_note=""
@@ -763,6 +771,10 @@ cmd_run() {
     fi
   done
   (( ${#sides[@]} )) || die "no prompts in $dir (write claude.prompt.md and/or $PEER.prompt.md first)"
+  # A second run would write the same files and take over the first one's status.
+  for who in claude "$PEER"; do
+    ! round_alive "$dir" "$who" || die "a run of $round is still going (its $who side); wait for it to end, then run again"
+  done
   # Lets `status` tell a round that is alive from one that was killed. A side can
   # outlive a killed run and still record its result, so it gets its own file below.
   echo $$ > "$dir/run.pid"
@@ -823,12 +835,12 @@ Every other shell command (ls, cat, grep, find, rg, sed) is denied — read and 
   # Records what a finished Claude reviewer on <who>'s files did; <ok> is the
   # status line of a good answer. claude wraps the answer in a result envelope whose
   # num_turns is its tool calls plus one, and the answer itself is one call, so two
-  # turns or fewer means it opened nothing.
+  # turns or fewer, not counting denied calls, means it opened nothing.
   settle_claude() {
     local who="$1" name="$2" ok="$3" cause="gave no valid answer; see $1.log"
     if jq -e '.structured_output // (.result | fromjson) | objects' "$dir/$who.raw.json" > "$dir/$who.json" 2>/dev/null \
         && [[ -s "$dir/$who.json" ]]; then  # jq 1.6 exits 0 on an empty file
-      if jq -e '.num_turns > 2' "$dir/$who.raw.json" >/dev/null 2>&1; then echo "$ok" > "$dir/$who.status"; return; fi
+      if jq -e '.num_turns - (.permission_denials // [] | length) > 2' "$dir/$who.raw.json" >/dev/null 2>&1; then echo "$ok" > "$dir/$who.status"; return; fi
       cause="read no code: it answered without opening a file, so its answer is unfounded"
     fi
     rm -f "${dir:?}/${who:?}.json"
@@ -964,6 +976,15 @@ cmd_render() {
   fill_template "$template" "$vals"
 }
 
+# True while the run of this round, or the given side of it, is alive.
+round_alive() {
+  local f
+  for f in "$1/run.pid" "$1/run.$2.pid"; do
+    [[ -s "$f" ]] && kill -0 "$(cat "$f")" 2>/dev/null && return 0
+  done
+  return 1
+}
+
 cmd_status() {
   local run_dir="${1:?run_dir}" round="${2:?round}"
   local dir="$run_dir/$round"
@@ -973,9 +994,8 @@ cmd_status() {
     if [[ -f "$dir/$who.status" ]]; then
       local n; n=$(jq -r '(.findings // .verdicts // .assessments // []) | length' "$dir/$who.json" 2>/dev/null || echo 0)
       echo "$who: $(cat "$dir/$who.status") — $n item(s) — $dir/$who.json"
-    elif kill -0 "$(cat "$dir/run.pid" 2>/dev/null)" 2>/dev/null \
-      || kill -0 "$(cat "$dir/run.$who.pid" 2>/dev/null)" 2>/dev/null; then echo "$who: running"
-    else echo "$who: NOT RUNNING — no result, and no run of this round is alive; start it with \`run\`"
+    elif round_alive "$dir" "$who"; then echo "$who: running"
+    else echo "$who: NOT RUNNING — no result, and no run of this round is alive; start it with \`run\`, or \`run --only $who\` when the other side has its result"
     fi
   done
 }
