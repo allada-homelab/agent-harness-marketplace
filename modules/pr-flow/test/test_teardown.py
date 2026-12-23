@@ -976,7 +976,7 @@ def test_teardown_discard_never_deletes_a_commit_pushed_after_the_backup(repo, t
     pushed_pr_branch(repo, "w", ["work"])
     path = tmp_path / "git-race"   # somebody pushes just before the delete goes out
     path.write_text(f'#!/bin/sh\ncase "$*" in *--delete*) git --git-dir={origin} update-ref refs/heads/feat/w '
-                    f'"$(git --git-dir={origin} commit-tree -p feat/w -m theirs feat/w^{{tree}})";; esac\nexec git "$@"\n')
+                    f'"$(git --git-dir={origin} -c user.name=t -c user.email=t@e commit-tree -p feat/w -m theirs feat/w^{{tree}})";; esac\nexec git "$@"\n')
     path.chmod(0o755)
     r = run("teardown", "w", "--discard", cwd=root, env={"PR_FLOW_GIT": str(path)}, replay={"pr_authors": ["me"]})
     assert "could not delete remote branch" in r.stderr, r.stderr
