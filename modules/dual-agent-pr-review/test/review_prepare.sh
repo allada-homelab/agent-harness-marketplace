@@ -200,8 +200,8 @@ check "a 5-hour window without room for one run means Sonnet" "$SONNET — the C
 check "so does a week at 80%" "week 80% used" "$(CODEX_USED="0 80 null" peer 23 300 | grep "^$SONNET")"
 check "so does an account that refuses ordinary use" "$SONNET" "$(CODEX_USED="0 0 false" peer 24 300)"
 check "a limit nobody can read does not stop the review: Codex, and the fallback behind it" "$SOL — first review of 300 changed lines; Codex limit: could not be read" "$(peer 25 300)"
-# A `timeout` that ends its command after one second, whatever it is asked for.
-printf '#!/usr/bin/env bash\nshift; "$@" <&0 & p=$!; /bin/sleep 1; kill $p; exit 124\n' > "$BIN/timeout"; chmod +x "$BIN/timeout"
+# A `timeout` that ends the limit read after one second, whatever it is asked for.
+printf '#!/usr/bin/env bash\nshift; [[ "$*" == *app-server ]] || exec "$@"\n"$@" <&0 & p=$!; /bin/sleep 1; kill $p; exit 124\n' > "$BIN/timeout"; chmod +x "$BIN/timeout"
 SECONDS=0; check "nor does a limit read that hangs" "could not be read" "$(CODEX_HANGS=1 peer 26 300)"
 [[ $SECONDS -lt 20 ]] && pass "and it is given up on, not waited for" || fail "and it is given up on, not waited for" "$SECONDS s"
 rm "$BIN/timeout"
