@@ -51,8 +51,8 @@ skill sees what only reading can find — a failing approach retried unchanged, 
 against its contract, the user having to interrupt, work claimed done with nothing in the
 session showing it. Its script does everything mechanical. `queue` picks candidates (sessions
 the sweep flagged heavily, sessions whose last turn is the user's, sessions holding a short
-correction, plus a seeded random sample as a control, and never a CLI reviewer that
-`dual-agent-pr-review` started), `view` renders exactly one session
+correction, plus a seeded random sample as a control, and never a session a script
+started), `view` renders exactly one session
 capped to a character budget with every injected harness block — system reminders, task
 notifications, hook output, runtime-context snapshots — replaced by a `[stripped: …]` marker
 and every line labelled with its message ord, and `record` validates the verdict: all

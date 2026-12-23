@@ -365,7 +365,7 @@ review.py read <session> --around <ord> --window 12
 ```
 
 `sizes` prints totals and percentiles per session for human turns, assistant prose, system
-rows and tool traffic, with CLI reviewers as a group of their own; expect tool traffic to be
+rows and tool traffic, with scripted sessions as a group of their own; expect tool traffic to be
 several times the prose, which is why `read` hides it. `anchors` lists each human correction and interrupt, each claim that tests pass, a
 fix works or CI is green, and each push or merge with the last thing the human said before
 it (`after [87] go`), so an unapproved push stands out. Claims are found by wording, so a

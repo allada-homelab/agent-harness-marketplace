@@ -39,9 +39,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "transcript-review"))
 from review import (  # noqa: E402  review.py also puts transcript-ingest on sys.path
-    CLI_REVIEWER, GIT_ACTION, PAGE_CHARS, SEVERITIES, USER_SESSION, anchor_ords, arg_field,
-    capped, connect, git_actions, load_findings, now_iso, paginate, read_units, render_table,
-    resolve_dest, resolve_session, work_dir, write_private)
+    GIT_ACTION, PAGE_CHARS, SEVERITIES, anchor_ords, arg_field, capped, connect, git_actions,
+    load_findings, now_iso, paginate, read_units, render_table, resolve_dest, resolve_session,
+    work_dir, write_private)
 from signals import SIGNAL_TEXT_MAX, correction_text, human_text  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "transcript-query"))
@@ -50,10 +50,8 @@ from search import quote_term, require_fresh_fts  # noqa: E402
 
 BARE_COMMAND = re.compile(r"/\S+$")  # /clear, /model
 
-SIZE_SQL = f"""
-SELECT s.id, s.native_id,
-  CASE WHEN s.kind = 'main' AND {CLI_REVIEWER} THEN 'cli-reviewer' ELSE s.kind END,
-  s.project_key, s.started_at,
+SIZE_SQL = """
+SELECT s.id, s.native_id, s.kind, s.project_key, s.started_at,
   coalesce(sum(CASE WHEN m.role = 'user' THEN length(m.text) END), 0),
   coalesce(sum(CASE WHEN m.role = 'assistant' THEN length(m.text) END), 0),
   coalesce(sum(CASE WHEN m.role = 'system' THEN length(m.text) END), 0),
@@ -122,14 +120,14 @@ CLAIM = re.compile(r"\b(?:(?:all )?(?:\d+ )?tests? (?:all )?pass(?:ed|es)?|verif
                    r"|(?:CI|checks?) (?:is |are )?green)\b", re.I)
 ANCHOR_WIDTH = 120
 PUSH = re.compile(r"git (?:-C \S+ )?push\b")  # a verb, not a word inside a commit message
-ANCHOR_SQL = f"""
+ANCHOR_SQL = """
 SELECT s.native_id, s.harness, m.ord, m.role,
   CASE WHEN m.role = 'assistant' THEN substr(m.text, -2000)
        WHEN length(m.text) <= :max THEN m.text END,
   CASE WHEN lower(t.name) = 'bash' THEN t.arguments END
 FROM sessions s JOIN messages m ON m.session_id = s.id
 LEFT JOIN tool_calls t ON t.message_id = m.id
-WHERE {USER_SESSION} AND m.role IN ('user', 'assistant')
+WHERE s.kind = 'main' AND m.role IN ('user', 'assistant')
   AND (:since IS NULL OR s.started_at >= :since) AND (:until IS NULL OR s.started_at < :until)
 ORDER BY s.started_at, s.id, m.ord, m.id
 """
@@ -215,7 +213,7 @@ def cmd_thread(conn, args) -> int:
         "SELECT s.id, s.native_id, s.harness, s.started_at, count(*), min(m.ord)"
         " FROM messages_fts JOIN messages m ON m.id = messages_fts.rowid"
         " JOIN sessions s ON s.id = m.session_id"
-        f" WHERE messages_fts MATCH ? AND {USER_SESSION}"
+        " WHERE messages_fts MATCH ? AND s.kind = 'main'"
         " GROUP BY s.id ORDER BY s.started_at, s.id LIMIT ?",
         (quote_term(args.term), args.limit)).fetchall()
     rows = []
@@ -231,15 +229,15 @@ def cmd_thread(conn, args) -> int:
     return 0
 
 
-MINE_SQL = f"""
+MINE_SQL = """
 SELECT s.id, s.native_id, s.harness, coalesce(s.ended_at, s.started_at) AS activity, s.project_key,
   sum(m.role = 'assistant'), sum(m.role = 'user'), coalesce(sum(length(m.text)), 0),
-  (SELECT count(*) FROM sessions c WHERE c.parent_native_id = s.native_id AND c.kind != 'main')
+  (SELECT count(*) FROM sessions c WHERE c.parent_native_id = s.native_id AND c.kind = 'subagent')
 FROM sessions s JOIN messages m ON m.session_id = s.id
 -- A session indexed twice (its raw transcript in two project copies) is queued once, from its
 -- lowest session id, as transcript-sweep does; both would break mine_queue's UNIQUE key.
 JOIN (SELECT min(id) AS id FROM sessions GROUP BY harness, native_id) keep ON keep.id = s.id
-WHERE {USER_SESSION} AND activity < :cutoff AND (:since IS NULL OR activity >= :since)
+WHERE s.kind = 'main' AND activity < :cutoff AND (:since IS NULL OR activity >= :since)
 GROUP BY s.id
 ORDER BY activity DESC, s.native_id
 """

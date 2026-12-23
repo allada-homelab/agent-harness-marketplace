@@ -575,7 +575,8 @@ def export_sources(
 # 14: tool calls carry duration_ms and background, a turn's last message its turn_ms; Claude
 #     UserPromptSubmit/PreToolUse/Stop hook context is a `system` row, and a background
 #     task's output file (exported to task-outputs/) is appended to its task notification.
-PARSER_VERSION = 16
+# 17: a Claude session a script started, with no message a person wrote, is `scripted`.
+PARSER_VERSION = 17
 
 # Migrations keyed on PRAGMA user_version (SQLITE-008). MIGRATIONS[0] is the
 # schema as of 0.6.3, idempotent for a database that already has it.
@@ -687,6 +688,10 @@ MIGRATIONS: list[list[str]] = [
     [
         "ALTER TABLE sessions ADD COLUMN parent_call_id TEXT",
     ],
+    # v11: sessions.kind can be `scripted`; no table changes. Copies of the module older than
+    # PARSER_VERSION 17 compare parser versions for equality, so without a newer schema to
+    # refuse they would re-parse the whole index back.
+    [],
 ]
 
 
@@ -851,7 +856,7 @@ class Session:
     native_id: str
     cwd: str | None = None
     project_key: str | None = None
-    kind: str = "main"  # main | subagent
+    kind: str = "main"  # main | subagent | scripted
     parent_native_id: str | None = None
     started_at: str | None = None
     ended_at: str | None = None
@@ -1296,6 +1301,7 @@ def parse_claude(path: Path, relpath: str) -> ParsedFile:
     custom_title = None
     events: list[Event] = []
     events_seen: set[tuple] = set()
+    entrypoint, typed = "", False  # what started the session; whether a person wrote in it
     mode = None  # the permission mode in effect
     last_ts = None  # a permission-mode record carries no timestamp: it takes the last one seen
     for line in _json_lines(path):
@@ -1307,6 +1313,7 @@ def parse_claude(path: Path, relpath: str) -> ParsedFile:
         if rec.get("uuid"):
             parent_of[rec["uuid"]] = rec.get("parentUuid")
         last_ts = rec.get("timestamp") or last_ts
+        entrypoint = entrypoint or rec.get("entrypoint") or ""
         for ev in _claude_event(rec, rtype, sub):
             # A resumed log repeats records: a mode is kept once per change, a PR once, and any
             # other event once per record (its id or uuid) and name.
@@ -1344,7 +1351,9 @@ def parse_claude(path: Path, relpath: str) -> ParsedFile:
             # Typed (or delivered) while the agent was working: no user record of its own.
             text = _blocks_text(att.get("prompt"))
             if text.strip():
-                injected = _claude_injected((att.get("origin") or {}).get("kind"), text)
+                author = (att.get("origin") or {}).get("kind")
+                typed = typed or author == "human"
+                injected = _claude_injected(author, text)
                 queued.append(Message(
                     ord=len(messages), native_id=rec.get("uuid"),
                     parent_native_id=rec.get("parentUuid"), on_main_path=False,
@@ -1397,9 +1406,11 @@ def parse_claude(path: Path, relpath: str) -> ParsedFile:
             else _blocks_text(content)
         )
         role = "tool_result" if is_result else rtype
+        author = (rec.get("origin") or {}).get("kind")
+        typed = typed or author == "human"
         injected = role == "user" and (
             bool(rec.get("isMeta")) or bool(rec.get("isCompactSummary"))
-            or _claude_injected((rec.get("origin") or {}).get("kind"), text)
+            or _claude_injected(author, text)
         )
         if role == "user" and not injected:
             turn_texts.append(text.strip())
@@ -1460,6 +1471,10 @@ def parse_claude(path: Path, relpath: str) -> ParsedFile:
         if last is not None:
             last.turn_ms = ms
     session.title = custom_title or session.title
+    # `claude -p` and the Agent SDK write an `sdk…` entrypoint, but so does a session a person
+    # starts from a phone, whose messages name their author.
+    if session.kind == "main" and entrypoint.startswith("sdk") and not typed:
+        session.kind = "scripted"
     _mark_main_path(messages)
     return _finalize(session, messages, shapes, events)
 
@@ -2106,9 +2121,9 @@ class IngestResult:
 
 def needs_full_build(dest_root: Path) -> bool:
     """True when there is no index, its schema is older than this code, or it was
-    built by another PARSER_VERSION (every file would be re-parsed anyway). A newer
-    schema raises: copies of the module at different versions must never rebuild
-    over each other."""
+    built by an older PARSER_VERSION (every file would be re-parsed anyway). A newer
+    schema or parser raises: copies of the module at different versions must never
+    rebuild over each other."""
     db_path = dest_root / "transcripts.db"
     if not db_path.exists():
         return True
@@ -2126,7 +2141,10 @@ def needs_full_build(dest_root: Path) -> bool:
         ).fetchone()
     finally:
         conn.close()
-    return row is None or row[0] != str(PARSER_VERSION)
+    built = int(row[0]) if row else 0
+    if built > PARSER_VERSION:
+        raise RuntimeError(f"transcripts.db was built by parser {built}, newer than this code")
+    return built < PARSER_VERSION
 
 
 def full_build(dest_root: Path) -> IngestResult:

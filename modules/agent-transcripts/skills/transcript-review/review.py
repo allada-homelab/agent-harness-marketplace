@@ -241,19 +241,15 @@ def require_signals(conn) -> None:
         )
 
 
-# A reviewer that the dual-agent-pr-review skill ran as a CLI is indexed as a main session. Its
-# only human turn is the skill's prompt, which names the run's directory; a session where the
-# user pasted such a path has more turns than that one.
+# A reviewer that the dual-agent-pr-review skill ran as a CLI is a scripted session whose prompt
+# names the run's directory.
 REVIEW_RUNS = "/dual-review/runs/"
 REVIEW_RUN = re.compile(re.escape(REVIEW_RUNS) + r"([\w.-]+)")
-CLI_REVIEWER = (f"(SELECT count(*) = 1 AND max(text) LIKE '%{REVIEW_RUNS}%' FROM (SELECT text"
-                " FROM messages WHERE session_id = s.id AND role = 'user' LIMIT 2))")
-USER_SESSION = f"s.kind = 'main' AND NOT {CLI_REVIEWER}"  # over `sessions s`
 
 
 def main_session_filter(since, harnesses) -> tuple[list[str], list]:
     """WHERE clauses and params over `sessions s` shared by both queues."""
-    where, params = [USER_SESSION], []
+    where, params = ["s.kind = 'main'"], []
     if since:
         where.append("s.started_at >= ?")
         params.append(since)
@@ -1356,7 +1352,7 @@ def workers(conn, session) -> list[Worker]:
         (harness, top)).fetchone()[0]
     family = conn.execute(
         "SELECT id, native_id, parent_native_id, parent_call_id FROM sessions"
-        " WHERE harness = ? AND kind != 'main' AND parent_native_id IN (?, ?)"
+        " WHERE harness = ? AND kind = 'subagent' AND parent_native_id IN (?, ?)"
         " ORDER BY started_at, native_id", (harness, me, top)).fetchall()
     if not family:
         return []
@@ -1421,16 +1417,16 @@ def cli_reviewers(conn, session, found: list[Worker]) -> list[tuple[str, str]]:
     out = []
     for native_id, at, prompt in conn.execute(
             "SELECT s.native_id, s.started_at, (SELECT text FROM messages WHERE session_id = s.id"
-            " AND role = 'user') FROM sessions s WHERE s.harness = ? AND s.kind = 'main'"
+            " AND role = 'user') FROM sessions s WHERE s.harness = ? AND s.kind = 'scripted'"
             " AND s.started_at BETWEEN ? AND (SELECT ended_at FROM sessions WHERE id = ?)"
-            f" AND {CLI_REVIEWER} ORDER BY s.started_at", (harness, session[6], session_id)):
-        run = REVIEW_RUN.search(prompt).group(1)
-        out += [(native_id, a) for a, start, end in ran[run] if start <= at <= end][:1]
+            " ORDER BY s.started_at", (harness, session[6], session_id)):
+        if run := REVIEW_RUN.search(prompt or ""):
+            out += [(native_id, a) for a, start, end in ran[run.group(1)] if start <= at <= end][:1]
     return out
 
 
 def continued_from(conn, harness: str, native_id: str) -> tuple[str, int] | None:
-    """(the earlier main session this one continues, the last ord copied from it), or None.
+    """(the earlier session this one continues, the last ord copied from it), or None.
 
     Claude opens a continued session with a copy of the earlier one's latest messages, ids
     included, so the first message here is also a message there. `norm_key` is what is indexed."""
@@ -1439,9 +1435,9 @@ def continued_from(conn, harness: str, native_id: str) -> tuple[str, int] | None
         " JOIN messages f ON f.id = (SELECT id FROM messages WHERE session_id = n.id"
         "   AND native_id IS NOT NULL AND norm_key != '' ORDER BY ord LIMIT 1)"
         " JOIN messages c ON c.norm_key = f.norm_key AND c.native_id = f.native_id"
-        " JOIN sessions o ON o.id = c.session_id AND o.harness = n.harness AND o.kind = 'main'"
+        " JOIN sessions o ON o.id = c.session_id AND o.harness = n.harness AND o.kind != 'subagent'"
         "   AND o.native_id != n.native_id"
-        " WHERE n.harness = ? AND n.native_id = ? AND n.kind = 'main'"
+        " WHERE n.harness = ? AND n.native_id = ? AND n.kind != 'subagent'"
         "   AND (o.started_at, o.ended_at) < (n.started_at, n.ended_at)"
         " ORDER BY o.started_at DESC, o.ended_at DESC LIMIT 1", (harness, native_id)).fetchone()
     if row is None:
@@ -2022,7 +2018,10 @@ def check_evidence(item, where: str, conn, session_id: int, harness: str) -> dic
         raise Invalid(f"{where}: no message with ord {ord_} in this session")
     if quote_needle(quote) not in normalize(haystack):
         raise Invalid(f"{where}: quote is not in message {ord_}; copy it verbatim")
-    return {"ord": ord_, "quote": quote, "note": note.strip()}
+    # The message's own id outlives a later parser that renumbers the messages.
+    message_id = conn.execute("SELECT native_id FROM messages WHERE session_id = ? AND ord = ?",
+                              (session_id, ord_)).fetchone()[0]
+    return {"ord": ord_, "id": message_id, "quote": quote, "note": note.strip()}
 
 
 def text_field(analysis: dict, key: str, limit: int) -> str:
@@ -2291,7 +2290,7 @@ def root_session(conn, harness: str, native_id: str) -> str:
     seen = {native_id}
     while True:
         row = conn.execute("SELECT parent_native_id FROM sessions WHERE harness = ? AND"
-                           " native_id = ? AND kind != 'main' ORDER BY id LIMIT 1",
+                           " native_id = ? AND kind = 'subagent' ORDER BY id LIMIT 1",
                            (harness, native_id)).fetchone()
         if not row or not row[0] or row[0] in seen:
             return native_id
@@ -2481,14 +2480,19 @@ def cmd_analyzed(args) -> int:
 
 
 def relocated(conn, session_id: int | None, harness: str, items: list[dict]) -> list[dict]:
-    """Recorded items, each with the ord its quote has in today's index. A later parser that
+    """Recorded items, each with the ord its message has in today's index. A later parser that
     keeps more of a log's records renumbers the messages after them, so a recorded ord can
-    point a few messages away. The nearest message holding the quote wins; a quote the index
-    no longer holds keeps its recorded ord."""
+    point a few messages away. The message's id finds it; for an item recorded without one,
+    the nearest message holding the quote wins, and a quote the index no longer holds keeps
+    its recorded ord."""
     out, texts = [], None
     for item in items:
         ord_, needle = item["ord"], quote_needle(item["quote"])
-        if needle not in normalize(message_haystack(conn, session_id, ord_, harness) or ""):
+        now = conn.execute("SELECT ord FROM messages WHERE session_id = ? AND native_id = ?",
+                           (session_id, item.get("id"))).fetchone()
+        if now:
+            ord_ = now[0]
+        elif needle not in normalize(message_haystack(conn, session_id, ord_, harness) or ""):
             if texts is None:  # each message's own text: message_haystack also credits a call
                 # with its result's text, and `expand` on the call would not show the quote
                 texts = [(o, normalize(text or "")) for o, text in conn.execute(

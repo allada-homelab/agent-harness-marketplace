@@ -50,9 +50,10 @@ class Index:
     def _message(self, session_id, role, text):
         self.ords[session_id] += 1
         cur = self.conn.execute(
-            "INSERT INTO messages (session_id, ord, on_main_path, role, text)"
-            " VALUES (?, ?, 1, ?, ?)",
-            (session_id, self.ords[session_id], role, text),
+            "INSERT INTO messages (session_id, ord, native_id, on_main_path, role, text)"
+            " VALUES (?, ?, ?, 1, ?, ?)",
+            (session_id, self.ords[session_id], f"id-{session_id}-{self.ords[session_id]}", role,
+             text),
         )
         return cur.lastrowid, self.ords[session_id]
 
@@ -1540,6 +1541,24 @@ def test_render_and_lessons_follow_a_quote_whose_message_was_renumbered(
     assert lesson["ord"] == bad + 4
 
 
+def test_a_recorded_message_id_beats_another_message_with_the_same_quote(
+        index, store, tmp_path, capsys):
+    s = index.session("a1")
+    index.user(s, "fix the build")
+    call = index.call(s, "Bash", '{"command": "npm i"}', is_error=1, result="npm ERR! again")
+    index.call(s, "Bash", '{"command": "npm i"}', is_error=1, result="npm ERR! again")
+    index.conn.commit()
+    run_id = fi.start_run(store[0], "transcript-analyze", "m", None, "{}")
+    read_all(tmp_path, capsys, "a1", run_id)
+    assert record_analysis(tmp_path, "a1", analysis(call + 3, "npm ERR! again"), run_id) == 0
+    # A newer parser indexes two more rows: the first error now has the second one's number.
+    index.conn.execute("UPDATE messages SET ord = ord + 2 WHERE session_id = ? AND ord > 1", (s,))
+    index.close()
+    capsys.readouterr()
+
+    assert f"/ reinstall-loop | {call + 5} |" in rendered(tmp_path, capsys, "a1")
+
+
 def test_render_marks_fields_an_older_record_lacks(index, store, tmp_path, capsys):
     index.user(index.session("a1"), "hi")
     index.close()
@@ -2967,37 +2986,27 @@ RUN = "Review it. Your materials are in /x/dual-review/runs/{}/diff.patch"
 
 
 def cli_reviewer(index, name, run, started_at):
-    s = index.session(name, started_at=started_at)
+    s = index.session(name, started_at=started_at, kind="scripted")
     index.user(s, RUN.format(run))
     index.assistant(s, "no findings")
 
 
-def test_queues_leave_out_cli_reviewers_but_not_a_session_that_quotes_a_run(index, store, tmp_path,
-                                                                            capsys):
-    cli_reviewer(index, "reviewer", "r1", "2026-06-01T00:00:00Z")
-    quoting = index.session("quoting")
-    index.user(quoting, RUN.format("r1"))
-    index.assistant(quoting, "done")
-    index.user(quoting, "thanks")
-    index.assistant(quoting, "bye")
-    index.close()
-
-    assert [r["native_id"] for r in queue(tmp_path, capsys, "--sample", "1")] == ["quoting"]
-
-
-def test_corpus_commands_set_cli_reviewers_apart(index, capsys):
-    cli_reviewer(index, "reviewer", "pr77-r1", "2026-06-01T00:00:00Z")
-    author = index.session("author")
-    index.user(author, "review pr77 please")
-    index.assistant(author, "done")
+def test_a_scripted_session_is_not_the_users(index, store, tmp_path, capsys):
+    for name, kind in (("nightly", "scripted"), ("mine", "main")):
+        s = index.session(name, kind=kind)
+        index.user(s, "summarize the ticket")
+        index.user(s, "no, stop, that is wrong")
+        index.assistant(s, "all tests passed")
     index.close()
     tr.build_fts(index.root)
 
-    thread = mine(index, capsys, "thread", "pr77")
-    assert "author" in thread and "reviewer" not in thread
+    assert [r["native_id"] for r in queue(tmp_path, capsys, "--sample", "1")] == ["mine"]
+    assert "queued 1 " in mine_plan(index, capsys)
+    for command in (("anchors",), ("thread", "ticket")):
+        out = mine(index, capsys, *command)
+        assert "mine" in out and "nightly" not in out
     sizes = mine(index, capsys, "sizes")
-    assert "--- cli-reviewer: 1 sessions" in sizes and "--- main: 1 sessions" in sizes
-    assert "queued 1 " in mine_plan(index, capsys, "--min-human-turns", "1")
+    assert "--- scripted: 1 sessions" in sizes and "--- main: 1 sessions" in sizes
 
 
 def test_read_index_names_the_agent_that_ran_each_cli_reviewer(index, tmp_path, capsys):
@@ -3016,19 +3025,20 @@ def test_read_index_names_the_agent_that_ran_each_cli_reviewer(index, tmp_path, 
         "by-worker": ["agent-w"], "by-main": ["m6"]}
 
 
-def continued_pair(index):
+def continued_pair(index, kind="main"):
     """`later` opens with a copy of `earlier`'s last two messages, then goes on."""
     for name, day, rows in (("earlier", 1, "abc"), ("later", 2, "bcd")):
         s = index.session(name, started_at=f"2026-06-0{day}T00:00:00Z",
-                          ended_at=f"2026-06-0{day}T09:00:00Z")
+                          ended_at=f"2026-06-0{day}T09:00:00Z", kind=kind)
         for text in rows:
             message_id, _ = index._message(s, "user", f"turn {text}")
             index.conn.execute("UPDATE messages SET native_id = ?, norm_key = ? WHERE id = ?",
                                (f"uuid-{text}", tr._norm_key(f"turn {text}"), message_id))
 
 
-def test_read_says_which_session_a_continued_one_continues(index, tmp_path, capsys):
-    continued_pair(index)
+@pytest.mark.parametrize("kind", ["main", "scripted"])
+def test_read_says_which_session_a_continued_one_continues(index, tmp_path, capsys, kind):
+    continued_pair(index, kind)
     index.close()
 
     assert "continues earlier: ords up to 2 are copied from it" in read(tmp_path, capsys, "later")

@@ -2072,6 +2072,16 @@ def test_a_parser_version_change_triggers_a_full_build(cache, monkeypatch):
     ]
 
 
+def test_an_older_parser_never_rebuilds_a_newer_ones_index(cache, monkeypatch):
+    tr.ingest(cache, rebuild=False)
+    first = os.readlink(cache / "transcripts.db")
+    monkeypatch.setattr(tr, "PARSER_VERSION", tr.PARSER_VERSION - 1)
+
+    with pytest.raises(RuntimeError, match="newer than this code"):
+        tr.ingest(cache, rebuild=False)
+    assert os.readlink(cache / "transcripts.db") == first
+
+
 def test_an_unchanged_parser_version_stays_incremental(cache):
     tr.ingest(cache, rebuild=False)
     first = os.readlink(cache / "transcripts.db")
@@ -2134,6 +2144,27 @@ def test_claude_turns_the_harness_wrote_are_injected_system_rows(tmp_path):
         ("h", "user", False), ("m", "system", True), ("c", "system", True),
         ("t", "system", True), ("o", "system", True), ("u", "user", False),
     ]
+
+
+@pytest.mark.parametrize("records,kind", [
+    ([_claude_rec("a", None, entrypoint="sdk-cli")], "scripted"),
+    ([_claude_rec("a", None, entrypoint="sdk-cli"),
+      _claude_rec("b", "a", content="done", entrypoint="sdk-cli",
+                  origin={"kind": "task-notification"})], "scripted"),
+    # A person on a phone starts one through the SDK too.
+    ([_claude_rec("a", None, entrypoint="sdk-cli", origin={"kind": "human"})], "main"),
+    ([_claude_rec("a", None, entrypoint="sdk-cli"), _queued("b", "a", "wait", "human")], "main"),
+    ([_claude_rec("a", None, entrypoint="cli")], "main"),
+    ([_claude_rec("a", None)], "main"),  # an older log names no entrypoint
+])
+def test_a_claude_session_a_script_started_is_scripted(tmp_path, records, kind):
+    assert _parse_lines(tmp_path, records).session.kind == kind
+
+
+def test_a_scripted_sessions_subagent_stays_a_subagent(tmp_path):
+    path = _write_lines(tmp_path / "agent-a.jsonl", [_claude_rec("a", None, entrypoint="sdk-cli")])
+    parsed = tr.parse_claude(path, "raw/claude/host/projects/-tmp-proj/s1/subagents/agent-a.jsonl")
+    assert (parsed.session.kind, parsed.session.parent_native_id) == ("subagent", "s1")
 
 
 def test_injected_claude_turns_stay_injected_after_annotate(tmp_path):
