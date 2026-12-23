@@ -105,8 +105,9 @@ number or URL (`pr-flow watch 42`). On main without a PR named, it refuses and n
 
 - **Green means all done**: only the newest run of each workflow job counts (an older run
   that was cancelled, failed and re-run, or triggered twice says nothing about the head); a
-  check the base branch requires (classic protection or a ruleset) is pending until it
-  reports (a private repo on GitHub Free answers the rulesets endpoint 403 and has none); `mergeStateStatus: DIRTY` is a conflict; `UNKNOWN` mergeability is re-polled at
+  workflow run that has not ended is pending, since it has no jobs to list on the PR while it
+  waits for its concurrency group, as after a second push; a check the base branch requires (classic protection or a
+  ruleset) is pending until it reports (a private repo on GitHub Free answers the rulesets endpoint 403 and has none); `mergeStateStatus: DIRTY` is a conflict; `UNKNOWN` mergeability is re-polled at
   most ten times (capped at `--no-checks-poll`) and then ends `timeout`, never green.
 - **Failures**: once a check fails, the others get three minutes to finish, so one `checks-failed`
   names every failure. It says which of them also fail on the base branch's last commits. When every
@@ -138,7 +139,8 @@ number or URL (`pr-flow watch 42`). On main without a PR named, it refuses and n
   head: a `pull_request`, `pull_request_target` or `push` trigger whose `branches`/`paths`
   filters (and their `-ignore` forms) admit the branch and the files the PR changes. Otherwise
   zero runs means the run has not registered yet, so it waits out `--no-checks-grace`
-  (default 300s) and treats the result as unverified. Empty-rollup and stale-head sleeps are capped at
+  (default 300s) and treats the result as unverified; a run that exists by then it waits
+  for. Empty-rollup and stale-head sleeps are capped at
   `--no-checks-poll` (default 15s).
 - **Review verdict**: reports unresolved review threads and `CHANGES_REQUESTED`,
   and `mergeStateStatus: BLOCKED` by branch protection when no required review explains it.
@@ -160,11 +162,12 @@ number or URL (`pr-flow watch 42`). On main without a PR named, it refuses and n
 
 ## Status & review threads
 
-`status` prints everything that still blocks each PR, not only the first thing: draft, failed and running
-checks, required checks not reported yet, conflicts, unresolved threads, requested changes, and what waits
-on a person. It covers the checked-out branch's PR, the PRs named, or on the main branch your open PRs in
-the repo. It adds every open PR of the same stack and lists them in merge order. It reads once, changes
-nothing and always exits 0 when it could read; `watch` stays the verdict to act on.
+`status` prints everything that still blocks each PR, not only the first thing: draft, failed and
+running checks, workflows not finished, required checks not reported yet, conflicts, unresolved threads,
+requested changes, and what waits on a person. It covers the checked-out branch's PR, the PRs named, or
+on the main branch your open PRs in the repo. It adds every open PR of the same stack and lists them in
+merge order. It reads once, changes nothing and always exits 0 when it could read; `watch` stays the
+verdict to act on.
 
 `threads` lists a PR's unresolved review threads with their id, place and comments. `--reply <id>
 --body-file <path>` answers one, `--resolve <id>` closes one. An id that is not an unresolved thread of that

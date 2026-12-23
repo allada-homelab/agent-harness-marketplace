@@ -151,8 +151,9 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
    - `attempts-exhausted` (15): five fix rounds used and the next verdict is
      still fix-class. Stop and report what is still red — the user decides.
    `green` needs every check finished: the newest run of each check counts (a
-   cancelled or failed run that a newer run replaced does not), a check the
-   base branch requires counts as pending until it reports, and a draft, a
+   cancelled or failed run that a newer run replaced does not), a workflow run
+   that has not ended and a check the base branch requires count as
+   pending until they report, and a draft, a
    conflict (`DIRTY`) or `UNKNOWN` mergeability is never green.
    `--merge` binds to the exact green commit (`--match-head-commit`) and refuses
    (exit 2) if the head moved. A PR GitHub holds in a merge queue (or for

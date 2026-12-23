@@ -874,20 +874,20 @@ def live_checks(pr):
 
 
 def newest_runs(cwd, sha, owner=None, repo=None):
-    """{workflow name: newest run id} for `sha`, to tell a cancelled run from one already replaced.
+    """{workflow name: its newest run (id, status)} for `sha`.
 
-    A rerun (a labeled event, a PR edit) cancels the running workflow before its own jobs reach
-    the rollup, so for a while the cancelled jobs are the only entries the PR shows.
+    A run that waits for its concurrency group, as after a second push, has no jobs yet. So the
+    rollup shows neither that it replaced a cancelled run nor that its checks are still to come.
     """
     try:
         runs = json.loads(gh("api", _runs_endpoint(sha, 100, owner, repo),
-                             "--jq", "[.workflow_runs[] | {id, name}]", cwd=cwd))
+                             "--jq", "[.workflow_runs[] | {id, name, status}]", cwd=cwd))
     except (Fail, subprocess.TimeoutExpired, ValueError) as e:
         warn(f"could not list workflow runs for {str(sha)[:7]} ({e})")
         raise _Retry from e
     newest = {}
-    for r in runs:
-        newest[r["name"]] = max(newest.get(r["name"], 0), r["id"])
+    for r in sorted(runs, key=lambda r: r["id"]):
+        newest[r["name"]] = r
     return newest
 
 
@@ -923,10 +923,17 @@ def review_threads(cwd, number, owner=None, repo=None):
 
 
 def replaced_checks(checks, runs):
-    """The cancelled checks whose workflow has a newer run on the head. `runs`: a call for {workflow: newest run id}."""
+    """The cancelled checks whose workflow has a newer run on the head. `runs`: a call for `newest_runs`."""
     cancelled = [c for c in checks if check_outcome(c) == "CANCELLED"]
     newest = runs() if cancelled else {}
-    return [c for c in cancelled if newest.get(c.get("workflowName"), 0) > run_id(c)]
+    return [c for c in cancelled if newest.get(c.get("workflowName"), {"id": 0})["id"] > run_id(c)]
+
+
+def unfinished_runs(checks, runs):
+    """The workflows whose newest run has not ended and shows nothing pending in `checks`: it waits for its
+    concurrency group, or has jobs to come. One that waits for a person does show it. `runs`: a call for `newest_runs`."""
+    pending = {run_id(c) for c in checks if check_outcome(c) not in OK}
+    return [name for name, r in runs().items() if r["status"] != "completed" and r["id"] not in pending]
 
 
 def unresolved_threads(cwd, number, owner=None, repo=None):
@@ -992,6 +999,8 @@ def classify(pr, unresolved, runs, required=None, draft_mode=False, checks_settl
         # classify() stays pure and just names the ambiguity. It comes before the verdicts
         # below because each of them says CI is done ("CI is green; waiting on required review").
         return "green-no-checks"
+    if unfinished_runs(checks, runs):
+        return None
     if human_gated(pr) or (pr.get("isDraft") and not draft_mode):
         # Marking a draft ready is a person's step (or --merge's), never a fix round.
         return AWAITING
@@ -1737,10 +1746,15 @@ def cmd_watch(a):
                 gh("pr", "ready", pr.get("url") or str(pr["number"]), cwd=cwd)
                 print(f"marked draft PR {pr.get('url', '')} ready for review: its merge is authorized")
             def judge(checks_settled=False):
+                def runs():
+                    try:
+                        return newest_runs(cwd, pr.get("headRefOid") or "", owner=owner, repo=repo)
+                    except _Retry:
+                        if checks_settled:
+                            return {}  # the grace window is over: a green is unverified either way
+                        raise
                 try:
-                    return classify(
-                        pr, unresolved, lambda: newest_runs(cwd, pr.get("headRefOid") or "", owner=owner, repo=repo),
-                        required, a.draft, checks_settled)
+                    return classify(pr, unresolved, runs, required, a.draft, checks_settled)
                 except _Retry:
                     return None
 
@@ -1788,9 +1802,10 @@ def cmd_watch(a):
                               f"{state}; no CI applies to this PR, treating as green")
                     verdict = judge(checks_settled=True)
                 elif elapsed >= a.no_checks_grace:
-                    print(f"no checks reported for this head after {elapsed:.0f}s; treating as green")
                     verdict = judge(checks_settled=True)
-                    grace_expired = True
+                    if verdict:
+                        print(f"no checks reported for this head after {elapsed:.0f}s; treating as green")
+                        grace_expired = True
                 else:
                     verdict = None
             else:
@@ -1814,12 +1829,13 @@ def cmd_watch(a):
         if time.time() >= deadline:
             verdict = "checks-failed" if fail_since else AWAITING if awaiting else "timeout"
             break
+        fresh = no_checks_since is not None and time.time() - no_checks_since < a.no_checks_grace
         if awaiting:
             interval = APPROVAL_POLL
-        elif no_checks_since is not None or unknown_polls or (stale_since is not None and not grace_expired):
+        elif fresh or unknown_polls or (stale_since is not None and not grace_expired):
             # An empty rollup, UNKNOWN mergeability or lagging PR head resolves within seconds either way; backing off
             # toward --interval-max here is what turned a ready PR into a multi-minute wait. A head
-            # still stale past the grace window is not about to catch up, so it backs off again.
+            # still stale, or a run still waiting, past the grace window backs off again.
             interval = min(interval, a.no_checks_poll)
         warn(f"next poll in {interval:.0f}s")
         time.sleep(min(interval, max(0.0, deadline - time.time())) * SLEEP_SCALE)
@@ -2133,15 +2149,19 @@ def what_blocks(cwd, pr, required):
     named = lambda cs: ", ".join(str(check_name(c)) for c in cs[:6]) + (", ..." if len(cs) > 6 else "")
     out = ["still a draft"] if pr.get("isDraft") else []
     failed, running = split_checks(pr)
+    checks = live_checks(pr)
+    runs = lambda: newest_runs(cwd, pr.get("headRefOid") or "", owner, repo)
     try:
-        replaced = replaced_checks(failed, lambda: newest_runs(cwd, pr.get("headRefOid") or "", owner, repo))
+        replaced, unfinished = replaced_checks(failed, runs), unfinished_runs(checks, runs)
     except _Retry:
-        replaced = []
+        replaced, unfinished = [], []
+        out.append("workflow runs could not be read")
     if failed := [c for c in failed if c not in replaced]:
         out.append(f"{len(failed)} check(s) failed: {named(failed)}")
     if running := running + replaced:
         out.append(f"{len(running)} check(s) running: {named(running)}")
-    checks = live_checks(pr)
+    if unfinished:
+        out.append(f"workflow(s) not finished: {', '.join(unfinished)}")
     if missing := sorted((required or set()) - {check_name(c) for c in checks}):
         out.append(f"required check(s) not reported yet: {', '.join(missing)}")
     elif not checks:

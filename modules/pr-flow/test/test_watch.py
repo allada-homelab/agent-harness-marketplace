@@ -88,6 +88,10 @@ def run_check(conclusion, run_id, status="COMPLETED"):
             "workflowName": "wf"}
 
 
+def wf_run(run_id, status="completed", name="wf"):
+    return {"id": run_id, "name": name, "status": status}
+
+
 @pytest.mark.parametrize(("rerun_id", "rc", "verdict"), [
     (124, 0, "green"),           # a later run of the job replaced the cancelled one
     (122, 10, "checks-failed"),  # the cancelled run is the latest: a real failure
@@ -96,7 +100,7 @@ def test_cancelled_run_counts_only_when_not_superseded(repo, rerun_id, rc, verdi
     _, wt = opened(repo)
     checks = [run_check("CANCELLED", 123), run_check("SUCCESS", rerun_id)]
     r = run("watch", cwd=wt, replay={"pr_view": [pr(checks=checks)],
-                                     "runs": [{"id": 123, "name": "wf"}, {"id": rerun_id, "name": "wf"}]})
+                                     "runs": [wf_run(123), wf_run(rerun_id)]})
     assert r.returncode == rc, r.stderr
     assert last(r) == f"pr-flow: watch {verdict} https://github.com/o/r/pull/7"
 
@@ -108,10 +112,53 @@ def test_cancelled_run_whose_rerun_is_not_in_the_rollup_yet_keeps_polling(repo):
     views = [pr(checks=[run_check("CANCELLED", 123)]),
              pr(checks=[run_check("CANCELLED", 123), run_check("SUCCESS", 124)])]
     r = run("watch", "--interval", "0", cwd=wt,
-            replay={"pr_view": views, "runs": [{"id": 123, "name": "wf"}, {"id": 124, "name": "wf"}]})
+            replay={"pr_view": views, "runs": [wf_run(123), wf_run(124)]})
     assert r.returncode == 0, r.stderr
     assert "next poll" in r.stderr
     assert last(r) == "pr-flow: watch green https://github.com/o/r/pull/7"
+
+
+@pytest.mark.parametrize("waiting", ["queued", "pending", "in_progress"])
+def test_a_run_whose_jobs_are_not_in_the_rollup_yet_is_ci_still_to_come(repo, waiting):
+    # Two workflows and a second push: the short one is done, and the other's new run waits until its
+    # predecessor is cancelled, so the rollup does not name a single job of it (seen on a real PR).
+    _, wt = opened(repo)
+    audit = {**run_check("SUCCESS", 123), "name": "audit", "workflowName": "audit"}
+    views = [pr(checks=[audit]), pr(checks=[audit, run_check("FAILURE", 124)])]
+    r = run("watch", "--merge", "--interval", "0", cwd=wt,
+            replay={"pr_view": views, "runs": [wf_run(123, name="audit"), wf_run(124, waiting)]})
+    assert r.returncode == 10, r.stdout + r.stderr
+    assert not any(c[:2] == ["pr", "merge"] for c in gh_calls(wt))
+
+
+def test_a_queued_run_replaced_by_a_newer_one_is_not_waited_for(repo):
+    _, wt = opened(repo)
+    r = run("watch", "--interval", "0", cwd=wt,
+            replay={"pr_view": [pr(checks=[run_check("SUCCESS", 124)])], "runs": [wf_run(123, "queued"), wf_run(124)]})
+    assert r.returncode == 0, r.stderr
+    assert last(r) == "pr-flow: watch green https://github.com/o/r/pull/7"
+
+
+def test_a_run_that_waits_for_a_human_gate_is_not_ci_still_to_come(repo):
+    _, wt = opened(repo)
+    gate = {**run_check("", 124, status="WAITING"), "name": "ownership", "workflowName": "gate"}
+    r = run("watch", "--interval", "0", cwd=wt,
+            replay={"pr_view": [pr(checks=[run_check("SUCCESS", 123), gate])],
+                    "runs": [wf_run(123), wf_run(124, "waiting", "gate")]})
+    assert r.returncode == 16, r.stdout + r.stderr
+
+
+def test_a_queued_run_outlasts_the_grace_of_an_empty_rollup_and_then_merges(repo):
+    # A repo with one workflow: nothing is reported while its run waits. That is CI to come, not
+    # an unverified green, and once it reports, the merge is as good as any.
+    _, wt = opened(repo)
+    head = git("rev-parse", "HEAD", cwd=wt)
+    r = run("watch", "--merge", "--interval", "0", "--no-checks-grace", "0", cwd=wt,
+            replay={"pr_view": [pr(checks=[], head=head), pr(checks=[run_check("SUCCESS", 123)], head=head)],
+                    "runs": [[wf_run(123, "queued")], [wf_run(123)]]})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "treating as green" not in r.stdout
+    assert any(c[:2] == ["pr", "merge"] for c in gh_calls(wt))
 
 
 def status(context, state="PENDING"):
@@ -468,7 +515,7 @@ def test_no_runs_is_not_proof_when_a_workflow_runs_on_every_pr(repo):
     assert "no CI applies" not in r.stdout
     assert "refusing --merge" in r.stdout
     calls = gh_calls(wt)
-    assert not any(c[0] == "api" and "/actions/runs" in c[1] for c in calls)
+    assert ".total_count" not in sum(calls, [])  # never asked whether there are no runs at all
 
 
 def test_paths_filtered_pr_workflow_still_allows_the_no_ci_green(repo):
@@ -491,7 +538,7 @@ def test_no_workflow_runs_but_not_clean_falls_back_to_unverified_grace(repo):
     assert r.returncode == 0, r.stderr
     assert "no checks reported" in r.stdout and "refusing --merge" in r.stdout
     calls = gh_calls(wt)
-    assert not any(c[0] == "api" and "/actions/runs" in c[1] for c in calls)
+    assert ".total_count" not in sum(calls, [])  # never asked whether there are no runs at all
 
 
 def test_workflow_runs_exist_keeps_polling_until_check_arrives(repo):
@@ -648,7 +695,7 @@ def test_workflow_runs_deferred_until_no_runs_confirm_elapsed(repo):
             replay={"pr_view": [pr(checks=[]), pr(checks=[check("SUCCESS")])], "workflow_runs": 0})
     assert r.returncode == 0, r.stderr
     calls = gh_calls(wt)
-    assert not any(c[0] == "api" and "/actions/runs" in c[1] for c in calls)
+    assert ".total_count" not in sum(calls, [])  # never asked whether there are no runs at all
 
 
 def test_attempts_exhausted_uses_dynamic_round_count_past_six(repo):
