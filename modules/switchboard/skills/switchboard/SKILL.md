@@ -46,7 +46,8 @@ and follow rule 1 by hand, because the lease rule is not enforced.
    another session or with no lease, ask that session (rule 5) or the user. Take it over only
    once you hold the lease and they agree. Only what `status` marks `ABANDONED` (a session that is
    gone left it running, and no live session has worked in the checkout it serves) needs nobody's
-   agreement: take the lease, stop it, then `post` what you stopped and tell the user.
+   agreement: take the lease, stop it, then `post` what you stopped and tell the user. When the user tells you to take a resource
+   over now, `kick --note "<their words>"` and then `acquire`: the turn is yours, ahead of the queue.
 3. **Say what you are doing, and keep it current.** `switchboard doing "<ticket/branch: one line>"`
    as soon as you know the task, and again whenever you switch ticket, branch or PR; an outdated
    status misleads more than none. `switchboard post "<update>"` at milestones others would care
@@ -60,10 +61,13 @@ and follow rule 1 by hand, because the lease rule is not enforced.
    recognizes is logged as a bare `write` and nudges you for this entry; `stack release` warns
    about writes you never described and about observed facts (such as a migration revision) that
    changed during your lease. Restore them before releasing, or say in `--state` why they stay.
+   After you run an undo, `switchboard ledger undone <id>`; until then, whoever takes the
+   stack in the next day is told about the change. `switchboard ledger ls --open` lists all of them.
 5. **Talk to sessions instead of making the user relay.** Before asking the user about another
    session's work, ask that session. Before you work in an existing PR's worktree or branch,
    run `switchboard find <PR url or branch>`: another live session on it can change files under
-   you, so agree with it first.
+   you, so agree with it first. When a hook says a session "is at work on" what you just picked up, do
+   the same before you change it.
    - `switchboard post "<question or heads-up>" --to <name>`: it reaches a busy session after its
      current tool call (or before it goes idle) and stays on record. The output says when it will
      land; an idle session gets it at its next prompt. On Claude Code, also wake it with the

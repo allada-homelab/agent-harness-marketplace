@@ -4,6 +4,7 @@ import importlib.util
 import json
 from importlib.machinery import SourceFileLoader
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -442,6 +443,129 @@ class Switchboard(unittest.TestCase):
         got = self.hook("A", "prompt", prompt="?")
         self.assertIn("to all", got)
         self.assertNotIn("just you", got)
+
+    def test_a_session_hears_who_else_is_on_its_pr_ticket_or_worktree(self):
+        main = self.repo("main", "dev")
+        wt = self.home / "wt"
+        subprocess.run(["git", "-C", str(main), "worktree", "add", "-q", "-b", "fix/x", str(wt)], check=True)
+        pr = "https://github.com/o/r/pull/12"
+        for s in "AB":
+            self.assertNotIn("at work on", self.hook(s, "session-start", cwd=str(main)))
+        self.hook("C", "session-start", cwd=str(wt))
+        a_name, c_name = (self.cli(s, "whoami").stdout.split()[0] for s in "AC")
+        self.hook("A", "prompt", cwd=str(main), prompt=f"AI-701 and AI-70, see {pr} and {pr}3")  # naming is not working on it
+        self.assertEqual(self.hook("B", "prompt", cwd=str(main), prompt=f"look at AI-701 {pr}3"), "")
+        self.cli("A", "doing", "AI-3217: 124 tests left")
+        self.cli("A", "lease", "ticket:AI-321", "acquire")
+        self.hook("A", "prompt", cwd=str(main), prompt="https://github.com/o/r/pull/124")
+        for other in ("AI-32", "https://github.com/o/r/pull/124", "https://github.com/o/r/pull/321", "https://github.com/o/r/pull/3217"):
+            self.assertEqual(self.hook("B", "prompt", cwd=str(main), prompt=other), "")
+        self.cli("A", "doing", "AI-70: fixing #12")
+        self.assertEqual(self.hook("B", "prompt", cwd=str(main), prompt="https://github.com/o/other/pull/12"), "")
+        self.cli("C", "lease", "ticket:AI-99", "acquire")
+        got = self.hook("B", "prompt", cwd=str(main), prompt=f"take AI-70, AI-99 and {pr}")
+        lines = [line for line in got.splitlines() if "at work on" in line]
+        self.assertEqual(len(lines), 2)
+        self.assertIn(f"{a_name} is at work on AI-70, {pr} too (doing: AI-70: fixing #12", next(x for x in lines if a_name + " is" in x))
+        self.assertIn(f"{c_name} is at work on AI-99 too", got)
+        self.assertEqual(self.hook("B", "prompt", cwd=str(main), prompt="see AI-7012 https://github.com/o/r/pull/1"), "")
+        edit = {"cwd": str(main), "tool_name": "Edit", "tool_input": {"file_path": str(wt / "x.py")}}
+        back = {**edit, "tool_input": {"file_path": str(main / "x.py")}}
+        self.assertNotIn("at work on", self.hook("B", "prompt", cwd=str(main), prompt=f"go on with AI-70 and {pr}"))  # once
+        with self.db() as db:  # it has been there since this morning
+            db.execute("UPDATE activity SET ts = ts - 8 * 3600 WHERE session = 'sid-C'")
+        self.assertIn(f"{c_name} is at work on the worktree wt too", self.hook("B", "post-tool", **edit))
+        self.assertEqual([self.hook("B", "post-tool", **e) for e in (back, edit)], ["", ""])  # back there is no news
+        self.procs["D"] = subprocess.Popen(["sleep", "600"])
+        self.pids["D"] = self.procs["D"].pid
+        self.assertIn(f"{c_name} is at work on the worktree wt too", self.hook("D", "session-start", cwd=str(wt)))
+        with self.db() as db:
+            db.execute("UPDATE sessions SET last_seen = last_seen - 7 * 3600")
+        self.assertNotIn("at work on", self.hook("C", "prompt", cwd=str(main), prompt="AI-70"))
+
+    def test_a_kick_gives_the_turn_to_whoever_was_told_to_take_it(self):
+        for s in "ABC":
+            self.hook(s, "session-start")
+        lease = ("lease", "box")
+        self.cli("A", *lease, "acquire")
+        self.cli("B", *lease, "join", "--est", "20", "--purpose", "waits")
+        self.assertIn("it is your turn", self.cli("C", *lease, "kick", "--note", "the user said: take it").stdout)
+        with self.db() as db:
+            self.assertEqual([s for s, in db.execute("SELECT session FROM queue ORDER BY id")], ["sid-C", "sid-B"], "older versions read it so")
+        self.assertNotIn("you are first", self.hook("B", "prompt", prompt="?"))
+        with self.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM posts WHERE body LIKE '%you are first%'").fetchone()[0], 0)
+        self.cli("B", *lease, "acquire", ok=False)
+        self.cli("C", *lease, "acquire")
+        self.cli("C", *lease, "release", "--result", "x")
+        self.assertIn("you are first in the queue", self.hook("B", "prompt", prompt="?"))
+        self.cli("C", *lease, "kick", "--note", "again")  # free, but B is ahead
+        self.cli("C", *lease, "acquire")
+        self.cli("C", *lease, "release", "--result", "x")
+        self.cli("B", *lease, "leave")
+        self.cli("C", *lease, "kick", "--note", "nobody", ok=False)
+
+    def test_a_change_stays_listed_until_it_is_undone(self):
+        for s in "AB":
+            self.hook(s, "session-start")
+        def stack(who, *args):
+            return self.cli(who, "lease", "demo-stack", *args, adapters="demo").stdout
+        stack("A", "acquire")
+        self.assertIn("`switchboard ledger undone 2`", self.cli("A", "ledger", "add", "2 rows", "--resource", "db", "--rollback", "delete them").stdout)
+        self.cli("A", "ledger", "add", "stamped 0042", "--resource", "db")
+        self.cli("A", "ledger", "add", "read only", "--resource", "db", "--rollback", "None needed")
+        self.cli("A", "ledger", "add", "dropped t", "--resource", "db", "--rollback", "none possible: rows are gone")
+        out = stack("A", "release", "--result", "pass", "--state", "stopped")
+        self.assertIn("not marked as undone: #2", out)
+        self.assertIn("| undo: delete them", out)
+        self.assertNotIn("read only", out)
+        self.assertIn("not marked as undone: #2", self.cli("B", "show", "sid-A").stdout)
+        self.cli("B", "ledger", "undone", "#2")
+        self.assertIn("(undone ", self.cli("B", "ledger", "ls").stdout)
+        for got in (self.cli("B", "ledger", "ls", "--open").stdout, stack("B", "acquire"), self.cli("B", "show", "sid-A").stdout):
+            self.assertIn("stamped 0042 | undo: not recorded", got)
+            self.assertNotIn("| undo: delete them", got)
+            self.assertIn("dropped t | undo: none possible", got)
+        for i in range(5):
+            self.cli("A", "ledger", "add", f"more {i}", "--resource", "db")
+        stack("B", "release", "--result", "x", "--state", "y")
+        got = stack("B", "acquire")
+        self.assertNotIn("dropped t", got)
+        self.assertIn("- more: `switchboard ledger ls --open`", got)
+        with self.db() as db:  # what an older version left
+            db.executescript("ALTER TABLE ledger DROP COLUMN undone_at; PRAGMA user_version = 8; UPDATE ledger SET ts = ts - 90000 WHERE id < 6")
+        got = self.cli("B", "ledger", "ls", "--open").stdout
+        self.assertNotIn("stamped 0042", got)
+        self.assertIn("more 4", got)
+        self.cli("B", "ledger", "undone", "1", ok=False)  # an acquire is no change
+
+    def test_status_names_the_branch_a_resource_serves(self):
+        repo = self.repo("app", "feat/bga")
+        (self.home / "state" / "adapters" / "demo.py").write_text(DEMO_ADAPTER.replace(
+            '"running": False, "summary": "stopped", "served_from": []', f'"running": True, "summary": "up", "served_from": [{str(repo)!r}]'))
+        self.hook("A", "session-start")
+        self.assertIn("observed: up (app is on feat/bga)", self.cli("A", "lease", "demo-stack", "status", adapters="demo").stdout)
+
+    def test_show_names_what_is_needed_to_pick_up_the_work(self):
+        main = self.repo("main", "dev")
+        wt = self.home / "wt"
+        subprocess.run(["git", "-C", str(main), "worktree", "add", "-q", "-b", "fix/x", str(wt)], check=True)
+        self.hook("A", "session-start", cwd=str(main))
+        self.hook("A", "post-tool", cwd=str(main), tool_name="Write", tool_input={"file_path": str(wt / "x.py")})
+        self.hook("A", "post-tool", cwd=str(wt), tool_name="Bash", tool_input={"command": "gh pr create --fill"},
+                  tool_response={"stdout": "https://github.com/o/r/pull/5"})
+        self.hook("A", "prompt", cwd=str(main), prompt="thanks")
+        got = self.cli("B", "show", "sid-A").stdout.partition("history:")[0]
+        self.assertIn(f"worktree: {os.path.realpath(wt)} (fix/x)", got)
+        self.assertIn("opened https://github.com/o/r/pull/5", got)
+
+    def test_a_first_user_is_told_how_to_guard_a_stack(self):
+        out = self.cli("A", "stack", "status", ok=False).stderr
+        example = re.search(r"Copy (\S+) into (\S+)/ \(create it\) and", out)
+        self.assertTrue(Path(example[1]).is_file())
+        self.assertEqual(example[2], str(self.home / "state" / "adapters"))
+        self.hook("B", "session-start")
+        self.assertNotIn("stack status", self.hook("A", "session-start"))
 
     def test_an_abandoned_stack_is_one_with_no_live_session_behind_it(self):
         wt = self.home / "wt"
