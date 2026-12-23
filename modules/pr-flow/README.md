@@ -70,6 +70,14 @@ base, and branches whose PR is already `MERGED` (checked before pushing); run on
 `pr-flow -C <worktree> open` for each worktree. It warns when the PR changes `.wiki/` beside
 other files (a wiki capture goes in its own PR). From a fork clone it owner-qualifies `--head`.
 
+**Private names.** When `~/.config/pr-flow/private-words` exists (`$XDG_CONFIG_HOME` is honored),
+`open` refuses, before pushing to a public repo, if a listed name appears in the branch name, a
+commit message, a line or file any of the branch's commits adds, or the PR title or body. The list
+has one name per line, `#` starts a comment, and a name matches whole and in any case. The refusal
+gives the place and the list's line number, not the name. Keep the list out of public repos.
+Only `open` checks, so it misses `gh pr edit`, comments, a plain `git push` (including later pushes
+to an open PR), and text typed while resolving a merge.
+
 `watch` polls until a terminal verdict, for the checked-out branch's PR or the one named by
 number or URL (`pr-flow watch 42`). On main without a PR named, it refuses and names
 `pr-flow -C <worktree> watch` for each worktree.

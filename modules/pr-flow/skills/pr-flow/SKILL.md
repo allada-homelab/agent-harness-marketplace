@@ -64,7 +64,10 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
    HEAD with `git commit --trailer 'Simplified: <what it cut>'` (or `git commit
    --amend --no-edit --trailer 'Simplified: <what it cut>'`). A later commit
    needs the trailer again. To open anyway, pass `--simplify-skipped "<reason>"`;
-   a new PR's body gets a `Simplify skipped: <reason>` line. Checks for commits ahead of
+   a new PR's body gets a `Simplify skipped: <reason>` line. If the machine has a
+   list of private names, `open` refuses to publish one to a public repo and says
+   where it is: reword it, and rewrite the commit that holds it. `gh pr edit` and a
+   plain `git push` are not checked, so take the same care there. Checks for commits ahead of
    base and refuses an already-merged PR before pushing; creates the PR against the recorded base (or reuses an open one, or
    opens a fresh one if closed) and prints the URL. In a fork clone it
    owner-qualifies the head. Repeat the URL in every message that mentions the

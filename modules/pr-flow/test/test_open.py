@@ -348,3 +348,100 @@ def test_open_refuses_a_heading_with_nothing_under_it(repo, text, missing):
     wt = committed_worktree(repo, "emptyheading")
     r = run("open", *body(wt, text), cwd=wt, replay={"pr_url": ""})
     assert r.returncode == 2 and f"`{missing}` line" in r.stderr
+
+
+@pytest.fixture
+def listed(repo, tmp_path):
+    """A worktree with one commit, and a runner whose machine lists `Acme Corp` and `zebra-api` as private."""
+    root, origin = repo
+    assert run("start", "widget", cwd=root).returncode == 0
+    wt = root / ".claude" / "worktrees" / "feat-widget"
+    words = tmp_path / "config" / "pr-flow" / "private-words"
+    words.parent.mkdir(parents=True)
+    words.write_text("# names that stay private\n\nAcme Corp\nzebra-api  # a repo\n")
+
+    def commit(name="a.txt", content="a\n", message="a"):
+        (wt / name).parent.mkdir(parents=True, exist_ok=True)
+        (wt / name).write_bytes(content.encode() if isinstance(content, str) else content)
+        git("add", name, cwd=wt)
+        git("commit", "-q", "-m", message, cwd=wt)
+
+    def open_(*args, **replay):
+        r = run("open", *(args or body(wt)), cwd=wt, replay={"pr_url": "", **replay},
+                env={"XDG_CONFIG_HOME": str(tmp_path / "config")})
+        r.pushed = bool(git("ls-remote", "--heads", str(origin), "feat/widget", cwd=root))
+        return r
+
+    return wt, commit, open_
+
+
+@pytest.mark.parametrize("change, place", [
+    ({"content": "see ACME corp\n"}, "a.txt"),
+    ({"name": ".wiki/x.md", "content": "from zebra-api#12\n"}, ".wiki/x.md"),
+    ({"name": "zebra-api/x.txt"}, "zebra-api/x.txt"),
+    ({"message": "copy from zebra-api"}, "a commit message"),
+])
+def test_open_refuses_a_listed_name_in_a_commit(listed, change, place):
+    _, commit, open_ = listed
+    commit(**change)
+    r = open_()
+    assert r.returncode == 2 and not r.pushed
+    assert "private-words" in r.stderr and "line " in r.stderr
+    if "zebra" not in place:
+        assert place in r.stderr
+        assert "zebra" not in r.stderr.lower() and "acme" not in r.stderr.lower()  # names the list line only
+
+
+def test_open_refuses_a_listed_name_a_later_commit_removed(listed):
+    _, commit, open_ = listed
+    commit(content="zebra-api\n")
+    commit(content="gone\n", message="b")
+    r = open_()
+    assert r.returncode == 2 and not r.pushed
+
+
+@pytest.mark.parametrize("args", [
+    lambda wt: body(wt, "From Acme Corp.\n\nVerified by: x (1 passed)\nLive: n/a — docs\n"),
+    lambda wt: ["--title", "Port zebra-api", *body(wt)],
+])
+def test_open_refuses_a_listed_name_in_the_pr_text(listed, args):
+    wt, commit, open_ = listed
+    commit()
+    r = open_(*args(wt))
+    assert r.returncode == 2 and not r.pushed
+    assert "the PR title or body" in r.stderr
+
+
+def test_open_checks_a_branch_that_already_has_a_pr(listed):
+    _, commit, open_ = listed
+    commit(content="zebra-api\n")
+    r = open_(pr_url="https://github.com/o/r/pull/3")
+    assert r.returncode == 2 and not r.pushed
+
+
+def test_open_treats_unknown_visibility_as_public(listed):
+    _, commit, open_ = listed
+    commit(content="zebra-api\n")
+    assert open_(visibility_fail=True).returncode == 2
+
+
+@pytest.mark.parametrize("content, replay", [
+    ("zebra-api\n", {"visibility": "PRIVATE"}),
+    ("zebra-apis and acme corporation\n", {}),  # whole names only
+    (b"caf\xe9\n", {}),  # not UTF-8
+])
+def test_open_passes_when_nothing_private_would_go_public(listed, content, replay):
+    _, commit, open_ = listed
+    commit(content=content)
+    r = open_(**replay)
+    assert r.returncode == 0 and r.pushed, r.stderr
+
+
+def test_open_lets_a_commit_remove_a_listed_name(listed):
+    wt, commit, open_ = listed
+    commit(content="zebra-api\n")
+    git("push", "-q", "origin", "HEAD:main", cwd=wt)
+    git("fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main", cwd=wt)
+    commit(content="gone\n", message="b")
+    r = open_()
+    assert r.returncode == 0, r.stderr

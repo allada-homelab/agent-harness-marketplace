@@ -53,6 +53,11 @@ elif argv[:2] == ["pr", "create"]:
 elif argv[:2] == ["repo", "view"]:
     if any("isFork" in a for a in argv):
         print(replay.get("fork_owner", ""))
+    elif "visibility" in argv:
+        if replay.get("visibility_fail"):
+            print("boom", file=sys.stderr)
+            sys.exit(1)
+        print(replay.get("visibility", "PUBLIC"))
     elif any("mergeCommitAllowed" in a for a in argv):
         if replay.get("merge_methods_fail"):
             print("boom", file=sys.stderr)
