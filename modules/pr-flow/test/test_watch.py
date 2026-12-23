@@ -88,10 +88,10 @@ def run_check(conclusion, run_id, status="COMPLETED"):
             "workflowName": "wf"}
 
 
-def wf_run(run_id, state="success", name="wf", file=None, path=".github/workflows/ci.yml"):
+def wf_run(run_id, state="success", name="wf", file=None, path=".github/workflows/ci.yml", event="pull_request"):
     """One of the head's workflow runs. `state`: its conclusion if it has ended, else its status."""
     ended = state.upper() in {"SUCCESS", "FAILURE", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"}
-    return {"id": run_id, "name": name, "path": path, "workflow_id": file or name,
+    return {"id": run_id, "name": name, "path": path, "event": event, "workflow_id": file or name,
             "status": "completed" if ended else state, "conclusion": state if ended else None}
 
 
@@ -170,24 +170,45 @@ def test_a_run_that_waits_for_a_maintainers_approval_is_named_and_is_no_failure(
     r = run("watch", "--merge", "--interval", "0", "--timeout", "2", cwd=wt,
             replay={"pr_view": [pr(checks=[AUDIT])], "runs": [wf_run(123, name="audit"), wf_run(124, "action_required")]})
     assert r.returncode == 14, r.stdout + r.stderr
-    assert "not finished: wf (action_required, run 124)" in r.stderr
+    assert "not finished: wf (action_required, run 124)" in r.stdout
 
 
-@pytest.mark.parametrize("extra", [
-    wf_run(124, "startup_failure", "", path="BuildFailed"),  # left beside the real runs, on PRs that passed
-    wf_run(124, "failure", "Running Copilot Code Review", path="dynamic/agents/copilot-pull-request-reviewer"),
-])
-def test_a_run_of_no_workflow_file_does_not_count(repo, extra):
+def test_a_review_that_github_runs_by_itself_does_not_count(repo):
     _, wt = opened(repo)
+    review = wf_run(124, "failure", "Running Copilot Code Review", path="dynamic/agents/copilot-pull-request-reviewer")
     r = run("watch", "--interval", "0", cwd=wt,
-            replay={"pr_view": [pr(checks=[AUDIT])], "runs": [wf_run(123, name="audit"), extra]})
+            replay={"pr_view": [pr(checks=[AUDIT])], "runs": [wf_run(123, name="audit"), review]})
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize(("runs", "rc"), [
+    ([wf_run(124)], 0),                # the real runs came after it
+    ([], 10),                          # they never did: the one listed check is another app's
+    ([wf_run(124, event="push")], 10),  # nor does a run for the push show it
+    ([wf_run(122)], 10),               # nor one from before, as of a PR that was closed and opened again
+])
+def test_workflows_that_github_could_not_start_are_a_failure_until_they_run(repo, runs, rc):
+    _, wt = opened(repo)
+    cla = {**check("SUCCESS"), "name": "license/cla"}
+    r = run("watch", "--merge", "--interval", "0", cwd=wt,
+            replay={"pr_view": [pr(checks=[cla], head=git("rev-parse", "HEAD", cwd=wt))],
+                    "runs": [wf_run(123, "startup_failure", "", path="BuildFailed"), *runs]})
+    assert r.returncode == rc, r.stdout + r.stderr
+    assert ("BuildFailed (startup_failure, run 123)" in r.stdout) is (rc == 10)
 
 
 def test_checks_are_not_green_while_the_runs_cannot_be_read(repo):
     _, wt = opened(repo)
     r = run("watch", "--merge", "--interval", "0", "--timeout", "0", "--no-checks-grace", "0", cwd=wt,
             replay={"pr_view": [pr(checks=[AUDIT])], "runs_fail": True})
+    assert r.returncode == 14, r.stdout + r.stderr
+    assert "could not list workflow runs" in r.stderr
+
+
+def test_a_run_that_was_seen_waiting_is_not_forgotten_when_the_runs_cannot_be_read(repo):
+    _, wt = opened(repo)
+    r = run("watch", "--interval", "0", "--timeout", "2", "--no-checks-grace", "0", cwd=wt,
+            replay={"pr_view": [pr(checks=[])], "runs": [[wf_run(123, "queued")], None]})
     assert r.returncode == 14, r.stdout + r.stderr
     assert "could not list workflow runs" in r.stderr
 

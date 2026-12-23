@@ -889,7 +889,7 @@ def newest_runs(cwd, sha, owner=None, repo=None):
     """
     try:
         runs = json.loads(gh("api", _runs_endpoint(sha, 100, owner, repo),
-                             "--jq", "[.workflow_runs[] | {id, name, path, workflow_id, status, conclusion}]", cwd=cwd))
+                             "--jq", "[.workflow_runs[] | {id, name, path, event, workflow_id, status, conclusion}]", cwd=cwd))
     except (Fail, subprocess.TimeoutExpired, ValueError) as e:
         warn(f"could not list workflow runs for {str(sha)[:7]} ({e})")
         raise _Retry from e
@@ -941,16 +941,23 @@ def silent_runs(checks, runs):
     """(failed, unfinished): the newest runs that have not passed, though no check in `checks` says so, as text.
 
     A run that waits for its concurrency group has no jobs yet, and if it is cancelled there it never gets any. A run
-    that a maintainer has to approve, as a new contributor's, has "ended" too, but it waits. Only a workflow file's runs
-    count: a review that GitHub runs by itself is never in the PR's list, and a `BuildFailed` run is an empty one that
-    GitHub leaves beside the real runs. `runs`: a call for `newest_runs`."""
+    that a maintainer has to approve, as a new contributor's, has "ended" too, but it waits. A run of no workflow
+    file does not count, such as a review that GitHub runs by itself: the PR never lists it. But a nameless `BuildFailed`
+    run stands for all the workflows that GitHub could not start for an event, until a later run shows that it did.
+    `runs`: a call for `newest_runs`."""
     told = {run_id(c) for c in checks if check_outcome(c) not in OK}
+    newest = runs()
+    started = {}
+    for r in newest:
+        if ".github/workflows/" in r["path"]:
+            started[r["event"]] = max(r["id"], started.get(r["event"], 0))
     failed, unfinished = [], []
-    for r in runs():
+    for r in newest:
         state = r["conclusion"] or r["status"]
-        if state.upper() not in OK and r["id"] not in told and ".github/workflows/" in r["path"]:
+        counts = r["id"] > started.get(r["event"], 0) if r["path"] == "BuildFailed" else ".github/workflows/" in r["path"]
+        if counts and state.upper() not in OK and r["id"] not in told:
             ended = state.upper() in BAD - {"ACTION_REQUIRED"}
-            (failed if ended else unfinished).append(f"{r['name']} ({state}, run {r['id']})")
+            (failed if ended else unfinished).append(f"{r['name'] or r['path']} ({state}, run {r['id']})")
     return failed, unfinished
 
 
@@ -2005,7 +2012,7 @@ def cmd_watch(a):
     grace_expired = False
     required, required_read, unknown_polls = None, False, 0
     fail_since, faults, told = None, {}, set()
-    seen_runs = []
+    seen_runs, runs_read = [], None   # of this poll; the last head whose runs could be read
     rerunning = {}   # {run: its attempt before the rerun}
 
     def hold_failure(base, owner, repo):
@@ -2136,11 +2143,12 @@ def cmd_watch(a):
                 seen_runs = []
 
                 def runs():
-                    nonlocal seen_runs
+                    nonlocal seen_runs, runs_read
                     try:
-                        seen_runs = newest_runs(cwd, pr.get("headRefOid") or "", owner=owner, repo=repo)
+                        seen_runs, runs_read = newest_runs(cwd, pr.get("headRefOid") or "", owner=owner, repo=repo), pr.get("headRefOid")
                     except _Retry:
-                        if not checks_settled:   # else no check came in all the grace: unverified as it is
+                        # Without a check in all the grace, and no word of a run either, the result is unverified as it is.
+                        if not checks_settled or runs_read == pr.get("headRefOid"):
                             raise
                     return seen_runs
                 try:
@@ -2253,6 +2261,8 @@ def cmd_watch(a):
         if st["attempts"] > MAX_ATTEMPTS:
             print(f"{st['attempts'] - 1} fix rounds used on this PR and this {_ordinal(st['attempts'])} verdict is still {verdict}")
             verdict = "attempts-exhausted"
+    elif verdict == "timeout" and (waiting := silent_runs(live_checks(pr), lambda: seen_runs)[1]):
+        print(f"workflow run(s) not finished: {', '.join(waiting)}")
     elif verdict == AWAITING:
         waits = human_gated(pr) + ([f"the draft to be marked ready for review (`gh pr ready {pr.get('url', '')}`)"]
                                    if pr.get("isDraft") else [])

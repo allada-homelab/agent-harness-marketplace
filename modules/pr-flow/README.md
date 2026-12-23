@@ -108,7 +108,8 @@ number or URL (`pr-flow watch 42`). On main without a PR named, it refuses and n
   that was cancelled, failed and re-run, or triggered twice says nothing about the head); a
   workflow run counts too when the PR lists none of its jobs: it is pending while it waits for its
   concurrency group, as after a second push, or for a maintainer's approval, and `checks-failed` if it
-  was cancelled before it had a job; while the runs cannot be read, `watch` waits; a check the base branch requires (classic protection or a
+  was cancelled before it had a job or GitHub could not start it (`BuildFailed`); while the runs of a PR with
+  checks cannot be read, `watch` waits; a check the base branch requires (classic protection or a
   ruleset) is pending until it reports (a private repo on GitHub Free answers the rulesets endpoint 403 and has none); `mergeStateStatus: DIRTY` is a conflict; `UNKNOWN` mergeability is re-polled at
   most ten times (capped at `--no-checks-poll`) and then ends `timeout`, never green.
 - **Failures**: once a check fails, the others get three minutes to finish, so one `checks-failed`

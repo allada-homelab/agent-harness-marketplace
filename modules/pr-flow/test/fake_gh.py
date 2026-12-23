@@ -108,11 +108,14 @@ elif argv[0] == "api" and "/actions/runs" in argv[1]:
         print(int(replay.get("workflow_runs", 1)))
     else:
         # runs: the head's runs as [{"id": …, "name": <workflow name>, "status": …}], or a list of
-        # such answers, one per read; the last repeats.
+        # such answers, one per read; the last repeats. None is a failed read.
         runs = replay.get("runs", [])
-        if runs and isinstance(runs[0], list):
+        if runs and not isinstance(runs[0], dict):
             runs = runs.pop(0) if len(runs) > 1 else runs[0]
             save()
+        if runs is None:
+            print("boom", file=sys.stderr)
+            sys.exit(1)
         print(json.dumps(runs))
 elif argv[:2] == ["pr", "edit"]:
     pass

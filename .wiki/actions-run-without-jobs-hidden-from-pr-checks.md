@@ -13,7 +13,7 @@ sources:
   - {id: s3, resource: modules/pr-flow/skills/pr-flow/pr-flow.py, title: "def silent_runs: the newest runs that have not passed though no listed check says so (pr-flow 0.5.1)"}
   - {id: s4, resource: "pr-flow watch on 0.4.0, observed 2026-12-23 (maintainer session, private repository; no link)", title: classified a head with a run missing from its checks as green}
   - {id: s5, resource: "push run on a main branch without cancel-in-progress, observed 2026-12-23 (maintainer session, private repository; no link)", title: "created 19:35:45 UTC; first job 19:47:49 UTC, when the previous run of its concurrency group ended; until then the commit listed only the other workflow's check"}
-  - {id: s7, resource: "https://github.com/microsoft/vscode/actions/runs/48896543019", title: "path BuildFailed, empty name, startup_failure, own workflow_id; 21 such pull_request runs among the newest 50 startup failures of pytorch/pytorch (read 2026-12-23 via gh api)"}
+  - {id: s7, resource: "https://github.com/microsoft/vscode/actions/runs/48896543019", title: "path BuildFailed, empty name, startup_failure, own workflow_id; 21 such pull_request runs among the newest 50 startup failures of pytorch/pytorch; of 40 microsoft/vscode PR heads with one, 22 have no other pull_request run and still show a passed check, 17 have the real runs (read 2026-12-23 via gh api)"}
   - {id: s6, resource: "GitHub Actions service, observed 2026-12-23", title: "version the observations were seen on: GitHub Actions as of 2026-12-23; pr-flow 0.4.0 and 0.5.1"}
 ---
 
@@ -31,7 +31,7 @@ A run waiting for its concurrency group, cancelled there, or held for a maintain
 
 - Before a merge on pr-flow 0.4.0, list the head's runs: `gh api "repos/<owner>/<repo>/actions/runs?head_sha=<full sha>" --jq '.workflow_runs[]|"\(.name) \(.status) \(.conclusion)"'`. Key runs by `workflow_id`, not name: two workflow files can share a name.
 - From pr-flow 0.5.1, `silent_runs` reads each workflow file's newest run: it waits for one that has not finished or needs an approval, and a cancelled or failed one is `checks-failed`.[^s3]
-- Do not count every run: GitHub leaves an empty `startup_failure` run with the path `BuildFailed` beside the real runs of some PRs that passed, and its own Copilot review runs (`dynamic/agents/…`) have a job but are not in the PR's list. Keep the runs whose `path` contains `.github/workflows/`.[^s7]
+- Not every run counts the same. GitHub's own Copilot review runs (`dynamic/agents/…`) have a job but are not in the PR's list: leave them out. An empty `startup_failure` run with the path `BuildFailed` means that GitHub could not start the workflows of an event: on some heads the real runs came later and passed, on most of those sampled no other run exists. Count it as failed unless a newer run of the same event has a `path` with `.github/workflows/`.[^s7]
 - For the other cause of a missing run, see [pr-flow-watch-false-green-on-delayed-ci](./pr-flow-watch-false-green-on-delayed-ci.md).
 
 ## Why
