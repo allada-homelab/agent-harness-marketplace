@@ -36,6 +36,13 @@ if argv[:2] == ["pr", "view"]:
         # pr_info: what `start --pr` reads about the PR it adopts.
         print(json.dumps(replay["pr_info"]))
         sys.exit(0)
+    if argv[3:] == ["--json", "body"]:
+        print(json.dumps({"body": replay.get("live_body", "")}))
+        sys.exit(0)
+    if "by_url" in replay:
+        # by_url: {PR url or number: its view}, for commands that read several PRs; "" is the branch's own.
+        print(json.dumps(replay["by_url"][argv[2] if argv[2] != "--json" else ""]))
+        sys.exit(0)
     if not views:
         sys.exit(1)
     cur = views[0] if len(views) == 1 else views.pop(0)
@@ -102,6 +109,18 @@ elif argv[0] == "api" and "/actions/runs" in argv[1]:
     else:
         # runs: the head's runs as [{"id": …, "name": <workflow name>}].
         print(json.dumps(replay.get("runs", [])))
+elif argv[:2] == ["pr", "edit"]:
+    pass
+elif argv[:2] == ["api", "graphql"] and any("latestOpinionatedReviews" in a for a in argv):
+    # approvals: successive answers, each a list of [state, author type, commit ("h1" when left out)]; the last repeats.
+    answers = replay.get("approvals") or [[]]
+    cur = answers[0] if len(answers) == 1 else answers.pop(0)
+    save()
+    print(json.dumps({"data": {"repository": {"pullRequest": {"latestOpinionatedReviews": {"nodes": [
+        {"state": state, "author": {"__typename": kind}, "commit": {"oid": (commit or ["h1"])[0]}}
+        for state, kind, *commit in cur]}}}}}))
+elif argv[:2] == ["api", "graphql"] and any("mutation" in a for a in argv):
+    print(json.dumps({"data": {"addPullRequestReviewThreadReply": {"comment": {"url": "https://github.com/o/r/pull/7#r1"}}}}))
 elif argv[:2] == ["api", "graphql"] and any("isInMergeQueue" in a for a in argv):
     # merge_queue: successive answers (state, isInMergeQueue, mergeQueueEntry, autoMergeRequest); the last repeats.
     answers = replay.get("merge_queue") or [{"state": "OPEN"}]
@@ -175,6 +194,11 @@ elif argv[:2] == ["pr", "merge"]:
 elif argv[:2] == ["pr", "ready"]:
     replay["pr_view"] = [dict(v, isDraft=False) for v in replay.get("pr_view") or []]
     save()
+elif argv[:2] == ["pr", "list"] and "-R" in argv:
+    # open_prs: every open PR of the repo.
+    print(json.dumps(replay.get("open_prs", [])))
+elif argv[:2] == ["pr", "list"] and "--author" in argv:
+    print("\n".join(replay.get("my_prs", [])))
 elif argv[:2] == ["pr", "list"] and "--base" in argv:
     print("\n".join(replay.get("stacked", {}).get(argv[argv.index("--base") + 1], [])))
 elif argv[:2] == ["pr", "list"]:

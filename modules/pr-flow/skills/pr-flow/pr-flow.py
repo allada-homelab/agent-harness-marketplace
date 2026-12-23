@@ -6,9 +6,11 @@ binaries so tests replay recorded answers. Final stdout line is a stable interfa
     pr-flow: <verb> <verdict> [<url-or-path>]
 """
 import argparse
+import contextlib
 import fcntl
 import functools
 import glob
+import hashlib
 import json
 import os
 import re
@@ -19,6 +21,7 @@ import subprocess
 import sys
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -537,13 +540,14 @@ def tip_in_pr_head(root, branch, pr):
 
 
 FIELDS = ("state,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup,url,headRefOid,number,isDraft,"
-          "headRefName,baseRefName")
+          "headRefName,baseRefName,title,isCrossRepository")
 BAD = {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"}
 OK = {"SUCCESS", "SKIPPED", "NEUTRAL"}
 SLEEP_SCALE = float(os.environ.get("PR_FLOW_SLEEP", "1"))
 THREADS_Q = (
     "query($o:String!,$r:String!,$n:Int!,$c:String){repository(owner:$o,name:$r){pullRequest(number:$n)"
-    "{reviewThreads(first:100,after:$c){pageInfo{hasNextPage,endCursor}nodes{isResolved,isOutdated}}}}}"
+    "{reviewThreads(first:100,after:$c){pageInfo{hasNextPage,endCursor}nodes{id isResolved isOutdated path line originalLine"
+    " comments(first:20){totalCount nodes{url body author{login}}}}}}}}"
 )
 PR_URL_RE = re.compile(r"https?://[^/]+/([^/]+)/([^/]+)/pull/\d+")
 
@@ -834,6 +838,7 @@ HUMAN_GATES = {"ownership", "UI Review", "UI Tests"}
 AWAITING = "ci-green-awaiting-review"
 # Polls of a CI-complete head whose mergeability GitHub still reports UNKNOWN before giving up.
 MAX_UNKNOWN_POLLS = 10
+APPROVAL_POLL = 300   # seconds between looks while only a person's approval is missing
 
 
 def check_outcome(c):
@@ -886,42 +891,48 @@ def newest_runs(cwd, sha, owner=None, repo=None):
     return newest
 
 
-def unresolved_threads(cwd, number, owner=None, repo=None):
+def graphql(cwd, query, *args):
+    try:
+        out = json.loads(gh("api", "graphql", "-f", f"query={query}", *args, cwd=cwd))
+    except ValueError as e:
+        raise Fail(f"invalid JSON from graphql: {e}") from e
+    if not isinstance(out, dict):
+        raise Fail("unexpected graphql response type")
+    if out.get("errors"):
+        msgs = "; ".join(str(e.get("message", e)) for e in out["errors"] if isinstance(e, dict)) or str(out["errors"])
+        raise Fail(f"graphql errors: {msgs}")
+    return out.get("data") or {}
+
+
+def review_threads(cwd, number, owner=None, repo=None):
     if not (owner and repo):
         owner, repo = gh("repo", "view", "--json", "owner,name", "--jq", '.owner.login+" "+.name', cwd=cwd).split()
-    unresolved_n = 0
-    outdated_n = 0
-    cursor = None
+    threads, cursor = [], None
     while True:
-        args = ["api", "graphql", "-f", f"query={THREADS_Q}", "-f", f"o={owner}", "-f", f"r={repo}",
-                "-F", f"n={number}"]
-        if cursor is not None:
-            args += ["-f", f"c={cursor}"]
-        try:
-            out = json.loads(gh(*args, cwd=cwd))
-        except ValueError as e:
-            raise Fail(f"invalid JSON from graphql reviewThreads: {e}") from e
-        if not isinstance(out, dict):
-            raise Fail("unexpected graphql response type")
-        if out.get("errors"):
-            msgs = "; ".join(str(e.get("message", e)) for e in out["errors"] if isinstance(e, dict)) or str(out["errors"])
-            raise Fail(f"graphql errors: {msgs}")
-        pr_node = ((out.get("data") or {}).get("repository") or {}).get("pullRequest")
+        data = graphql(cwd, THREADS_Q, "-f", f"o={owner}", "-f", f"r={repo}", "-F", f"n={number}",
+                       *(["-f", f"c={cursor}"] if cursor else []))
+        pr_node = (data.get("repository") or {}).get("pullRequest")
         if not isinstance(pr_node, dict) or not isinstance(pr_node.get("reviewThreads"), dict):
             raise Fail(f"pullRequest #{number} missing from graphql response")
         rt = pr_node["reviewThreads"]
-        for t in rt.get("nodes") or []:
-            if not t.get("isResolved"):
-                if t.get("isOutdated"):
-                    outdated_n += 1
-                else:
-                    unresolved_n += 1
+        threads += rt.get("nodes") or []
         page = rt.get("pageInfo") or {}
-        if page.get("hasNextPage") and page.get("endCursor"):
-            cursor = page["endCursor"]
-        else:
-            break
-    return unresolved_n, outdated_n
+        if not (page.get("hasNextPage") and page.get("endCursor")):
+            return threads
+        cursor = page["endCursor"]
+
+
+def replaced_checks(checks, runs):
+    """The cancelled checks whose workflow has a newer run on the head. `runs`: a call for {workflow: newest run id}."""
+    cancelled = [c for c in checks if check_outcome(c) == "CANCELLED"]
+    newest = runs() if cancelled else {}
+    return [c for c in cancelled if newest.get(c.get("workflowName"), 0) > run_id(c)]
+
+
+def unresolved_threads(cwd, number, owner=None, repo=None):
+    """(unresolved, unresolved but outdated) review threads."""
+    outdated = [bool(t.get("isOutdated")) for t in review_threads(cwd, number, owner, repo) if not t.get("isResolved")]
+    return outdated.count(False), outdated.count(True)
 
 
 def human_gated(pr):
@@ -930,6 +941,21 @@ def human_gated(pr):
     if pr.get("mergeStateStatus") == "BLOCKED" and pr.get("reviewDecision") == "REVIEW_REQUIRED":
         gates.append("required review")
     return gates
+
+
+APPROVALS_Q = ("query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n)"
+               "{latestOpinionatedReviews(first:50){nodes{state commit{oid}author{__typename}}}}}}")
+
+
+def approved_by_a_person(cwd, pr):
+    """Whether a person approved this head. An older commit's approval counts only where the repo requires reviews and
+    still calls the PR approved: whether a push voids an approval is that repo's rule."""
+    owner, repo = pr_owner_repo(pr)
+    data = graphql(cwd, APPROVALS_Q, "-f", f"o={owner}", "-f", f"r={repo}", "-F", f"n={pr['number']}")
+    reviews = data["repository"]["pullRequest"]["latestOpinionatedReviews"]["nodes"]
+    return any(r["state"] == "APPROVED" and (r.get("author") or {}).get("__typename") == "User"
+               and (pr.get("reviewDecision") == "APPROVED" or (r.get("commit") or {}).get("oid") == pr.get("headRefOid"))
+               for r in reviews)
 
 
 def classify(pr, unresolved, runs, required=None, draft_mode=False, checks_settled=False):
@@ -943,10 +969,8 @@ def classify(pr, unresolved, runs, required=None, draft_mode=False, checks_settl
     if pr.get("state") == "CLOSED":
         return "closed"
     checks = live_checks(pr)
-    cancelled = [c for c in checks if check_outcome(c) == "CANCELLED"]
-    newest = runs() if cancelled else {}
-    rerunning = [c for c in cancelled if newest.get(c.get("workflowName"), 0) > run_id(c)]
-    if any(check_outcome(c) in BAD and c not in rerunning for c in checks):
+    replaced = replaced_checks(checks, runs)
+    if any(check_outcome(c) in BAD and c not in replaced for c in checks):
         return "checks-failed"
     if pr.get("mergeable") == "CONFLICTING" or pr.get("mergeStateStatus") == "DIRTY":
         return "conflict"
@@ -1572,7 +1596,12 @@ def cmd_watch(a):
     if not a.pr and (protected(ctx.main_root, ctx.branch) or ctx.branch == "HEAD"):
         raise Fail(f"{ctx.branch} has no PR to watch; name the PR (pr-flow watch <number>) or watch a worktree's:\n"
                    + worktree_commands(ctx.main_root, "watch"))
+    if a.await_approval and not (a.merge or a.merge_if_only):
+        raise Fail("--await-approval says when to merge, so it needs --merge (or --merge-if-only)")
+    if a.timeout is None:
+        a.timeout = 86400 if a.await_approval else 3600
     deadline = time.time() + a.timeout
+    awaiting = False
     interval, last_head, pr, verdict = a.interval, None, {}, None
     threads = {"n": 0, "outdated": 0}
     consecutive_fails = 0
@@ -1720,6 +1749,8 @@ def cmd_watch(a):
                 fail_since = fail_since or time.time()
                 if hold_failure(base, owner, repo):
                     verdict = None
+            elif not stale:
+                fail_since = None
 
             unknown_polls = unknown_polls + 1 if verdict == "mergeable-unknown" else 0
             if unknown_polls >= MAX_UNKNOWN_POLLS:
@@ -1752,8 +1783,9 @@ def cmd_watch(a):
                     runs = workflow_runs_for(cwd, pr.get("headRefOid") or "", owner=owner, repo=repo)
                 if runs == 0 and elapsed >= a.no_runs_confirm:
                     state = "mergeable" if merge_state == "CLEAN" else "held only by branch protection"
-                    print(f"no workflow run exists for this head after {elapsed:.0f}s and GitHub reports it "
-                          f"{state}; no CI applies to this PR, treating as green")
+                    if not awaiting:
+                        print(f"no workflow run exists for this head after {elapsed:.0f}s and GitHub reports it "
+                              f"{state}; no CI applies to this PR, treating as green")
                     verdict = judge(checks_settled=True)
                 elif elapsed >= a.no_checks_grace:
                     print(f"no checks reported for this head after {elapsed:.0f}s; treating as green")
@@ -1764,19 +1796,34 @@ def cmd_watch(a):
             else:
                 no_checks_since = None
 
+            # Last, so that no way to a green verdict goes around it.
+            if a.await_approval and not grace_expired:
+                try:
+                    waits = verdict == AWAITING or (verdict == "green" and not approved_by_a_person(cwd, pr))
+                except (Fail, subprocess.TimeoutExpired) as e:
+                    warn(f"could not read the reviews: {e}")
+                    waits = True
+                if waits:
+                    verdict = None
+                    if not awaiting:
+                        warn(f"CI is green; waiting for {', '.join(human_gated(pr)) or 'an approval of ' + str(pr.get('headRefOid'))[:7]}, then merging {pr.get('url')}")
+                awaiting = waits
+
         if verdict:
             break
         if time.time() >= deadline:
-            verdict = "checks-failed" if fail_since else "timeout"
+            verdict = "checks-failed" if fail_since else AWAITING if awaiting else "timeout"
             break
-        if no_checks_since is not None or unknown_polls or (stale_since is not None and not grace_expired):
+        if awaiting:
+            interval = APPROVAL_POLL
+        elif no_checks_since is not None or unknown_polls or (stale_since is not None and not grace_expired):
             # An empty rollup, UNKNOWN mergeability or lagging PR head resolves within seconds either way; backing off
             # toward --interval-max here is what turned a ready PR into a multi-minute wait. A head
             # still stale past the grace window is not about to catch up, so it backs off again.
             interval = min(interval, a.no_checks_poll)
         warn(f"next poll in {interval:.0f}s")
         time.sleep(min(interval, max(0.0, deadline - time.time())) * SLEEP_SCALE)
-        interval = min(interval * 1.5, a.interval_max)
+        interval = a.interval if awaiting else min(interval * 1.5, a.interval_max)
 
     if verdict == "green" and a.draft:
         verdict = AWAITING  # --draft watches CI only; it never reports a PR merge-ready
@@ -1802,8 +1849,10 @@ def cmd_watch(a):
     elif verdict == AWAITING:
         waits = human_gated(pr) + ([f"the draft to be marked ready for review (`gh pr ready {pr.get('url', '')}`)"]
                                    if pr.get("isDraft") else [])
-        print(f"CI is green; waiting on {', '.join(waits) or 'nothing CI-side (--draft never reports merge-ready)'}"
-              " — a person's step, not a fix: report it and stop")
+        nothing = "an approval" if a.await_approval else "nothing CI-side (--draft never reports merge-ready)"
+        print(f"CI is green; waiting on {', '.join(waits) or nothing} — a person's step, not a fix: report it and stop"
+              + ("; if the user already said to merge it, `pr-flow watch --merge --await-approval` waits for it"
+                 if a.merge and not a.await_approval else ""))
     elif verdict in ("green", "merged"):
         st["attempts"] = 0
         save_state(ctx, ctx.branch, st)
@@ -1963,6 +2012,36 @@ def create_pr(args, cwd, head):
                 return made["url"]
 
 
+def read_body(path):
+    try:
+        return sys.stdin.read() if path == "-" else Path(path).read_text()
+    except OSError as e:
+        raise Fail(f"--body-file {path}: {e.strerror}")
+
+
+def live_body(cwd, url):
+    return json.loads(gh("pr", "view", url, "--json", "body", cwd=cwd))["body"]
+
+
+def body_mark(body):
+    """What tells one PR body from another; GitHub may change its line ends."""
+    return hashlib.sha256(body.replace("\r\n", "\n").strip().encode()).hexdigest()
+
+
+def body_changed_on_github(ctx, cwd, url, body):
+    """The gap to name when the open PR's body is not the one pr-flow wrote last: a person's edit or an attached
+    video would be lost. Naming it once is enough, so the live body is saved and counts as seen from then on."""
+    live = live_body(cwd, url)
+    st = load_state(ctx, ctx.branch, int(url.rsplit("/", 1)[1]))
+    if not live.strip() or body_mark(live) in (st.get("body"), body_mark(body)):
+        return None
+    saved = state_path(ctx, ctx.branch).with_suffix(".body.md")
+    saved.write_text(live)
+    save_state(ctx, ctx.branch, {**st, "body": body_mark(live)})
+    return (f"the PR's body on GitHub is not the one pr-flow wrote, so somebody edited it. It is saved in {saved}: put what "
+            "yours must keep into your file, then run this again to replace it")
+
+
 def cmd_open(a):
     cwd = Path.cwd()
     ctx = repo_ctx(cwd)
@@ -1999,12 +2078,9 @@ def cmd_open(a):
             raise Fail(f"PR for {ctx.branch} is already merged; run `pr-flow start` for new work")
         pr = {}  # an earlier PR that used this branch name; this work gets its own
     url = pr.get("url")
-    body = ""
-    if not url or pr.get("state") == "CLOSED":
-        try:
-            body = (sys.stdin.read() if a.body_file == "-" else Path(a.body_file).read_text()) if a.body_file else ""
-        except OSError as e:
-            raise Fail(f"--body-file {a.body_file}: {e.strerror}")
+    new = not url or pr.get("state") == "CLOSED"
+    body = read_body(a.body_file) if a.body_file else ""
+    if new or a.body_file:
         unstated = len(gaps)
         if strict and not VERIFIED_BY.search(body):
             gaps.append("the PR body needs a `Verified by:` line naming the command(s) you ran and what they returned "
@@ -2018,6 +2094,10 @@ def cmd_open(a):
             gaps.append(f"so write the body to a file and pass --body-file <path> (or - for stdin):\n{BODY_TEMPLATE}")
         if a.simplify_skipped:
             body = f"{body.rstrip()}\n\nSimplify skipped: {a.simplify_skipped}\n".lstrip()
+    if not new and a.body_file and not body.strip():
+        gaps.append(f"--body-file {a.body_file} is empty; leave it out to keep the PR's text")
+    if not new and a.body_file and not gaps and (gap := body_changed_on_github(ctx, cwd, url, body)):
+        gaps.append(gap)
     if a.simplify_skipped:
         print(f"simplify skipped: {a.simplify_skipped}")
     hits = private_name_hits(base, ctx.branch, f"{a.title or ''}\n{body}", cwd)
@@ -2025,21 +2105,170 @@ def cmd_open(a):
         gaps.append(f"this repo is public and the PR would publish names listed in {PRIVATE_WORDS}:\n  "
                     + "\n  ".join(hits) + "\n  reword them; a name in an earlier commit needs that commit rewritten")
     if gaps:
-        raise Fail("not opened, nothing pushed. Fix all of this, then run it again:\n- " + "\n- ".join(gaps))
+        raise Fail(f"{'not opened' if new else 'PR not updated'}, nothing pushed. Fix all of this, then run it again:\n- " + "\n- ".join(gaps))
     git("push", "-q", "-u", "origin", ctx.branch, cwd=cwd)
-    if not url or pr.get("state") == "CLOSED":
+    edits = [*(["--title", a.title] if a.title else []), *(["--body", body] if body else [])]
+    if new:
         args = ["pr", "create", "--head", head, "--base", base]
-        if a.title:
-            args += ["--title", a.title]
-        if body:
-            args += ["--body", body]
+        args += edits
         if not (a.title and body):
             args.append("--fill")
         if a.draft:
             args.append("--draft")
         url = create_pr(args, cwd, head)
+        with contextlib.suppress(Fail, subprocess.TimeoutExpired):   # the PR is open, whatever this read does
+            body = body or live_body(cwd, url)   # what --fill took from the commits
+    elif edits:
+        gh("pr", "edit", url, *edits, cwd=cwd)
+        print(f"updated the PR's {' and '.join(e[2:] for e in edits[::2])}")
+    if body:
+        save_state(ctx, ctx.branch, {**load_state(ctx, ctx.branch, int(url.rsplit("/", 1)[1])), "body": body_mark(body)})
     print(url)
     return done("open", "ok", url)
+
+
+def what_blocks(cwd, pr, required):
+    """Everything between an open PR and its merge, not only the first thing as `watch` reports it."""
+    owner, repo = pr_owner_repo(pr)
+    named = lambda cs: ", ".join(str(check_name(c)) for c in cs[:6]) + (", ..." if len(cs) > 6 else "")
+    out = ["still a draft"] if pr.get("isDraft") else []
+    failed, running = split_checks(pr)
+    try:
+        replaced = replaced_checks(failed, lambda: newest_runs(cwd, pr.get("headRefOid") or "", owner, repo))
+    except _Retry:
+        replaced = []
+    if failed := [c for c in failed if c not in replaced]:
+        out.append(f"{len(failed)} check(s) failed: {named(failed)}")
+    if running := running + replaced:
+        out.append(f"{len(running)} check(s) running: {named(running)}")
+    checks = live_checks(pr)
+    if missing := sorted((required or set()) - {check_name(c) for c in checks}):
+        out.append(f"required check(s) not reported yet: {', '.join(missing)}")
+    elif not checks:
+        out.append("no checks reported (CI has not started, or none runs for this change)")
+    if pr.get("mergeable") == "CONFLICTING" or pr.get("mergeStateStatus") == "DIRTY":
+        out.append(f"conflicts with {pr.get('baseRefName')}")
+    elif pr.get("mergeStateStatus") == "BEHIND":   # GitHub says so only where the base takes no PR that is behind it
+        out.append(f"behind {pr.get('baseRefName')}, which takes only up-to-date branches")
+    elif "UNKNOWN" in (pr.get("mergeable"), pr.get("mergeStateStatus")):
+        out.append("GitHub is still working out whether it can merge; ask again")
+    try:
+        if n := unresolved_threads(cwd, pr["number"], owner, repo)[0]:
+            out.append(f"{n} unresolved review thread(s): pr-flow threads {pr['url']}")
+    except (Fail, subprocess.TimeoutExpired) as e:
+        out.append(f"review threads could not be read ({e})")
+    if pr.get("reviewDecision") == "CHANGES_REQUESTED":
+        out.append("a reviewer asked for changes")
+    out += [f"waits on a person: {gate}" for gate in human_gated(pr)]
+    if not out and pr.get("mergeStateStatus") == "BLOCKED":
+        out.append("blocked by a branch-protection rule")
+    return out
+
+
+def carries_a_stack(cwd, pr):
+    """Whether a PR into this one's head branch is stacked on it: not on a fork's branch, which may carry the name of one
+    here, nor on a long-lived branch, which has a release PR open while work goes into it."""
+    return not pr["isCrossRepository"] and not protected(cwd, pr["headRefName"])
+
+
+def stack_urls(cwd, prs):
+    """URLs of the open PRs below or above one of `prs` in a stack, without `prs` themselves."""
+    known = {pr["url"] for pr in prs}
+    out = []
+    for owner, repo in {pr_owner_repo(pr) for pr in prs}:
+        rows = json.loads(gh("pr", "list", "-R", f"{owner}/{repo}", "--state", "open", "--limit", "1000", "--json",
+                             "url,headRefName,baseRefName,isCrossRepository", cwd=cwd))
+        heads = {r["headRefName"]: r for r in rows if carries_a_stack(cwd, r)}
+        todo = [r for r in rows if r["url"] in known]
+        while todo:
+            r = todo.pop()
+            near = [heads[r["baseRefName"]]] if r["baseRefName"] in heads else []
+            if heads.get(r["headRefName"]) is r:
+                near += [above for above in rows if above["baseRefName"] == r["headRefName"]]
+            new = [n for n in near if n["url"] not in known]
+            known |= {n["url"] for n in new}
+            out += [n["url"] for n in new]
+            todo += new
+    return out
+
+
+def cmd_status(a):
+    cwd = Path.cwd()
+    ctx = repo_ctx(cwd)
+    refs = a.prs
+    if not refs and (protected(ctx.main_root, ctx.branch) or ctx.branch == "HEAD"):
+        refs = gh("pr", "list", "--author", "@me", "--state", "open", "--limit", "100", "--json", "url", "--jq", ".[].url",
+                  cwd=cwd).split()
+        if not refs:
+            return done("status", "ok", "you have no open PR in this repo")
+    with ThreadPoolExecutor(6) as pool:
+        prs = list(pool.map(lambda ref: poll(cwd, ref), refs or [None]))
+        prs += pool.map(lambda url: poll(cwd, url), stack_urls(cwd, [pr for pr in prs if pr["state"] == "OPEN"]))
+        prs = list({pr["url"]: pr for pr in prs}.values())
+        by_head = {(pr_owner_repo(pr), pr["headRefName"]): pr for pr in prs
+                   if pr["state"] == "OPEN" and carries_a_stack(cwd, pr)}
+
+        def below(pr):
+            """The PRs `pr` is stacked on, the lowest first."""
+            chain = []
+            while (pr := by_head.get((pr_owner_repo(pr), pr["baseRefName"]))) and pr not in chain:
+                chain.insert(0, pr)
+            return chain
+
+        prs.sort(key=lambda pr: (pr_owner_repo(pr), [p["number"] for p in [*below(pr), pr]]))
+        required = functools.cache(lambda base, owner, repo: required_checks(cwd, base, owner, repo))
+        blocks = list(pool.map(lambda pr: what_blocks(cwd, pr, required(pr["baseRefName"], *pr_owner_repo(pr)))
+                               if pr["state"] == "OPEN" else [], prs))
+    ready = 0
+    for pr, why in zip(prs, blocks):
+        under = below(pr)
+        why += [f"merge {under[-1]['url']} first: it is stacked on that"] if under else []
+        print(f"{pr['url']}  {pr.get('title', '')}")
+        if pr["state"] != "OPEN":
+            print(f"  {pr['state'].lower()}")
+            continue
+        ready += not why
+        print("".join(f"  - {w}\n" for w in why) or "  ready to merge\n", end="")
+    return done("status", "ok", f"{ready} of {len(prs)} ready to merge; listed in merge order")
+
+
+REPLY_M = ("mutation($t:ID!,$b:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$t,body:$b})"
+           "{comment{url}}}")
+RESOLVE_M = "mutation($t:ID!){resolveReviewThread(input:{threadId:$t}){thread{isResolved}}}"
+COMMENT_CHARS = 2000
+
+
+def cmd_threads(a):
+    cwd = Path.cwd()
+    pr = poll(cwd, a.pr)
+    threads = {t["id"]: t for t in review_threads(cwd, pr["number"], *pr_owner_repo(pr)) if not t.get("isResolved")}
+    if bool(a.reply) != bool(a.body_file):
+        raise Fail("--reply <thread id> and --body-file <path> go together")
+    # GitHub takes any thread's id, so a wrong one would answer or close a thread on another PR.
+    if unknown := [t for t in [*([a.reply] if a.reply else []), *a.resolve] if t not in threads]:
+        raise Fail(f"not an unresolved review thread of {pr['url']}: {', '.join(unknown)}; nothing was sent")
+    if a.reply:
+        body = read_body(a.body_file)
+        if not body.strip():
+            raise Fail(f"--body-file {a.body_file} is empty; nothing was sent")
+        sent = graphql(cwd, REPLY_M, "-f", f"t={a.reply}", "-f", f"b={body}")
+        print(f"replied: {sent['addPullRequestReviewThreadReply']['comment']['url']}")
+    for t in dict.fromkeys(a.resolve):
+        graphql(cwd, RESOLVE_M, "-f", f"t={t}")
+        print(f"resolved: {t}")
+        del threads[t]
+    if not (a.reply or a.resolve):
+        for t in threads.values():
+            print(f"--- {t['id']}  {t['path']}:{t.get('line') or t.get('originalLine') or '-'}"
+                  + ("  (outdated)" if t.get("isOutdated") else ""))
+            comments = t["comments"]["nodes"]
+            for c in comments:
+                body = c["body"].strip()
+                cut = f"\n... {len(body) - COMMENT_CHARS} more characters" if len(body) > COMMENT_CHARS else ""
+                print(f"{(c.get('author') or {}).get('login', 'ghost')} {c['url']}\n{body[:COMMENT_CHARS]}{cut}\n")
+            if (more := t["comments"]["totalCount"] - len(comments)) > 0:
+                print(f"... {more} more replies")
+    return done("threads", "ok", f"{len(threads)} unresolved on {pr['url']}")
 
 
 def cmd_teardown(a):
@@ -2111,10 +2340,10 @@ def main(argv=None):
                     help="start even though the main checkout has uncommitted changes, leaving them "
                          "on main untouched (e.g. another session's work)")
     s.set_defaults(fn=cmd_start)
-    o = sub.add_parser("open", help="push the branch and open (or reuse) its PR")
+    o = sub.add_parser("open", help="push the branch and open its PR, or update the one it has")
     o.add_argument("--title")
     o.add_argument("--body-file", metavar="PATH",
-                   help="the PR body, or - for stdin; with git config pr-flow.strictOpen a new PR's needs a `Verified by: <command> (<result>)` line and a "
+                   help="the PR body, or - for stdin; replaces the body of a PR that is open already; with git config pr-flow.strictOpen a new PR's needs a `Verified by: <command> (<result>)` line and a "
                         "`Live: <what you exercised on the real path>` line (or `Live: NOT run — <why>`, `Live: n/a — <why>`)")
     o.add_argument("--draft", action="store_true")
     o.add_argument("--simplify-skipped", metavar="REASON",
@@ -2131,7 +2360,10 @@ def main(argv=None):
                         "repeat for several; for a class of PR the user standing-approved")
     m.add_argument("--draft", action="store_true",
                    help="watch a draft PR's CI; reports ci-green-awaiting-review, never green, so it never merges")
-    w.add_argument("--timeout", type=float, default=3600)
+    w.add_argument("--await-approval", action="store_true",
+                   help="with --merge: once CI is green, wait for a person's approval and then merge, even in a repo that "
+                        "does not require one; looks every 5 minutes")
+    w.add_argument("--timeout", type=float, help="seconds before giving up (default: 3600, with --await-approval 86400)")
     w.add_argument("--interval", type=float, default=15)
     w.add_argument("--interval-max", type=float, default=60)
     w.add_argument("--no-checks-grace", type=float, default=300,
@@ -2142,6 +2374,16 @@ def main(argv=None):
     w.add_argument("--no-checks-poll", type=float, default=15,
                     help="poll interval cap while the rollup is empty (no backoff toward --interval-max)")
     w.set_defaults(fn=cmd_watch)
+    st = sub.add_parser("status", help="everything that still blocks each PR, with its stack, in merge order")
+    st.add_argument("prs", nargs="*", metavar="PR", help="PR numbers or URLs (default: the checked-out branch's PR; on the "
+                                                         "main branch, your open PRs in this repo)")
+    st.set_defaults(fn=cmd_status)
+    th = sub.add_parser("threads", help="list a PR's unresolved review threads, or reply to or resolve one")
+    th.add_argument("pr", nargs="?", help="PR number or URL (default: the checked-out branch's PR)")
+    th.add_argument("--reply", metavar="ID", help="reply to this thread with --body-file")
+    th.add_argument("--body-file", metavar="PATH", help="the reply, or - for stdin")
+    th.add_argument("--resolve", metavar="ID", action="append", default=[], help="resolve this thread; repeat for several")
+    th.set_defaults(fn=cmd_threads)
     t = sub.add_parser("teardown", help="remove the worktree and delete the merged branch")
     t.add_argument("branch", nargs="?")
     t.set_defaults(fn=cmd_teardown)

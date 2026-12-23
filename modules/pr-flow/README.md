@@ -15,7 +15,9 @@ Global option: `-C <path>` (before the verb, like `git -C`) runs any verb as if 
 
 - `pr-flow start (<slug> [--base <branch>] | --pr <number|url>) [--carry [<path>...] | --leave-dirty]`
 - `pr-flow open [--title <title>] --body-file <path|-> [--draft] [--simplify-skipped <reason>]`
-- `pr-flow watch [<number|url>] [--merge | --merge-if-only <prefix>... | --draft]`
+- `pr-flow watch [<number|url>] [--merge | --merge-if-only <prefix>... | --draft] [--await-approval]`
+- `pr-flow status [<number|url>...]`
+- `pr-flow threads [<number|url>] [--reply <id> --body-file <path|->] [--resolve <id>...]`
 - `pr-flow teardown [branch | slug]`
 - `pr-flow gc [--dry-run]`
 
@@ -65,13 +67,18 @@ so parallel starts in one repo queue instead of failing on git's no-retry locks
 
 `open` checks everything before it pushes and names all that is missing in one refusal.
 
+For a branch whose PR is open already, `open` pushes, and `--title` and `--body-file` replace the PR's
+title and body under the same checks (without them its text is left alone). When the body on GitHub is not
+the one `open` wrote last, somebody edited it: `open` saves it to a file, names the file and refuses once,
+so the next run replaces a text that was looked at.
+
 **Strict mode** is off by default. `git config --global pr-flow.strictOpen true` turns it on for
 every repo (without `--global`, for one). `open` then also asks for:
 
 - a `Verified by:` line in a new PR's body (`--body-file <path>`, or `-` for stdin) naming the
   commands run, and a `Live:` line naming the entry point and scenario exercised on the real path
   (or `Live: NOT run — <why>` / `Live: n/a — <why>`), each as a `<label>:` line or a `## <label>`
-  heading with content under it. Reusing an open PR sets no body and skips this check.
+  heading with content under it. `open` without `--body-file` leaves an open PR's body alone and skips this check.
 - a `/simplify` pass over more than 50 added + deleted lines of code, marked by a `Simplified:`
   trailer (`git commit --trailer 'Simplified: <what /simplify cut>'`). Only the commits after the
   newest one with that trailer count, and merges of the base do not. Tests, stories, prose (`*.md`,
@@ -111,6 +118,11 @@ number or URL (`pr-flow watch 42`). On main without a PR named, it refuses and n
   `UI Tests` (Chromatic) status, or a required review on a `BLOCKED` PR, ends
   `ci-green-awaiting-review` (16) instead of waiting out the timeout. `--merge` does not
   merge it.
+- **Waiting for approval**: `--merge --await-approval` keeps watching once CI is green, looks every five
+  minutes and merges when a person has approved, whether or not the repo requires it (a bot's approval does
+  not count). In a repo that requires none, the approval must be of the PR's newest commit; where reviews
+  are required, the repo's own rule says whether a push voids an approval. A failed check, a conflict or a requested change still ends it. The timeout is 24 hours
+  unless `--timeout` is given, and then it ends `ci-green-awaiting-review`.
 - **Drafts**: `--draft` watches a draft PR's CI and reports failures as usual, but a green
   ends `ci-green-awaiting-review`, so it never merges (it excludes `--merge`). Under `--merge`,
   or `--merge-if-only` when every changed path is covered, a draft is marked ready
@@ -145,6 +157,18 @@ number or URL (`pr-flow watch 42`). On main without a PR named, it refuses and n
   run is printed. A plain `green` (no merge flag) names `pr-flow watch --merge` as the way to merge on the user's go.
 - **Sync hints**: conflict and behind-base hints tell the agent to rebase +
   `push --force-with-lease` on rebase-only repos or stacked branches, and merge otherwise.
+
+## Status & review threads
+
+`status` prints everything that still blocks each PR, not only the first thing: draft, failed and running
+checks, required checks not reported yet, conflicts, unresolved threads, requested changes, and what waits
+on a person. It covers the checked-out branch's PR, the PRs named, or on the main branch your open PRs in
+the repo. It adds every open PR of the same stack and lists them in merge order. It reads once, changes
+nothing and always exits 0 when it could read; `watch` stays the verdict to act on.
+
+`threads` lists a PR's unresolved review threads with their id, place and comments. `--reply <id>
+--body-file <path>` answers one, `--resolve <id>` closes one. An id that is not an unresolved thread of that
+PR stops the command before anything is sent.
 
 ## Teardown & GC
 

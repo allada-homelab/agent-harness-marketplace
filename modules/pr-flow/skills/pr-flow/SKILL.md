@@ -102,6 +102,13 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
    tracker integration needs a bare key on a magic-word line (Linear's
    `Fixes TEAM-123`, which Linear Release misses once it is linked), keep that
    line bare as the template says and add a separate link line right under it.
+   **Changing an open PR's text:** run `open` again with `--title` or `--body-file`;
+   it pushes and replaces them under the same checks. If somebody edited the body on
+   GitHub (an attached video counts), it refuses once and saves their version: put
+   what must stay into your file, then run it again.
+   **What still blocks a PR** (and its stack, in merge order): `pr-flow status
+   [<number|url>...]`, one read, instead of `gh pr view --json`. On the main branch
+   it covers the user's open PRs in the repo.
 5. **Watch** — `pr-flow watch`, after every push, before reporting it: a push
    alone is not a result, and `watch` confirms the PR head matches the commit
    you pushed. Run `watch` from outside the worktree (using `-C <worktree>`):
@@ -127,11 +134,17 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
      otherwise.
    - `review` (12): unresolved review threads, changes requested, or
      branch-protection block. Address threads (bots included) or the blocking
-     condition, push, reply, watch again.
+     condition, push, reply, watch again. `pr-flow threads` lists them with their
+     ids; answer with `--reply <id> --body-file <path>` and close with `--resolve
+     <id>`. Close a thread only when its point is dealt with, and answer on someone
+     else's PR only when the user said so.
    - `ci-green-awaiting-review` (16): every automated check passed and only a
      person's step is left — a required review, an approval check
      (`ownership`, Chromatic's `UI Review`/`UI Tests`), or a draft still to be
      marked ready. Not a fix and not merge-ready: report what it waits on and stop.
+     When the user already said to merge it once approved, run `pr-flow watch --merge
+     --await-approval` in the background instead: it waits up to 24 hours for a
+     person's approval, then merges.
    - `closed` (13): stop and report.
    - `timeout` (14): nothing finished within the hour, or GitHub kept the
      head's mergeability `UNKNOWN`; watch again.
