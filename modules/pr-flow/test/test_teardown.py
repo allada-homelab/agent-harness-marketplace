@@ -5,6 +5,7 @@ import time
 
 import pytest
 from pr_flow_testlib import gh_calls, git, run
+from test_sync import flaky_git
 from test_watch import pr, check, last
 
 
@@ -960,6 +961,53 @@ def test_teardown_discard_drops_backups_older_than_a_month(repo):
     assert discard(root, "w").returncode == 0
     kept = git("for-each-ref", "--format=%(refname)", "refs/pr-flow-backup", cwd=root)
     assert "20200101" not in kept and "29990101" in kept and "local/feat/w" in kept
+
+
+def test_teardown_discard_stops_when_origin_cannot_be_read(repo, tmp_path):
+    root, origin = repo
+    wt, _ = pushed_pr_branch(repo, "w", ["work"])
+    r = run("teardown", "w", "--discard", cwd=root, env=flaky_git(tmp_path), replay={"pr_authors": ["me"]})
+    assert r.returncode == 2 and "could not read origin" in r.stderr
+    assert wt.exists() and git("branch", "--list", "feat/w", cwd=origin)
+
+
+def test_teardown_discard_never_deletes_a_commit_pushed_after_the_backup(repo, tmp_path):
+    root, origin = repo
+    pushed_pr_branch(repo, "w", ["work"])
+    path = tmp_path / "git-race"   # somebody pushes just before the delete goes out
+    path.write_text(f'#!/bin/sh\ncase "$*" in *--delete*) git --git-dir={origin} update-ref refs/heads/feat/w '
+                    f'"$(git --git-dir={origin} commit-tree -p feat/w -m theirs feat/w^{{tree}})";; esac\nexec git "$@"\n')
+    path.chmod(0o755)
+    r = run("teardown", "w", "--discard", cwd=root, env={"PR_FLOW_GIT": str(path)}, replay={"pr_authors": ["me"]})
+    assert "could not delete remote branch" in r.stderr, r.stderr
+    assert git("log", "-1", "--format=%s", "feat/w", cwd=origin) == "theirs"
+
+
+@pytest.mark.parametrize("work", ["none", "commit", "edit"])
+def test_teardown_discard_refuses_work_in_a_repository_inside_the_worktree(repo, tmp_path, work):
+    root, _ = repo
+    lib = tmp_path / "lib"
+    subprocess.run(["git", "init", "-q", str(lib)], check=True)
+    ids = ("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "protocol.file.allow=always")
+    git(*ids, "commit", "-q", "--allow-empty", "-m", "lib", cwd=lib)
+    wt, _ = pushed_pr_branch(repo, "w", ["work"])
+    git(*ids, "submodule", "add", "-q", str(lib), "lib", cwd=wt)
+    if work == "commit":
+        git(*ids, "commit", "-q", "--allow-empty", "-m", "only here", cwd=wt / "lib")
+    elif work == "edit":
+        (wt / "lib" / "f").write_text("x\n")
+    r = discard(root, "w")
+    assert (r.returncode, wt.exists()) == ((0, False) if work == "none" else (2, True)), r.stderr
+    assert work == "none" or "repository of its own" in r.stderr
+
+
+def test_teardown_discard_refuses_a_branch_in_the_middle_of_a_rebase(repo):
+    root, _ = repo
+    wt, _ = pushed_pr_branch(repo, "w", ["work"])
+    subprocess.run(["git", "-c", "sequence.editor=sed -i.bak s/^pick/edit/", "rebase", "-q", "-i", "HEAD~1"], cwd=wt,
+                   capture_output=True, check=True)
+    r = discard(root, "w")
+    assert r.returncode == 2 and "middle of a rebase" in r.stderr and "kept for" not in r.stdout and wt.exists()
 
 
 @pytest.mark.parametrize("approved, rc", [("head", 0), ("0123456789", 2)])

@@ -1,3 +1,4 @@
+import shutil
 import subprocess
 
 import pytest
@@ -7,6 +8,7 @@ URL = "https://github.com/o/r/pull/"
 
 
 def commit(wt, name, text, message=None):
+    (wt / name).parent.mkdir(exist_ok=True)
     (wt / name).write_text(text)
     git("add", name, cwd=wt)
     git("commit", "-q", "-m", message or f"{name}: {text.strip()[:20]}", cwd=wt)
@@ -44,6 +46,15 @@ def subjects(root, span):
 
 def backups(root):
     return git("for-each-ref", "--format=%(refname) %(objectname)", "refs/pr-flow-backup", cwd=root).splitlines()
+
+
+def resolve(wt, said, name):
+    """Run the rebase that `sync` named for this worktree and resolve its conflict in file `name`."""
+    p = subprocess.run(said.split(f"{wt}: ")[1].split(", resolve")[0].split(), cwd=wt, capture_output=True, text=True)
+    assert p.returncode, "the named command must stop at the same conflict"
+    (wt / name).write_text("both\n")
+    git("add", name, cwd=wt)
+    git("-c", "core.editor=true", "rebase", "--continue", cwd=wt)
 
 
 def sync(root, *args, **replay):
@@ -117,12 +128,7 @@ def test_sync_stops_at_the_first_conflict_and_goes_on_after_it_is_resolved(stack
     assert git("merge-base", "--is-ancestor", "main", "feat/a", cwd=origin) == ""
     assert (tip(origin, "feat/b"), tip(origin, "feat/c")) == (old_b, old_c)
     assert f"{URL}2: " in r.stdout and f"not reached: {URL}3" in r.stdout
-    by_hand = r.stdout.split(f"{wts['b']}: ")[1].split(", resolve")[0].split()
-    p = subprocess.run(by_hand, cwd=wts["b"], capture_output=True, text=True)
-    assert p.returncode, "the named command must stop at the same conflict"
-    (wts["b"] / "b").write_text("both\n")
-    git("add", "b", cwd=wts["b"])
-    git("-c", "core.editor=true", "rebase", "--continue", cwd=wts["b"])
+    resolve(wts["b"], r.stdout, "b")
     r = sync(root, "b", "--rebase", open_prs=prs)
     assert r.returncode == 0, r.stderr + r.stdout
     assert subjects(origin, "main..feat/c") == ["a: a", "b: b", "c: c"]
@@ -187,20 +193,186 @@ def test_sync_refuses_to_move_a_branch_under_uncommitted_changes(repo):
     assert tip(origin, "feat/w") == old and (wt / "w").read_text() == "not committed\n"
 
 
-def test_sync_stops_when_a_rebase_would_lose_what_a_merge_commit_holds(repo):
-    root, origin = repo
-    wt = layer(root, "w", w="w\n")
-    on_main(root, "news", "news\n")
+def merge_with_an_edit(wt):
     git("fetch", "-q", "origin", cwd=wt)
     git("merge", "-q", "--no-ff", "--no-commit", "origin/main", cwd=wt)
-    (wt / "only-in-the-merge").write_text("x\n")
-    git("add", "only-in-the-merge", cwd=wt)
-    git("commit", "-q", "-m", "merge main", cwd=wt)
+    commit(wt, "only-in-the-merge", "x\n", "merge main")
     git("push", "-q", "origin", "feat/w", cwd=wt)
-    on_main(root, "more", "more\n")
+
+
+@pytest.mark.parametrize("whole_conflicts", [False, True])
+def test_sync_stops_when_a_rebase_would_lose_what_a_merge_commit_holds(repo, whole_conflicts):
+    root, origin = repo
+    on_main(root, "v", "one\n")
+    wt = layer(root, "w", v="two\n")
+    commit(wt, "v", "three\n")
+    on_main(root, "news", "news\n")
+    merge_with_an_edit(wt)
+    on_main(root, *(("v", "two\n") if whole_conflicts else ("more", "more\n")))   # main took the first commit as its own
     old = tip(origin, "feat/w")
     r = sync(root, "w", "--rebase", open_prs=[row(1, "feat/w")])
     assert r.returncode == 11 and "would lose a change" in r.stdout and tip(origin, "feat/w") == old
+    sha = r.stdout.split("git show --remerge-diff ")[1].split(")")[0]
+    assert "only-in-the-merge" in git("show", "--remerge-diff", sha, cwd=wt)
+
+
+def test_sync_never_guesses_about_commits_that_left_the_branch_below(repo):
+    # A PR split in two: a2 moves from feat/a up into feat/b. A commit amended out of feat/a looks the same.
+    root, origin = repo
+    a = layer(root, "a", a1="a1\n", a2="a2\n")
+    b = layer(root, "b", "feat/a", b1="b1\n")
+    git("reset", "-q", "--hard", "HEAD~1", cwd=a)
+    git("push", "-q", "--force-with-lease", "origin", "feat/a", cwd=a)
+    on_main(root, "news", "news\n")
+    old, prs = tip(origin, "feat/b"), [row(1, "feat/a"), row(2, "feat/b", "feat/a")]
+    r = sync(root, "a", "--rebase", open_prs=prs)
+    assert r.returncode == 11 and "a2: a2" in r.stdout and tip(origin, "feat/b") == old
+    keep, drop = (part.split(" keeps")[0].split(" leaves")[0].split() for part in r.stdout.split(f"{b}: ")[1].split(", ")[:2])
+    git(*drop[1:], cwd=b)
+    assert subjects(root, "feat/a..feat/b") == ["b1: b1"]
+    git("reset", "-q", "--hard", old, cwd=b)
+    git(*keep[1:], cwd=b)
+    r = sync(root, "a", "--rebase", open_prs=prs)
+    assert r.returncode == 0, r.stderr + r.stdout
+    assert subjects(origin, "feat/a..feat/b") == ["a2: a2", "b1: b1"]
+
+
+def test_sync_leaves_a_long_lived_branch_alone(repo):
+    root, origin = repo
+    git("push", "-q", "origin", "main:dev", cwd=root)
+    layer(root, "a", a="a\n")
+    on_main(root, "news", "news\n")
+    old = tip(origin, "dev")
+    r = sync(root, "a", "--rebase", open_prs=[row(1, "feat/a"), row(2, "dev", "feat/a")])
+    assert r.returncode == 0 and tip(origin, "dev") == old and f"left alone: {URL}2" in r.stderr, r.stderr
+
+
+def test_sync_treats_a_conflict_without_a_named_file_as_a_conflict(repo):
+    root, origin = repo
+    (root / "dir").mkdir()
+    for n in "1234":
+        (root / "dir" / n).write_text(f"{n}\n" * 20)
+    git("add", "dir", cwd=root)
+    git("commit", "-q", "-m", "dir", cwd=root)
+    git("push", "-q", "origin", "main", cwd=root)
+    layer(root, "w", **{"dir/new": "new\n"})
+    for to, names in ("x", "12"), ("y", "34"):
+        (root / to).mkdir()
+        for n in names:
+            git("mv", f"dir/{n}", f"{to}/{n}", cwd=root)
+    git("commit", "-q", "-m", "split", cwd=root)
+    git("push", "-q", "origin", "main", cwd=root)
+    old = tip(origin, "feat/w")
+    for args in [], ["--rebase"]:
+        assert sync(root, "w", *args, open_prs=[row(1, "feat/w")]).returncode == 11
+    assert tip(origin, "feat/w") == old
+
+
+@pytest.mark.parametrize("case", ["main checkout", "untracked", "rebase", "folder gone"])
+def test_sync_checks_every_worktree_before_it_pushes(repo, case):
+    root, origin = repo
+    a, b = layer(root, "a", a="a\n"), layer(root, "b", "feat/a", b="b\n")
+    on_main(root, "news", "news\n")
+    if case == "main checkout":
+        assert run("teardown", "b", "--discard", cwd=root).returncode == 0
+        git("checkout", "-q", "-b", "feat/b", "origin/feat/b", cwd=root)
+        (root / "b").write_text("not committed\n")
+    elif case == "untracked":
+        (b / "news").write_text("mine\n")
+    elif case == "rebase":
+        subprocess.run(["git", "-c", "sequence.editor=sed -i.bak s/^pick/edit/", "rebase", "-q", "-i", "HEAD~1"], cwd=b,
+                       capture_output=True, check=True)
+    else:
+        shutil.rmtree(b)
+    old = tip(origin, "feat/a"), tip(origin, "feat/b")
+    r = sync(root, "a", "--rebase", open_prs=[row(1, "feat/a"), row(2, "feat/b", "feat/a")])
+    assert r.returncode == 2 and "nothing was changed" in r.stderr, r.stderr + r.stdout
+    assert (tip(origin, "feat/a"), tip(origin, "feat/b")) == old and git("rev-parse", "HEAD", cwd=a) == old[0]
+
+
+def test_sync_keeps_a_commit_made_while_it_pushes(repo):
+    root, origin = repo
+    layer(root, "a", a="a\n")
+    b = layer(root, "b", "feat/a", b="b\n")
+    on_main(root, "news", "news\n")
+    hook = root / ".git" / "hooks" / "pre-push"
+    hook.write_text(f"#!/bin/sh\nunset $(git rev-parse --local-env-vars)\ncd {b} && echo x > fresh && git add fresh && git commit -qm fresh\n")
+    hook.chmod(0o755)
+    prs = [row(1, "feat/a"), row(2, "feat/b", "feat/a")]
+    r = sync(root, "a", "--rebase", open_prs=prs)
+    assert r.returncode == 2 and "feat/b (it moved to" in r.stderr and (b / "fresh").exists(), r.stderr
+    hook.unlink()
+    git(*r.stderr.split(f"{b}: git ")[1].split(), cwd=b)
+    assert subjects(root, "origin/feat/b..feat/b") == ["fresh"]
+    assert sync(root, "a", "--rebase", open_prs=prs).returncode == 0
+    assert subjects(origin, "feat/a..feat/b") == ["b: b", "fresh"]
+
+
+def flaky_git(tmp_path):
+    """A git whose first `ls-remote` fails, as with a dropped connection."""
+    path, failed = tmp_path / "git-flaky", tmp_path / "failed"
+    path.write_text(f'#!/bin/sh\nif [ "$1" = ls-remote ] && [ ! -e {failed} ]; then touch {failed}; exit 128; fi\nexec git "$@"\n')
+    path.chmod(0o755)
+    return {"PR_FLOW_GIT": str(path)}
+
+
+def test_sync_changes_nothing_when_origin_cannot_be_read(stack, tmp_path):
+    root, origin, wts, prs = stack
+    old = tip(origin, "feat/b"), git("rev-parse", "HEAD", cwd=wts["a"])
+    r = run("sync", "a", "--rebase", cwd=root, env=flaky_git(tmp_path), replay={"open_prs": prs})
+    assert r.returncode == 2 and "nothing was changed" in r.stderr
+    assert (tip(origin, "feat/b"), git("rev-parse", "HEAD", cwd=wts["a"])) == old
+
+
+@pytest.mark.parametrize("args, rc", [([], 2), (["--rebase"], 0)])
+def test_sync_of_commits_that_were_never_pushed_needs_the_go_and_keeps_a_backup(repo, args, rc):
+    root, _ = repo
+    a = layer(root, "a", a="a\n")
+    assert run("start", "b", "--base", "feat/a", cwd=root).returncode == 0
+    b = root / ".claude" / "worktrees" / "feat-b"
+    old = commit(b, "b", "b\n")
+    commit(a, "a", "a2\n")
+    git("push", "-q", "origin", "feat/a", cwd=a)
+    r = sync(root, "b", *args, open_prs=[row(1, "feat/a")])
+    assert r.returncode == rc, r.stderr
+    assert (git("rev-parse", "HEAD", cwd=b) == old) == (rc == 2)
+    assert [line.split()[1] for line in backups(root)] == ([] if rc else [old]) and ("nothing to push" in r.stdout) == (rc == 0)
+
+
+def test_sync_leaves_out_a_merged_prs_commits_when_it_got_more_after_the_branch_was_made(repo):
+    root, origin = repo
+    a = layer(root, "a", a="a\n", dropped="x\n")
+    layer(root, "b", "feat/a", b="b\n")
+    git("rm", "-q", "dropped", cwd=a)
+    git("commit", "-q", "-m", "review: drop it", cwd=a)
+    head = git("rev-parse", "HEAD", cwd=a)
+    git("merge", "-q", "--squash", "feat/a", cwd=root)
+    git("commit", "-q", "-m", "a, squashed", cwd=root)
+    git("push", "-q", "origin", "main", cwd=root)
+    r = sync(root, "b", "--rebase", open_prs=[row(2, "feat/b")], merged_heads=["0" * 40, head])
+    assert r.returncode == 0 and "left out" in r.stdout and "dropped: x" in r.stdout, r.stderr + r.stdout
+    assert subjects(origin, "main..feat/b") == ["b: b"]
+
+
+def test_sync_names_steps_that_work_when_the_local_branch_is_behind(repo, tmp_path):
+    root, origin = repo
+    wt = layer(root, "w", v="mine\n")
+    other = tmp_path / "other"
+    subprocess.run(["git", "clone", "-q", "-b", "feat/w", str(origin), str(other)], check=True)
+    git("config", "user.email", "o@example.com", cwd=other)
+    git("config", "user.name", "o", cwd=other)
+    commit(other, "theirs", "theirs\n")
+    git("push", "-q", "origin", "feat/w", cwd=other)
+    on_main(root, "v", "main\n")
+    prs = [row(1, "feat/w")]
+    r = sync(root, "w", "--rebase", open_prs=prs)
+    assert r.returncode == 11
+    first, rest = r.stdout.split(f"{wt}: ")[1].split(", ", 1)
+    git(*first.split()[1:], cwd=wt)
+    resolve(wt, f"{wt}: {rest}", "v")
+    r = sync(root, "w", "--rebase", open_prs=prs)
+    assert r.returncode == 0, r.stderr
+    assert subjects(origin, "main..feat/w") == ["v: mine", "theirs: theirs"]
 
 
 @pytest.mark.parametrize("branch", ["main", "nope"])
