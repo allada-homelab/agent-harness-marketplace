@@ -538,3 +538,67 @@ def test_open_lets_a_commit_remove_a_listed_name(listed):
     commit(content="gone\n", message="b")
     r = open_()
     assert r.returncode == 0, r.stderr
+
+
+OPEN_PR = {"pr_url": "https://github.com/o/r/pull/3"}
+
+
+def edits(wt):
+    return [c[3:] for c in gh_calls(wt) if c[:2] == ["pr", "edit"]]
+
+
+def test_open_updates_the_body_and_title_of_an_open_pr(repo):
+    wt = committed_worktree(repo, "upd")
+    text = "New.\n\nVerified by: x (ok)\nLive: n/a — docs\n"
+    r = run("open", "--title", "T", *body(wt, text), cwd=wt, replay=OPEN_PR)
+    assert r.returncode == 0 and "updated the PR's title and body" in r.stdout, r.stderr
+    assert edits(wt) == [["--title", "T", "--body", text]]
+
+
+def test_open_without_a_body_leaves_an_open_prs_text_alone(repo):
+    wt = committed_worktree(repo, "leave")
+    r = run("open", cwd=wt, replay={**OPEN_PR, "live_body": "theirs"})
+    assert r.returncode == 0 and edits(wt) == []
+
+
+def test_open_holds_the_new_body_of_an_open_pr_to_the_same_checks(repo):
+    wt = committed_worktree(repo, "same")
+    r = run("open", *body(wt, "Only words.\n"), cwd=wt, replay=OPEN_PR)
+    assert r.returncode == 2 and "PR not updated" in r.stderr and "`Live:` line" in r.stderr and edits(wt) == []
+
+
+def test_open_does_not_overwrite_a_body_somebody_edited_until_it_was_shown(repo):
+    wt = committed_worktree(repo, "edited")
+    r = run("open", *body(wt), cwd=wt, replay={**OPEN_PR, "live_body": "With a video"})
+    assert r.returncode == 2 and edits(wt) == []
+    saved = r.stderr.split("saved in ")[1].split(": put")[0]
+    assert open(saved).read() == "With a video"
+    r = run("open", *body(wt), cwd=wt, replay={**OPEN_PR, "live_body": "With a video, edited again"})
+    assert r.returncode == 2 and edits(wt) == []
+    r = run("open", *body(wt), cwd=wt, replay={**OPEN_PR, "live_body": "With a video, edited again\r\n"})
+    assert r.returncode == 0 and len(edits(wt)) == 1, r.stderr
+
+
+def test_open_replaces_the_body_it_wrote_itself_without_asking(repo):
+    wt = committed_worktree(repo, "own")
+    text = "One.\n\nVerified by: x (ok)\nLive: n/a — docs\n"
+    assert run("open", *body(wt, text), cwd=wt, replay={"pr_url": ""}).returncode == 0
+    r = run("open", *body(wt, text.replace("One", "Two")), cwd=wt,
+            replay={"pr_url": "https://github.com/o/r/pull/7", "live_body": text.replace("\n", "\r\n")})
+    assert r.returncode == 0 and len(edits(wt)) == 1, r.stderr
+
+
+def test_open_knows_the_body_that_fill_took_from_the_commits(repo):
+    wt = committed_worktree(repo, "fill")
+    git("config", "pr-flow.strictOpen", "false", cwd=wt)
+    made = {"live_body": "From the commit."}
+    assert run("open", cwd=wt, replay={"pr_url": "", **made}).returncode == 0
+    r = run("open", *body(wt), cwd=wt, replay={"pr_url": "https://github.com/o/r/pull/7", **made})
+    assert r.returncode == 0 and len(edits(wt)) == 1, r.stderr
+
+
+def test_open_refuses_an_empty_body_for_an_open_pr(repo):
+    wt = committed_worktree(repo, "empty")
+    git("config", "pr-flow.strictOpen", "false", cwd=wt)
+    r = run("open", "--body-file", "/dev/null", cwd=wt, replay=OPEN_PR)
+    assert r.returncode == 2 and "is empty" in r.stderr and edits(wt) == []

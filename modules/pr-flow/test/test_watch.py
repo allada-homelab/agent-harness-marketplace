@@ -1159,3 +1159,76 @@ def test_a_job_skipped_behind_a_rerun_one_is_not_a_pass_until_the_run_ends(repo)
     r = run("watch", "--merge", cwd=wt, replay={"job_logs": {"11": LIMIT, "22": ""}, "run_busy": 1, "pr_view": [
         pr(checks=old), pr(checks=early), pr(checks=early), pr(checks=end)]})
     assert r.returncode == 10 and "1 check(s) failed: b" in r.stdout, r.stdout + r.stderr
+
+
+NO_CI = dict(workflow_runs=0, required_checks=[])
+
+
+@pytest.mark.parametrize("review", ["", "REVIEW_REQUIRED"])
+@pytest.mark.parametrize("ci", [True, False])
+def test_await_approval_merges_only_after_a_person_approves(repo, review, ci):
+    _, wt = opened(repo)
+    head = commit(wt, "docs/a.md")
+    kw = dict(checks=[check("SUCCESS")] if ci else [], head=head)
+    waits = pr(review=review, mergeStateStatus="BLOCKED" if review else "CLEAN", **kw)
+    r = run("watch", "--merge", "--await-approval", "--no-runs-confirm", "0", cwd=wt, replay={
+        "pr_view": [waits, waits, waits, waits, pr(review=review and "APPROVED", **kw)], **({} if ci else NO_CI),
+        "approvals": [[["APPROVED", "User", head]]] if review else
+                     [[], [["APPROVED", "Bot", head]], [["APPROVED", "User", "older"]], [["APPROVED", "User", head]]]})
+    assert r.returncode == 0 and "watch merged" in last(r), r.stdout + r.stderr
+    before = gh_calls(wt)
+    before = before[:next(i for i, c in enumerate(before) if c[:2] == ["pr", "merge"])]
+    assert sum(any("latestOpinionatedReviews" in a for a in c) for c in before) == (1 if review else 4)
+    assert r.stderr.count("then merging") == 1
+
+
+def test_await_approval_leaves_an_older_approval_to_a_repo_that_requires_reviews(repo):
+    _, wt = opened(repo)
+    r = run("watch", "--merge", "--await-approval", cwd=wt, replay={
+        "pr_view": [pr(checks=[check("SUCCESS")], review="APPROVED")], "approvals": [[["APPROVED", "User", "older"]]]})
+    assert r.returncode == 0 and "watch merged" in last(r), r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("view, replay", [(pr(checks=[check("SUCCESS")]), {}), (pr(), NO_CI)])
+def test_await_approval_never_merges_unapproved(repo, view, replay):
+    _, wt = opened(repo)
+    head = commit(wt, "docs/a.md")
+    r = run("watch", "--merge", "--await-approval", "--no-runs-confirm", "0", "--timeout", "1", cwd=wt,
+            replay={"pr_view": [dict(view, headRefOid=head)], **replay})
+    assert r.returncode == 16 and not any(c[:2] == ["pr", "merge"] for c in gh_calls(wt)), r.stdout + r.stderr
+
+
+def test_a_failure_that_was_rerun_to_green_is_not_reported_when_nobody_approves(repo):
+    _, wt = opened(repo)
+    running = dict(check("", "IN_PROGRESS"), name="other")
+    r = run("watch", "--merge", "--await-approval", "--timeout", "1", cwd=wt, env={"PR_FLOW_SLEEP": "0.005"}, replay={
+        "pr_view": [pr(checks=[check("FAILURE"), running]), pr(checks=[check("SUCCESS")])]})
+    assert r.returncode == 16, r.stdout + r.stderr
+
+
+def test_await_approval_gives_up_as_awaiting_review_and_does_not_merge(repo):
+    _, wt = opened(repo)
+    r = run("watch", "--merge", "--await-approval", "--timeout", "0.3", cwd=wt, replay={
+        "pr_view": [pr(checks=[check("SUCCESS")])], "approvals": [[["CHANGES_REQUESTED", "User"]]]})
+    assert r.returncode == 16 and "waiting on an approval" in r.stdout, r.stdout
+    assert not any(c[:2] == ["pr", "merge"] for c in gh_calls(wt))
+
+
+def test_await_approval_still_ends_on_a_failed_check(repo):
+    _, wt = opened(repo)
+    r = run("watch", "--merge", "--await-approval", cwd=wt, replay={
+        "pr_view": [pr(checks=[check("SUCCESS")]), pr(checks=[check("FAILURE")], head="h2")]})
+    assert r.returncode == 10
+
+
+def test_await_approval_needs_a_merge_flag(repo):
+    _, wt = opened(repo)
+    r = run("watch", "--await-approval", cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS")])]})
+    assert r.returncode == 2 and "--merge" in r.stderr
+
+
+def test_awaiting_review_under_merge_names_the_flag_that_waits(repo):
+    _, wt = opened(repo)
+    view = pr(checks=[check("SUCCESS")], review="REVIEW_REQUIRED", mergeStateStatus="BLOCKED")
+    assert "--await-approval" in run("watch", "--merge", cwd=wt, replay={"pr_view": [view]}).stdout
+    assert "--await-approval" not in run("watch", cwd=wt, replay={"pr_view": [view]}).stdout
