@@ -5,7 +5,7 @@ State is one SQLite file under $SWITCHBOARD_HOME (default ~/.switchboard). Comma
   who [--all] | show SESSION | find TERM | whoami | doing TEXT | name NEW
   post TEXT [--to NAME] [--topic T] [--wait DUR] | reply ID TEXT | inbox [--wait DUR]
   feed [-n N] [--all] [--id N]
-  ledger add TEXT [--rollback R] [--resource RES] | ledger ls [-n N] [--resource RES] [-v]
+  ledger add TEXT [--rollback R] [--resource RES] | ledger undone ID | ledger ls [--open] [-n N] [--resource RES] [-v]
   stack|lease RES  status|join|leave|wait|acquire|renew|release|kick ...
   digest
   hook session-start|prompt|pre-tool|post-tool|stop   (reads hook JSON on stdin)
@@ -167,6 +167,13 @@ SCHEMA = [
     """
     ALTER TABLE sessions ADD COLUMN parent TEXT;
     PRAGMA user_version = 8;
+    """,
+    # When a recorded change was undone.
+    """
+    ALTER TABLE ledger ADD COLUMN undone_at REAL;
+    -- Nobody could say so before, so 0 keeps older changes from showing up as open.
+    UPDATE ledger SET undone_at = 0 WHERE kind = 'note' AND ts < strftime('%s', 'now') - 86400;
+    PRAGMA user_version = 9;
     """,
 ]
 
@@ -406,8 +413,12 @@ def adapter_for(resource: str):
 
 def default_resource() -> str:
     adapters = load_adapters()
-    if len(adapters) != 1:
-        die("`stack` needs exactly one adapter; use `switchboard lease <resource> ...`")
+    if not adapters:
+        example = Path(__file__).resolve().parent / "references" / "example-adapter.py"
+        die(f"no working adapter is installed, so nothing knows or guards your dev stack. Copy {example} into {HOME / 'adapters'}/ "
+            "(create it) and set its first lines. A lease on any other name works without one: `switchboard lease <name> acquire`")
+    if len(adapters) > 1:
+        die(f"`stack` needs exactly one adapter; use `switchboard lease <{'|'.join(a.RESOURCE for a in adapters)}> ...`")
     return adapters[0].RESOURCE
 
 
@@ -799,11 +810,11 @@ def observe(resource: str) -> dict | None:
         return {"running": None, "summary": f"probe failed: {exc}", "served_from": [], "facts": {}}
 
 
-def ledger(db, who: sqlite3.Row, kind: str, body: str, resource=None, rollback=None, observed=None):
-    db.execute(
+def ledger(db, who: sqlite3.Row, kind: str, body: str, resource=None, rollback=None, observed=None) -> int:
+    return db.execute(
         "INSERT INTO ledger (ts, session, name, resource, kind, body, rollback, observed) VALUES (?,?,?,?,?,?,?,?)",
         (now(), who["id"], who["name"], resource, kind, body, rollback, json.dumps(observed) if observed else None),
-    )
+    ).lastrowid
 
 
 def may_be_in_use(db, lease: sqlite3.Row | None) -> bool:
@@ -931,15 +942,31 @@ def last_holder(db, resource: str) -> sqlite3.Row | None:
     ).fetchone()
 
 
+# Recorded changes that nobody marked as undone; `--rollback "none needed"` says there is nothing to undo.
+IN_PLACE = "kind = 'note' AND undone_at IS NULL AND lower(coalesce(rollback, '')) NOT LIKE 'none needed%'"
+
+
+def in_place_lines(rows: list[sqlite3.Row]) -> list[str]:
+    return [f"#{r['id']} {hhmm(r['ts'])} {r['name']} [{r['resource'] or '-'}] {' '.join(r['body'].split())[:200]}"
+            f" | undo: {' '.join((r['rollback'] or 'not recorded').split())[:200]}" for r in rows]
+
+
 def recent_changes(db, resource: str, row: sqlite3.Row) -> str:
     """The last day's shared-state changes by other sessions, for one that takes an adapter's
     resource: their ledger posts did not reach it if it never used the resource before."""
     if not adapter_for(resource):
         return ""
-    rows = db.execute("SELECT * FROM (SELECT * FROM ledger WHERE kind = 'note' AND resource IS NOT NULL AND session != ?"
-                      " AND ts > ? ORDER BY id DESC LIMIT 5) ORDER BY id", (row["id"], now() - 86400)).fetchall()
-    return "\nchanged in the last day by others:" * bool(rows) + "".join(
-        f"\n- {hhmm(r['ts'])} {r['name']} [{r['resource']}] {' '.join(r['body'].split())[:200]}" for r in rows)
+    rows = db.execute(f"SELECT * FROM (SELECT * FROM ledger WHERE {IN_PLACE} AND resource IS NOT NULL AND session != ?"
+                      " AND ts > ? ORDER BY id DESC LIMIT 6) ORDER BY id", (row["id"], now() - 86400)).fetchall()
+    more = "\n- more: `switchboard ledger ls --open`" * (len(rows) > 5)
+    return ("\nchanged in the last day by others, not marked as undone:" * bool(rows)
+            + "".join(f"\n- {x}" for x in in_place_lines(rows[-5:])) + more)
+
+
+def changes_of(db, sid: str, since: float = 0) -> list[sqlite3.Row]:
+    """The changes session `sid` and its subagents recorded from `since` on that nobody marked as undone."""
+    return db.execute(f"SELECT * FROM ledger WHERE {IN_PLACE} AND (session = ?1 OR session LIKE ?1 || '/%') AND ts >= ?2 ORDER BY id",
+                      (sid, since)).fetchall()
 
 
 def release_warnings(db, row: sqlite3.Row, resource: str, lease: sqlite3.Row, observed: dict | None) -> list[str]:
@@ -1038,8 +1065,9 @@ def is_abandoned(db, resource: str, observed: dict, me_id: str | None) -> bool:
 def reality_lines(db, resource: str, observed: dict | None, lease: sqlite3.Row | None, me_id: str | None = None) -> list[str]:
     if observed is None:
         return []
-    lines = [f"observed: {observed.get('summary', '?')}"]
     served = observed.get("served_from") or []
+    branches = [f"{Path(p).name} is on {b}" for p in served for b in [git_info(p)[1]] if b not in (None, "HEAD")]
+    lines = [f"observed: {observed.get('summary', '?')}" + f" ({', '.join(branches)})" * bool(branches)]
     live = holder_live(db, lease)
     if observed.get("running") and not live:
         users = [s["name"] for s in live_sessions(db) if works_in(db, s, served)]
@@ -1139,7 +1167,7 @@ def digest_text(db, row: sqlite3.Row, probe: bool) -> str:
     if not lines:
         return ""
     head = (f"switchboard: you are {row['name']}. This is a snapshot from {hhmm(now())}: run `switchboard who` before "
-            "you tell the user what another session is doing. `switchboard feed|stack status` for more.")
+            "you tell the user what another session is doing. `switchboard feed" + "|stack status" * bool(load_adapters()) + "` for more.")
     import shutil
 
     # Claude Code puts a plugin's `bin` on the PATH of the shell it gives the agent, not of its hooks.
@@ -1241,6 +1269,47 @@ def end_agent(db, child: sqlite3.Row, parent: sqlite3.Row) -> None:
             post(db, child, f"I ended while I held {r}. The lease is yours now: release it, or use it.", topic="lease", to=parent["id"])
 
 
+def overlaps(db, row: sqlite3.Row, since: int) -> list[str]:
+    """Other sessions at work on a PR, ticket or worktree that this session touched for the first time
+    after activity `since`. Naming it is not enough: they claimed or opened it, say it in their status,
+    or work in that worktree."""
+    new = db.execute("SELECT kind, value FROM activity a WHERE session = ?1 AND id > ?2 AND kind IN ('pr', 'ticket', 'worktree')"
+                     " AND NOT EXISTS (SELECT 1 FROM activity WHERE session = ?1 AND kind = a.kind AND value = a.value AND id <= ?2) ORDER BY id",
+                     (row["id"], since)).fetchall()
+    new = [n for n in new if n["kind"] != "worktree" or repo_root(n["value"]) != n["value"]]  # many sessions sit in a main checkout
+    if not new:
+        return []
+    out, recent = [], now() - IDLE_HIDE_SECS
+    opened = {(r["author"].partition("/")[0], r["body"]) for r in db.execute(
+        f"SELECT author, body FROM posts WHERE topic = 'pr' AND body IN ({','.join('?' * len(new))})", [f"opened {n['value']}" for n in new])}
+    for s in live_sessions(db):
+        if s["last_seen"] < recent or kin(s["id"], row["id"]) or s["parent"]:
+            continue
+        said = " ".join(r[0] or "" for r in db.execute(
+            "SELECT doing FROM sessions WHERE ended_at IS NULL AND (id = ?1 OR parent = ?1) UNION ALL"
+            " SELECT resource FROM leases WHERE expires > ?2 AND (holder = ?1 OR holder LIKE ?1 || '/%')", (s["id"], now())))
+        def touched(kind, value):
+            return db.execute("SELECT max(ts) FROM activity WHERE session = ? AND kind = ? AND value = ?", (s["id"], kind, value)).fetchone()[0]
+        shared = []
+        for kind, value in new:
+            if kind == "worktree":  # it is noted when it changes, so a session's latest one is current
+                last = latest(db, s["id"], "worktree")
+                hit = last and last["value"] == value or (touched(kind, value) or 0) > recent
+            elif kind == "ticket":
+                hit = re.search(rf"(?<!\w){re.escape(value)}(?!\w)", said)
+            else:  # `#7` says little without its repo
+                repo, _, number = value.partition("/pull/")
+                named = re.search(rf"(?i)(?:#|\bpull/|\bprs?[\s:#-]*){number}(?!\w)", said)
+                hit = (s["id"], f"opened {value}") in opened or named and (
+                    Path(repo_root(s["repo"]) or "").name == Path(repo).name or touched(kind, value))
+            if hit:
+                shared.append(f"the worktree {Path(value).name}" if kind == "worktree" else value)
+        if shared:
+            out.append(f"switchboard: {s['name']} is at work on {', '.join(shared[:4])} too ({status_of(db, s)}; seen {ago(s['last_seen'])}). "
+                       f"Before you change it, agree who does what: `switchboard post \"…\" --to {s['name']}`.")
+    return out[:3]
+
+
 def finished_agents(db, row: sqlite3.Row, data: dict) -> None:
     """End the subagents this event says are done: one hands back its report, an Agent call returned
     (a subagent can make one too), or the harness reported a background one."""
@@ -1335,6 +1404,7 @@ def cmd_hook(event: str) -> None:
             db.execute("DELETE FROM queue WHERE session = ?", (old["id"],))
         row = upsert_session(db, sid, cwd, pid)
         db.execute("UPDATE sessions SET transcript = coalesce(?, transcript) WHERE id = ?", (data.get("transcript_path"), sid))
+        before = db.execute("SELECT coalesce(max(id), 0) FROM activity").fetchone()[0]
         note_place(db, sid, row["repo"], row["branch"])
         env_file = os.environ.get("CLAUDE_ENV_FILE")
         if env_file:
@@ -1342,7 +1412,7 @@ def cmd_hook(event: str) -> None:
 
             with open(env_file, "a") as fh:
                 fh.write(f"export SWITCHBOARD_SESSION_ID={shlex.quote(sid)}\n")
-        hook_out("SessionStart", digest_text(db, row, probe=True))
+        hook_out("SessionStart", "\n".join(filter(None, [digest_text(db, row, probe=True), *overlaps(db, row, before)])))
         return
     row = db.execute("SELECT * FROM sessions WHERE id = ?", (sid,)).fetchone()
     if not row or row["ended_at"]:
@@ -1369,6 +1439,7 @@ def cmd_hook(event: str) -> None:
             print(json.dumps({"decision": "block", "reason": reason}))
         return
     extra = []
+    before = db.execute("SELECT coalesce(max(id), 0) FROM activity").fetchone()[0]
     if event == "prompt":
         row = db.execute("SELECT * FROM sessions WHERE id = ?", (sid,)).fetchone()  # repo/branch just refreshed
         prompt = data.get("prompt") or ""
@@ -1415,6 +1486,7 @@ def cmd_hook(event: str) -> None:
                 ledger(db, actor, "write", " ".join(command.split())[:300], res)
                 extra.append(f"switchboard: that wrote to the shared {res}. Record what changed and its exact undo: "
                              f"`switchboard ledger add \"…\" --resource {res} --rollback \"…\"`.")
+    extra += overlaps(db, row, before)
     # A subagent gets the posts to its own row, never its session's.
     delivered = deliver(db, actor) if actor["id"] == me_id else ""
     hook_out("UserPromptSubmit" if event == "prompt" else "PostToolUse", "\n".join(filter(None, [*extra, delivered])))
@@ -1468,6 +1540,14 @@ def cmd_show(args) -> None:
     print(f"    cwd: {s['cwd'] or '-'}")
     if s["transcript"]:
         print(f"    transcript: {s['transcript']}")
+    worked = [r[0] for r in db.execute("SELECT value FROM activity WHERE session = ? AND kind = 'worktree' GROUP BY value"
+                                       " ORDER BY max(id) DESC", (s["id"],)) if repo_root(r[0]) != r[0] and os.path.isdir(r[0])]
+    for path in worked[:3]:
+        print(f"    worktree: {path} ({git_info(path)[1].replace('HEAD', 'no branch')})")
+    for r in db.execute("SELECT DISTINCT body FROM posts WHERE author = ? AND topic = 'pr' ORDER BY id DESC LIMIT 5", (s["id"],)):
+        print(f"    {r['body']}")
+    for line in in_place_lines(changes_of(db, s["id"])[-5:]):
+        print(f"    not marked as undone: {line}")
     history = db.execute("SELECT * FROM (SELECT * FROM activity WHERE session = ? AND (? OR kind != 'prompt') AND kind != 'visited'"
                          " ORDER BY id DESC LIMIT ?) ORDER BY id", (s["id"], args.prompts, args.n)).fetchall()
     if history:
@@ -1641,10 +1721,21 @@ def cmd_ledger(args) -> None:
     db = connect()
     row = me(db)
     if args.action == "add":
-        ledger(db, row, "note", " ".join(args.text), args.resource, args.rollback)
+        entry = ledger(db, row, "note", " ".join(args.text), args.resource, args.rollback)
         if args.resource:
             post(db, row, f"changed {args.resource}: {' '.join(args.text)}", topic="ledger", resource=args.resource)
-        print("recorded")
+        print(f"recorded as #{entry}" + (f"; once it is undone: `switchboard ledger undone {entry}`" if args.rollback else ""))
+        return
+    if args.action == "undone":
+        for entry in args.ids:
+            if not db.execute("UPDATE ledger SET undone_at = ? WHERE id = ? AND kind = 'note'", (now(), entry)).rowcount:
+                die(f"#{entry} is not a recorded change; see `switchboard ledger ls --open`")
+        print("marked as undone: " + ", ".join(f"#{e}" for e in args.ids))
+        return
+    if args.open:
+        rows = db.execute(f"SELECT * FROM (SELECT * FROM ledger WHERE {IN_PLACE} AND (?1 IS NULL OR resource = ?1)"
+                          " ORDER BY id DESC LIMIT ?2) ORDER BY id", (args.resource, args.n)).fetchall()
+        print("\n".join(in_place_lines(rows)) or "no open change")
         return
     rows = db.execute(
         "SELECT * FROM ledger WHERE ? IS NULL OR resource = ? ORDER BY id DESC LIMIT ?",
@@ -1654,7 +1745,7 @@ def cmd_ledger(args) -> None:
         res = f"[{r['resource']}] " if r["resource"] else ""
         print(f"#{r['id']} {hhmm(r['ts'])} {r['name']} {r['kind']}: {res}{r['body']}")
         if r["rollback"]:
-            print(f"      rollback: {r['rollback']}")
+            print(f"      rollback: {r['rollback']}" + f" (undone {hhmm(r['undone_at'])})" * bool(r["undone_at"]))
         if r["observed"] and args.verbose:
             print(f"      observed: {r['observed']}")
         elif r["observed"]:
@@ -1746,44 +1837,53 @@ def cmd_lease(args) -> None:
         # Only an adapter's resource needs a state: a claim on a ticket leaves nothing running.
         if act == "release" and not (args.state or "").strip() and (args.state is not None or adapter_for(resource)):
             die("--state needs what is left running or was reset, with the command that showed it, or `NOT checked`")
-        if act == "kick" and not lease:
-            die(f"{resource} has no lease to kick")
+        if act == "kick" and not lease and not prune_queue(db, resource):
+            die(f"{resource} has no lease to kick, and nobody is queued: `acquire` it")
         observed = observe(resource)
-        text = f"kicked {lease['holder_name']}: {args.note}" if act == "kick" else args.result
+        text = args.result if act == "release" else f"kicked {lease['holder_name'] if lease else 'nobody'}, next in turn: {args.note}"
         if act == "release" and args.state:
             text += f" | state: {args.state}"
         warnings = release_warnings(db, row, resource, lease, observed) if act == "release" else []
         db.execute("BEGIN IMMEDIATE")
         try:
-            cur = db.execute(
+            gone = not lease and not lease_row(db, resource) or lease and db.execute(
                 "DELETE FROM leases WHERE resource = ? AND holder = ? AND since = ?",
                 (resource, lease["holder"], lease["since"]),
-            )
+            ).rowcount == 1
+            if act == "kick" and gone:  # whoever kicks was told to take it: the next turn is theirs, not the queue's
+                db.execute("INSERT INTO queue (id, resource, session, name, est_min, purpose, joined_at)"
+                           " SELECT min(id) - 1, ?1, ?2, ?3, ?4, NULL, ?5 FROM queue WHERE resource = ?1"
+                           " ON CONFLICT (resource, session) DO UPDATE SET id = excluded.id",
+                           (resource, row["id"], row["name"], MIN_LEASE_MIN, now()))
             db.execute("COMMIT")
         except BaseException:
             db.execute("ROLLBACK")
             raise
-        if cur.rowcount != 1:
+        if not gone:
             die(f"{resource} lease changed before {act} completed; run `switchboard lease {resource} status`")
         ledger(db, row, act, text, resource, observed=observed)
         facts = (observed or {}).get("facts") or {}
         tail = (" | left: " + ", ".join(f"{k}={v}" for k, v in facts.items())) if facts else ""
         tail += "".join(f" | UNACCOUNTED: {w}" for w in warnings)
         post(db, row, f"{'released' if act == 'release' else 'kicked'} {resource}: {text}{tail}", topic="lease", resource=resource)
-        if act == "kick" and lease["holder"] != row["id"]:
+        if act == "kick" and lease and lease["holder"] != row["id"]:
             runs = f" It still runs: {observed.get('summary')}." if (observed or {}).get("running") else ""
             post(db, row, f"you no longer hold {resource}: {row['name']} kicked you. Stop using it, stop the servers and "
                           f"background tasks you started for it, and `reply` when that is done. `switchboard lease {resource} "
                           f"join` to get it back. Why: {args.note}.{runs}", topic="lease", to=lease["holder"])
         queue = prune_queue(db, resource)
-        if queue:
+        if queue and act == "release":
             post(db, row, f"{resource} is free and you are first in the queue: `switchboard lease {resource} acquire`", topic="lease", to=queue[0]["session"])
-        print(f"{act}d {resource}" + (f"; next: {queue[0]['name']}" if queue else ""))
+        print(f"kicked {resource}; it is your turn: `acquire --purpose \"…\"` now, or `leave`" if act == "kick" else
+              f"released {resource}" + (f"; next: {queue[0]['name']}" if queue else ""))
         if (observed or {}).get("running"):
             unsaid = act == "release" and (args.state or "").strip(" .").lower() == "not checked"
             print(f"still running: {observed.get('summary')}" + ". Your --state did not say so." * unsaid)
         for w in warnings:
             print(f"warning: {w}")
+        if act == "release":
+            for line in in_place_lines(changes_of(db, row["id"], lease["since"])):
+                print(f"not marked as undone: {line}. Undo it and run `switchboard ledger undone <id>`, or leave it for the next session to see.")
         return
 
 
@@ -1851,7 +1951,10 @@ def main(argv: list[str] | None = None) -> None:
     a.add_argument("text", nargs="+")
     a.add_argument("--rollback")
     a.add_argument("--resource")
+    a = lsub.add_parser("undone", help="mark recorded changes as undone")
+    a.add_argument("ids", nargs="+", type=lambda v: int(v.lstrip("#")), metavar="id")
     a = lsub.add_parser("ls")
+    a.add_argument("--open", action="store_true", help="only recorded changes that nobody marked as undone")
     a.add_argument("-n", type=int, default=15)
     a.add_argument("--resource")
     a.add_argument("-v", "--verbose", action="store_true")

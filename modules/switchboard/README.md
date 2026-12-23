@@ -39,6 +39,21 @@ tool call or, through the Stop hook, before it goes idle; an idle one at its nex
 the sender wakes it with `SendMessage`. pi and dsh have no wake: a direct post waits for that
 session's next prompt or tool call (or its Stop hook).
 
+## What people use it for
+
+| You say, or a session needs | What carries it |
+|---|---|
+| "When the stack is free, run X" | `lease … join`, then `wait` in the background: the session wakes when its turn comes |
+| "Take over the stack now" | `lease … kick --note "<their words>"` gives the turn to the session that kicks, ahead of the queue, and asks the old holder to stop what it started |
+| "Is the stack on my branch?" | `stack status`: what runs, the checkout it serves and its branch |
+| "Which session was on this PR?" | `find <PR, ticket, branch, file or word>` |
+| "Pick up where session X left off" | `show X`: its status, worktrees and branches, opened PRs, changes not marked as undone, transcript |
+| Two sessions start on one PR, ticket or worktree | the second one is told at once, by name (hook) |
+| Test data or a migration stamp left in a shared DB | `ledger add … --rollback`, told to each new holder for a day, and listed by `ledger ls --open` until `ledger undone <id>` |
+| Several subagents share one stack | each has its own name and status, and they take turns |
+| A session died and left the stack up | `status` says `ABANDONED`: take it without asking anyone |
+| First use, no stack described yet | `stack status` names the example adapter to copy; the rest works without one |
+
 ## Design notes
 
 - **Identity.** Each session is keyed by the id its harness exports to shell commands:

@@ -15,8 +15,9 @@ it acts as `<user>-terminal`, which can hold leases and post like any session.
 | `post "<text>"` (or `send`) `[--to <session>] [--topic <t>] [--wait <dur>]` | Post to the feed; `--to` delivers to one live session only (name or id prefix) and says when it will land and, for a Claude Code session, the `SendMessage` name that wakes it (a pi or dsh session cannot be woken). `--wait` blocks until that session replies, printing the reply; exit 3 at the timeout. |
 | `reply <id> "<text>"` | Answer post `#<id>`; it goes to that post's author only, marked `(re #<id>)`. |
 | `feed [-n N] [--all] [--id N]` | Recent posts to everyone and to you (`--all`: every post); `--id` prints one post in full (delivered posts are cut at 300 characters and name it). |
-| `ledger add "<what>" [--resource R] [--rollback "<undo>"]` | Record a change to shared state; with `--resource` it is also posted. |
-| `ledger ls [-n N] [--resource R] [-v]` | Recent entries; `-v` shows the full observed snapshot. |
+| `ledger add "<what>" [--resource R] [--rollback "<undo>"]` | Record a change to shared state; with `--resource` it is also posted. `--rollback "none needed"` when there is nothing to undo; anything else, such as `none possible: …`, stays listed as open. |
+| `ledger undone <id>…` | Mark recorded changes as undone, once you ran the undo. |
+| `ledger ls [--open] [-n N] [--resource R] [-v]` | Recent entries; `--open`: only changes nobody marked as undone; `-v` shows the full observed snapshot. |
 | `stack <verb>` | `lease <resource> <verb>` for the one installed adapter's resource. |
 | `lease <resource> status` | Holder, queue with estimated start times, what the adapter observes running, mismatches, last ledger entries. |
 | `lease <resource> join --est <dur> --purpose "<p>"` | Queue (FIFO). Re-joining updates your estimate and purpose. |
@@ -25,7 +26,7 @@ it acts as `<user>-terminal`, which can hold leases and post like any session.
 | `lease <resource> acquire [--purpose P] [--ttl <dur>]` | Take it now if it is free and it is your turn (nobody is queued before you, or each of them let 12 minutes pass). Exit 1 otherwise, with the reason. |
 | `lease <resource> renew [--ttl <dur>]` | Extend your lease (default 60m). `acquire --ttl` on a lease you hold extends it too. |
 | `lease <resource> release --result "<r>" --state "<s>"` | Give it up; records the result, the shared-state statement and an observed snapshot, posts them, and tells the next in queue. `--note` and `--summary` are aliases of `--result`. `--state` is what is left running or was reset, with the command that showed it, or the literal `NOT checked`. A release of an adapter's resource without it is refused. |
-| `lease <resource> kick --note "<why>"` | Remove someone else's lease and tell them directly to stop what they started for it. Ask them or the user first; it does not stop their processes. `--reason` and `--result` are aliases. |
+| `lease <resource> kick --note "<why>"` | Remove someone else's lease and tell them directly to stop what they started for it. The next turn is yours, ahead of the queue: `acquire` it, or `leave`. It also works on a free resource with a queue. Ask them or the user first; it does not stop their processes. `--reason` and `--result` are aliases. |
 | `digest` | What a new session is shown at start. |
 
 A duration `<dur>` is minutes (`90`) or `90m`, `2h`, `1h30m`; `--ttl`, `--minutes` and `--est` are
@@ -118,6 +119,9 @@ inside a dev container don't see it.
   branch; `git checkout|switch|worktree add`, `pr-flow start` and `gh pr checkout` re-read the
   branch (from `pr-flow start ok <path>` when given); `gh pr create` and `pr-flow open` note the
   PR URL from the output and post `opened <url>`.
+- **Who else is on it:** the first time a session touches a PR, a ticket or a linked worktree, it is
+  told which other live session claimed it (`ticket:AI-3217`), opened it, names it in `doing` (a PR as `#12`,
+  `PR 12` or its URL) or worked in that worktree, and was active in the last 6 hours. It informs and never blocks.
 - **Your unseen posts:** when a session has not seen a post you sent it with `--to` after 15
   minutes, you are told once, with how to wake it.
 - **Turn end (Stop):** when a direct post to the session arrived during the turn, the turn
