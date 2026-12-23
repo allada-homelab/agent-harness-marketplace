@@ -1137,7 +1137,7 @@ def test_read_names_a_tool_and_the_start_of_each_argument(index, tmp_path, capsy
     s = index.session("r4b")
     index.call(s, "mcp__claude_ai_Tracker__save", json.dumps({"title": "Fix it", "tags": ["a"],
                                                               "body": "b" * 500}))
-    index.call(s, "Edit", json.dumps({"file_path": "/home/u/code/repo/src/pkg/mod/a.py",
+    index.call(s, "Edit", json.dumps({"file_path": "/home/vscode/code/repo/src/pkg/mod/a.py",
                                       "old_string": "SECRET-OLD"}))
     index.call(s, "Monitor", json.dumps({"command": "sleep 5; " + "m" * 90, "timeout_ms": 1}))
     index.call(s, "bash", "not json")  # a model that wrote broken arguments
@@ -1153,7 +1153,7 @@ def test_read_names_a_tool_and_the_start_of_each_argument(index, tmp_path, capsy
 def test_read_shortens_only_absolute_paths(index, tmp_path, capsys):
     s = index.session("r4c")
     index.call(s, "Bash", json.dumps(
-        {"command": "cd /home/u/code/repo/src/pkg && git show dev:src/a/b/c/d/e/f.py"}))
+        {"command": "cd /home/vscode/code/repo/src/pkg && git show dev:src/a/b/c/d/e/f.py"}))
     index.close()
 
     assert "$ cd …/repo/src/pkg && git show dev:src/a/b/c/d/e/f.py →" in read(tmp_path, capsys, "r4c")
@@ -1245,7 +1245,7 @@ def test_around_a_result_shows_the_call_that_made_it(index, tmp_path, capsys):
 def test_a_quote_copied_from_a_call_line_is_accepted(index, tmp_path, capsys):
     s = index.session("r4j")
     call = index.call(s, "Bash", json.dumps(
-        {"command": 'cd /home/u/code/repo/src/pkg && echo "a\nb"', "description": "Say it"}))
+        {"command": 'cd /home/vscode/code/repo/src/pkg && echo "a\nb"', "description": "Say it"}))
     index.close()
 
     shown = read(tmp_path, capsys, "r4j").split(f"[{call}] $ ")[1].split(" →")[0]
