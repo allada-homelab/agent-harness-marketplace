@@ -468,7 +468,7 @@ modules:
       out the commit before a fix, re-implement it with pi-run from the issue alone, and grade the result
       against the merged change as ground truth (MATCH / PARTIAL / MISS).
 - name: mega-run
-  version: 0.1.0
+  version: 0.1.1
   kinds:
   - skills
   - dsh-plugin

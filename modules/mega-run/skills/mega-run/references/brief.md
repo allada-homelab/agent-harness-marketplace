@@ -49,6 +49,8 @@ the current phase allows; the deadline can move, so never work from a time you r
 - Atomic commits that say why. Follow-ups are new commits, never a rewrite.
 - One PR per change, opened when it is ready for review. The body says what and why, how to roll back, what you ran
   with its real result, and what was NOT run. Then hand back; do not wait for CI.
+- Every agent shares one GitHub API quota. Never poll a PR or CI. On "API rate limit exceeded" do not retry: `git push`
+  still works, so push the branch and hand back with the PR title and body in a file.
 - **You never merge.** Nor do you force-push, tag, release, publish, use `--no-verify`, change repo settings,
   read secrets, comment on issues or PRs, write to a live system, or touch another repo or
   anything this run did not create.
