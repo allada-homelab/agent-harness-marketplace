@@ -132,6 +132,13 @@
       "category": "development",
       "version": "0.1.1",
       "source": "./modules/mega-run"
+    },
+    {
+      "name": "plugin-tuneup",
+      "description": "Finds what to fix, improve or add in an installed plugin or skill from its code, its real use in session transcripts and its user journeys, asks the user to decide, delivers what they approve, and remembers it all so the next run builds on it.",
+      "category": "development",
+      "version": "0.1.0",
+      "source": "./modules/plugin-tuneup"
     }
   ]
 }
