@@ -88,8 +88,11 @@ def run_check(conclusion, run_id, status="COMPLETED"):
             "workflowName": "wf"}
 
 
-def wf_run(run_id, status="completed", name="wf"):
-    return {"id": run_id, "name": name, "status": status}
+def wf_run(run_id, state="success", name="wf", file=None):
+    """One of the head's workflow runs. `state`: its conclusion if it has ended, else its status."""
+    ended = state.upper() in {"SUCCESS", "FAILURE", "CANCELLED", "ACTION_REQUIRED"}
+    return {"id": run_id, "name": name, "workflow_id": file or name, "status": "completed" if ended else state,
+            "conclusion": state if ended else None}
 
 
 @pytest.mark.parametrize(("rerun_id", "rc", "verdict"), [
@@ -128,6 +131,47 @@ def test_a_run_whose_jobs_are_not_in_the_rollup_yet_is_ci_still_to_come(repo, wa
     r = run("watch", "--merge", "--interval", "0", cwd=wt,
             replay={"pr_view": views, "runs": [wf_run(123, name="audit"), wf_run(124, waiting)]})
     assert r.returncode == 10, r.stdout + r.stderr
+    assert not any(c[:2] == ["pr", "merge"] for c in gh_calls(wt))
+
+
+AUDIT = {**run_check("SUCCESS", 123), "name": "audit", "workflowName": "audit"}
+
+
+@pytest.mark.parametrize("state", ["cancelled", "action_required"])
+def test_a_run_that_ended_without_a_job_is_a_failure(repo, state):
+    # Cancelled while it waited for its concurrency group, or held until a maintainer approves it.
+    _, wt = opened(repo)
+    r = run("watch", "--merge", "--interval", "0", cwd=wt,
+            replay={"pr_view": [pr(checks=[AUDIT])], "runs": [wf_run(123, name="audit"), wf_run(124, state)]})
+    assert r.returncode == 10, r.stdout + r.stderr
+    assert f"wf ({state}, run 124)" in r.stdout
+    assert not any(c[:2] == ["pr", "merge"] for c in gh_calls(wt))
+
+
+def test_a_run_that_failed_after_the_checks_were_read_is_not_green(repo):
+    _, wt = opened(repo)
+    views = [pr(checks=[AUDIT]), pr(checks=[AUDIT, run_check("FAILURE", 124)])]
+    r = run("watch", "--merge", "--interval", "0", cwd=wt, env={"PR_FLOW_SLEEP": "0.01"},
+            replay={"pr_view": views, "runs": [wf_run(123, name="audit"), wf_run(124, "failure")]})
+    assert r.returncode == 10, r.stdout + r.stderr
+    assert "1 check(s) failed" in r.stdout
+
+
+def test_a_waiting_run_counts_beside_a_newer_one_of_another_file_with_the_same_name(repo):
+    _, wt = opened(repo)
+    r = run("watch", "--merge", "--interval", "0", "--timeout", "0", cwd=wt,
+            replay={"pr_view": [pr(checks=[run_check("SUCCESS", 124)])],
+                    "runs": [wf_run(123, "pending", file="a.yml"), wf_run(124, file="b.yml")]})
+    assert r.returncode == 14, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize(("grace", "rc"), [("0", 0), ("300", 14)])
+def test_checks_are_unverified_while_the_runs_cannot_be_read(repo, grace, rc):
+    _, wt = opened(repo)
+    r = run("watch", "--merge", "--interval", "0", "--timeout", "0", "--no-checks-grace", grace, cwd=wt,
+            replay={"pr_view": [pr(checks=[AUDIT])], "runs_fail": True})
+    assert r.returncode == rc, r.stdout + r.stderr
+    assert ("refusing --merge" in r.stdout) is (rc == 0)
     assert not any(c[:2] == ["pr", "merge"] for c in gh_calls(wt))
 
 

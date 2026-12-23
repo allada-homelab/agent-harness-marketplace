@@ -90,7 +90,15 @@ def test_status_is_not_ready_while_a_workflow_is_queued(repo):
     _, wt = opened(repo)
     v = view(7, "feat/w", checks=[run_check("SUCCESS", 1)])
     r = run("status", "7", cwd=wt, replay=replay(v, refs=[("7", url(7))], runs=[wf_run(1), wf_run(2, "queued", "tests")]))
-    assert "workflow(s) not finished: tests" in r.stdout and "0 of 1 ready" in last(r), r.stdout + r.stderr
+    assert "workflow run(s) not finished: tests (queued, run 2)" in r.stdout and "0 of 1 ready" in last(r), r.stdout + r.stderr
+
+
+
+def test_status_names_a_run_that_ended_without_a_job(repo):
+    _, wt = opened(repo)
+    v = view(7, "feat/w", checks=[run_check("SUCCESS", 1)])
+    r = run("status", "7", cwd=wt, replay=replay(v, refs=[("7", url(7))], runs=[wf_run(1), wf_run(2, "cancelled", "tests")]))
+    assert "workflow run(s) ended without passing: tests (cancelled, run 2)" in r.stdout and "0 of 1 ready" in last(r), r.stdout + r.stderr
 
 
 def thread(id, resolved=False, outdated=False, body="fix this", total=1):
