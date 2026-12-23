@@ -7,10 +7,13 @@ out of consistency.
 
 - URL: {{PR_URL}}
 - Head: {{PR_HEAD}} @ {{PR_HEAD_OID}}
+- Merge base: {{MERGE_BASE}}
 
 Your working directory is the same read-only worktree at the PR head commit.
 `{{RUN_DIR}}/diff.patch`, `{{RUN_DIR}}/pr.json`, and `{{RUN_DIR}}/changed_files.txt`
 are still available. Re-open the code. Do not adjudicate from memory of the diff.
+"Pre-existing" means present at the merge base (`git show {{MERGE_BASE}}:<path>`),
+never at `HEAD^`: the PR may have more than one commit.
 
 ## Round {{ROUND}} of {{MAX_ROUNDS}}
 
@@ -67,7 +70,8 @@ You are **{{SELF_LABEL}}**. The other reviewer is **{{OTHER_LABEL}}**.
    only if this PR ships before a PR it depends on is not a defect at all: the
    author merges and deploys in order.
 7. **NOT_WORTH_RAISING** means: it is true, but nothing that exists today
-   triggers it, its cost is unmeasured, or it is comment or layout trivia — the
+   triggers it, its cost is unmeasured (a full scan inside a loop is not that: its
+   cost is the shape), or it is comment or layout trivia — the
    author's time on it buys nothing. Use it only on a finding rated
    non-blocking; a blocking one you think trivial needs REVISE to non-blocking
    first, with the guard named. Set `severity` to `none` and name in `evidence`

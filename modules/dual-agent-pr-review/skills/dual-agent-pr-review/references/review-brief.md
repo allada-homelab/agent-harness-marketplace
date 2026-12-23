@@ -117,6 +117,9 @@ drop it rather than file it as a nit:
   a type.
 - **Unmeasured performance.** "This now runs serially" or "each call reloads"
   with no size, count or latency that makes it matter. Name the number or drop it.
+  A query or full scan that runs once per item of a list that grows with the data is
+  not this: its cost is the shape. Report it, naming the loop and the missing index or
+  batch.
 - **Unverifiable behavior.** A failure that rests on what an upstream echoes or a
   browser renders, with nothing in reach that shows it does. Verify it or drop it.
 - **Comment and layout trivia.** A comment that now sits above different code, a

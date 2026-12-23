@@ -263,7 +263,7 @@ def test_conflict_message_uses_recorded_base(repo):
     wt = root / ".claude" / "worktrees" / "feat-cb"
     r = run("watch", cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS")], mergeable="CONFLICTING")]})
     assert r.returncode == 11
-    assert "merge origin/dev" in r.stdout
+    assert "merges origin/dev in" in r.stdout
 
 
 def test_review_threads_and_changes_requested(repo):
@@ -497,8 +497,7 @@ def test_sync_hint_rebases_when_the_repo_merges_by_rebase(repo, view, code):
     _, wt = opened(repo)
     r = run("watch", cwd=wt, replay={"pr_view": [view], "merge_methods": ["squash", "rebase"]})
     assert r.returncode == code, r.stderr
-    assert "git rebase origin/main" in r.stdout and "--force-with-lease" in r.stdout
-    assert "git merge origin/main" not in r.stdout
+    assert "sync feat/w --rebase" in r.stdout and "once the user says go" in r.stdout
 
 
 @pytest.mark.parametrize("allowed", [["merge", "squash", "rebase"], ["squash"]])
@@ -507,7 +506,7 @@ def test_sync_hint_merges_the_base_in_when_the_merge_method_tolerates_it(repo, a
     r = run("watch", cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS")], mergeable="CONFLICTING")],
                                      "merge_methods": allowed})
     assert r.returncode == 11
-    assert "git merge origin/main" in r.stdout and "--force-with-lease" not in r.stdout
+    assert "sync feat/w (merges origin/main in" in r.stdout and "--rebase" not in r.stdout
 
 
 def test_sync_hint_rebases_a_branch_other_prs_are_stacked_on(repo):
@@ -515,8 +514,7 @@ def test_sync_hint_rebases_a_branch_other_prs_are_stacked_on(repo):
     r = run("watch", cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS")], mergeable="CONFLICTING")],
                                      "stacked": {"feat/w": ["https://github.com/o/r/pull/9"]}})
     assert r.returncode == 11
-    assert "git rebase origin/main" in r.stdout and "--force-with-lease" in r.stdout
-    assert "pull/9" in r.stdout and "git merge origin/main" not in r.stdout
+    assert "sync feat/w --rebase" in r.stdout and "pull/9" in r.stdout
 
 
 def test_sync_hint_rebases_a_stack_layer_onto_its_parent_branch(repo):
@@ -524,7 +522,7 @@ def test_sync_hint_rebases_a_stack_layer_onto_its_parent_branch(repo):
     git("config", "branch.feat/w.pr-flow-base", "feat/parent", cwd=root)
     r = run("watch", cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS")], mergeable="CONFLICTING")]})
     assert r.returncode == 11
-    assert "git rebase origin/feat/parent" in r.stdout and "git merge" not in r.stdout
+    assert "sync feat/w --rebase" in r.stdout and "stacked on feat/parent" in r.stdout
 
 
 def test_attempts_exhausted_message_counts_rounds_correctly(repo):

@@ -41,7 +41,8 @@ Spend a few minutes, inline:
   machines? Look at the workflows, for GitOps, and for `.agents/deploys-on-merge`.
 - Is the default branch green? If not, that is the first task.
 - Scoped work: roadmaps, accepted decisions not built, open issues, audit lists, TODOs.
-- What is scarce: CI jobs at once, how long CI takes, cores, a shared stack only one agent can use.
+- What is scarce: CI jobs at once, how long CI takes, cores, a shared stack only one agent can use, and GitHub's
+  API: 5,000 points an hour for the user, shared by every agent and every other session.
 - Open PRs and worktrees that are not yours. They stay untouched, and so do the files they change.
 
 **Merging needs the user's own words.** If the request settles it ("merge when green", "PRs only"), go on.
@@ -107,7 +108,9 @@ Reviews, not ideas, limit a run. At 12 open PRs from this run, open no feature P
 1. A new agent that did not write the change reviews it, `doctrine-reviewer` where it exists for locks, deletes, migrations and recovery.
    Give it the PR and one sentence on the goal, not the author's reasoning. Verdict: ACCEPT, REVISE or REJECT, with evidence.
 2. REVISE goes back to the author with SendMessage. After two rounds, park the PR.
-3. You read the diff and check CI yourself. A cancelled run is not a failure: rerun it.
+3. You read the diff and check CI yourself, only for PRs that are accepted. A cancelled run is not a failure: rerun it.
+   If GitHub answers "API rate limit exceeded", `gh api rate_limit` gives the reset time. Wait for it with one background
+   command, and give agents work that needs only git until then.
 4. Merge within the user's answer. Put accepted PRs that touch the same shared files on one branch and merge that, with one CI run.
 5. The default branch is red: that comes first. Fix or revert.
 6. After a merge, remove its worktree and containers, update the ledger, tell the agents whose files changed.

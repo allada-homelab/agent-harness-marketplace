@@ -38,6 +38,8 @@ importers:
 
   modules/plan-for-dummies: {}
 
+  modules/plugin-tuneup: {}
+
   modules/pr-flow: {}
 
   modules/rea: {}

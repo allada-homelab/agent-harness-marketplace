@@ -1,6 +1,6 @@
 {
   "name": "mega-run",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Unattended fan-out over one repo: Claude Code orchestrates many parallel subagents until a clock time or a weekly-usage percent, then winds down, stops everything and reports.",
   "author": {
     "name": "David Allada",

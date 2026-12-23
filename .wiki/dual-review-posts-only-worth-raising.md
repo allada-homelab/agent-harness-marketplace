@@ -17,7 +17,7 @@ sources:
 
 ## Decision
 
-`dual-agent-pr-review` (0.1.16) posts no nits inline. Reconciliation may rule a non-blocking finding NOT_WORTH_RAISING; it, author-deferred findings on a re-review, and findings an existing live thread already covers are not posted. Every review stays a pending draft; nothing is submitted by the workflow. Recommend Request changes when the draft has a Blocking or Open-question comment, otherwise Comment [^pr115].
+`dual-agent-pr-review` (0.1.16) posts no nits inline. Reconciliation may rule a non-blocking finding NOT_WORTH_RAISING; it, author-deferred findings on a re-review, and findings an existing live thread already covers are not posted. Every review stays a pending draft; nothing is submitted by the workflow. Recommend Request changes when the draft has a Blocking or Open-question comment [^pr115], otherwise Approve with comments: since 0.4.0, because the author reads the non-blocking ones and decides before merging.
 
 ## Why
 

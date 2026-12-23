@@ -3,7 +3,7 @@
 Referenced by the `dual-agent-pr-review` skill's `SKILL.md`. Nothing auto-loads this
 file; the skill must be invoked explicitly (`/dual-agent-pr-review` on Claude Code).
 
-**Contents:** Non-negotiables · Step 1 — preflight and parse the request · Step 2 — snapshot the PR · Step 3 — run both reviews in parallel · Step 4 — build the Venn diagram · Step 5 — assess the PR's existing comments (optional) · Step 6 — reconciliation rounds · Step 7 — verify, then present · Step 8 — post · When codex cannot run · Failure modes worth knowing
+**Contents:** Non-negotiables · Step 1 — preflight and parse the request · Step 2 — snapshot the PR · Step 3 — run both reviews in parallel · Step 4 — build the Venn diagram · Step 5 — assess the PR's existing comments (optional) · Step 6 — reconciliation rounds · Step 7 — verify, then present · Step 8 — post · When the peer cannot run · Failure modes worth knowing
 
 Two reviewers with different training and different blind spots read the same
 diff independently, then argue their disagreements to a verdict with evidence.
@@ -16,28 +16,7 @@ are confident nonsense, and the reconciliation rounds are how you tell which.
 
 ## Non-negotiables
 
-- **You are the judge, not a third reviewer.** You orchestrate, pair, and verify.
-  Do not add your own findings to the pool — that corrupts the comparison.
-- **You run on the same harness and model family as the Claude reviewer.** Do not
-  favor it. When the two disagree, open the code and decide from the code.
-- **You do not settle a severity dispute alone.** When the two sides disagree on
-  whether something blocks, the outcome is the reconciliation rounds' or the
-  user's, never "I lean non-blocking". Every real blocker this workflow lost was
-  lost that way.
-- **No finding reaches the user unverified.** Before presenting, open the cited
-  file:line for every surviving finding yourself. A reviewer's CONFIRM is a
-  hypothesis, not proof.
-- **A reviewer that produced no file reads produced no review.** The script
-  fails those rounds; never paper over it by using the output anyway, and never
-  hand-write or edit a `.status` file.
-- **No verdict before both sides have spoken.** Do not present "the PR is clean"
-  or "safe to merge" from one reviewer while the other is pending or failed. See
-  *When the peer cannot run*.
-- **Stay independent of the code under review.** If you wrote commits on this PR
-  in this session, say so up front. Do not apply fixes until reconciliation has
-  finished, and apply only findings whose outcome is decided.
-- **Never relabel a finding as "intended" or "a design choice"** unless the user
-  said so. Carry it forward as open.
+They are in `SKILL.md`, under the same heading, and bind every step below.
 
 ## Step 1 — preflight and parse the request
 
@@ -94,13 +73,16 @@ every later command takes it. A `prepare` that fails before writing `config.env`
 removes its partial run dir.
 
 It resolves the PR's **own base branch**, fetches it, and computes the merge base
-locally — never assuming the default branch. On a stacked PR those differ, and
+and the diff locally — never assuming the default branch. When it cannot find that
+base it stops with git's error: a review against a wrong base reports other people's
+changes. Fix the cause and run it again. On a stacked PR those differ, and
 diffing against `main` would hand the reviewers the parent branch's changes as if
 they were this PR's. When the base is not the default branch, `prepare` says
 `stacked=yes` and both briefs carry an explicit warning not to review the
-parent's work. It also cross-checks GitHub's file list against
-`merge-base..head`; a disagreement lands in `diff_scope_mismatch.txt` and means
-the snapshot is misrepresenting the PR's scope — read it before going further.
+parent's work (`stacked=unknown`: GitHub did not name the default branch). It also
+cross-checks GitHub's file list and count against `merge-base..head`; a disagreement
+lands in `diff_scope_mismatch.txt` and means the snapshot is misrepresenting the PR's
+scope — read it before going further.
 
 `prepare` also writes `related_prs.md`: other PRs whose commits are in this diff,
 and open PRs touching the same files. **A merged PR in the first list means
@@ -141,8 +123,8 @@ is what makes the comparison mean anything.
 ${CLAUDE_SKILL_DIR}/scripts/dual_review.sh run <RUN_DIR> round1 findings
 ```
 
-**Launch this with `run_in_background: true`.** A real review takes 5–20 minutes
-and will blow past the foreground timeout. Poll with:
+**Launch this with `run_in_background: true`.** A round usually takes 1–6 minutes, and
+a large PR longer than the foreground timeout. Poll with:
 
 ```bash
 ${CLAUDE_SKILL_DIR}/scripts/dual_review.sh status <RUN_DIR> round1
@@ -150,12 +132,15 @@ ${CLAUDE_SKILL_DIR}/scripts/dual_review.sh status <RUN_DIR> round1
 
 Each agent lands in `<RUN_DIR>/round1/{claude,<peer>}.json`. A failed peer status
 line names the cause (credits, not logged in, sandbox, timeout, read no code); a
-failed Claude line gives its exit code and points at `claude.log`. A peer out of
+failed Claude line gives its exit code and points at `claude.log`, or says it read no
+code. `NOT RUNNING` means the round was killed or never started: `run` it again, with
+`--only <side>` when the other side has its result. A peer out of
 credits or quota is not a failure: `run` archives that attempt and re-runs the
 peer slot in the same round as Claude `claude-sonnet-5-6`/`high`, under the peer's
 file names and ids, denied this round's Claude files; its status reads `ok — peer:
 claude-sonnet-5-6/high (fallback: <peer> out of credits)`. Each later round tries
-the peer again first. If one side fails, fix the cause and re-run **only that side**:
+the peer again first. If one side fails, wait for the other to end (`run` refuses a
+round that is still going), fix the cause and re-run **only that side**:
 
 ```bash
 ${CLAUDE_SKILL_DIR}/scripts/dual_review.sh run --only <peer> <RUN_DIR> round1 findings
@@ -213,6 +198,10 @@ state. `comments.live.*` is the same data filtered to threads that are still
 unresolved and still current — usually what you want, since a full dump on an
 active PR runs to six figures of characters. **On a re-review use the full
 `comments.*`**: the resolved threads are where the author answered the last round.
+
+When `prepare` warned `COMMENTS NOT READ`, GitHub refused them: that is not "no
+comments". Go on with the review, run `dual_review.sh comments <RUN_DIR>` later, and do
+this step then. Step 8 waits for it.
 
 Skip this step only when the PR has no comments, or when the user asked only
 about the code — and say which. Otherwise it is worth doing: it tells you which
@@ -276,7 +265,9 @@ render leaves an empty prompt file behind — re-render before `run`.
 Again in the background, again in parallel. A side whose docket is empty gets no
 prompt file; `run` records it as skipped rather than failing.
 
-**Round 2 dockets are mandatory.** Each side adjudicates what it did not raise:
+**Round 2 dockets are mandatory.** Each side adjudicates what it did not raise, except
+findings whose `action` is `nit`: those go on no docket, and you list them under Nits as
+"not cross-checked".
 
 - Claude's docket = every peer (`CX-*`/`AG-*`) finding with no pair, plus paired findings where
   the two disagreed on severity, plus carried-over findings no one re-reported.
@@ -374,8 +365,8 @@ Then present, in this order and with these headings:
   recommendation must agree: if you would hold the PR for it, it is blocking.
   A **needs check** entry (Step 6) names the INFERRED claim and what would
   confirm it.
-- **Nits** — one line each. They are for you, not the author: Step 8 does not
-  post them.
+- **Nits** — one line each, marked "not cross-checked" when no other reviewer saw it.
+  They are for you, not the author: Step 8 does not post them.
 - **Unresolved** — everything still disputed after the last round, including
   every severity split, with both positions and their evidence, and your read
   labelled as yours — framed as the user's call.
@@ -457,20 +448,25 @@ pushed fix broke something, revert that commit and push the revert first, then d
   the user, not the author.
 - **No event.** GitHub creates a review with `event` left out as PENDING, and the
   user picks the event when submitting. Recommend **Request changes** when the
-  draft has a Blocking or Open-question comment, and **Comment** otherwise —
-  requesting changes for non-blocking items alone holds a merge nothing should
-  hold. Never recommend Approve unless the user says so in words, or the run is
-  clean (below). Never create a review with `event: APPROVE`: that publishes it
-  at once.
+  draft has a Blocking or Open-question comment, and **Approve** otherwise — approve
+  with comments: the author reads the non-blocking ones and decides before merging.
+  Never create a review with `event: APPROVE`: that publishes it at once.
 - **Disclose the automation** at the end of the review body, so it goes public
-  only with the review. It says the review came from this workflow and that the
-  user will do a human pass once every comment is addressed. Take the login from
-  `gh api user --jq .login`, never hard-code one:
+  only with the review. It says the review came from this workflow, who really
+  reviewed, and, when there are inline comments, that the user will do a human pass
+  once they are addressed. Take the login from `gh api user --jq .login`, never
+  hard-code one:
 
-  > These review comments were drafted automatically by
-  > [@\<login\>](https://github.com/\<login\>)'s `/dual-agent-pr-review` — two
-  > independent AI reviewers whose findings were cross-checked against each other
-  > and the code. Once each comment has been addressed, I'll do a once-over myself.
+  > This review was drafted automatically by
+  > [@\<login\>](https://github.com/\<login\>)'s `/dual-agent-pr-review` — \<reviewers\>.
+  > Once each comment has been addressed, I'll do a once-over myself.
+
+  `<reviewers>` is what ran, read from the status lines: "two independent AI reviewers
+  whose findings were cross-checked against each other and the code"; with the Sonnet
+  fallback in any round, "two Claude models whose findings were cross-checked against
+  each other and the code"; for a SINGLE-REVIEWER run, "one AI reviewer whose findings
+  were checked against the code". Leave out the last sentence when there is no inline
+  comment.
 
 Only with `no-post`: show the user the draft here, run the cleanup at the end of
 this step, and stop; post later only what they
@@ -478,7 +474,9 @@ then pick. If their answer does not map to exactly one of post all / pick ids /
 don't post, ask again rather than guessing — "post the fix" is not "post only that
 one".
 
-Before posting, re-check the PR:
+Before posting, re-check the PR. If `comments.md` starts with `COMMENTS NOT READ`, run
+`dual_review.sh comments <RUN_DIR>` and Step 5 first, and post nothing until it
+succeeds: without the threads the draft may repeat one.
 
 ```bash
 gh pr view <url> --json state,headRefOid,mergedAt
