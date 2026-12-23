@@ -1065,12 +1065,15 @@ def test_read_hides_an_ordinary_result_behind_its_size(index, tmp_path, capsys):
     assert "secret-ish" not in out
 
 
-def test_read_shows_the_last_line_of_a_long_bash_result(index, tmp_path, capsys):
+@pytest.mark.parametrize("dots", [500, 3000])  # 3000: only the result's end is loaded
+@pytest.mark.parametrize("after", ["", "Shell cwd was reset to /srv/app"])  # Claude Code's own line
+def test_read_shows_the_last_line_of_a_long_bash_result(index, tmp_path, capsys, after, dots):
     s = index.session("r1b")
-    index.call(s, "Bash", '{"command": "pytest"}', result="." * 500 + "\n===== 5 passed in 1.2s =====\n")
+    index.call(s, "Bash", '{"command": "pytest"}',
+               result="." * dots + "\n===== 5 passed in 1.2s =====\n" + after)
     index.close()
 
-    assert "→ [2] ok 530: ===== 5 passed in 1.2s =====\n" in read(tmp_path, capsys, "r1b")
+    assert re.search(r"→ \[2\] ok \w+: ===== 5 passed in 1.2s =====\n", read(tmp_path, capsys, "r1b"))
 
 
 def test_read_shows_the_first_line_of_a_long_grep_result(index, tmp_path, capsys):

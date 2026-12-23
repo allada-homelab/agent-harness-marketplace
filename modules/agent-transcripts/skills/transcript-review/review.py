@@ -1496,6 +1496,9 @@ def call_quotable(name: str, arguments: str | None) -> str:
     return f"{arguments or ''}\n{call_text(name, arguments)}"
 
 
+CWD_RESET = re.compile(r"\nShell cwd was reset to .*\s*\Z")  # Claude Code adds it below a command's own output
+
+
 def result_body(name, text: str, tail: str, length: int, is_error) -> str:
     if is_error:
         return f"ERR {error_body(text, tail, length)}"
@@ -1511,7 +1514,7 @@ def result_body(name, text: str, tail: str, length: int, is_error) -> str:
         hint = text.strip().partition("\n")[0]
     elif tool == "bash":  # test counts and exit summaries are on the last line
         # `tail` alone may start inside that line.
-        hint = (text if length <= len(text) else tail).strip().rpartition("\n")[2]
+        hint = CWD_RESET.sub("", text if length <= len(text) else tail).strip().rpartition("\n")[2]
     else:
         return size
     return f"{size}: {one_line(hint, HINT_LINE_CHARS)}"
