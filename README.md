@@ -44,7 +44,7 @@ Modules that also ship `agents/` or `hooks/`:
   port of Anthropic's plugin whose agents dispatch on all three harnesses.
 - **pr-flow** — branch + worktree, PR, watch CI until green, merge only when told.
 - **edit-lint** — hooks only: after each edit, run the linter that fits the file
-  (shellcheck, actionlint, kubeconform, ansible-lint, `node --check`, `tsc`) and
+  (shellcheck, actionlint, kubeconform, `node --check`, `tsc`) and
   feed its findings back.
 - **sleep-guard** — hooks only: block a foreground `sleep` of 10s or more before
   another command, or a polling loop without a limit, and name the better way to

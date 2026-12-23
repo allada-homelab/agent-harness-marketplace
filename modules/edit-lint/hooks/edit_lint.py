@@ -17,7 +17,6 @@ SHELLS = {"sh", "bash", "dash", "ksh"}  # shellcheck refuses zsh outright
 SHELL_EXTS = {".sh", ".bash", ".ksh"}
 JS_EXTS = {".js", ".mjs", ".cjs"}
 TS_EXTS = {".ts", ".mts", ".cts"}
-ANSIBLE_DIRS = {"ansible", "playbooks", "roles"}
 # JSX in a .js file parses under these projects' bundlers but is a syntax error to `node --check`.
 JSX_DEPS = ("react", "preact", "solid-js")
 # Datree's catalog covers the CRDs a homelab cluster runs (Argo CD, cert-manager, CNPG, ...).
@@ -107,11 +106,6 @@ def pick(path):
                    "-schema-location", "default", "-schema-location", CRD_SCHEMAS]
             return ("kubeconform", [*cmd, path], d, {1},
                     lambda line: "could not find schema" not in line and "failed downloading" not in line, [*cmd, "-"])
-        if ANSIBLE_DIRS.intersection(parts[:-1]) or re.search(r"(?m)^- (hosts|import_playbook):", text):
-            cfg = find_up(d, ".ansible-lint") or find_up(d, "ansible.cfg")
-            root = os.path.dirname(cfg) if cfg else d
-            return ("ansible-lint", ["ansible-lint", "--offline", "--nocolor", "-q", "-f", "brief", path],
-                    root, {2}, None, None)
         return None
 
     # Claude gets JS/TS diagnostics from the typescript-lsp plugin; don't double-report there.
@@ -139,7 +133,7 @@ def pick(path):
 
 # The edit waits for the hook, so every second here is felt per edit.
 TIMEOUT = 5
-TIMEOUTS = {"ansible-lint": 25, "tsc": 25}
+TIMEOUTS = {"tsc": 25}
 
 
 def text_before(ev, after):

@@ -93,9 +93,9 @@
     },
     {
       "name": "edit-lint",
-      "description": "After every edit, run the linter that fits the file (shellcheck, actionlint, kubeconform, ansible-lint, node --check, tsc) and feed its findings back to the agent.",
+      "description": "After every edit, run the linter that fits the file (shellcheck, actionlint, kubeconform, node --check, tsc) and feed its findings back to the agent.",
       "category": "development",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "source": "./modules/edit-lint"
     },
     {

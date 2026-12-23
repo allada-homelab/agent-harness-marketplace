@@ -17,20 +17,19 @@ file.
 | `.sh` `.bash` `.ksh`, or no extension with an sh/bash/dash/ksh shebang | `shellcheck -S warning` | zsh is skipped — shellcheck refuses it |
 | `.github/workflows/*.yml` | `actionlint` | runs from the repo root so `.github/actionlint.yaml` applies |
 | YAML with top-level `apiVersion:` and `kind:` | `kubeconform -ignore-missing-schemas` | adds the Datree CRD catalog; skips anything containing `{{` (Helm/Jinja); schemas are cached under `$XDG_CACHE_HOME/edit-lint/` |
-| YAML under `ansible/`, `playbooks/` or `roles/`, or a playbook (`- hosts:`) | `ansible-lint --offline` | runs from the nearest `.ansible-lint`/`ansible.cfg` |
 | `.js` `.mjs` `.cjs` | `node --check` | skipped in React/Preact/Solid projects (JSX in `.js`) |
 | `.ts` `.mts` `.cts` under a `tsconfig.json` | `tsc --noEmit --incremental` | project-local `tsc` preferred; only errors in the edited file are reported |
 
 It never blocks and always exits 0. A linter that is not installed, takes too long
-(5 s; 25 s for ansible-lint and tsc) or fails for its own reasons (bad config, no
+(5 s; 25 s for tsc) or fails for its own reasons (bad config, no
 network for schemas) is named once per session, so that silence is not read as
 "clean". Install the linters you want; the hook never installs anything.
 
-**Not covered:** files changed through Bash (`sed`, a heredoc, a script).
+**Not covered:** files changed through Bash (`sed`, a heredoc, a script), and
+Ansible files: ansible-lint runs the rules that the edited repo names.
 
-**In a repo you do not trust:** ansible-lint loads the rules that the repo's
-`.ansible-lint` names, and on pi and dsh `tsc` comes from the repo's
-`node_modules`; both run code from that repo. kubeconform asks GitHub for the
+**In a repo you do not trust:** on pi and dsh `tsc` comes from the repo's
+`node_modules`, so it runs code from that repo. kubeconform asks GitHub for the
 schema of each kind, so the names of private resource kinds leave the machine.
 
 **JS/TS on Claude Code.** When `CLAUDECODE=1` the JS and TS rows are skipped:
