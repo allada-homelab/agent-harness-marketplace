@@ -88,11 +88,11 @@ def run_check(conclusion, run_id, status="COMPLETED"):
             "workflowName": "wf"}
 
 
-def wf_run(run_id, state="success", name="wf", file=None):
+def wf_run(run_id, state="success", name="wf", file=None, path=".github/workflows/ci.yml"):
     """One of the head's workflow runs. `state`: its conclusion if it has ended, else its status."""
-    ended = state.upper() in {"SUCCESS", "FAILURE", "CANCELLED", "ACTION_REQUIRED"}
-    return {"id": run_id, "name": name, "workflow_id": file or name, "status": "completed" if ended else state,
-            "conclusion": state if ended else None}
+    ended = state.upper() in {"SUCCESS", "FAILURE", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"}
+    return {"id": run_id, "name": name, "path": path, "workflow_id": file or name,
+            "status": "completed" if ended else state, "conclusion": state if ended else None}
 
 
 @pytest.mark.parametrize(("rerun_id", "rc", "verdict"), [
@@ -137,9 +137,9 @@ def test_a_run_whose_jobs_are_not_in_the_rollup_yet_is_ci_still_to_come(repo, wa
 AUDIT = {**run_check("SUCCESS", 123), "name": "audit", "workflowName": "audit"}
 
 
-@pytest.mark.parametrize("state", ["cancelled", "action_required"])
+@pytest.mark.parametrize("state", ["cancelled", "startup_failure"])
 def test_a_run_that_ended_without_a_job_is_a_failure(repo, state):
-    # Cancelled while it waited for its concurrency group, or held until a maintainer approves it.
+    # Cancelled while it waited for its concurrency group, or a workflow file that GitHub cannot run.
     _, wt = opened(repo)
     r = run("watch", "--merge", "--interval", "0", cwd=wt,
             replay={"pr_view": [pr(checks=[AUDIT])], "runs": [wf_run(123, name="audit"), wf_run(124, state)]})
@@ -165,14 +165,31 @@ def test_a_waiting_run_counts_beside_a_newer_one_of_another_file_with_the_same_n
     assert r.returncode == 14, r.stdout + r.stderr
 
 
-@pytest.mark.parametrize(("grace", "rc"), [("0", 0), ("300", 14)])
-def test_checks_are_unverified_while_the_runs_cannot_be_read(repo, grace, rc):
+def test_a_run_that_waits_for_a_maintainers_approval_is_named_and_is_no_failure(repo):
     _, wt = opened(repo)
-    r = run("watch", "--merge", "--interval", "0", "--timeout", "0", "--no-checks-grace", grace, cwd=wt,
+    r = run("watch", "--merge", "--interval", "0", "--timeout", "2", cwd=wt,
+            replay={"pr_view": [pr(checks=[AUDIT])], "runs": [wf_run(123, name="audit"), wf_run(124, "action_required")]})
+    assert r.returncode == 14, r.stdout + r.stderr
+    assert "not finished: wf (action_required, run 124)" in r.stderr
+
+
+@pytest.mark.parametrize("extra", [
+    wf_run(124, "startup_failure", "", path="BuildFailed"),  # left beside the real runs, on PRs that passed
+    wf_run(124, "failure", "Running Copilot Code Review", path="dynamic/agents/copilot-pull-request-reviewer"),
+])
+def test_a_run_of_no_workflow_file_does_not_count(repo, extra):
+    _, wt = opened(repo)
+    r = run("watch", "--interval", "0", cwd=wt,
+            replay={"pr_view": [pr(checks=[AUDIT])], "runs": [wf_run(123, name="audit"), extra]})
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_checks_are_not_green_while_the_runs_cannot_be_read(repo):
+    _, wt = opened(repo)
+    r = run("watch", "--merge", "--interval", "0", "--timeout", "0", "--no-checks-grace", "0", cwd=wt,
             replay={"pr_view": [pr(checks=[AUDIT])], "runs_fail": True})
-    assert r.returncode == rc, r.stdout + r.stderr
-    assert ("refusing --merge" in r.stdout) is (rc == 0)
-    assert not any(c[:2] == ["pr", "merge"] for c in gh_calls(wt))
+    assert r.returncode == 14, r.stdout + r.stderr
+    assert "could not list workflow runs" in r.stderr
 
 
 def test_a_queued_run_replaced_by_a_newer_one_is_not_waited_for(repo):
