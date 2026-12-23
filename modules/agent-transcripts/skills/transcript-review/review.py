@@ -369,9 +369,11 @@ class Unit:
         self.repeats = 1
         self.final = False  # part of the final report: fit_budget always keeps it
         self.user = False  # a user turn: where `read` prefers to break a page
-        self.kind = ""  # read units: user, assistant, result, error, or a system row's kind
+        self.kind = ""  # read units: user, assistant, result, or a system row's kind
         self.prose = ""  # read units: a user turn's text, or the ASSISTANT line without calls
-        self.tools: list[tuple[str, str]] = []  # read units: (tool name, rendered CALL line)
+        self.tools: list[tuple[str, str]] = []  # read units: (tool name, rendered call line)
+        self.errors: list[str] = []  # read units: one line per failed result
+        self.last = ord_  # read units: the last ord shown here, a call's result included
 
     @property
     def text(self) -> str:
@@ -714,7 +716,7 @@ def cmd_grep(args) -> int:
                 "SELECT name, arguments FROM tool_calls WHERE message_id = ? ORDER BY id",
                 (message_id,),
             ):
-                yield ord_, f"CALL {name}", arguments or ""
+                yield ord_, f"CALL {name}", call_quotable(name, arguments)
 
     shown = total = 0
     for ord_, label, text in fields():
@@ -761,16 +763,16 @@ def message_haystack(conn, session_id: int, ord_: int, harness: str) -> str | No
         for _, role, text in rows
     ]
     for message_id, _role, _text in rows:
-        for arguments, result_text in conn.execute(
-            "SELECT t.arguments, r.text FROM tool_calls t"
+        for name, arguments, result_text in conn.execute(
+            "SELECT t.name, t.arguments, r.text FROM tool_calls t"
             " LEFT JOIN messages r ON r.id = t.result_message_id WHERE t.message_id = ?",
             (message_id,),
         ):
-            parts += [arguments or "", result_text or ""]
-        for arguments, in conn.execute(
-            "SELECT arguments FROM tool_calls WHERE result_message_id = ?", (message_id,)
+            parts += [call_quotable(name, arguments), result_text or ""]
+        for name, arguments in conn.execute(
+            "SELECT name, arguments FROM tool_calls WHERE result_message_id = ?", (message_id,)
         ):
-            parts.append(arguments or "")
+            parts.append(call_quotable(name, arguments))
     return "\n".join(parts)
 
 
@@ -1151,6 +1153,8 @@ ANALYZE_SKILL = "transcript-analyze"
 # cannot do without.
 DISPATCH_TOOLS = ("Agent", "Task", "subagent", "delegate_agent")
 FOLLOW_UP_TOOL = "SendMessage"  # Claude's: resumes or redirects a worker already dispatched
+QUESTION_TOOL = "AskUserQuestion"  # Claude's: its result is the user's own answer
+QUESTION_CHARS = 900
 DISPATCH_RESULT_CHARS = 2000
 ERROR_RESULT_CHARS = 700  # half from the start, half from the end, where the cause often is
 SMALL_RESULT_CHARS = 200  # a result this short costs less to show than to expand
@@ -1158,6 +1162,10 @@ BRIEF_CHARS = 1500  # a dispatch call's brief: what the subagent was told
 REPORT_CHARS = 3000  # a background subagent's report, which arrives as a system row
 PEER_CHARS = 1000
 HINT_CHARS = 160
+CALL_CHARS = 160  # what a call did: its description and the start of its command or arguments
+VALUE_CHARS = 60  # one argument of a call that runs no command
+HINT_LINE_CHARS = 90  # the one line shown of a hidden shell or search result
+SAME_CHARS = 160  # a repeated error or hook message: past the blocking hook's own prefix
 HOOK_CHARS = 400  # a hook's message names its rule first and the way out after it
 GIST_CHARS = 700
 WRAP_CHARS = 1500  # file readers can cut longer lines; `--all` wraps, losing nothing
@@ -1219,11 +1227,29 @@ def head_tail(text: str, limit: int) -> str:
     return f"{flat[:half]} …[{len(flat) - limit:,} of {len(flat):,} chars omitted]… {flat[-half:]}"
 
 
-HOOK_ROW = re.compile(r"\S+ hook additional context: ")
+HOOK_ROW = re.compile(r"(\S+) hook additional context: ")  # transcripts.HOOK_CONTEXT writes it
 
 
-def system_row(ord_: int, text: str, fallback_chars: int) -> tuple[str, str]:
-    """(kind, line) for a system row, told apart by its opening (Claude's wording)."""
+def notification(text: str) -> str:
+    """What ended or happened in the background, then the worker's report when it is only here."""
+    def tag(name: str) -> str:
+        found = re.search(f"<{name}>(.*?)</{name}>", text, re.S)
+        return found.group(1).strip() if found else ""
+
+    summary, status, event, report = map(tag, ("summary", "status", "event", "result"))
+    line = capped(summary or text, HINT_CHARS)
+    if status not in ("", "completed"):
+        line += f" ({status})"
+    if event:
+        line += f": {capped(event, HOOK_CHARS)}"
+    if report and "SubagentHandback" not in report:  # else it points at a SUBAGENT REPORT row
+        line += f" → {capped(report, REPORT_CHARS)}"
+    return line
+
+
+def system_row(ord_: int, text: str, fallback_chars: int, once) -> tuple[str, str]:
+    """(kind, line) for a system row, told apart by its opening (Claude's wording).
+    `once(ord, text)` shortens a hook message the reader has already seen."""
     if text.startswith("Base directory for this skill:"):
         # A skill body reloaded on every pass can be most of a session.
         m = re.search(r"skills/([^/\s]+)", text.split("\n", 1)[0])
@@ -1242,9 +1268,10 @@ def system_row(ord_: int, text: str, fallback_chars: int) -> tuple[str, str]:
     if text.startswith("Another Claude session sent a message"):
         return "peer", f"[{ord_}] PEER MESSAGE {capped(text, PEER_CHARS)}"
     if text.startswith("<task-notification>"):
-        return "notify", f"[{ord_}] TASK NOTIFICATION {capped(text, HINT_CHARS)}"
-    if HOOK_ROW.match(text):  # a prompt, tool-call or Stop hook's hint (transcripts.HOOK_CONTEXT)
-        return "hook", f"[{ord_}] HOOK {capped(text, HOOK_CHARS)}"
+        return "notify", f"[{ord_}] NOTIFY {notification(text)}"
+    if hook := HOOK_ROW.match(text):  # a prompt, tool-call or Stop hook's hint
+        said = f"{hook.group(1)} {capped(text[hook.end():], HOOK_CHARS)}"
+        return "hook", f"[{ord_}] HOOK {once(ord_, said)}"
     if text.startswith("Output style: "):
         name = text.split("\n", 1)[0].removeprefix("Output style: ")
         return "style", f"[{ord_}] OUTPUT STYLE {name} in effect ({len(text):,} chars; expand to read it)"
@@ -1435,21 +1462,62 @@ def error_body(text: str, tail: str, length: int) -> str:
     return f"{normalize(text)[:half]} …[of {length:,} chars]… {normalize(tail)[-half:]}"
 
 
+COMMAND_TOOLS = ("bash", "monitor")
+FILE_TOOLS = ("read", "edit", "write", "notebookedit")
+PATH_PART = r"/[^\s/'\"`;|&:,()]+"
+LONG_PATH = re.compile(rf"(?<![\w.*)}}-])(?:{PATH_PART}){{3,}}(?={PATH_PART}{PATH_PART}/)")  # absolute
+
+
+def call_text(name: str, arguments: str | None, limit: int = WHOLE) -> str:
+    """What a call did, on one line: `$ description | command`, or the tool and its arguments.
+    A long path keeps its last three parts."""
+    try:
+        fields = json.loads(arguments or "{}")
+    except ValueError:
+        fields = None
+    if not isinstance(fields, dict):
+        return f"{name} {capped(arguments or '', limit)}"
+    tool = name.lower()
+    if tool in COMMAND_TOOLS and fields.get("command"):
+        told = f"{fields['description']} | " if fields.get("description") else ""
+        told = LONG_PATH.sub("…", f"{told}{fields['command']}")
+        return f"{'$' if tool == 'bash' else name} {capped(told, limit)}"
+    if tool in FILE_TOOLS and (path := fields.get("file_path") or fields.get("path")):
+        return f"{name} {LONG_PATH.sub('…', str(path))}"
+    each = min(limit, VALUE_CHARS)
+    values = ", ".join(
+        f"{key}={normalize(v if isinstance(v, str) else json.dumps(v, ensure_ascii=False))[:each]}"
+        for key, v in fields.items())
+    return f"{re.sub('^mcp__(claude_ai_)?', '', name)} {capped(values, limit)}"
+
+
+def call_quotable(name: str, arguments: str | None) -> str:
+    """What a quote of a call may come from: its arguments as `expand` shows them, or as `read` does."""
+    return f"{arguments or ''}\n{call_text(name, arguments)}"
+
+
+CWD_RESET = re.compile(r"\nShell cwd was reset to .*\s*\Z")  # Claude Code adds it below a command's own output
+
+
 def result_body(name, text: str, tail: str, length: int, is_error) -> str:
     if is_error:
         return f"ERR {error_body(text, tail, length)}"
     if name in DISPATCH_TOOLS and text.startswith("Async agent launched"):
-        return "launched in background; its report arrives later as a SUBAGENT REPORT"
-    if name in DISPATCH_TOOLS:
+        return "launched in background"
+    if name in (*DISPATCH_TOOLS, QUESTION_TOOL):  # a report, or the user's answer
         return capped(text, DISPATCH_RESULT_CHARS, length)
-    if (length or 0) <= SMALL_RESULT_CHARS:
+    if length <= SMALL_RESULT_CHARS:
         return normalize(text) or "(empty)"
-    if name == "Bash":  # test counts and exit summaries are on the last line
-        last = next((ln for ln in reversed(tail.strip().splitlines()) if ln.strip()), "")
-        return f"ok {length:,} chars; last line: {capped(last, HINT_CHARS)}"
-    if name == "Grep":
-        return f"ok {length:,} chars; first: {capped(text.split(chr(10), 1)[0], HINT_CHARS)}"
-    return f"ok {length or 0:,} chars"
+    size = f"ok {length / 1000:.0f}k" if length >= 1000 else f"ok {length}"
+    tool = (name or "").lower()
+    if tool == "grep":
+        hint = text.strip().partition("\n")[0]
+    elif tool == "bash":  # test counts and exit summaries are on the last line
+        # `tail` alone may start inside that line.
+        hint = CWD_RESET.sub("", text if length <= len(text) else tail).strip().rpartition("\n")[2]
+    else:
+        return size
+    return f"{size}: {one_line(hint, HINT_LINE_CHARS)}"
 
 
 COORDINATOR_PREFIX = re.compile(r"The coordinator sent a message while you were working:\s*")
@@ -1471,7 +1539,8 @@ def coordinator_messages(conn, session) -> set[str]:
 
 
 def build_read_units(conn, session, *, user_chars, assistant_chars, args_chars) -> list[Unit]:
-    """Every message in ord order, one Unit each, with ordinary tool results hidden."""
+    """Every message in ord order, one Unit each. A call's result is on the call's own line, an
+    ordinary one as its size only, and an error or hook message seen before points back at it."""
     session_id, harness = session[0], session[1]
     messages = conn.execute(
         "SELECT id, ord, role, CASE WHEN role = 'tool_result' THEN substr(text, 1, ?)"
@@ -1482,7 +1551,7 @@ def build_read_units(conn, session, *, user_chars, assistant_chars, args_chars) 
     links = {w.call_id: w for w in workers(conn, session)}
     coordinator = coordinator_messages(conn, session)
     calls: dict[int, list] = {}
-    results: dict[int, tuple] = {}
+    answered: set[int] = set()
     for call_id, message_id, name, arguments, is_error, result_id, ms, bg, native in conn.execute(
         "SELECT t.id, t.message_id, t.name, t.arguments, t.is_error, t.result_message_id,"
         " t.duration_ms, t.background, t.call_id"
@@ -1491,11 +1560,18 @@ def build_read_units(conn, session, *, user_chars, assistant_chars, args_chars) 
         (session_id,),
     ):
         calls.setdefault(message_id, []).append(
-            (call_id, name, arguments, is_error, slow_tag(ms, bg), native))
-        if result_id is not None:
-            results[result_id] = (name, is_error, message_id)
-    ord_of = {row[0]: row[1] for row in messages}
+            (call_id, name, arguments, is_error, result_id, slow_tag(ms, bg), native))
+        answered.add(result_id)
+    results = {row[0]: row for row in messages if row[2] == "tool_result"}
     final_text, final_call = final_report(conn, session_id, WHOLE)
+    first_seen: dict[str, int] = {}
+
+    def once(ord_: int, text: str) -> str:
+        """`text`, or a pointer to the message that said the same, numbers aside."""
+        first = first_seen.setdefault(re.sub(r"\d+", "#", text), ord_)
+        if first == ord_ or len(text) <= SAME_CHARS:
+            return text
+        return f"same as [{first}]: {one_line(text, SAME_CHARS)}"
 
     units: list[Unit] = []
     for message_id, ord_, role, text, length, tail in messages:
@@ -1506,52 +1582,64 @@ def build_read_units(conn, session, *, user_chars, assistant_chars, args_chars) 
             unit.user, unit.kind, unit.prose = True, "user", clean
             units.append(unit)
         elif role == "assistant":
-            prose = ""
+            unit = Unit([], ord_=ord_)
+            unit.kind = "assistant"
             if final_text and final_text[0] == message_id:
-                prose = f"[{ord_}] ASSISTANT {normalize(final_text[1])}"
+                unit.prose = f"[{ord_}] ASSISTANT {normalize(final_text[1])}"
             elif text.strip():
-                prose = f"[{ord_}] ASSISTANT {head_tail(text, assistant_chars)}"
-            tools = []
-            for call_id, name, arguments, is_error, slow, native in calls.get(message_id, []):
+                unit.prose = f"[{ord_}] ASSISTANT {head_tail(text, assistant_chars)}"
+            for call_id, name, arguments, is_error, result_id, slow, native in calls.get(message_id, []):
                 if final_call and final_call[0] == call_id:
-                    shown = normalize(final_call[1] or "")
+                    shown = f"CALL {name} {normalize(final_call[1] or '')}"
+                    unit.final = True
                 elif name in DISPATCH_TOOLS:
                     brief = arg_field(arguments, "prompt") or arguments or ""
-                    role = dispatch_role(arguments)
-                    shown = (f"{role}: " if role else "") + capped(brief, BRIEF_CHARS)
+                    told = dispatch_role(arguments)
+                    shown = f"CALL {name} {f'{told}: ' if told else ''}{capped(brief, BRIEF_CHARS)}"
                     if worker := links.get(native):
                         shown += f" ⤷ subagent {worker.native_id}: {worker.digest}"
                 elif name == FOLLOW_UP_TOOL:
                     who, message = follow_up(arguments)
-                    shown = f"to {who}: {capped(message, BRIEF_CHARS)}"
+                    shown = f"CALL {name} to {who}: {capped(message, BRIEF_CHARS)}"
+                elif name == QUESTION_TOOL:
+                    shown = f"CALL {name} {capped(arguments or '', QUESTION_CHARS)}"
                 else:
-                    shown = capped(arguments or "", args_chars)
-                tools.append((name, f"[{ord_}] CALL {name} {shown}{' ERR' if is_error else ''}{slow}"))
-            if prose or tools:
-                unit = Unit(([prose] if prose else []) + [line for _, line in tools], ord_=ord_)
-                unit.kind, unit.prose, unit.tools = "assistant", prose, tools
-                unit.final = bool(final_call and any(c[0] == final_call[0]
-                                                     for c in calls.get(message_id, [])))
+                    shown = call_text(name, arguments, args_chars)
+                answer = "no result"
+                if result := results.get(result_id):
+                    _, at, _, said, size, end = result
+                    body = result_body(name, said or "", end or "", size or 0, is_error)
+                    if is_error:
+                        body = once(at, body)
+                        unit.errors.append(f"[{at}] {name} {body}")
+                    answer = f"[{at}] {body}"
+                    unit.last = max(unit.last, at)
+                    unit.messages += 1
+                unit.tools.append((name, f"[{ord_}] {shown} → {answer}{slow}"))
+            unit.lines = ([unit.prose] if unit.prose else []) + [line for _, line in unit.tools]
+            if unit.lines:
                 units.append(unit)
         elif role == "tool_result":
-            name, is_error, call_message = results.get(message_id, (None, 0, None))
-            body = result_body(name, text, tail or "", length or 0, is_error)
-            # Parallel calls share an ord and their results follow later; name the call.
-            source = f"of {name} [{ord_of[call_message]}] " if call_message in ord_of else ""
-            unit = Unit([f"[{ord_}] RESULT {source}{body}"], ord_=ord_)
-            unit.kind = "error" if is_error else "result"
-            units.append(unit)
+            if message_id not in answered:  # its call is not in this session
+                body = result_body(None, text, tail or "", length or 0, 0)
+                unit = Unit([f"[{ord_}] RESULT {body}"], ord_=ord_)
+                unit.kind = "result"
+                units.append(unit)
         elif text.strip():
             if role != "system":
                 kind, line = "other", f"[{ord_}] {role.upper()} {capped(text, assistant_chars)}"
             elif brief_key(COORDINATOR_PREFIX.sub("", text)) in coordinator:
                 kind, line = "coordinator", f"[{ord_}] COORDINATOR MESSAGE {capped(text, BRIEF_CHARS)}"
             else:
-                kind, line = system_row(ord_, text, assistant_chars)
+                kind, line = system_row(ord_, text, assistant_chars, once)
             unit = Unit([line], ord_=ord_)
             unit.kind = kind
             units.append(unit)
     return units
+
+
+def last_ord(units: list[Unit]) -> int:
+    return max(u.last for u in units)
 
 
 def is_scripted(body: str) -> bool:
@@ -1596,7 +1684,7 @@ def fold_loop(groups) -> Unit:
     for user, work in groups:
         prompts[capped(user.prose, 60)] += 1
         n_calls += sum(len(u.tools) for u in work)
-        errors += [u.lines[0][:200] for u in work if u.kind == "error"]
+        errors += [e[:200] for u in work for e in u.errors]
         prose = [u.prose for u in work if u.prose]
         last = prose[-1].split(" ASSISTANT ", 1)[-1] if prose else "(no text)"
         outcomes.setdefault(re.sub(r"\d+", "#", last[:120]), (user.ord, last))
@@ -1607,8 +1695,9 @@ def fold_loop(groups) -> Unit:
     if len(outcomes) > 10:
         lines.append(f"    … {len(outcomes) - 10} more distinct outcomes")
     lines += ["    " + e for e in errors]
-    unit = Unit(lines, messages=sum(1 + len(w) for _, w in groups), ord_=groups[0][0].ord)
-    unit.kind = "loop"
+    inside = [u for user, work in groups for u in (user, *work)]
+    unit = Unit(lines, messages=sum(u.messages for u in inside), ord_=groups[0][0].ord)
+    unit.kind, unit.last = "loop", last_ord(inside)
     return unit
 
 
@@ -1619,8 +1708,8 @@ def work_block(work: list[Unit]) -> list[Unit]:
     lines = []
     if tools:
         counts = ", ".join(f"{k} {v}" for k, v in tools.most_common(6))
-        lines.append(f"[{work[0].ord}–{work[-1].ord}] WORK {sum(tools.values())} calls: {counts}")
-    errors = [u.lines[0] for u in work if u.kind == "error"]
+        lines.append(f"[{work[0].ord}–{last_ord(work)}] WORK {sum(tools.values())} calls: {counts}")
+    errors = [e for u in work for e in u.errors]
     lines += ["    " + e[:260] for e in errors[:5]]
     if len(errors) > 5:
         lines.append(f"    … {len(errors) - 5} more errors")
@@ -1636,8 +1725,8 @@ def work_block(work: list[Unit]) -> list[Unit]:
                      f" first: {capped(prose[0], 300)})")
     if prose:
         lines.append(prose[-1])
-    unit = Unit(lines, messages=len(work), ord_=work[0].ord)
-    unit.kind = "work"
+    unit = Unit(lines, messages=sum(u.messages for u in work), ord_=work[0].ord)
+    unit.kind, unit.last = "work", last_ord(work)
     return [unit]
 
 
@@ -1758,7 +1847,7 @@ def log_access(dest: Path, run_id: int | None, harness: str, native_id: str, **f
 
 
 def read_units(conn, session, *, mode="full", budget=FULL_BUDGET, user_chars=8000,
-               assistant_chars=8000, args_chars=200) -> tuple[str, list[Unit], list[Unit]]:
+               assistant_chars=8000, args_chars=CALL_CHARS) -> tuple[str, list[Unit], list[Unit]]:
     """(mode used, units shown, every unit). `auto` outlines only what will not fit `budget`."""
     units = build_read_units(conn, session, user_chars=user_chars,
                              assistant_chars=assistant_chars, args_chars=args_chars)
@@ -1808,13 +1897,13 @@ def cmd_read(args) -> int:
         return 0
     if args.around is not None:
         lo, hi = args.around - args.window, args.around + args.window
-        near = [u for page in pages for u in page if lo <= u.ord <= hi]
+        near = [u for page in pages for u in page if u.ord <= hi and u.last >= lo]
         print(whole_text(conn, session, mode, near, units), end="")
         return 0
     if args.page == 1 or args.index:
         header += session_facts(conn, session, units)
     if args.index:
-        rows = [[n, f"{p[0].ord}–{p[-1].ord}", sum(u.messages for u in p),
+        rows = [[n, f"{p[0].ord}–{last_ord(p)}", sum(u.messages for u in p),
                  sum(u.size() for u in p)] for n, p in enumerate(pages, 1)]
         print("\n".join(header) + "\n")
         print(render_table(["page", "ords", "messages", "chars"], rows) if rows
@@ -1836,8 +1925,8 @@ def cmd_read(args) -> int:
                page_count=len(pages), page_chars=args.page_chars)
     page = pages[args.page - 1]
     header.append(
-        f"page {args.page}/{len(pages)} · ords {page[0].ord}–{page[-1].ord} · "
-        f"`RESULT … ok N chars` is a hidden result: `review.py expand {native_id} <ord>` shows it"
+        f"page {args.page}/{len(pages)} · ords {page[0].ord}–{last_ord(page)} · "
+        f"`→ [ord] ok 12k` is a hidden result of that size: `review.py expand {native_id} <ord>` shows it"
     )
     text = "\n".join(header + [""] + [u.text for u in page])
     more = f"(next: --page {args.page + 1})" if args.page < len(pages) else "(last page)"
@@ -2403,9 +2492,10 @@ def relocated(conn, session_id: int | None, harness: str, items: list[dict]) -> 
             if texts is None:  # each message's own text: message_haystack also credits a call
                 # with its result's text, and `expand` on the call would not show the quote
                 texts = [(o, normalize(text or "")) for o, text in conn.execute(
-                    "SELECT ord, text FROM messages WHERE session_id = ?1 UNION ALL"
-                    " SELECT m.ord, t.arguments FROM tool_calls t JOIN messages m"
-                    " ON m.id = t.message_id WHERE m.session_id = ?1", (session_id,))]
+                    "SELECT ord, text FROM messages WHERE session_id = ?", (session_id,))]
+                texts += [(o, normalize(call_quotable(name, args))) for o, name, args in conn.execute(
+                    "SELECT m.ord, t.name, t.arguments FROM tool_calls t JOIN messages m"
+                    " ON m.id = t.message_id WHERE m.session_id = ?", (session_id,))]
             ord_ = min((o for o, text in texts if needle in text),
                        key=lambda o: abs(o - item["ord"]), default=ord_)
         out.append({**item, "ord": ord_})
@@ -2855,7 +2945,7 @@ def main(argv: list[str] | None = None) -> int:
                     help=f"page size in characters (default {PAGE_CHARS})")
     rd.add_argument("--user-chars", type=int, default=8000)
     rd.add_argument("--assistant-chars", type=int, default=8000)
-    rd.add_argument("--args-chars", type=int, default=200)
+    rd.add_argument("--args-chars", type=int, default=CALL_CHARS)
     rd.add_argument("--run-id", type=int, help="log this page read for the coverage check")
     rd.add_argument("--out", action="store_true",
                     help="write the page to <cache>/work/run-<run id>/<session>/pages/pN.txt "

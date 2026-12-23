@@ -69,10 +69,11 @@ accumulated, by category, tool, project or week.
 `transcript-analyze` reads a whole session instead of a budgeted view of it, for the questions
 a rubric cannot answer: what the session set out to do, where it turned, why it ended the way
 it did, and what to change. Tool results are 53–75% of a session's characters, so `read` hides
-them, showing each as its size, except a short result, both ends of a failed result and a
-subagent's report. It caps call arguments at 200 characters (a brief, or a follow-up to
-a worker, at 1,500) and splits the rest into pages of about 26,000 characters, preferring to
-break at a user turn. `expand` shows the hidden text behind one or more
+them. A call and its result share one line: what the call did in up to 160 characters (a
+brief, or a follow-up to a worker, in up to 1,500), then the result's size, or its text when it
+is short, a subagent's report, the user's answer to a question, or both ends of a failure. An
+error or hook message seen before points back at the first. The text is split into pages of
+about 26,000 characters, preferring to break at a user turn. `expand` shows the hidden text behind one or more
 messages on demand. A session longer than four
 pages, and the session's subagent transcripts, are split across child agents. `read --index`
 lists each worker a session dispatched, under the agent that really dispatched it, with its

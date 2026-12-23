@@ -1061,16 +1061,27 @@ def test_read_hides_an_ordinary_result_behind_its_size(index, tmp_path, capsys):
     index.close()
 
     out = read(tmp_path, capsys, "r1")
-    assert f"[{call + 1}] RESULT of Read [{call}] ok 5,500 chars" in out
+    assert f"[{call}] Read big.log → [{call + 1}] ok 6k\n" in out
     assert "secret-ish" not in out
 
 
-def test_read_shows_the_last_line_of_a_long_bash_result(index, tmp_path, capsys):
+@pytest.mark.parametrize("dots", [500, 3000])  # 3000: only the result's end is loaded
+@pytest.mark.parametrize("after", ["", "Shell cwd was reset to /srv/app"])  # Claude Code's own line
+def test_read_shows_the_last_line_of_a_long_bash_result(index, tmp_path, capsys, after, dots):
     s = index.session("r1b")
-    index.call(s, "Bash", '{"command": "pytest"}', result="." * 500 + "\n===== 5 passed in 1.2s =====\n")
+    index.call(s, "Bash", '{"command": "pytest"}',
+               result="." * dots + "\n===== 5 passed in 1.2s =====\n" + after)
     index.close()
 
-    assert "chars; last line: ===== 5 passed in 1.2s =====" in read(tmp_path, capsys, "r1b")
+    assert re.search(r"→ \[2\] ok \w+: ===== 5 passed in 1.2s =====\n", read(tmp_path, capsys, "r1b"))
+
+
+def test_read_shows_the_first_line_of_a_long_grep_result(index, tmp_path, capsys):
+    s = index.session("r1c")
+    index.call(s, "Grep", '{"pattern": "port"}', result="a.py:3: port = 1\n" + "b.py:4: port\n" * 99)
+    index.close()
+
+    assert "Grep pattern=port → [2] ok 1k: a.py:3: port = 1\n" in read(tmp_path, capsys, "r1c")
 
 
 def test_read_shows_the_start_of_a_failed_result(index, tmp_path, capsys):
@@ -1080,7 +1091,7 @@ def test_read_shows_the_start_of_a_failed_result(index, tmp_path, capsys):
     index.close()
 
     out = read(tmp_path, capsys, "r2")
-    assert f"[{call + 1}] RESULT of Bash [{call}] ERR permission denied: /etc/shadow" in out
+    assert f"[{call}] $ x → [{call + 1}] ERR permission denied: /etc/shadow" in out
 
 
 def test_read_shows_both_ends_of_a_long_failed_result(index, tmp_path, capsys):
@@ -1103,7 +1114,7 @@ def test_read_shows_a_subagent_report(index, tmp_path, capsys):
     index.call(s, "Agent", '{"prompt": "run the suite"}', result="all 12 tests pass")
     index.close()
 
-    assert "RESULT of Agent [1] all 12 tests pass" in read(tmp_path, capsys, "r3")
+    assert "CALL Agent run the suite → [2] all 12 tests pass" in read(tmp_path, capsys, "r3")
 
 
 def test_read_shows_a_short_result_in_full(index, tmp_path, capsys):
@@ -1111,19 +1122,144 @@ def test_read_shows_a_short_result_in_full(index, tmp_path, capsys):
     call = index.call(s, "Bash", '{"command": "git commit"}', result="[main 1a2b3c] fix")
     index.close()
 
-    assert f"[{call + 1}] RESULT of Bash [{call}] [main 1a2b3c] fix" in read(tmp_path, capsys, "r3b")
+    assert f"[{call}] $ git commit → [{call + 1}] [main 1a2b3c] fix" in read(tmp_path, capsys, "r3b")
 
 
 def test_read_caps_call_arguments_and_says_how_long_they_were(index, tmp_path, capsys):
     s = index.session("r4")
-    arguments = json.dumps({"file_path": "a.py", "content": "z" * 1000})
-    index.call(s, "Write", arguments)
+    index.call(s, "Bash", json.dumps({"command": "echo " + "z" * 1000, "description": "Say z"}))
     index.close()
 
     out = read(tmp_path, capsys, "r4")
-    assert f'CALL Write {{"file_path": "a.py"' in out
-    assert f"…[of {len(arguments):,} chars]" in out
+    assert "$ Say z | echo zzz" in out
+    assert "…[of 1,013 chars]" in out
     assert "z" * 300 not in out
+
+
+def test_read_names_a_tool_and_the_start_of_each_argument(index, tmp_path, capsys):
+    s = index.session("r4b")
+    index.call(s, "mcp__claude_ai_Tracker__save", json.dumps({"title": "Fix it", "tags": ["a"],
+                                                              "body": "b" * 500}))
+    index.call(s, "Edit", json.dumps({"file_path": "/home/vscode/code/repo/src/pkg/mod/a.py",
+                                      "old_string": "SECRET-OLD"}))
+    index.call(s, "Monitor", json.dumps({"command": "sleep 5; " + "m" * 90, "timeout_ms": 1}))
+    index.call(s, "bash", "not json")  # a model that wrote broken arguments
+    index.close()
+
+    out = read(tmp_path, capsys, "r4b")
+    assert 'Tracker__save title=Fix it, tags=["a"], body=' + "b" * 60 + " →" in out
+    assert "[3] Edit …/pkg/mod/a.py → " in out and "SECRET-OLD" not in out
+    assert "Monitor sleep 5; " + "m" * 90 + " →" in out
+    assert "bash not json → " in out
+
+
+def test_read_shortens_only_absolute_paths(index, tmp_path, capsys):
+    s = index.session("r4c")
+    index.call(s, "Bash", json.dumps(
+        {"command": "cd /home/vscode/code/repo/src/pkg && git show dev:src/a/b/c/d/e/f.py"}))
+    index.close()
+
+    assert "$ cd …/repo/src/pkg && git show dev:src/a/b/c/d/e/f.py →" in read(tmp_path, capsys, "r4c")
+
+
+def test_read_shows_a_question_and_the_users_answer(index, tmp_path, capsys):
+    s = index.session("r4d")
+    index.call(s, "AskUserQuestion", json.dumps({"questions": [{"question": "Which one? " + "q" * 300}]}),
+               result="The user chose: the second, " + "because " * 60 + "it is reversible")
+    index.close()
+
+    out = read(tmp_path, capsys, "r4d")
+    assert "q" * 300 in out and "it is reversible" in out
+
+
+def test_read_says_when_a_call_has_no_result(index, tmp_path, capsys):
+    s = index.session("r4e")
+    index.call(s, "Bash", '{"command": "sleep 99"}')
+    index.conn.execute("UPDATE tool_calls SET result_message_id = NULL")
+    index.close()
+
+    out = read(tmp_path, capsys, "r4e")
+    assert "[1] $ sleep 99 → no result" in out
+
+
+def test_read_keeps_the_error_of_a_dispatch_and_a_follow_up(index, tmp_path, capsys):
+    s = index.session("r4f")
+    index.call(s, "Agent", '{"prompt": "build it"}', is_error=1, result="no such model")
+    index.call(s, "SendMessage", '{"to": "w1", "message": "go on"}', is_error=1, result="w1 is gone")
+    index.close()
+
+    out = read(tmp_path, capsys, "r4f")
+    assert "→ [2] ERR no such model" in out and "CALL SendMessage to w1: go on → [4] ERR w1 is gone" in out
+
+
+def test_read_points_a_repeated_error_or_hook_message_at_the_first(index, tmp_path, capsys):
+    s = index.session("r4g")
+    refused = "refused by rule 7: " + "write the output to a file first, " * 8
+    hint = "PreToolUse:Bash hook additional context: " + "capture the exit code first, " * 9
+    for i in range(2):
+        index.call(s, "Bash", '{"command": "x | tail"}', is_error=1, result=refused + f"try {i}")
+        index.system(s, hint)
+    # The same start and another cause: both ends are compared, so this one is shown.
+    index.call(s, "Bash", '{"command": "y"}', is_error=1, result=refused + "the disk is full")
+    for _ in range(2):
+        index.call(s, "Bash", '{"command": "z"}', is_error=1, result="Exit code 1")
+    index.close()
+
+    out = read(tmp_path, capsys, "r4g")
+    assert "→ [2] ERR refused by rule 7" in out and "→ [5] same as [2]: ERR refused by rule 7" in out
+    assert "[3] HOOK PreToolUse:Bash capture" in out
+    assert "[6] HOOK same as [3]: PreToolUse:Bash capture" in out
+    assert "the disk is full" in out
+    assert out.count("ERR Exit code 1") == 2  # shorter than a pointer to it
+
+
+def test_read_shows_what_a_notification_says(index, tmp_path, capsys):
+    s = index.session("r4h")
+
+    def notify(body):
+        index.system(s, f"<task-notification>\n<task-id>t1</task-id>\n{body}\n</task-notification>")
+
+    notify("<status>killed</status>\n<summary>Run the suite was stopped</summary>")
+    notify("<summary>Monitor event: tick</summary>\n<event>the port is open</event>")
+    notify("<status>completed</status>\n<summary>Agent done</summary>\n<result>All " + "r" * 300
+           + " fixed</result>")
+    notify("<status>completed</status>\n<summary>Agent two done</summary>\n<result>Delivered to you as a"
+           " message (its SubagentHandback call).</result>")
+    index.close()
+
+    out = read(tmp_path, capsys, "r4h")
+    assert "[1] NOTIFY Run the suite was stopped (killed)\n" in out
+    assert "[2] NOTIFY Monitor event: tick: the port is open\n" in out
+    assert "[3] NOTIFY Agent done → All " + "r" * 300 + " fixed\n" in out
+    assert "[4] NOTIFY Agent two done\n" in out  # its report is a row of its own
+
+
+def test_around_a_result_shows_the_call_that_made_it(index, tmp_path, capsys):
+    s = index.session("r4i")
+    call = index.call(s, "Bash", '{"command": "slow build"}', result="built")
+    index.conn.execute("UPDATE messages SET ord = 50 WHERE role = 'tool_result'")
+    index.close()
+
+    out = read(tmp_path, capsys, "r4i", "--around", "50", "--window", "2")
+    assert f"[{call}] $ slow build → [50] built" in out
+    assert f"{call}–50 " in read(tmp_path, capsys, "r4i", "--index")
+
+
+def test_a_quote_copied_from_a_call_line_is_accepted(index, tmp_path, capsys):
+    s = index.session("r4j")
+    call = index.call(s, "Bash", json.dumps(
+        {"command": 'cd /home/vscode/code/repo/src/pkg && echo "a\nb"', "description": "Say it"}))
+    index.close()
+
+    shown = read(tmp_path, capsys, "r4j").split(f"[{call}] $ ")[1].split(" →")[0]
+    assert shown == 'Say it | cd …/repo/src/pkg && echo "a b"'
+    conn = rv.connect(tmp_path)
+    for ord_ in (call, call + 1):
+        rv.check_evidence({"ord": ord_, "quote": shown, "note": "n"}, "x", conn, s, "claude")
+    # A parser that renumbers the messages does not lose it either.
+    assert rv.relocated(conn, s, "claude", [{"ord": 9, "quote": shown}])[0]["ord"] == call
+    # And `grep` finds what the reader saw.
+    assert f"[{call}] CALL Bash" in grep(tmp_path, capsys, "r4j", re.escape(shown))[1].out
 
 
 def test_read_puts_every_message_on_exactly_one_page(index, tmp_path, capsys):
@@ -2018,7 +2154,7 @@ def test_read_shows_a_hook_hint_as_a_short_hook_line(index, tmp_path, capsys):
 
     out = read(tmp_path, capsys, "w6")
     assert "or run it alone" in out and "z" * 200 not in out  # the way out follows the rule
-    assert "HOOK PreToolUse:Bash hook additional context: capture" in out
+    assert "HOOK PreToolUse:Bash capture" in out
     assert "SYSTEM PreToolUse" not in out
 
 
@@ -2663,7 +2799,7 @@ def test_read_marks_a_slow_call_and_lists_slow_calls_and_turns(index, tmp_path, 
     index.close()
 
     out = read(tmp_path, capsys, "w7")
-    assert f"[{slow}] CALL Bash" in out and "[background, took 4m12s]" in out
+    assert f"[{slow}] $ pytest → [{slow + 1}] ok [background, took 4m12s]" in out
     assert "took 0s" not in out  # a fast call carries no mark
     assert f"slowest calls: [{slow}] Bash 4m12s" in out
     assert f"longest turns (ending at): [{slow}] 2h05m" in out
