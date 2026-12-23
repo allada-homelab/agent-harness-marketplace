@@ -31,7 +31,7 @@ A run waiting for its concurrency group, cancelled there, or held for a maintain
 
 - Before a merge on pr-flow 0.4.0, list the head's runs: `gh api "repos/<owner>/<repo>/actions/runs?head_sha=<full sha>" --jq '.workflow_runs[]|"\(.name) \(.status) \(.conclusion)"'`. Key runs by `workflow_id`, not name: two workflow files can share a name.
 - From pr-flow 0.5.1, `silent_runs` reads each workflow file's newest run: it waits for one that has not finished or needs an approval, and a cancelled or failed one is `checks-failed`.[^s3]
-- Not every run counts the same. GitHub's own Copilot review runs (`dynamic/agents/…`) have a job but are not in the PR's list: leave them out. An empty `startup_failure` run with the path `BuildFailed` means that GitHub could not start the workflows of an event: on some heads the real runs came later and passed, on most of those sampled no other run exists. Count it as failed unless a newer run of the same event has a `path` with `.github/workflows/`.[^s7]
+- Not every run counts the same. GitHub's own Copilot review runs (`dynamic/agents/…`) have a job but are not in the PR's list: leave them out. An empty `startup_failure` run with the path `BuildFailed` means that GitHub could not start the workflows of an event: on most heads sampled no other run exists, on others the real runs passed, before it or after it. Count it as failed only if its event is `pull_request` and no `pull_request` run of the head has a `path` with `.github/workflows/`. One for `push` or `pull_request_target` also stays on merged heads where every pull_request run passed.[^s7]
 - For the other cause of a missing run, see [pr-flow-watch-false-green-on-delayed-ci](./pr-flow-watch-false-green-on-delayed-ci.md).
 
 ## Why

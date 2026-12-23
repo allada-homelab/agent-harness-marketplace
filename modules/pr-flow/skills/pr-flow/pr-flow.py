@@ -881,11 +881,18 @@ def live_checks(pr):
     return [c for c in checks if _run_job(c) == newest[(c.get("workflowName"), check_name(c))]]
 
 
+WORKFLOW_FILE = ".github/workflows/"   # in the path of a run of a repo's own workflow, or of one that an organisation requires
+
+
 def newest_runs(cwd, sha, owner=None, repo=None):
-    """The newest run of each workflow file for `sha`.
+    """The newest run of each workflow for `sha`.
 
     A run that waits for its concurrency group, as after a second push, has no jobs yet. So the
     rollup shows neither that it replaced a cancelled run nor that its checks are still to come.
+
+    A nameless `BuildFailed` run says that GitHub could not start the workflows of an event. It is
+    kept only if no `pull_request` workflow ever ran on `sha`: GitHub also leaves one beside, and
+    even after, real runs that passed, and for events that no workflow of the repo runs on.
     """
     try:
         runs = json.loads(gh("api", _runs_endpoint(sha, 100, owner, repo),
@@ -893,10 +900,14 @@ def newest_runs(cwd, sha, owner=None, repo=None):
     except (Fail, subprocess.TimeoutExpired, ValueError) as e:
         warn(f"could not list workflow runs for {str(sha)[:7]} ({e})")
         raise _Retry from e
-    newest = {}
+    newest, unstarted, started = {}, [], False
     for r in sorted(runs, key=lambda r: r["id"]):
-        newest[r["workflow_id"]] = r
-    return list(newest.values())
+        if r["path"] != "BuildFailed":
+            newest[r["workflow_id"]] = r
+            started |= r["event"] == "pull_request" and WORKFLOW_FILE in r["path"]
+        elif r["event"] == "pull_request":
+            unstarted = [{**r, "name": r["path"]}]
+    return [*newest.values(), *([] if started else unstarted)]
 
 
 def graphql(cwd, query, *args):
@@ -942,22 +953,16 @@ def silent_runs(checks, runs):
 
     A run that waits for its concurrency group has no jobs yet, and if it is cancelled there it never gets any. A run
     that a maintainer has to approve, as a new contributor's, has "ended" too, but it waits. A run of no workflow
-    file does not count, such as a review that GitHub runs by itself: the PR never lists it. But a nameless `BuildFailed`
-    run stands for all the workflows that GitHub could not start for an event, until a later run shows that it did.
-    `runs`: a call for `newest_runs`."""
+    file does not count, such as a review that GitHub runs by itself: the PR never lists it. `runs`: a call for
+    `newest_runs`."""
     told = {run_id(c) for c in checks if check_outcome(c) not in OK}
-    newest = runs()
-    started = {}
-    for r in newest:
-        if ".github/workflows/" in r["path"]:
-            started[r["event"]] = max(r["id"], started.get(r["event"], 0))
     failed, unfinished = [], []
-    for r in newest:
+    for r in runs():
         state = r["conclusion"] or r["status"]
-        counts = r["id"] > started.get(r["event"], 0) if r["path"] == "BuildFailed" else ".github/workflows/" in r["path"]
+        counts = WORKFLOW_FILE in r["path"] or r["path"] == "BuildFailed"
         if counts and state.upper() not in OK and r["id"] not in told:
             ended = state.upper() in BAD - {"ACTION_REQUIRED"}
-            (failed if ended else unfinished).append(f"{r['name'] or r['path']} ({state}, run {r['id']})")
+            (failed if ended else unfinished).append(f"{r['name']} ({state}, run {r['id']})")
     return failed, unfinished
 
 

@@ -181,18 +181,24 @@ def test_a_review_that_github_runs_by_itself_does_not_count(repo):
     assert r.returncode == 0, r.stdout + r.stderr
 
 
+def build_failed(run_id, event="pull_request"):
+    """GitHub could not start an event's workflows: a run without a name or a job."""
+    return wf_run(run_id, "startup_failure", "", path="BuildFailed", event=event)
+
+
 @pytest.mark.parametrize(("runs", "rc"), [
-    ([wf_run(124)], 0),                # the real runs came after it
-    ([], 10),                          # they never did: the one listed check is another app's
-    ([wf_run(124, event="push")], 10),  # nor does a run for the push show it
-    ([wf_run(122)], 10),               # nor one from before, as of a PR that was closed and opened again
+    ([build_failed(123)], 10),                                   # the one listed check is another app's
+    ([build_failed(123), wf_run(124)], 0),                       # the real runs came after it
+    ([wf_run(122), build_failed(123)], 0),                       # or before it: GitHub leaves one there too
+    ([build_failed(123), wf_run(124, event="push")], 10),        # a run for another event does not show it
+    ([build_failed(123), build_failed(124, "push"), wf_run(125, event="push")], 10),
+    ([wf_run(122), build_failed(123, "push")], 0),               # not the PR's, and stays for good
 ])
 def test_workflows_that_github_could_not_start_are_a_failure_until_they_run(repo, runs, rc):
     _, wt = opened(repo)
     cla = {**check("SUCCESS"), "name": "license/cla"}
     r = run("watch", "--merge", "--interval", "0", cwd=wt,
-            replay={"pr_view": [pr(checks=[cla], head=git("rev-parse", "HEAD", cwd=wt))],
-                    "runs": [wf_run(123, "startup_failure", "", path="BuildFailed"), *runs]})
+            replay={"pr_view": [pr(checks=[cla], head=git("rev-parse", "HEAD", cwd=wt))], "runs": runs})
     assert r.returncode == rc, r.stdout + r.stderr
     assert ("BuildFailed (startup_failure, run 123)" in r.stdout) is (rc == 10)
 
