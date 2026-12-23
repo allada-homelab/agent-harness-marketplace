@@ -104,28 +104,35 @@ Each message starts with its ord, `[42]`:
 
 - `USER` is the human, with injected harness text replaced by `[stripped: …]`; a slash
   command shows as `/name args`.
-- `ASSISTANT` is the agent's text. `CALL <tool> <arguments>` is a tool call; `ERR` at the
-  end means the tool reported failure. A shell command that exits non-zero is marked `ERR`
-  even when its output was what the agent wanted (a `grep` that found nothing), so read
-  the next turn before counting it as a failure.
-- Several `CALL` lines on one ord are parallel calls. Their results follow, each naming
-  the call it answers: `[13] RESULT of Bash [12] …`.
-- `RESULT of Read [12] ok 12,431 chars` is a tool result that is **hidden**. Only its
-  size is shown, plus, for Bash, its last line (test counts and exit summaries live there)
-  and, for Grep, its first line. A result of 200 characters or less is shown in full.
-- `RESULT of Bash [12] ERR <text>` is a failed result, whole up to 700 characters; a longer
-  one keeps its first and last 350. A `HOOK` line keeps 400.
+- `ASSISTANT` is the agent's text.
+- `[12] <call> → [13] <result>` is a tool call and its result on one line, each with its ord;
+  cite and expand either. Several lines on one ord are parallel calls. The call is
+  `$ <description> | <command>` for a shell command, `Read`, `Edit` or `Write` with the file,
+  and otherwise the tool's name with the start of each argument. It is cut at 160 characters,
+  and an absolute path keeps its last three parts (`…/pkg/mod/a.py`). `→ no result` means the
+  call never returned.
+- `→ [13] ok 12k` is a result that is **hidden**: 12,000 characters. For a shell command its
+  last line follows the size (test counts and exit summaries live there), for Grep its first
+  line. A result of 200 characters or less is shown in full.
+- `→ [13] ERR <text>` is a failed result, whole up to 700 characters; a longer one keeps its
+  first and last 350. A shell command that exits non-zero is marked `ERR` even when its output
+  was what the agent wanted (a `grep` that found nothing), so read the next turn before
+  counting it as a failure.
+- `HOOK <event> <text>` is what a hook told the agent, up to 400 characters. `same as [13]: …`
+  on an error or a hook line repeats message 13 but for its numbers: expand 13 when it is on
+  a page you did not read.
 - A dispatch (`Agent`, `Task`, `subagent` or `delegate_agent`) shows its role, its brief up
   to 1,500 characters and, after `⤷ subagent`, the subagent's session id and tool counts. Its
-  result is shown up to 2,000 characters; a background launch notice collapses to one line,
-  and the report that arrives later is a `SUBAGENT REPORT` line.
+  result is shown up to 2,000 characters; `→ [13] launched in background` means the report
+  arrives later, as a `SUBAGENT REPORT` or `NOTIFY` line. A question to the user shows up to
+  900 characters, and the answer up to 2,000.
 - `CALL SendMessage to <id>: …` is a follow-up to a worker already dispatched, or a message to
   another session. In the worker's own transcript it is a `COORDINATOR MESSAGE`: part of its
   brief, not something the user said.
 - System rows are shown by kind: `SKILL loaded <name>`, `════ COMPACTION ════` with the
   summary's current work (the agent knows only what that summary kept), `SUBAGENT REPORT`,
-  `PEER MESSAGE`, `TASK NOTIFICATION`. Page 1's header lists the compactions and every
-  commit, push and PR action by ord.
+  `PEER MESSAGE`, and `NOTIFY` for a background task that ended or reported something. Page 1's
+  header lists the compactions and every commit, push and PR action by ord.
 - A long `ASSISTANT` line keeps its head and tail (`…[N of M chars omitted]…`); the
   session's final report is never cut.
 - `--mode outline` (or `auto`, which outlines only past `--budget` characters) shows each
@@ -403,6 +410,8 @@ renders (seen 2026-11-16). What mattered:
   replies ("yes", "commit and push") the flag used to mark, and a reader reported an
   approved push as unapproved. `read` strips harness text from a user turn by structure
   and ignores the flag. A slash command shows as `/name args`.
+- **A call and its result share a line.** Given one line each, and arguments as raw JSON, the
+  same sessions took 18% more text (seen 2026-12-23).
 - **Results stay hidden behind a hint.** A Bash result shows its last line (test counts and
   exit summaries live there), a Grep result its first match, a failed
   result its start and its end. When failed results and hook lines were cut to their first 160
