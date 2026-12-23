@@ -49,8 +49,11 @@ session's next prompt or tool call (or its Stop hook).
   only, elsewhere the outer id wins). Hooks read `session_id` from their stdin, which is the same
   id; the pi, dsh and agy hook runners also export their variable to handlers, which is how a
   hook tells which harness it serves. On Claude the SessionStart hook also exports
-  `SWITCHBOARD_SESSION_ID` through `CLAUDE_ENV_FILE` as a fallback. A hook payload with
-  `agent_id` (a subagent) never creates a session row.
+  `SWITCHBOARD_SESSION_ID` through `CLAUDE_ENV_FILE` as a fallback. A Claude subagent's
+  shell has its parent's variables, and only hook payloads carry its `agent_id`. So the PreToolUse
+  hook puts `export SWITCHBOARD_AGENT=…;` in front of a subagent's Bash command that mentions
+  switchboard, and the CLI then works as `<session>/<agent>`, a row of its own with the session as
+  its `parent`. Hook payloads alone never create that row.
 - **Liveness.** Liveness is the harness pid (Claude: `CLAUDE_PID`, else the nearest `claude`
   ancestor; pi: `PI_PID`, set by its hook runner), not a heartbeat, so a crashed holder's lease frees itself without a TTL wait. There
   is no SessionEnd hook (the repo's hook contract has none): an exited process is detected by its

@@ -301,6 +301,148 @@ class Switchboard(unittest.TestCase):
         self.assertIn("whose lease had lapsed", got)
         self.assertIn("unknown whether it runs", got)
 
+    def agent(self, who, agent_id, *args, ok=True, of=None):
+        """Run a command as subagent `agent_id` of session `who`, as the pre-tool hook makes it run."""
+        env = {**self.env(who, "demo"), "SWITCHBOARD_AGENT": f"sid-{of or who}:{agent_id}:team:tester"}
+        out = subprocess.run([sys.executable, str(BIN), *args], capture_output=True, text=True, env=env, cwd=self.cwd)
+        self.assertEqual(out.returncode == 0, ok, out.stdout + out.stderr)
+        return out.stdout
+
+    def sub_tool(self, who, command, **payload):
+        data = {"session_id": f"sid-{who}", "cwd": str(self.cwd), "tool_name": "Bash", "tool_input": {"command": command, "timeout": 5}}
+        out = subprocess.run([sys.executable, str(BIN), "hook", "pre-tool"], input=json.dumps(data | payload), capture_output=True,
+                             text=True, env=self.env(who, "demo", hook=True), cwd=self.cwd)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return json.loads(out.stdout or "{}").get("hookSpecificOutput", {})
+
+    def test_a_subagents_switchboard_command_carries_its_identity(self):
+        self.hook("A", "session-start")
+        sub = {"agent_id": "a1b2c3", "agent_type": "team:it's; x"}
+        out = self.sub_tool("A", "switchboard whoami", **sub)
+        self.assertNotIn("permissionDecision", out)
+        self.assertEqual(out["updatedInput"]["timeout"], 5)
+        got = subprocess.run(["sh", "-c", out["updatedInput"]["command"].replace("switchboard whoami", 'printf %s "$SWITCHBOARD_AGENT"')],
+                             capture_output=True, text=True).stdout
+        self.assertEqual(got, "sid-A:a1b2c3:team:it-s--x")
+        # Auto mode can refuse a changed command once and get it back, changed.
+        (self.cwd / ".demo-root").touch()
+        both = self.sub_tool("A", "switchboard lease demo-stack acquire && make up", **sub)["updatedInput"]["command"]
+        self.assertEqual(self.sub_tool("A", both, **sub)["updatedInput"]["command"], both)
+        self.assertNotIn("updatedInput", self.sub_tool("A", "switchboard whoami"))
+        self.assertNotIn("updatedInput", self.sub_tool("A", "ls", **sub))
+
+    def test_a_subagent_has_its_own_status_under_its_session(self):
+        for s in "AB":
+            self.hook(s, "session-start")
+        name = self.cli("A", "whoami").stdout.split()[0]
+        self.cli("A", "doing", "the whole")
+        self.agent("A", "a1b2c3", "doing", "one part")
+        who = self.cli("B", "who").stdout
+        self.assertIn("doing: the whole", who)
+        self.assertRegex(who, r"\n    subagent tester-a1b2, .*: one part")
+        self.assertEqual(who.count("  seen "), 2, "a subagent is no session of its own")
+        self.assertEqual(self.agent("A", "a1b2c3", "whoami").split()[0], f"{name}/tester-a1b2")
+        # A session started from a subagent's shell inherits the variable; it is not that subagent.
+        self.assertNotIn("/", self.agent("B", "a1b2c3", "whoami", of="A").split()[0])
+        self.hook("A", "session-start", source="compact")  # does not "replace" its own subagent
+        self.assertIn("one part", self.cli("B", "who").stdout)
+
+    def test_two_subagents_take_turns_and_the_session_can_step_in(self):
+        (self.cwd / ".demo-root").touch()
+        self.hook("A", "session-start")
+        def may(command="make up", **payload):
+            return "permissionDecision" not in self.sub_tool("A", command, **payload)
+        one, two = {"agent_id": "a1"}, {"agent_id": "a2"}
+        lease = ("lease", "demo-stack")
+        self.agent("A", "a1", *lease, "acquire")
+        self.assertEqual([may(**one), may(**two), may()], [True, False, False])
+        self.agent("A", "a2", *lease, "acquire", ok=False)
+        self.agent("A", "a2", *lease, "release", "--result", "x", "--state", "y", ok=False)
+        self.assertIn("in the same session", self.cli("A", *lease, "acquire", adapters="demo").stdout)
+        self.assertEqual([may(**one), may(**two), may()], [True, True, True], "the session's own lease covers its subagents")
+        for act in (("acquire",), ("wait",)):
+            self.assertIn("and that covers you", self.agent("A", "a2", *lease, *act))
+        self.agent("A", "a2", *lease, "release", "--result", "x", "--state", "y", ok=False)
+        self.assertEqual([may(**one), may(**two), may()], [True, True, True], "and stays the session's")
+        self.cli("A", *lease, "release", "--result", "x", "--state", "y", adapters="demo")
+        self.assertEqual([may(**one), may()], [False, False])
+        self.agent("A", "a1", *lease, "acquire")
+        self.cli("A", *lease, "wait", ok=False, adapters="demo")  # only `acquire` takes over
+        self.cli("A", *lease, "join", "--est", "5", "--purpose", "next", adapters="demo")
+        with self.assertRaises(subprocess.TimeoutExpired):  # it waits its turn
+            subprocess.run([sys.executable, str(BIN), *lease, "wait"], env=self.env("A", "demo"), cwd=self.cwd, capture_output=True, timeout=2)
+        self.assertTrue(may(**one))
+        self.assertIn("session=sid-A ", self.cli("A", "show", "sid-").stdout, "an id prefix still names the session")
+
+    def test_a_finished_subagent_hands_its_lease_to_its_session(self):
+        self.hook("A", "session-start")
+        def live():
+            with self.db() as db:
+                return [i for i, in db.execute("SELECT id FROM sessions WHERE parent IS NOT NULL AND ended_at IS NULL ORDER BY id")]
+        for a in ("a1", "a2", "a3"):
+            self.agent("A", a, "doing", a)
+        self.agent("A", "a1", "lease", "box", "acquire")
+        launch = {"status": "async_launched", "agentId": "a1"}
+        self.assertEqual(self.hook("A", "post-tool", tool_name="Agent", tool_response=launch), "")
+        self.hook("A", "prompt", prompt="<task-notification> <task-id>b9</task-id> <event>a1 a2</event> </task-notification>")
+        self.hook("A", "prompt", prompt="<task-notification> <task-id>a1</task-id> <event>working</event> </task-notification>")
+        self.assertEqual(live(), ["sid-A/a1", "sid-A/a2", "sid-A/a3"])
+        got = self.hook("A", "prompt", prompt="<task-notification>\n<task-id>a1</task-id>\n<status>failed</status>\n</task-notification>")
+        self.assertIn("I ended while I held box. The lease is yours now", got)
+        self.hook("A", "post-tool", tool_name="Agent", tool_response={"status": "completed", "agentId": "a2", "content": "a3"})
+        self.assertEqual(live(), ["sid-A/a3"])
+        # A subagent's own subagent, and one that hands back its report while its session is busy.
+        self.agent("A", "a4", "lease", "crate", "acquire")
+        self.assertEqual(self.hook("A", "post-tool", agent_id="a3", tool_name="Agent", tool_response={"status": "completed", "agentId": "a4"}), "")
+        self.assertIn("I ended while I held crate", self.hook("A", "post-tool", tool_name="Bash", tool_input={"command": "ls"}))
+        self.hook("A", "post-tool", agent_id="a3", tool_name="SubagentHandback", tool_input={})
+        self.assertEqual(live(), [])
+        self.agent("A", "a3", "doing", "more")  # resumed
+        self.assertEqual(live(), ["sid-A/a3"])
+        self.hook("B", "session-start")
+        self.cli("B", "lease", "box", "acquire", ok=False)
+        self.cli("A", "lease", "box", "release", "--result", "x", "--state", "y")
+
+    def test_waiting_subagents_still_go_one_at_a_time_when_the_holder_ends(self):
+        self.hook("A", "session-start")
+        self.agent("A", "a1", "lease", "box", "acquire")
+        for a in ("a2", "a3"):
+            self.agent("A", a, "lease", "box", "join", "--est", "5", "--purpose", a)
+        self.hook("A", "post-tool", tool_name="Agent", tool_response={"status": "completed", "agentId": "a1"})
+        self.assertNotIn("yours now", self.hook("A", "prompt", prompt="?"))
+        self.agent("A", "a3", "lease", "box", "acquire", ok=False)
+        self.assertIn("acquired box", self.agent("A", "a2", "lease", "box", "wait"))
+        self.agent("A", "a3", "lease", "box", "acquire", ok=False)
+
+    def test_the_session_hears_who_took_what_its_subagent_left_running(self):
+        (self.home / "state" / "adapters" / "demo.py").write_text(DEMO_ADAPTER.replace('"running": False', '"running": True'))
+        for s in "AB":
+            self.hook(s, "session-start")
+        self.agent("A", "a1", "lease", "demo-stack", "acquire")
+        self.agent("A", "a1", "lease", "demo-stack", "release", "--result", "x", "--state", "left up")
+        self.cli("A", "lease", "demo-stack", "acquire", adapters="demo")
+        self.assertEqual(self.hook("A", "prompt", prompt="?"), "", "it needs no post from itself")
+        with self.db() as db:
+            db.execute("DELETE FROM leases")
+        self.cli("B", "lease", "demo-stack", "acquire", adapters="demo")
+        self.assertIn("which you left running", self.hook("A", "prompt", prompt="?"))
+
+    def test_posts_reach_a_subagent_only_when_sent_to_it(self):
+        for s in "AB":
+            self.hook(s, "session-start")
+        name = self.agent("A", "a1b2c3", "whoami").split()[0]
+        self.agent("A", "a1b2c3", "post", "schema moved")
+        self.assertIn("schema moved", self.hook("B", "prompt", prompt="?"))
+        self.assertEqual(self.hook("A", "prompt", prompt="?"), "", "its session knows")
+        self.cli("B", "post", "to all")
+        self.cli("B", "post", "just you", "--to", name)
+        got = self.hook("A", "post-tool", agent_id="a1b2c3", tool_name="Bash", tool_input={"command": "ls"})
+        self.assertIn("just you", got)
+        self.assertNotIn("to all", got)
+        got = self.hook("A", "prompt", prompt="?")
+        self.assertIn("to all", got)
+        self.assertNotIn("just you", got)
+
     def test_an_abandoned_stack_is_one_with_no_live_session_behind_it(self):
         wt = self.home / "wt"
         wt.mkdir()

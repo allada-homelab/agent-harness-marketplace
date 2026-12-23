@@ -38,6 +38,8 @@ and follow rule 1 by hand, because the lease rule is not enforced.
    moment it is yours; setup work (worktree bootstrap, a plain image build) happens before you
    join. When it is free and nobody is queued, `acquire --purpose "…"` takes it at once,
    and `switchboard stack acquire --purpose "…" && <start command>` does both in one call.
+   Subagents: a lease you hold covers yours. When several need the resource, let each take the lease
+   itself, and they get turns.
    `switchboard stack <verb>` is shorthand for `switchboard lease <resource> <verb>` only when
    exactly one adapter is installed.
 2. **Never stop or take over what someone else runs.** If `status` shows it running under
