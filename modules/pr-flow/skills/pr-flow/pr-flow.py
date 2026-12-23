@@ -19,6 +19,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -51,10 +52,10 @@ class _Gone(Exception):
     """The directory a command was to run in no longer exists: a worktree removed mid-run."""
 
 
-def sh(*args, cwd=None, check=True, timeout=600, input=None, errors=None):
+def sh(*args, cwd=None, check=True, timeout=600, input=None, errors=None, env=None):
     try:
         p = subprocess.run([str(a) for a in args], cwd=cwd, text=True, capture_output=True, timeout=timeout,
-                           input=input, errors=errors)
+                           input=input, errors=errors, env=env)
     except FileNotFoundError as e:
         if cwd is None or str(e.filename) != str(cwd):
             raise  # the program itself is missing
@@ -1164,23 +1165,26 @@ def stacked_on(cwd, branch):
         return []
 
 
-def sync_hint(ctx, cwd, base):
-    """How to bring the branch up to date with `base` so the repo's merge method still accepts it."""
-    above = stacked_on(cwd, ctx.branch)
-    if above or not protected(cwd, base):
-        # A stack is updated layer by layer by rebase; a merged-in base tangles every layer above it.
-        return (f"git fetch origin && git rebase origin/{base}, git push --force-with-lease once the user "
-                f"says go; then rebase each PR stacked on {ctx.branch} ({', '.join(above) or 'none open'}) "
-                f"onto it the same way — never merge {base} into a stack branch")
+def why_rewrite(cwd, branch, base):
+    """Why bringing `branch` up to date with `base` has to rewrite its pushed commits; "" when merging the base in does."""
+    if above := stacked_on(cwd, branch):
+        return f"{len(above)} open PR(s) are stacked on it: {', '.join(above)}"
+    if not protected(cwd, base):
+        return f"it is stacked on {base}"
     try:
         method = merge_method(cwd)
     except Fail as e:
         warn(f"could not read the repo's merge methods ({e}); assuming merge commits")
         method = "merge"
-    if method == "rebase":
-        return (f"git fetch origin && git rebase origin/{base}, git push --force-with-lease "
-                "(a rebase merge cannot replay a merge commit)")
-    return f"git fetch origin && git merge origin/{base}, push"
+    return "this repo merges by rebase, which cannot replay a merge commit" if method == "rebase" else ""
+
+
+def sync_hint(ctx, cwd, base):
+    """The command that brings the branch up to date with `base` so the repo's merge method still accepts it."""
+    command = f"pr-flow -C {ctx.main_root} sync {ctx.branch}"
+    if why := why_rewrite(cwd, ctx.branch, base):
+        return f"once the user says go to a rebase and force-push ({why}): {command} --rebase"
+    return f"{command} (merges origin/{base} in and pushes)"
 
 
 def merge_refused(ctx, cwd, method, e):
@@ -1385,6 +1389,256 @@ def only_clean_local_merges(root, branch):
     return True
 
 
+BACKUPS = "refs/pr-flow-backup"
+BACKUP_DAYS = 30
+
+
+def back_up(root, branch, tips):
+    """Keep what a rewrite or a discard drops, `tips` {"local" or "origin": commit}, for BACKUP_DAYS, and drop older
+    backups. Returns the refs' common start."""
+    now = time.time()
+    stamp, oldest = (time.strftime("%Y%m%d-%H%M%S", time.localtime(t)) for t in (now, now - BACKUP_DAYS * 86400))
+    for where, commit in tips.items():
+        git("update-ref", f"{BACKUPS}/{stamp}/{where}/{branch}", commit, cwd=root)
+    for ref in git("for-each-ref", "--format=%(refname)", BACKUPS, cwd=root).split():
+        if ref.split("/")[2] < oldest:
+            git("update-ref", "-d", ref, cwd=root)
+    return f"{BACKUPS}/{stamp}"
+
+
+def commit_of(root, ref):
+    """The commit `ref` names, or None."""
+    return git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", cwd=root, check=False) or None
+
+
+def is_ancestor(root, old, new):
+    return subprocess.run([GIT, "merge-base", "--is-ancestor", old, new], cwd=root, capture_output=True,
+                          timeout=60).returncode == 0
+
+
+def three_way(root, base, ours, theirs):
+    """(tree, conflicted files) of merging `theirs` into `ours`, without a checkout. `base`: None for the one git finds."""
+    p = subprocess.run([GIT, "-c", "core.quotePath=false", "merge-tree", "--write-tree", "--name-only", "--no-messages",
+                        *([f"--merge-base={base}"] if base else []), ours, theirs], cwd=root, capture_output=True, text=True, timeout=300)
+    if p.returncode not in (0, 1):
+        raise Fail(f"git merge-tree failed (rc {p.returncode}): {p.stderr.strip()}")
+    tree, *files = p.stdout.split("\n")
+    return tree, [name for name in files if name]
+
+
+def write_commit(root, tree, parents, message, env=None):
+    sign = ["-S"] if git("config", "--type=bool", "--get", "commit.gpgsign", cwd=root, check=False) == "true" else []
+    return git("commit-tree", *sign, tree, *(x for p in parents for x in ("-p", p)), "-F", "-", cwd=root, input=message + "\n",
+               env=dict(os.environ, **(env or {})))
+
+
+def copy_commits(root, commits, onto):
+    """(tip, None), or (tip so far, (commit, its conflicted files)): `git rebase` without a checkout, so that a conflict
+    leaves nothing half done. A commit whose change is already there is left out."""
+    tip = onto
+    for commit in commits:
+        tree, conflicts = three_way(root, f"{commit}^", tip, commit)
+        if conflicts:
+            return tip, (commit, conflicts)
+        if tree != git("rev-parse", f"{tip}^{{tree}}", cwd=root):
+            name, email, date, message = git("show", "-s", "--date=raw", "--format=%an%x00%ae%x00%ad%x00%B", commit,
+                                             cwd=root).split("\0")
+            tip = write_commit(root, tree, [tip], message, {"GIT_AUTHOR_NAME": name, "GIT_AUTHOR_EMAIL": email,
+                                                            "GIT_AUTHOR_DATE": f"@{date}"})
+    return tip, None
+
+
+def fork_point(root, tip, tracking, candidates):
+    """Where the commits of `tip`'s own start: the nearest of its meeting points with `candidates`, commits it may have
+    been built on, and with what origin's branch `tracking` was before somebody rewrote it."""
+    met = [git("merge-base", "--fork-point", tracking, tip, cwd=root, check=False)]
+    met += [git("merge-base", c, tip, cwd=root, check=False) for c in candidates]
+    if not (met := {m for m in met if m}):
+        raise Fail(f"{tip[:7]} shares no history with {tracking}")
+    return min(met, key=lambda m: int(git("rev-list", "--count", f"{m}..{tip}", cwd=root)))
+
+
+@dataclass
+class Layer:
+    """One branch `sync` brings up to date, on `parent`, the layer below it, or on the base."""
+    branch: str
+    parent: "Layer | None"
+    url: str
+    origin: "str | None" = None   # its commit on origin; None when it was never pushed
+    local: "str | None" = None
+    source: str = ""              # the newer of the two
+    new: str = ""
+
+    def read(self, root):
+        self.local = commit_of(root, f"refs/heads/{self.branch}")
+        self.origin = commit_of(root, f"refs/remotes/origin/{self.branch}") if self.origin else None
+        self.source = self.new = self.local or self.origin
+        if not (self.local and self.origin) or is_ancestor(root, self.origin, self.local):
+            return
+        if is_ancestor(root, self.local, self.origin):
+            self.source = self.new = self.origin
+        elif self.origin not in git("log", "-g", "--format=%H", f"refs/heads/{self.branch}", "--", cwd=root).split():
+            # A branch that never held origin's commit was not rewritten here: origin has somebody's work it lacks.
+            raise Fail(f"{self.branch} and origin/{self.branch} each have commits the other lacks; nothing was changed. "
+                       "Bring them together first")
+
+    def rewritten(self, root):
+        return bool(self.origin) and not is_ancestor(root, self.origin, self.new)
+
+
+def stack_above(cwd, branch):
+    """(this branch's open PR or None, the open PRs stacked on it, each after the one below it)."""
+    rows = json.loads(gh("pr", "list", "--state", "open", "--limit", "1000", "--json",
+                         "number,url,headRefName,baseRefName,isCrossRepository,author", cwd=cwd))
+    own = next((r for r in rows if r["headRefName"] == branch and not r["isCrossRepository"]), None)
+    above, todo = [], [branch]
+    while todo:
+        on = [r for r in rows if r["baseRefName"] == todo[0] and r not in above and r is not own]
+        above += on
+        todo = todo[1:] + [r["headRefName"] for r in on if carries_a_stack(cwd, r)]
+    return own, above
+
+
+def cmd_sync(a):
+    ctx = repo_ctx(Path.cwd())
+    root, branch = ctx.main_root, named_branch(ctx, a.branch)
+    os.chdir(root)
+    if branch == "HEAD" or protected(root, branch):
+        raise Fail(f"{branch} is not a PR's branch; name the one to bring up to date: pr-flow sync <branch>")
+    own, above = stack_above(root, branch)
+    base = own["baseRefName"] if own else branch_base(root, branch)
+    first = Layer(branch, None, own["url"] if own else branch, pushed_head(root, branch))
+    if not (first.origin or has_branch(root, branch)):
+        raise Fail(f"there is no branch {branch}, here or on origin")
+    layers, me = {branch: first}, above and gh("api", "user", "--jq", ".login", cwd=root)
+    for r in above:
+        # Somebody else's branch, or a fork's, is theirs to rebase; so is what stands on it.
+        if r["baseRefName"] in layers and not r["isCrossRepository"] and (r.get("author") or {}).get("login") == me:
+            layers[r["headRefName"]] = Layer(r["headRefName"], layers[r["baseRefName"]], r["url"], "?")
+        else:
+            warn(f"left alone: {r['url']} (by {(r.get('author') or {}).get('login', 'ghost')}) is stacked on "
+                 f"{r['baseRefName']} and will need a rebase of its own")
+    layers = list(layers.values())
+    git("fetch", "-q", "origin", *(f"+refs/heads/{b}:refs/remotes/origin/{b}" for b in
+                                   [base, *(x.branch for x in layers if x.origin)]), cwd=root)
+    onto = commit_of(root, f"refs/remotes/origin/{base}")
+    for x in layers:
+        x.read(root)
+
+    stop = None   # (layer, why, the commands that go on from there)
+    merges = not a.rebase and not (why := why_rewrite(root, branch, base))
+    for x in layers:
+        below = x.parent.new if x.parent else onto
+        below_name = x.parent.branch if x.parent else base
+        if is_ancestor(root, below, x.source):
+            continue
+        if merges:
+            tree, conflicts = three_way(root, None, x.source, below)
+            if conflicts:
+                stop = x, f"conflicts in {', '.join(conflicts)}", f"git merge origin/{base}, resolve, commit, push"
+                break
+            x.new = write_commit(root, tree, [x.source, below], f"Merge branch '{base}' into {branch}")
+            continue
+        built_on = [below, *([c for c in (x.parent.origin, x.parent.source) if c] if x.parent else
+                             merged_heads(root, base, x.source, onto))]
+        fork = fork_point(root, x.source, f"refs/remotes/origin/{below_name}", built_on)
+        commits = git("rev-list", "--reverse", "--topo-order", "--no-merges", "--cherry-pick", "--right-only",
+                      f"{below}...{x.source}", f"^{fork}", cwd=root).split()
+        new, conflict = copy_commits(root, commits, below)
+        by_hand = f"git rebase --onto {below[:12]} {fork[:12]}, resolve, then pr-flow -C {root} sync {x.branch} --rebase"
+        if conflict:
+            stop = x, f"{conflict[0][:7]} conflicts in {', '.join(conflict[1])}", by_hand
+            break
+        # The same change merged in one go must give the same files; a hand-resolved merge that a rebase drops does not.
+        whole, conflicts = three_way(root, fork, below, x.source)
+        if not conflicts and whole != git("rev-parse", f"{new}^{{tree}}", cwd=root):
+            stop = x, "a rebase would lose a change (one made in a merge commit?)", by_hand
+            break
+        if new == below:
+            stop = x, f"every change of it is in {below_name} already: nothing of its own is left", None
+            break
+        x.new = new
+
+    moved = layers[:layers.index(stop[0])] if stop else layers
+    moved = [x for x in moved if {x.origin, x.local} - {None, x.new}]
+    rewritten = [x for x in moved if x.rewritten(root)]
+    if rewritten and not a.rebase:
+        raise Fail(f"this rewrites pushed commits ({why or 'they were rebased here'}), nothing was changed. Once the user says go "
+                   f"to a rebase and force-push of {', '.join(x.url for x in rewritten)}: pr-flow -C {root} sync {branch} --rebase")
+    for x in moved:
+        wt = worktree_for_branch(root, x.branch)
+        if x.new != x.local and wt is not None and wt.is_dir() and git("status", "--porcelain", "--untracked-files=no", cwd=wt):
+            raise Fail(f"{wt} has uncommitted changes on {x.branch}, which this would move; nothing was changed. Commit them first")
+        if x.origin and x.source != x.origin and (hits := private_name_hits(base, x.branch, "", root, x.new)) and is_public(root):
+            raise Fail(f"this repo is public and {x.branch} would publish names listed in {PRIVATE_WORDS}; nothing was changed:\n  "
+                       + "\n  ".join(hits))
+    kept = ""
+    for x in rewritten:
+        kept = back_up(root, x.branch, {"origin": x.origin, **({"local": x.local} if x.local not in (None, x.origin) else {})})
+    if push := [x for x in moved if x.origin and x.new != x.origin]:
+        # All or nothing, and only over the commits that were read above.
+        git("push", "-q", "--atomic", *(f"--force-with-lease=refs/heads/{x.branch}:{x.origin}" for x in rewritten), "origin",
+            *(f"{x.new}:refs/heads/{x.branch}" for x in push), cwd=worktree_for_branch(root, branch) or root)
+    for x in moved:
+        print(f"{x.url}: {(x.local if x.origin in (None, x.new) else x.origin)[:7]} -> {x.new[:7]} on {x.parent.branch if x.parent else 'origin/' + base}")
+        if x.local in (None, x.new):
+            continue
+        wt = worktree_for_branch(root, x.branch)
+        try:
+            if wt is not None:
+                git("reset", "-q", "--keep", x.new, cwd=wt)
+            else:
+                git("branch", "-q", "-f", x.branch, x.new, cwd=root)
+        except Fail as e:
+            warn(f"origin/{x.branch} is up to date, the local branch is not: {e}")
+    if kept:
+        print(f"the commits before this are kept for {BACKUP_DAYS} days: git for-each-ref {kept}")
+    if stop:
+        x, what, by_hand = stop
+        wt = worktree_for_branch(root, x.branch)
+        where = f"In {wt or f'a worktree (pr-flow -C {root} start --pr {x.url})'}: {by_hand}" if by_hand else ""
+        left = [y.url for y in layers[layers.index(x) + 1:]]
+        print(f"{x.url}: {what}. {where}".rstrip() + (f"\nnot reached: {', '.join(left)}" if left else ""))
+        return done("sync", "conflict", x.url)
+    return done("sync", "ok", "pushed; watch each PR again" if push else "already up to date")
+
+
+def merged_heads(root, base, tip, onto):
+    """The commits of `tip` that were the head of a PR merged into `base`. A squash or rebase merge leaves them out of the
+    base, so without this the commits of a merged PR below would count as this one's."""
+    own = set(git("rev-list", f"{onto}..{tip}", cwd=root).split())
+    return [p["headRefOid"] for p in json.loads(gh("pr", "list", "--state", "merged", "--base", base, "--limit", "100", "--json",
+                                                   "headRefOid", cwd=root)) if p["headRefOid"] in own]
+
+
+def back_up_discarded(root, branch, wt):
+    """Backup refs of a branch about to be thrown away: its commits, origin's, and what the worktree holds uncommitted."""
+    tips = {"local": commit_of(root, f"refs/heads/{branch}")}
+    if wt is not None and wt.is_dir() and git("status", "--porcelain", "--", ".", NOT_WORK, cwd=wt):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, GIT_INDEX_FILE=f"{tmp}/index")
+            shutil.copy(git("rev-parse", "--path-format=absolute", "--git-path", "index", cwd=wt), env["GIT_INDEX_FILE"])
+            git("add", "-A", "--", ".", NOT_WORK, cwd=wt, env=env)
+            tips["local"] = write_commit(root, git("write-tree", cwd=wt, env=env), [tips["local"]], f"Uncommitted work in {wt}")
+    if origin := pushed_head(root, branch):
+        fetch_tracking(branch, root)
+        tips["origin"] = origin
+    kept = back_up(root, branch, {where: commit for where, commit in tips.items() if commit})
+    print(f"kept for {BACKUP_DAYS} days, gitignored files excepted: {kept}/local/{branch}"
+          f" (bring it back: git branch {branch} {kept}/local/{branch})")
+
+
+def my_pr(root, branch):
+    """Whether a PR of this user's has `branch` as its head: only then is origin's copy theirs to delete."""
+    try:
+        me = gh("api", "user", "--jq", ".login", cwd=root)
+        prs = json.loads(gh("pr", "list", "--head", branch, "--state", "all", "--json", "author,isCrossRepository", cwd=root))
+    except (Fail, ValueError, subprocess.TimeoutExpired) as e:
+        warn(f"could not tell whose PR {branch} is ({e})")
+        return False
+    return any((p.get("author") or {}).get("login") == me and not p["isCrossRepository"] for p in prs)
+
+
 def host_path(wt, root):
     """The host path of `wt` when pr-flow runs inside the dev container of the checkout at `root`.
 
@@ -1507,10 +1761,11 @@ def alive(pid):
     return True
 
 
-def teardown(ctx, branch, dry_run=False, already_merged=False):
+def teardown(ctx, branch, dry_run=False, already_merged=False, discard=False):
     if protected(ctx.main_root, branch):
         raise Fail(f"{branch} is protected; outside the worktree, name the branch: pr-flow teardown <branch>")
     root = ctx.main_root
+    thrown_away = f"once the user says to throw the work away: {teardown_command(ctx, branch)} --discard"
     wt = worktree_for_branch(root, branch)
     if wt is None and not has_branch(root, branch):
         # `watch --merge` tears down on merge, so a teardown after it finds nothing; with no
@@ -1522,9 +1777,9 @@ def teardown(ctx, branch, dry_run=False, already_merged=False):
         return
     if wt is not None and wt.is_dir():
         dirty = git("status", "--porcelain", "--", ".", NOT_WORK, cwd=wt)
-        if dirty:
-            raise Fail(f"worktree {wt} is dirty; commit or discard first:\n{dirty}")
-    if not already_merged:
+        if dirty and not discard:
+            raise Fail(f"worktree {wt} is dirty; commit first, or {thrown_away}:\n{dirty}")
+    if not (already_merged or discard):
         base = branch_base(root, branch)
         try:
             fetch_tracking(base, root)
@@ -1545,7 +1800,7 @@ def teardown(ctx, branch, dry_run=False, already_merged=False):
         # ancestor of the base; GitHub's own merged state is the proof then.
         if not merged and not pr_merged_on_github(root, branch) and not only_clean_local_merges(root, branch):
             raise Fail(f"branch {branch} is not merged into origin/{base} and GitHub has no merged PR for it; "
-                       "refusing to delete it")
+                       f"refusing to delete it; {thrown_away}")
     if dry_run:
         print(f"would remove {wt}, delete {branch} locally and delete origin/{branch}")
         return
@@ -1555,6 +1810,9 @@ def teardown(ctx, branch, dry_run=False, already_merged=False):
             raise Fail(f"the running container {user} mounts {wt}; kept the worktree and the branch. Once nothing "
                        f"uses it: {teardown_command(ctx, branch)}")
         stop_worktree_procs(wt)
+    if discard:
+        back_up_discarded(root, branch, wt)
+    if wt is not None:
         git("worktree", "remove", "--force", wt, cwd=root)
     git("branch", "-D", branch, cwd=root)
     above = stacked_on(root, branch)
@@ -1563,6 +1821,10 @@ def teardown(ctx, branch, dry_run=False, already_merged=False):
         warn(f"kept origin/{branch}: {len(above)} open PR(s) are based on it ({', '.join(above)}) and deleting "
              f"it would close them. Retarget each (gh pr edit <url> --base {branch_base(root, branch)}), "
              f"then: git push origin --delete {branch}")
+    elif discard and not my_pr(root, branch):
+        if pushed_head(root, branch):
+            warn(f"kept origin/{branch}: no PR of yours has it, so it may be somebody's; if it is yours: "
+                 f"git push origin --delete {branch}")
     else:
         try:
             p = subprocess.run([GIT, "push", "-q", "origin", "--delete", branch], cwd=root, capture_output=True,
@@ -1598,6 +1860,8 @@ def cmd_watch(a):
                    + worktree_commands(ctx.main_root, "watch"))
     if a.await_approval and not (a.merge or a.merge_if_only):
         raise Fail("--await-approval says when to merge, so it needs --merge (or --merge-if-only)")
+    if a.head and not (a.merge and re.fullmatch("[0-9a-f]{7,40}", a.head)):
+        raise Fail("--head takes the commit (7 to 40 hex digits) that --merge may merge")
     if a.timeout is None:
         a.timeout = 86400 if a.await_approval else 3600
     deadline = time.time() + a.timeout
@@ -1702,6 +1966,8 @@ def cmd_watch(a):
                 grace_expired = False
                 fail_since = None
             expected = pushed_head(cwd, ctx.branch) if pr.get("state") not in ("MERGED", "CLOSED") else None
+            if a.head and pr.get("state") == "OPEN" and not any(str(sha).startswith(a.head) for sha in (pr.get("headRefOid"), expected)):
+                raise Fail(f"{pr['url']} is at {str(pr.get('headRefOid'))[:12]}, not at the approved {a.head}; not merged")
             stale = bool(expected) and pr.get("headRefOid") != expected
             if stale:
                 # Same grace window as an empty rollup: a head that never catches up (a PR whose
@@ -1960,7 +2226,7 @@ def unsimplified_lines(base, cwd):
 PRIVATE_WORDS = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "pr-flow" / "private-words"
 
 
-def private_name_hits(base, branch, text, cwd):
+def private_name_hits(base, branch, text, cwd, tip="HEAD"):
     """`<place>: line <n>` for each PRIVATE_WORDS entry in what `open` would publish. It gives the list's line
     number, not the name, so the refusal is safe to paste. Every commit is read, since a push publishes them all."""
     try:
@@ -1971,7 +2237,7 @@ def private_name_hits(base, branch, text, cwd):
              for n, entry in enumerate(listed, 1) if (name := entry.split("#")[0].strip())]
     if not names:
         return []
-    commits = f"origin/{base}..HEAD"
+    commits = f"origin/{base}..{tip}"
     lines = [("the branch name", branch), ("the PR title or body", text),
              ("a commit message", git("log", "--format=%B", commits, cwd=cwd, errors="replace"))]
     path = ""
@@ -2271,13 +2537,20 @@ def cmd_threads(a):
     return done("threads", "ok", f"{len(threads)} unresolved on {pr['url']}")
 
 
+def named_branch(ctx, name):
+    """The branch a command is given, or the checked-out one. The slug given to `start` names it the same way here."""
+    branch = name or ctx.branch
+    if "/" not in branch and not has_branch(ctx.main_root, branch):
+        branch = next((b for b in (branch_name(branch), f"feat/{branch}") if has_branch(ctx.main_root, b)), branch)
+    return branch
+
+
 def cmd_teardown(a):
     cwd = Path.cwd()
     ctx = repo_ctx(cwd)
-    branch = a.branch or ctx.branch
-    # The slug given to `start` names a branch; accept it here the same way.
-    if "/" not in branch and not has_branch(ctx.main_root, branch):
-        branch = next((b for b in (branch_name(branch), f"feat/{branch}") if has_branch(ctx.main_root, b)), branch)
+    if a.discard and not a.branch:
+        raise Fail("--discard throws work away, so name the branch: pr-flow teardown <branch> --discard")
+    branch = named_branch(ctx, a.branch)
     if branch == "HEAD":
         raise Fail("HEAD is detached; name the branch: pr-flow teardown <branch>")
     wt = worktree_for_branch(ctx.main_root, branch)
@@ -2286,7 +2559,7 @@ def cmd_teardown(a):
                    f"deleted directory. Run: {teardown_command(ctx, branch)}")
     if not ctx.is_main:
         os.chdir(ctx.main_root)  # never end as a process whose cwd was just removed
-    teardown(ctx, branch)
+    teardown(ctx, branch, discard=a.discard)
     return done("teardown", "ok", branch)
 
 
@@ -2360,6 +2633,8 @@ def main(argv=None):
                         "repeat for several; for a class of PR the user standing-approved")
     m.add_argument("--draft", action="store_true",
                    help="watch a draft PR's CI; reports ci-green-awaiting-review, never green, so it never merges")
+    w.add_argument("--head", metavar="SHA", help="with --merge: merge only this commit, the one that was reviewed or approved; "
+                                                 "a newer push ends the watch unmerged")
     w.add_argument("--await-approval", action="store_true",
                    help="with --merge: once CI is green, wait for a person's approval and then merge, even in a repo that "
                         "does not require one; looks every 5 minutes")
@@ -2374,6 +2649,12 @@ def main(argv=None):
     w.add_argument("--no-checks-poll", type=float, default=15,
                     help="poll interval cap while the rollup is empty (no backoff toward --interval-max)")
     w.set_defaults(fn=cmd_watch)
+    y = sub.add_parser("sync", help="bring a branch up to date with its base, and every PR of yours stacked on it")
+    y.add_argument("branch", nargs="?", help="default: the checked-out branch")
+    y.add_argument("--rebase", action="store_true",
+                   help="allow rewriting pushed commits: rebase and force-push (with a lease, old commits kept as a backup); "
+                        "only when the user said so")
+    y.set_defaults(fn=cmd_sync)
     st = sub.add_parser("status", help="everything that still blocks each PR, with its stack, in merge order")
     st.add_argument("prs", nargs="*", metavar="PR", help="PR numbers or URLs (default: the checked-out branch's PR; on the "
                                                          "main branch, your open PRs in this repo)")
@@ -2386,6 +2667,9 @@ def main(argv=None):
     th.set_defaults(fn=cmd_threads)
     t = sub.add_parser("teardown", help="remove the worktree and delete the merged branch")
     t.add_argument("branch", nargs="?")
+    t.add_argument("--discard", action="store_true",
+                   help="throw away unmerged and uncommitted work, only when the user said so: kept as a backup for 30 days; "
+                        "deletes origin's branch, which closes its PR, only when the PR is yours")
     t.set_defaults(fn=cmd_teardown)
     g = sub.add_parser("gc", help="tear down every worktree whose PR is merged")
     g.add_argument("--dry-run", action="store_true")

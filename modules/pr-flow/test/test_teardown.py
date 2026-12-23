@@ -922,3 +922,51 @@ def test_teardown_reads_the_mounts_docker_still_prints_when_another_container_ju
         f.write("echo 'no such object: def' >&2\nexit 1\n")
     r = run("teardown", "feat/w", cwd=root, env=env)
     assert r.returncode == 2 and "stack-1 mounts" in r.stderr and wt.is_dir()
+
+
+def discard(root, *args, **replay):
+    return run("teardown", *args, "--discard", cwd=root, replay=replay)
+
+
+def test_teardown_discard_needs_the_branch_by_name(repo):
+    root, _ = repo
+    assert run("start", "w", cwd=root).returncode == 0
+    wt = root / ".claude" / "worktrees" / "feat-w"
+    r = run("teardown", "--discard", cwd=wt)
+    assert r.returncode == 2 and "name the branch" in r.stderr and wt.is_dir()
+
+
+@pytest.mark.parametrize("authors, gone", [(["me"], True), (["them"], False), ([], False)])
+def test_teardown_discard_keeps_a_backup_and_deletes_only_the_users_branch_on_origin(repo, authors, gone):
+    root, origin = repo
+    wt, head = pushed_pr_branch(repo, "w", ["work"])
+    (wt / "work").write_text("changed\n")
+    (wt / "new file").write_text("untracked\n")
+    assert run("teardown", "w", cwd=root).returncode == 2 and wt.is_dir()
+    r = discard(root, "w", pr_authors=authors)
+    assert r.returncode == 0, r.stderr
+    assert not wt.exists() and not git("branch", "--list", "feat/w", cwd=root)
+    assert (git("branch", "--list", "feat/w", cwd=origin) == "") == gone
+    ref = r.stdout.split("git branch feat/w ")[1].split(")")[0]
+    assert git("rev-parse", f"{ref}^", cwd=root) == head
+    assert git("show", f"{ref}:work", cwd=root) == "changed" and git("show", f"{ref}:new file", cwd=root) == "untracked"
+
+
+def test_teardown_discard_drops_backups_older_than_a_month(repo):
+    root, _ = repo
+    pushed_pr_branch(repo, "w", ["work"])
+    for stamp in "20200101-000000", "29990101-000000":
+        git("update-ref", f"refs/pr-flow-backup/{stamp}/local/feat/x", "HEAD", cwd=root)
+    assert discard(root, "w").returncode == 0
+    kept = git("for-each-ref", "--format=%(refname)", "refs/pr-flow-backup", cwd=root)
+    assert "20200101" not in kept and "29990101" in kept and "local/feat/w" in kept
+
+
+@pytest.mark.parametrize("approved, rc", [("head", 0), ("0123456789", 2)])
+def test_watch_merge_merges_only_the_named_commit(repo, approved, rc):
+    wt, head = pushed_pr_branch(repo, "w", ["work"])
+    named = head[:9] if approved == "head" else approved
+    r = run("watch", "--merge", "--head", named, cwd=wt,
+            replay={"pr_view": [pr(checks=[check("SUCCESS")], head=head)], "merged_branches": ["feat/w"]})
+    assert r.returncode == rc, r.stderr + r.stdout
+    assert bool(merge_calls(wt)) == (rc == 0) and ("not merged" in r.stderr) == (rc == 2)
