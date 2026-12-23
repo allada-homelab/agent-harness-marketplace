@@ -52,6 +52,7 @@ LAST_SEEN_THROTTLE_SECS = 30
 PROMPT_MAX_CHARS = 300
 
 TICKET = re.compile(r"\b(?!(?:UTF|SHA|ISO|RFC|HTTP|TLS|PEP|GPT|CVE)-)[A-Z][A-Z0-9]{1,5}-\d{2,6}\b")
+AUTO_TOPICS = ("lease", "ledger", "pr")  # the posts switchboard writes itself
 PR_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+")
 # Bash commands after which a session's branch or worktree may have changed.
 MOVES = re.compile(r"\bgit\s+(checkout|switch|worktree\s+add)\b|\bpr-flow\s+start\b|\bgh\s+pr\s+checkout\b")
@@ -141,6 +142,13 @@ SCHEMA = [
     CREATE INDEX IF NOT EXISTS sessions_live_pid ON sessions (pid) WHERE ended_at IS NULL;
     ALTER TABLE leases ADD COLUMN warned_at REAL;
     PRAGMA user_version = 5;
+    """,
+    # What a post is about, so it reaches only the sessions it concerns. NULL in a post by a session
+    # that still runs an older version.
+    """
+    ALTER TABLE posts ADD COLUMN repo TEXT;
+    ALTER TABLE posts ADD COLUMN resource TEXT;
+    PRAGMA user_version = 6;
     """,
 ]
 
@@ -278,6 +286,18 @@ def git_info(cwd: str | None) -> tuple[str | None, str | None]:
     top = run(["git", "-C", cwd, "rev-parse", "--show-toplevel"], timeout=2)
     branch = run(["git", "-C", cwd, "rev-parse", "--abbrev-ref", "HEAD"], timeout=2)
     return (top.strip() if top else None), (branch.strip() if branch else None)
+
+
+def repo_root(path: str | None) -> str | None:
+    """The main checkout of the repo `path` (a checkout or worktree) belongs to. Reads files only: a
+    hook calls this for every worktree a session has used, some of them already removed."""
+    if not path:
+        return None
+    try:
+        link = Path(path, ".git").read_text()  # a worktree's `.git` is a file naming the main one
+    except OSError:
+        return path.partition("/.claude/worktrees/")[0]
+    return link.partition("gitdir:")[2].strip().partition("/.git/")[0] or path
 
 
 def claude_registry(pid: int | None) -> dict:
@@ -564,8 +584,8 @@ def latest(db, sid: str, kind: str) -> sqlite3.Row | None:
                       (sid, kind)).fetchone()
 
 
-def track_tool(db, row: sqlite3.Row, data: dict) -> list[str]:
-    """Update what a session is working on from one tool call; returns feed lines to post."""
+def track_tool(db, row: sqlite3.Row, data: dict) -> list[tuple[str, str | None]]:
+    """Update what a session is working on from one tool call; returns (feed line, checkout) to post."""
     tool, inp = data.get("tool_name") or "", data.get("tool_input") or {}
     sid, posts = row["id"], []
     path = inp.get("file_path") or inp.get("notebook_path")
@@ -590,7 +610,12 @@ def track_tool(db, row: sqlite3.Row, data: dict) -> list[str]:
         started = re.search(r"pr-flow: start ok (\S+)", out)
         note_place(db, sid, *git_info(started.group(1) if started else data.get("cwd")))
     if opens_pr(cmd):
-        posts += [f"opened {u}" for u in note_refs(db, sid, out)]
+        at = re.search(r"\bpr-flow\s+-C\s+(\S+)", cmd)
+        where = latest(db, sid, "worktree")
+        repo = where["value"] if where else row["repo"]
+        if at:
+            repo = os.path.normpath(os.path.join(data.get("cwd") or "", os.path.expanduser(at[1].strip("'\""))))
+        posts += [(f"opened {u}", repo) for u in note_refs(db, sid, out)]
     return posts
 
 
@@ -602,13 +627,14 @@ def session_names(db) -> dict[str, str]:
 
 
 def post(db, author: sqlite3.Row, body: str, topic: str | None = None, to: str | None = None,
-         reply_to: int | None = None) -> int:
+         reply_to: int | None = None, resource: str | None = None, repo: str | None = None) -> int:
     body = body.strip()
     if not body:
         die("empty post")
     cur = db.execute(
-        "INSERT INTO posts (ts, author, author_name, to_session, topic, body, reply_to) VALUES (?,?,?,?,?,?,?)",
-        (now(), author["id"], author["name"], to, topic, body[:POST_MAX_CHARS], reply_to),
+        "INSERT INTO posts (ts, author, author_name, to_session, topic, body, reply_to, repo, resource)"
+        " VALUES (?,?,?,?,?,?,?,?,?)",
+        (now(), author["id"], author["name"], to, topic, body[:POST_MAX_CHARS], reply_to, repo_root(repo), resource),
     )
     return cur.lastrowid
 
@@ -628,6 +654,33 @@ def fmt_post(p: sqlite3.Row, width: int = 300, me_id: str | None = None, names: 
         to = ""
     re_ = f" (re #{p['reply_to']})" if p["reply_to"] else ""
     return f"- {hhmm(p['ts'])} {p['author_name']}{to}{re_}: {tag}{body}"
+
+
+def concerned(db, row: sqlite3.Row, posts: list[sqlite3.Row]) -> list[sqlite3.Row]:
+    """The posts that reach session `row`. One sent to it or written by hand always does. One that
+    switchboard wrote does when the session touched its ticket or PR, used its resource, or (an
+    opened PR) worked in its repo. `feed` shows them all."""
+    if all(p["to_session"] or p["topic"] not in AUTO_TOPICS for p in posts):
+        return posts
+    seen = db.execute("SELECT DISTINCT kind, value FROM activity WHERE session = ?"
+                      " AND kind IN ('ticket', 'pr', 'worktree')", (row["id"],)).fetchall()
+    refs = {value for kind, value in seen if kind != "worktree"}
+    repos = {repo_root(row["repo"])} | {repo_root(value) for kind, value in seen if kind == "worktree"}
+    used = {r[0] for r in db.execute("SELECT DISTINCT resource FROM ledger WHERE session = ?1"
+                                     " UNION SELECT resource FROM queue WHERE session = ?1", (row["id"],))}
+    # A ledger entry names a database, and whoever used a leased stack worked on its databases.
+    uses_stack = any(a.RESOURCE in used for a in load_adapters())
+
+    def keep(p: sqlite3.Row) -> bool:
+        if p["to_session"] or p["topic"] not in AUTO_TOPICS:
+            return True
+        if refs.intersection(TICKET.findall(p["resource"] or p["body"]) + PR_URL.findall(p["body"])):
+            return True
+        if p["topic"] == "pr":
+            return p["repo"] is None or p["repo"] in repos
+        return p["resource"] is None or p["resource"] in used or (p["topic"] == "ledger" and uses_stack)
+
+    return [p for p in posts if keep(p)]
 
 
 def unread(db, row: sqlite3.Row) -> list[sqlite3.Row]:
@@ -724,10 +777,10 @@ def try_acquire(db, resource: str, row: sqlite3.Row, purpose: str | None, ttl_mi
         post(db, row, f"I took {resource}, which you left running ({left['body'][:200]}); tell me if you still need it.",
              topic="lease", to=left["session"])
     ledger(db, row, "acquire", note, resource, observed=observed)
-    post(db, row, note, topic="lease")
+    post(db, row, note, topic="lease", resource=resource)
     if purpose and not row["doing"]:
         set_doing(db, row["id"], purpose)
-    return True, note
+    return True, note + recent_changes(db, resource, row)
 
 
 def last_holder(db, resource: str) -> sqlite3.Row | None:
@@ -737,6 +790,17 @@ def last_holder(db, resource: str) -> sqlite3.Row | None:
         "SELECT * FROM ledger WHERE resource = ? AND kind IN ('acquire', 'release', 'kick') ORDER BY id DESC LIMIT 1",
         (resource,),
     ).fetchone()
+
+
+def recent_changes(db, resource: str, row: sqlite3.Row) -> str:
+    """The last day's shared-state changes by other sessions, for one that takes an adapter's
+    resource: their ledger posts did not reach it if it never used the resource before."""
+    if not adapter_for(resource):
+        return ""
+    rows = db.execute("SELECT * FROM (SELECT * FROM ledger WHERE kind = 'note' AND resource IS NOT NULL AND session != ?"
+                      " AND ts > ? ORDER BY id DESC LIMIT 5) ORDER BY id", (row["id"], now() - 86400)).fetchall()
+    return "\nchanged in the last day by others:" * bool(rows) + "".join(
+        f"\n- {hhmm(r['ts'])} {r['name']} [{r['resource']}] {' '.join(r['body'].split())[:200]}" for r in rows)
 
 
 def release_warnings(db, row: sqlite3.Row, resource: str, lease: sqlite3.Row, observed: dict | None) -> list[str]:
@@ -861,13 +925,15 @@ def digest_text(db, row: sqlite3.Row, probe: bool) -> str:
     for adapter in load_adapters():
         if probe and _adapter_applies(adapter, row["cwd"] or os.getcwd()):
             lines += lease_report(db, adapter.RESOURCE, row["id"])
-    recent = db.execute("SELECT * FROM posts WHERE to_session IS NULL ORDER BY id DESC LIMIT 4").fetchall()
+    recent = db.execute("SELECT * FROM posts WHERE to_session IS NULL ORDER BY id DESC LIMIT 50").fetchall()
+    recent = concerned(db, row, recent)[:4]
     if recent:
         lines.append("recent posts:")
         lines += [fmt_post(p, 160, me_id=row["id"]) for p in reversed(recent)]
     if not lines:
         return ""
-    head = f"switchboard: you are {row['name']}. `switchboard who|feed|stack status` for more."
+    head = (f"switchboard: you are {row['name']}. This is a snapshot from {hhmm(now())}: run `switchboard who` before "
+            "you tell the user what another session is doing. `switchboard feed|stack status` for more.")
     import shutil
 
     if not shutil.which("switchboard"):
@@ -888,10 +954,7 @@ def deliver(db, row: sqlite3.Row) -> str:
     lines = []
     if posts:
         db.execute("UPDATE sessions SET feed_cursor = ? WHERE id = ?", (posts[-1]["id"], row["id"]))
-        # Lease and ledger chatter only concerns sessions working where an adapter's resource lives.
-        adapters = load_adapters()
-        if adapters and not any(_adapter_applies(a, row["cwd"] or "") for a in adapters):
-            posts = [p for p in posts if p["to_session"] or p["topic"] not in ("lease", "ledger")]
+        posts = concerned(db, row, posts)
     if posts:
         direct = [p for p in posts if p["to_session"] == row["id"]]
         broadcast = [p for p in posts if p["to_session"] != row["id"]]
@@ -966,18 +1029,19 @@ def gate(db, row: sqlite3.Row, tool: str, tool_input: dict, cwd: str) -> str:
 
 
 def status_nudge(db, row: sqlite3.Row) -> str:
-    """A reminder to set `doing` when it is unset or older than the session's latest branch, PR or
-    ticket; only once the session has run a while, and at most hourly."""
+    """A reminder to set `doing` when the session moved to another branch after it was set, or without
+    setting it; only once the session has run a while, and at most hourly. One that stays on its first
+    branch gets none: `who` shows its last ask, PR and ticket."""
     t = now()
     if t - row["started_at"] < STATUS_NUDGE_AFTER_SECS or t - (row["nudged_at"] or 0) < STATUS_NUDGE_EVERY_SECS:
         return ""
-    moved = db.execute("SELECT max(ts) FROM activity WHERE session = ? AND kind IN ('branch', 'pr', 'ticket')",
-                       (row["id"],)).fetchone()[0]
+    branches, moved = db.execute("SELECT count(*), max(ts) FROM activity WHERE session = ? AND kind = 'branch'",
+                                 (row["id"],)).fetchone()
     set_at = latest(db, row["id"], "doing")
-    if row["doing"] and (not moved or (set_at and moved <= set_at["ts"])):
+    if branches < 2 or (row["doing"] and set_at and moved <= set_at["ts"]):
         return ""
     db.execute("UPDATE sessions SET nudged_at = ? WHERE id = ?", (t, row["id"]))
-    was = f"still says {row['doing']!r}, set before your latest branch, PR or ticket" if row["doing"] else "is not set"
+    was = f"still says {row['doing']!r}, set before you moved to your latest branch" if row["doing"] else "is not set"
     return (f"switchboard: your status {was}. Other sessions and the user read it in `switchboard who`; "
             "set one line: `switchboard doing \"<ticket or branch: what you are doing>\"`.")
 
@@ -1005,7 +1069,7 @@ def cmd_hook(event: str) -> None:
                 db.execute("DELETE FROM leases WHERE resource = ?", (lease["resource"],))
                 msg = f"released {lease['resource']}: holder session was replaced (anything it started may still be running)"
                 ledger(db, old, "release", msg, lease["resource"])
-                post(db, old, msg, topic="lease")
+                post(db, old, msg, topic="lease", resource=lease["resource"])
             db.execute("DELETE FROM queue WHERE session = ?", (old["id"],))
         row = upsert_session(db, sid, cwd, pid)
         db.execute("UPDATE sessions SET transcript = coalesce(?, transcript) WHERE id = ?", (data.get("transcript_path"), sid))
@@ -1056,8 +1120,8 @@ def cmd_hook(event: str) -> None:
             hook_out("PreToolUse", "\n".join(f"switchboard: {n}" for n in notes))
         return
     if event == "post-tool":
-        for text in track_tool(db, row, data):
-            post(db, row, text, topic="pr")
+        for text, repo in track_tool(db, row, data):
+            post(db, row, text, topic="pr", repo=repo)
         # Heartbeat: a holder that keeps working keeps its lease; one that goes quiet lapses
         # MIN_LEASE_MIN later. Never shortens a longer --ttl, never revives an expired lease.
         t = now()
@@ -1289,7 +1353,7 @@ def cmd_ledger(args) -> None:
     if args.action == "add":
         ledger(db, row, "note", " ".join(args.text), args.resource, args.rollback)
         if args.resource:
-            post(db, row, f"changed {args.resource}: {' '.join(args.text)}", topic="ledger")
+            post(db, row, f"changed {args.resource}: {' '.join(args.text)}", topic="ledger", resource=args.resource)
         print("recorded")
         return
     rows = db.execute(
@@ -1410,7 +1474,7 @@ def cmd_lease(args) -> None:
         facts = (observed or {}).get("facts") or {}
         tail = (" | left: " + ", ".join(f"{k}={v}" for k, v in facts.items())) if facts else ""
         tail += "".join(f" | UNACCOUNTED: {w}" for w in warnings)
-        post(db, row, f"{'released' if act == 'release' else 'kicked'} {resource}: {text}{tail}", topic="lease")
+        post(db, row, f"{'released' if act == 'release' else 'kicked'} {resource}: {text}{tail}", topic="lease", resource=resource)
         if act == "kick" and lease["holder"] != row["id"]:
             post(db, row, f"you no longer hold {resource}: {row['name']} kicked you ({args.note}). Stop using it; "
                           f"`switchboard lease {resource} join` to get it back.", topic="lease", to=lease["holder"])

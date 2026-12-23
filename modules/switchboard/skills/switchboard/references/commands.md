@@ -46,8 +46,10 @@ resource is enforced and probed.
   or when your shared-DB writes have no `ledger add` describing them.
 - While the resource runs with no lease, `status` and the session banner name the last holder and
   its release note. Acquiring it then records that you adopted it and tells that session.
-- Lease and ledger posts reach only sessions working where an adapter applies; `feed` still shows
-  them everywhere.
+- A lease or ledger post reaches only sessions that touched its ticket or used its resource; an
+  `opened <url>` post, those that worked in that repo or touched that PR. Posts written by hand
+  reach every session, and `feed` shows everything. An `acquire` of an adapter's resource prints what
+  others changed in shared state in the last day.
 - Each denied command is recorded as a `deny` ledger entry (`ledger ls --resource <r>`), so a
   pattern that matches a command that doesn't change the resource can be found and fixed.
 - The gate is off inside a dev container, which has its own empty state.
@@ -62,7 +64,7 @@ still works.
 | Name | Required | Contract |
 |---|---|---|
 | `RESOURCE` | yes | The lease name, e.g. `"dev-stack"`. |
-| `applies(cwd) -> bool` | yes | Whether a session in `cwd` works where the resource lives. Gating, warnings and lease posts apply only there. |
+| `applies(cwd) -> bool` | yes | Whether a session in `cwd` works where the resource lives. Gating and warnings apply only there. |
 | `classify(command) -> str \| None` | yes | For a Bash command, a verb phrase such as `"starts or stops"` when it changes the resource (the deny reads "that command starts or stops the shared dev-stack"), else `None`. Called before every Bash call, so keep it to pattern matching. |
 | `probe() -> dict` | yes | A read-only look at what is running: `running` (bool or `None` for unknown), `summary` (one line), `served_from` (checkout paths the running copy serves), `facts` (name → value, recorded at acquire and release). An exception is reported as `probe failed`, never raised. |
 | `shared_writes(command) -> list[str]` | no | Shared-state resources a Bash command wrote to; each becomes a `write` ledger entry. |
@@ -81,7 +83,7 @@ inside a dev container don't see it.
   subagent with its own session id (dsh) is not registered.
 - **Each prompt:** the prompt (first 300 characters), ticket ids (`AI-3217`) and PR URLs in it,
   the worktree and branch of the cwd. After a session's first 10 minutes, a reminder (at most
-  hourly) when its `doing` is unset or older than its latest branch, PR or ticket.
+  hourly) when it moved to another branch and `doing` is unset or older than that.
 - **Each tool call:** an Edit or Write into another git worktree notes that worktree and
   branch; `git checkout|switch|worktree add`, `pr-flow start` and `gh pr checkout` re-read the
   branch (from `pr-flow start ok <path>` when given); `gh pr create` and `pr-flow open` note the

@@ -264,14 +264,52 @@ class Switchboard(unittest.TestCase):
         self.cli("A", "ledger", "add", "granted user 2 access", "--resource", "demo-db", "--rollback", "set it to 0")
         self.assertNotIn("warning", self.cli("A", "lease", "box", "release", "--result", "pass", "--state", "NOT checked").stdout)
 
-    def test_lease_posts_skip_sessions_outside_the_resource(self):
-        self.hook("A", "session-start")
-        self.hook("B", "session-start")
-        self.cli("A", "lease", "demo-stack", "acquire", "--purpose", "e2e")
+    def test_posts_reach_only_the_sessions_they_concern(self):
+        for s in "ABC":
+            self.hook(s, "session-start")
+        release = ("release", "--result", "pass", "--state", "NOT checked")
+        # C has used the stack and works on AI-77; B has done neither.
+        self.cli("C", "lease", "demo-stack", "acquire", adapters="demo")
+        self.cli("C", "lease", "demo-stack", *release, adapters="demo")
+        self.hook("C", "prompt", prompt="take AI-77")
+        self.hook("B", "prompt", prompt="?")
+        self.cli("A", "lease", "demo-stack", "acquire", "--purpose", "e2e", adapters="demo")
+        self.cli("A", "ledger", "add", "stamped 0042", "--resource", "demo-db")
+        self.cli("A", "lease", "ticket:AI-77", "acquire")
+        self.cli("A", "lease", "ticket:AI-88", "acquire")
         self.cli("A", "post", "dev is broken")
-        got = self.hook("B", "prompt", adapters="demo", prompt="?")  # B's cwd holds no .demo-root
-        self.assertIn("dev is broken", got)
-        self.assertNotIn("acquired demo-stack", got)
+        b_got = self.hook("B", "prompt", adapters="demo", prompt="?")
+        self.assertIn("1 new post", b_got)
+        self.assertIn("dev is broken", b_got)
+        c_got = self.hook("C", "prompt", adapters="demo", prompt="?")
+        for want in ("acquired demo-stack", "stamped 0042", "acquired ticket:AI-77", "dev is broken"):
+            self.assertIn(want, c_got)
+        self.assertNotIn("AI-88", c_got)
+        self.assertIn("acquired ticket:AI-88", self.cli("B", "feed").stdout)
+        digest = self.hook("B", "session-start", source="resume")
+        self.assertIn("dev is broken", digest)
+        self.assertNotIn("acquired", digest)
+        # B hears what changed when it takes the stack itself; a ticket's claim has no shared state.
+        self.cli("A", "lease", "demo-stack", *release, adapters="demo")
+        self.assertIn("[demo-db] stamped 0042", self.cli("B", "lease", "demo-stack", "acquire", adapters="demo").stdout)
+        self.assertNotIn("stamped", self.cli("B", "lease", "ticket:AI-99", "acquire", adapters="demo").stdout)
+
+    def test_an_opened_pr_reaches_sessions_in_its_repo(self):
+        main = self.repo("main", "dev")
+        tree = main / ".claude" / "worktrees" / "x"
+        subprocess.run(["git", "-C", str(main), "worktree", "add", "-q", "-b", "feat/x", str(tree)], check=True)
+        other = self.repo("other", "dev")
+        self.hook("A", "session-start")
+        self.hook("B", "session-start", cwd=str(main))
+        self.hook("C", "session-start", cwd=str(other))
+        self.hook("A", "post-tool", tool_name="Bash", tool_input={"command": f"pr-flow -C {tree}/. open --body-file f"},
+                  tool_response={"stdout": "https://github.com/o/r/pull/9\n", "stderr": ""})
+        self.assertIn("opened https://github.com/o/r/pull/9", self.hook("B", "prompt", cwd=str(main), prompt="?"))
+        self.assertEqual(self.hook("C", "prompt", cwd=str(other), prompt="?"), "")
+        with self.db() as db:  # a post by a session that runs an older version says no repo
+            db.execute("UPDATE posts SET repo = NULL")
+            db.execute("UPDATE sessions SET feed_cursor = 0 WHERE id = 'sid-C'")
+        self.assertIn("pull/9", self.hook("C", "prompt", cwd=str(other), prompt="?"))
 
     def test_opened_ledger_item_needs_an_invoked_command(self):
         self.hook("A", "session-start")
@@ -294,7 +332,7 @@ class Switchboard(unittest.TestCase):
             url = f"https://github.com/o/r/pull/{n}"
             self.hook("A", "post-tool", tool_name="Bash", tool_input={"command": command},
                       tool_response={"stdout": url + "\n", "stderr": ""})
-            got = self.hook("B", "prompt", prompt="?")
+            got = self.cli("B", "feed").stdout
             self.assertEqual(f"{a_name}: [pr] opened {url}" in got, opens, command)
 
     def repo(self, name, branch):
@@ -315,7 +353,7 @@ class Switchboard(unittest.TestCase):
         self.hook("A", "post-tool", tool_name="Edit", tool_input={"file_path": str(other / "README.md")})
         self.hook("A", "post-tool", tool_name="Bash", tool_input={"command": "gh pr create --fill"},
                   tool_response={"stdout": "https://github.com/o/r/pull/9\n", "stderr": ""})
-        self.assertIn(f"{a_name}: [pr] opened https://github.com/o/r/pull/9", self.hook("B", "prompt", prompt="?"))
+        self.assertIn(f"{a_name}: [pr] opened https://github.com/o/r/pull/9", self.cli("B", "feed").stdout)
         who = self.cli("B", "who").stdout
         self.assertIn("last ask: fix AI-3217", who)
         self.assertIn("https://github.com/o/r/pull/9", who)
@@ -345,14 +383,17 @@ class Switchboard(unittest.TestCase):
         self.assertNotIn("your status", self.hook("A", "prompt", prompt="hi"))  # too new to nag
         with self.db() as db:
             db.execute("UPDATE sessions SET started_at = started_at - 1200")
-        self.assertIn("your status is not set", self.hook("A", "prompt", prompt="go"))
+        self.assertNotIn("your status", self.hook("A", "prompt", prompt="review https://github.com/o/r/pull/7"))
+        self.hook("A", "prompt", prompt="x", cwd=str(self.repo("one", "feat/one")))
+        self.assertIn("your status is not set", self.hook("A", "prompt", prompt="go", cwd=str(self.repo("two", "feat/two"))))
         self.assertNotIn("your status", self.hook("A", "prompt", prompt="again"))  # hourly at most
         self.cli("A", "doing", "AI-1: thing")
         with self.db() as db:
             db.execute("UPDATE sessions SET nudged_at = NULL")
-            db.execute("UPDATE activity SET ts = ts - 60 WHERE kind = 'doing'")
+            db.execute("UPDATE activity SET ts = ts - 60")
         self.assertNotIn("your status", self.hook("A", "prompt", prompt="more"))
-        self.assertIn("still says 'AI-1: thing'", self.hook("A", "prompt", prompt="now AI-22 please"))
+        self.assertNotIn("your status", self.hook("A", "prompt", prompt="now AI-22 please"))
+        self.assertIn("still says 'AI-1: thing'", self.hook("A", "prompt", prompt="?", cwd=str(self.repo("three", "feat/3"))))
         self.cli("B", "lease", "box", "acquire", "--purpose", "e2e for PR 7")
         self.assertIn("doing: e2e for PR 7", self.cli("A", "who").stdout)
         with self.db() as db:
@@ -382,7 +423,7 @@ class Switchboard(unittest.TestCase):
         self.hook("A", "session-start", source="resume")  # the same session again ends nothing
         self.assertIn("held by", self.cli("B", "lease", "box", "status").stdout)
         self.hook("A2", "session-start", source="clear")  # a new session in A's process
-        self.assertIn("holder session was replaced", self.hook("B", "prompt", prompt="?"))
+        self.assertIn("holder session was replaced", self.cli("B", "feed").stdout)
         self.assertIn("box: free", self.cli("B", "lease", "box", "status").stdout)
         with self.db() as db:
             self.assertEqual(db.execute("SELECT end_reason FROM sessions WHERE id = 'sid-A'").fetchone()[0], "replaced")
@@ -745,6 +786,20 @@ class InProcess(unittest.TestCase):
         self.assertIn(f"adopting what {self.a['name']} left running", note)
         direct = self.db.execute("SELECT body FROM posts WHERE to_session = 'sid-A'").fetchone()
         self.assertIn("which you left running", direct["body"])
+
+    def test_repo_root_of_checkouts_worktrees_and_removed_worktrees(self):
+        root = self.sb.repo_root
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = os.path.realpath(tmp)
+            main, tree = f"{tmp}/main", f"{tmp}/elsewhere"
+            git = ["git", "-C", main, "-c", "user.name=t", "-c", "user.email=t@t"]
+            subprocess.run(["git", "init", "-q", main], check=True)
+            subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+            subprocess.run([*git, "worktree", "add", "-q", "-b", "w", tree], check=True)
+            self.assertEqual(root(tree), main)
+            self.assertEqual(root(main), main)
+        self.assertEqual(root("/gone/repo/.claude/worktrees/x"), "/gone/repo")
+        self.assertIsNone(root(None))
 
     def test_reality_lines_respects_path_boundary(self):
         self.db.execute("UPDATE sessions SET name = 'sess-alpha', cwd = '/w2' WHERE id = 'sid-A'")
