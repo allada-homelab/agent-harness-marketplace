@@ -96,7 +96,7 @@ line each. `flags` are the sweep's issue kinds and the review's present categori
 
 `redo` is 1 when the session already has an analysis from another run (stale, or
 `--re-analyze`); its brief tells the reader to skip the `analyzed` check. `mode` is `outline`
-when the session's full render passes 350,000 characters (`read --mode auto`'s threshold);
+when the session's full render passes `read --mode auto`'s limit;
 the analyze skill's "Outline mode" says how such a session is read.
 
 **Pilot first.** On a new run, claim and dispatch one session (`--n 1`) and wait for that

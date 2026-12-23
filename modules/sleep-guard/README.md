@@ -1,34 +1,38 @@
 # sleep-guard
 
-A `PreToolUse` hook on `Bash`. It blocks a command that opens — after any leading
-`cd <dir> &&` — with a foreground `sleep N` of 5 seconds or more
-(`sleep 60 && kubectl get pods`, `cd app && sleep 30; curl …`, a bare `sleep 90`). A fixed wait holds the turn for the full duration and still guesses
-at timing. The block reason points the agent at a condition wait that returns as
-soon as the thing is ready:
+A `PreToolUse` hook on `Bash` that blocks a foreground call that waits by guessing.
+The block names a better way to wait.
 
-```
-timeout 300 bash -c 'until <check>; do sleep 5; done'
-```
+| Blocked | Example | Why |
+|---|---|---|
+| A fixed `sleep` of 10 s or more before another command | `sleep 60 && kubectl get pods`, `docker start db; sleep 20; docker ps` | It is too short and must be repeated, or too long, and often the thing was ready at once. |
+| An `until`/`while` loop that sleeps and has no limit | `until grep -q '^rc=' gate.log; do sleep 5; done` | If the condition never comes true, it never ends. |
 
-or at the harness's background mechanism (on dsh: `bash` with
-`run_in_background`, then `job_output`).
+What it says instead: run the check now; if it is not ready, wait with a limit
+(`for i in $(seq 60); do <check> && break; sleep 5; done`). For a PR or CI it names their
+own watch commands. The rest depends on the harness: Claude Code's main session is told to use
+`run_in_background` and to end its turn, and dsh is told that it reports a finished subagent by itself.
 
-It also blocks a foreground `until`/`while` loop that sleeps when nothing bounds
-it with `timeout N` (`until grep -q '^rc=' gate.log; do sleep 5; done`): if the
-condition never comes true, the loop holds the turn forever. A `for` loop over a
-fixed count, or the `timeout … bash -c` form above, passes.
+Not blocked:
 
-Allowed: sleeps under 5s (settle delays), `sleep N &`, calls of
-Claude Code's `Monitor`, which runs in the background with its own time limit;
-calls made with `run_in_background` (dsh's hook runner must pass that flag through — see the
-hook contract's `Bash` input shape), and any `sleep` that is not the first command
-outside a polling loop (`cmd; sleep 2; cmd`).
+- sleeps under 10 s: a block costs a model call, which takes about as long;
+- calls with `run_in_background`, `sleep N &`, `(…) &`, and Claude Code's `Monitor`;
+- a `sleep` that holds a server's input open: `(cmd; sleep 60) | server`;
+- a loop with a counter, a clock (`$SECONDS`, `date +%s`) or a `for` list, and `while read`;
+- text that the shell does not run here: heredoc bodies, quoted strings, comments;
+- on Claude Code, a `sleep` with nothing after it: there it is a deliberate delay, such as for a rate
+  limit. On pi and dsh it is blocked, because dsh agents poll for a subagent that way.
 
-**Claude Code blocks a leading foreground `sleep` natively** but not an unbounded
-polling loop, so this module is useful on Claude too for the loop check.
+No harness does this itself. Claude Code blocked long sleeps until version 2.1.349, which
+[runs them instead](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md).
+
+It fails open: an event that it cannot read never blocks the shell. On Claude Code the `if`
+filter in `hooks/hooks.json` starts the script only for commands that run `sleep`; pi and dsh ignore that key
+and start it for each Bash call.
 
 ## Install
 
+- Claude Code: `claude plugin install sleep-guard@agent-harness-marketplace`.
 - pi and dsh: enable the module; the harness hook runner discovers
   `hooks/hooks.json` in every installed module.
 

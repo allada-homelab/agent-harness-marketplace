@@ -6,7 +6,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/sleep_guard.py\"",
+            "if": "Bash(sleep *)",
+            "command": "python3 -I -S \"${CLAUDE_PLUGIN_ROOT}/hooks/sleep_guard.py\"",
             "timeout": 5
           }
         ]

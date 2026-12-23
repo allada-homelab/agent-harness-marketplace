@@ -365,7 +365,7 @@ OUTLINE_LINE = ("\n  The full render is too long to read whole: read every outli
 def reading_mode(conn, harness: str, native_id: str) -> tuple[str, int]:
     """(mode, pages) a reader gets from `read --mode auto`: full unless it is too long.
 
-    The auto threshold (review.py FULL_BUDGET, 350,000 chars) held on a real 76-session run
+    The auto threshold (review.py FULL_BUDGET, then 350,000 chars) held on a real 76-session run
     (2026-12-20): the 7 sessions past it held 319 of the run's 624 pages and outline to 126;
     a 10-page cut would outline 4 more sessions to save only 28 more pages."""
     db_id = conn.execute("SELECT min(id) FROM sessions WHERE harness = ? AND native_id = ?",

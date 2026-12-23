@@ -1,8 +1,10 @@
+import importlib.util
 import json
 import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -32,9 +34,10 @@ def stubs(tmp_path):
     return make
 
 
-def fire(tmp_path, file_path, stubs=None, tool="Edit", cwd=None, claude=False, path=None):
-    ev = {"session_id": "s", "cwd": str(cwd or tmp_path), "hook_event_name": "PostToolUse", "tool_name": tool,
-          "tool_input": {"file_path": str(file_path)}, "tool_response": ""}
+def fire(tmp_path, file_path, stubs=None, tool="Edit", cwd=None, claude=False, path=None, session="s",
+         tool_input=None, response=""):
+    ev = {"session_id": session, "cwd": str(cwd or tmp_path), "hook_event_name": "PostToolUse", "tool_name": tool,
+          "tool_input": {"file_path": str(file_path), **(tool_input or {})}, "tool_response": response}
     env = {"PATH": path if path is not None else str(stubs.bindir), "HOME": str(tmp_path),
            "XDG_CACHE_HOME": str(tmp_path / "cache")}
     if claude:
@@ -85,6 +88,7 @@ def test_k8s_manifest_runs_kubeconform_and_drops_schema_noise(tmp_path, stubs):
     assert "failed validation" in fire(tmp_path, f, stubs)
     assert "-ignore-missing-schemas" in stubs.calls()[0]
     stubs("kubeconform", out="deploy.yaml - Foo x failed downloading schema", rc=1)
+    assert "could not download the schema" in fire(tmp_path, f, stubs)
     assert fire(tmp_path, f, stubs) is None
 
 
@@ -94,21 +98,12 @@ def test_templated_yaml_is_skipped(tmp_path, stubs):
     assert fire(tmp_path, f, stubs) is None and stubs.calls() == []
 
 
-def test_ansible_yaml_runs_offline_from_its_config_dir(tmp_path, stubs):
-    stubs("ansible-lint", out="roles/web/tasks/main.yml:4: name[missing] All tasks should be named", rc=2)
-    write(tmp_path / "infra" / ".ansible-lint", "")
-    f = write(tmp_path / "infra" / "roles" / "web" / "tasks" / "main.yml", "- ansible.builtin.ping:\n")
-    assert "name[missing]" in fire(tmp_path, f, stubs)
-    call = stubs.calls()[0]
-    assert call.startswith(f"{tmp_path / 'infra'}|ansible-lint") and "--offline" in call
-    play = write(tmp_path / "site.yml", "- hosts: all\n  tasks: []\n")
-    assert fire(tmp_path, play, stubs)
-
-
 def test_other_yaml_is_ignored(tmp_path, stubs):
     for name in ("shellcheck", "actionlint", "kubeconform", "ansible-lint"):
         stubs(name, out="x", rc=1)
     assert fire(tmp_path, write(tmp_path / "compose.yaml", "services: {}\n"), stubs) is None
+    # ansible-lint would run the rules that the edited repo names
+    assert fire(tmp_path, write(tmp_path / "roles" / "web" / "main.yml", "- hosts: all\n"), stubs) is None
     assert stubs.calls() == []
 
 
@@ -143,11 +138,85 @@ def test_ts_without_tsconfig_is_skipped(tmp_path, stubs):
     assert fire(tmp_path, write(tmp_path / "loose.ts", "let a = 1\n"), stubs) is None
 
 
-def test_missing_linter_and_linter_failure_are_silent(tmp_path, stubs):
+def test_a_linter_that_did_not_run_is_said_once_per_session(tmp_path, stubs):
     f = write(tmp_path / "x.sh", "echo $a\n")
-    assert fire(tmp_path, f, stubs) is None  # no shellcheck on PATH
-    stubs("shellcheck", out="internal error", rc=3)
+    ctx = fire(tmp_path, f, stubs)  # no shellcheck on PATH
+    assert "shellcheck is not installed" in ctx and "not linted" in ctx
     assert fire(tmp_path, f, stubs) is None
+    stubs("shellcheck", out="bad option", rc=3)
+    ctx = fire(tmp_path, f, stubs, session="other")
+    assert "shellcheck failed (exit 3: bad option)" in ctx
+    assert fire(tmp_path, f, stubs, session="other") is None
+
+
+def test_a_linter_that_hangs_is_stopped_and_said(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location("edit_lint", HOOK)
+    hook = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hook)
+    slow = tmp_path / "bin" / "shellcheck"
+    write(slow, "#!/bin/sh\n/bin/sleep 8\n").chmod(0o755)  # the child keeps the output open
+    monkeypatch.setenv("PATH", str(slow.parent))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setitem(hook.TIMEOUTS, "shellcheck", 0.2)
+    f = write(tmp_path / "x.sh", "echo $a\n")
+    ev = {"session_id": "s", "tool_name": "Edit", "tool_input": {"file_path": str(f)}}
+    start = time.monotonic()
+    assert "took longer than 0.2 s" in hook.lint(ev)
+    assert hook.lint({**ev, "session_id": "t", "tool_response": {"originalFile": "echo $a\n"}})
+    assert time.monotonic() - start < 6
+
+
+# Flags every line that holds BAD, every UNUSED= line while no line says "use", and BROKEN as an error.
+# Reads the file it is given, or stdin for "-", like the real one.
+FAKE_SHELLCHECK = """#!/bin/sh
+for last; do :; done
+[ "$last" = - ] && name=- || { name=$last; exec < "$last"; }
+/usr/bin/awk -v f="$name" '
+  { line[NR] = $0 } /^use/ { used = 1 }
+  END { for (i = 1; i <= NR; i++) {
+    if (line[i] ~ /BAD/) { print f ":" i ":1: warning: bad thing [SC1]"; rc = 1 }
+    if (line[i] ~ /UNUSED=/ && !used) { print f ":" i ":1: warning: unused [SC2]"; rc = 1 }
+    if (line[i] ~ /BROKEN/) { print f ":" i ":1: error: cannot parse [SC3]"; rc = 1 } }
+    exit rc }'
+"""
+
+
+def edited(tmp_path, stubs, before, old, new, harness="claude"):
+    """Fire the hook for one edit, in the shape that harness sends."""
+    write(stubs.bindir / "shellcheck", FAKE_SHELLCHECK).chmod(0o755)
+    f = write(tmp_path / "x.sh", before.replace(old, new, 1))
+    strings = {"old_string": old, "new_string": new}
+    if harness == "claude":
+        return fire(tmp_path, f, stubs, tool_input=strings, response={"originalFile": before})
+    if harness == "pi-edits":
+        strings["edits"] = [dict(strings)]
+    return fire(tmp_path, f, stubs, tool_input=strings, response="edited")
+
+
+@pytest.mark.parametrize("harness", ["claude", "dsh", "pi-edits"])
+def test_only_what_the_edit_caused_is_told(tmp_path, stubs, harness):
+    old_debt = "echo BAD\nUNUSED=1\n"
+    assert edited(tmp_path, stubs, old_debt + "echo a\n", "echo a", "echo b", harness) is None
+    # the old findings move down two lines and stay old
+    assert edited(tmp_path, stubs, "echo a\n" + old_debt, "echo a", "echo b\n\necho c", harness) is None
+    ctx = edited(tmp_path, stubs, old_debt + "echo a\n", "echo a", "echo a BAD", harness)
+    assert ctx.splitlines()[1:] == ["3:1: warning: bad thing [SC1]"]  # one finding, without its path again
+    # an untouched line can become wrong through the edit
+    ctx = edited(tmp_path, stubs, "UNUSED=1\nuse it\n", "use it", "echo it", harness)
+    assert ctx.splitlines()[1:] == ["1:1: warning: unused [SC2]"]
+
+
+def test_an_error_is_told_until_it_is_gone(tmp_path, stubs):
+    ctx = edited(tmp_path, stubs, "BROKEN\necho BAD\necho a\n", "echo a", "echo b")
+    assert ctx.splitlines()[1:] == ["1:1: error: cannot parse [SC3]"]
+
+
+def test_everything_is_told_when_the_text_before_is_unknown(tmp_path, stubs):
+    # pi and dsh do not send the old text; a deletion leaves no place to put it back
+    assert "bad thing" in edited(tmp_path, stubs, "echo BAD\nx\n", "x\n", "", "dsh")
+    write(stubs.bindir / "shellcheck", FAKE_SHELLCHECK).chmod(0o755)
+    f = write(tmp_path / "new.sh", "echo BAD\n")
+    assert "bad thing" in fire(tmp_path, f, stubs, tool="Write", response={"type": "create", "originalFile": None})
 
 
 def test_relative_path_resolves_against_event_cwd(tmp_path, stubs):
@@ -176,3 +245,20 @@ def test_real_shellcheck_round_trip(tmp_path):
     f = write(tmp_path / "x.sh", "#!/bin/bash\ncd $1\n")
     ctx = fire(tmp_path, f, path=os.path.dirname(shutil.which("shellcheck")))
     assert ctx and "SC2164" in ctx  # cd without || exit is a warning; SC2086 (info) is filtered by -S warning
+
+
+@pytest.mark.skipif(not shutil.which("shellcheck"), reason="shellcheck not installed")
+def test_real_shellcheck_reads_the_old_text_with_the_repo_settings(tmp_path):
+    write(tmp_path / ".shellcheckrc", "enable=quote-safe-variables\n")
+    f = write(tmp_path / "sub" / "x.sh", "#!/bin/bash\ncd $1\necho hi\ncd $2\n")
+    before = "#!/bin/bash\ncd $1\necho hi\n"
+    ctx = fire(tmp_path, f, path=os.path.dirname(shutil.which("shellcheck")), response={"originalFile": before})
+    assert [ln.split(":")[0] for ln in ctx.splitlines()[1:]] == ["4"]
+
+
+@pytest.mark.skipif(not shutil.which("actionlint"), reason="actionlint not installed")
+def test_real_actionlint_reads_the_old_text(tmp_path):
+    before = "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ${{ foo.a }}\n"
+    f = write(tmp_path / ".github" / "workflows" / "ci.yml", before + "      - run: echo ${{ bar.a }}\n")
+    ctx = fire(tmp_path, f, path=os.path.dirname(shutil.which("actionlint")), response={"originalFile": before})
+    assert 'undefined variable "bar"' in ctx and 'undefined variable "foo"' not in ctx

@@ -1,6 +1,6 @@
 ---
 name: transcript-query
-description: Query the agent-transcripts sqlite index to measure tool use, sessions, projects and activity across Claude Code, pi and dsh without loading transcript prose into context. Use when the user wants to "query transcripts", "how often did I use X", "find sessions where …", "which sessions or tools cost the most tokens", or any question answered from chat history. Aggregates first, bounded excerpts only where judgment is required.
+description: Query the agent-transcripts sqlite index to measure tool use, sessions, projects and activity across Claude Code, pi and dsh without loading transcript prose into context. Use when the user wants to find an old chat or session ("find the session where we built X", "which chat was that in"), "query transcripts", "how often did I use X", "find sessions where …", "which sessions or tools cost the most tokens", or any question answered from chat history. Aggregates first, bounded excerpts only where judgment is required.
 tags: [observability]
 ---
 
@@ -30,7 +30,8 @@ moment to ask whether an aggregate would do.
 
 ## Running a query
 
-There is no `sqlite3` binary on a typical host here, so go through the script:
+Go through the script, not the `sqlite3` binary: it opens the index read-only and applies the
+caps.
 
 ```bash
 uv run --script ./query.py "SELECT harness, count(*) FROM sessions GROUP BY 1"
