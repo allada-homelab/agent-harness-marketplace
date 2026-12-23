@@ -85,7 +85,7 @@ files. Read the copied ords as context, and judge only what follows them: the re
 to the earlier session's analysis.
 
 **Outline mode.** When the caller says `--mode outline` (transcript-mine does for a session
-whose full render passes 350,000 characters), pass it on every `read`: every outline page is
+whose full render passes `read --mode auto`'s limit), pass it on every `read`: every outline page is
 what you read, and the coverage check accepts it. Then open only the moments a judgment
 needs, with `read --around <ord>` (the full render of a window, not counted as a page) and
 `expand`, starting from the page 1 header's compactions and pushes and from the human turns.
@@ -113,7 +113,8 @@ Each message starts with its ord, `[42]`:
 - `RESULT of Read [12] ok 12,431 chars` is a tool result that is **hidden**. Only its
   size is shown, plus, for Bash, its last line (test counts and exit summaries live there)
   and, for Grep, its first line. A result of 200 characters or less is shown in full.
-- `RESULT of Bash [12] ERR <text>` is a failed result; its first 160 characters are shown.
+- `RESULT of Bash [12] ERR <text>` is a failed result, whole up to 700 characters; a longer
+  one keeps its first and last 350. A `HOOK` line keeps 400.
 - A dispatch (`Agent`, `Task`, `subagent` or `delegate_agent`) shows its role, its brief up
   to 1,500 characters and, after `⤷ subagent`, the subagent's session id and tool counts. Its
   result is shown up to 2,000 characters; a background launch notice collapses to one line,
@@ -141,11 +142,12 @@ do not rely on remembering earlier pages.
 ### 3. Expand only what a judgment needs
 
 ```bash
-review.py expand <native_id> <ord> --run-id <run id>
+review.py expand <native_id> <ord> [<ord> ...] --run-id <run id>
 ```
 
-It prints the full text behind one ord, 4,000 characters at a time; `--offset N` continues
-where it says. Expand when a judgment depends on hidden text: the agent says "tests pass"
+It prints the full text behind each ord, up to 4,000 characters of it; with one ord,
+`--offset N` continues where it says. Name every ord you need in one call: it stops before
+the output passes a page and lists the ords left. Expand when a judgment depends on hidden text: the agent says "tests pass"
 and you need the result that shows it, or the agent changed course after a result you
 cannot see. Do not expand to browse. About ten expansions in a session is plenty. Before
 you record an `unverified_claim`, expand the result its evidence would be in:
@@ -402,7 +404,10 @@ renders (seen 2026-11-16). What mattered:
   approved push as unapproved. `read` strips harness text from a user turn by structure
   and ignores the flag. A slash command shows as `/name args`.
 - **Results stay hidden behind a hint.** A Bash result shows its last line (test counts and
-  exit summaries live there), a Grep result its first match, an error its start.
+  exit summaries live there), a Grep result its first match, a failed
+  result its start and its end. When failed results and hook lines were cut to their first 160
+  characters, the quoted evidence of 58 of an audit's 680 findings was cut off with them (seen
+  2026-12-23).
 - **Final reports are never cut,** including `StructuredOutput` arguments, which is where a
   scripted review round's findings live. Long assistant turns keep their head and tail,
   because decision menus sit at the end.

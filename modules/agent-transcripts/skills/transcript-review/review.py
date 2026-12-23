@@ -961,15 +961,15 @@ def cmd_record(args) -> int:
 
 
 def session_meta(conn, keys: set[tuple[str, str]]) -> dict[tuple[str, str], tuple]:
-    """(project_key, started_at, cwd) for the reviewed sessions only — a small set."""
+    """(project_key, started_at, cwd, id) for the reviewed sessions only — a small set."""
     meta = {}
     for harness, native_id in keys:
         row = conn.execute(
-            "SELECT project_key, started_at, cwd FROM sessions"
+            "SELECT project_key, started_at, cwd, id FROM sessions"
             " WHERE harness = ? AND native_id = ? ORDER BY id LIMIT 1",
             (harness, native_id),
         ).fetchone()
-        meta[(harness, native_id)] = row or (None, None, None)
+        meta[(harness, native_id)] = row or (None, None, None, None)
     return meta
 
 
@@ -1152,15 +1152,16 @@ ANALYZE_SKILL = "transcript-analyze"
 DISPATCH_TOOLS = ("Agent", "Task", "subagent", "delegate_agent")
 FOLLOW_UP_TOOL = "SendMessage"  # Claude's: resumes or redirects a worker already dispatched
 DISPATCH_RESULT_CHARS = 2000
-ERROR_RESULT_CHARS = 160
+ERROR_RESULT_CHARS = 700  # half from the start, half from the end, where the cause often is
 SMALL_RESULT_CHARS = 200  # a result this short costs less to show than to expand
 BRIEF_CHARS = 1500  # a dispatch call's brief: what the subagent was told
 REPORT_CHARS = 3000  # a background subagent's report, which arrives as a system row
 PEER_CHARS = 1000
 HINT_CHARS = 160
+HOOK_CHARS = 400  # a hook's message names its rule first and the way out after it
 GIST_CHARS = 700
 WRAP_CHARS = 1500  # file readers can cut longer lines; `--all` wraps, losing nothing
-FULL_BUDGET = 350_000  # --mode auto renders in full up to this many chars, else an outline
+FULL_BUDGET = 360_000  # --mode auto renders in full up to this many chars, else an outline
 LOOP_MIN = 3  # a scripted prompt seen this many times is a loop
 SLOW_MS = 60_000  # a call or turn this long is marked, and listed in the header
 # How closely to read a worker, from what it did. Over the 150 workers of three orchestrator
@@ -1243,7 +1244,7 @@ def system_row(ord_: int, text: str, fallback_chars: int) -> tuple[str, str]:
     if text.startswith("<task-notification>"):
         return "notify", f"[{ord_}] TASK NOTIFICATION {capped(text, HINT_CHARS)}"
     if HOOK_ROW.match(text):  # a prompt, tool-call or Stop hook's hint (transcripts.HOOK_CONTEXT)
-        return "hook", f"[{ord_}] HOOK {capped(text, HINT_CHARS)}"
+        return "hook", f"[{ord_}] HOOK {capped(text, HOOK_CHARS)}"
     if text.startswith("Output style: "):
         name = text.split("\n", 1)[0].removeprefix("Output style: ")
         return "style", f"[{ord_}] OUTPUT STYLE {name} in effect ({len(text):,} chars; expand to read it)"
@@ -1425,9 +1426,18 @@ def continued_from(conn, harness: str, native_id: str) -> tuple[str, int] | None
     return earlier, last
 
 
+def error_body(text: str, tail: str, length: int) -> str:
+    """A failed result on one line, both ends kept. `text` is its start and `tail` its end;
+    past DISPATCH_RESULT_CHARS neither holds all of it."""
+    if length <= len(text):
+        return head_tail(text, ERROR_RESULT_CHARS)
+    half = ERROR_RESULT_CHARS // 2
+    return f"{normalize(text)[:half]} …[of {length:,} chars]… {normalize(tail)[-half:]}"
+
+
 def result_body(name, text: str, tail: str, length: int, is_error) -> str:
     if is_error:
-        return f"ERR {capped(text, ERROR_RESULT_CHARS, length)}"
+        return f"ERR {error_body(text, tail, length)}"
     if name in DISPATCH_TOOLS and text.startswith("Async agent launched"):
         return "launched in background; its report arrives later as a SUBAGENT REPORT"
     if name in DISPATCH_TOOLS:
@@ -1842,19 +1852,15 @@ def cmd_read(args) -> int:
     return 0
 
 
-def cmd_expand(args) -> int:
-    """The full text behind one ord — a result, a call's arguments, a capped turn — paged."""
-    dest = resolve_dest(args.dest)
-    conn = connect(dest)
-    session = resolve_session(conn, args.session)
-    session_id, harness, native_id = session[0], session[1], session[2]
+def expanded_text(conn, session, ord_: int) -> str | None:
+    """Everything behind one ord, one labelled part each; None when the session has no such ord."""
+    session_id, harness = session[0], session[1]
     rows = conn.execute(
         "SELECT id, role, text FROM messages WHERE session_id = ? AND ord = ? ORDER BY id",
-        (session_id, args.ord),
+        (session_id, ord_),
     ).fetchall()
     if not rows:
-        print(f"no message with ord {args.ord} in this session", file=sys.stderr)
-        return 2
+        return None
     parts = []
     for message_id, role, text in rows:
         if role == "user":
@@ -1873,18 +1879,40 @@ def cmd_expand(args) -> int:
             (message_id,),
         ):
             parts.append((f"CALL {name} arguments", arguments or ""))
-    full = "\n".join(f"== {label} ({len(text):,} chars) ==\n{text}" for label, text in parts)
-    if not 0 <= args.offset < max(len(full), 1):
-        print(f"--offset {args.offset} is outside ord {args.ord}'s {len(full):,} chars",
-              file=sys.stderr)
+    return "\n".join(f"== {label} ({len(text):,} chars) ==\n{text}" for label, text in parts)
+
+
+def cmd_expand(args) -> int:
+    """The full text behind each ord — a result, a call's arguments, a capped turn — paged."""
+    dest = resolve_dest(args.dest)
+    conn = connect(dest)
+    session = resolve_session(conn, args.session)
+    if args.offset and len(args.ord) > 1:
+        print("--offset continues one ord; name only that one", file=sys.stderr)
         return 2
-    log_access(dest, args.run_id, harness, native_id, kind="expand", ord=args.ord,
-               offset=args.offset)
-    end = min(args.offset + args.chars, len(full))
-    print(f"ord {args.ord} · {len(full):,} chars · showing {args.offset:,}–{end:,}\n")
-    print(full[args.offset:end])
-    print(f"\n(next: --offset {end})" if end < len(full) else "\n(end)")
-    return 0
+    code = printed = 0
+    for i, ord_ in enumerate(args.ord):
+        full = expanded_text(conn, session, ord_)
+        if full is None:
+            print(f"no message with ord {ord_} in this session", file=sys.stderr)
+            code = 2
+            continue
+        if not 0 <= args.offset < max(len(full), 1):
+            print(f"--offset {args.offset} is outside ord {ord_}'s {len(full):,} chars",
+                  file=sys.stderr)
+            return 2
+        end = min(args.offset + args.chars, len(full))
+        if printed and printed + end - args.offset > PAGE_CHARS:
+            print("\n(not shown, expand them next: " + " ".join(map(str, args.ord[i:])) + ")")
+            break
+        log_access(dest, args.run_id, session[1], session[2], kind="expand", ord=ord_,
+                   offset=args.offset)
+        print(("\n" if printed else "")
+              + f"ord {ord_} · {len(full):,} chars · showing {args.offset:,}–{end:,}\n")
+        print(full[args.offset:end])
+        print(f"\n(next: --offset {end})" if end < len(full) else "\n(end)")
+        printed += end - args.offset
+    return code
 
 
 def check_evidence(item, where: str, conn, session_id: int, harness: str) -> dict:
@@ -2363,6 +2391,27 @@ def cmd_analyzed(args) -> int:
     return 1 if missing and args.run_id is not None else 0
 
 
+def relocated(conn, session_id: int | None, harness: str, items: list[dict]) -> list[dict]:
+    """Recorded items, each with the ord its quote has in today's index. A later parser that
+    keeps more of a log's records renumbers the messages after them, so a recorded ord can
+    point a few messages away. The nearest message holding the quote wins; a quote the index
+    no longer holds keeps its recorded ord."""
+    out, texts = [], None
+    for item in items:
+        ord_, needle = item["ord"], quote_needle(item["quote"])
+        if needle not in normalize(message_haystack(conn, session_id, ord_, harness) or ""):
+            if texts is None:  # each message's own text: message_haystack also credits a call
+                # with its result's text, and `expand` on the call would not show the quote
+                texts = [(o, normalize(text or "")) for o, text in conn.execute(
+                    "SELECT ord, text FROM messages WHERE session_id = ?1 UNION ALL"
+                    " SELECT m.ord, t.arguments FROM tool_calls t JOIN messages m"
+                    " ON m.id = t.message_id WHERE m.session_id = ?1", (session_id,))]
+            ord_ = min((o for o, text in texts if needle in text),
+                       key=lambda o: abs(o - item["ord"]), default=ord_)
+        out.append({**item, "ord": ord_})
+    return out
+
+
 def cell(text) -> str:
     return " ".join(str(text).split()).replace("|", "\\|")
 
@@ -2385,6 +2434,9 @@ def cmd_render(args) -> int:
               + (f" in run {args.run_id}" if args.run_id else ""), file=sys.stderr)
         return 2
     run_id, created_at, a = found
+    for part in (a, a.get("delegation", {})):
+        part.update({key: relocated(conn, session[0], harness, part[key])
+                     for key in (*EVIDENCE_LISTS, "items") if key in part})
     agent, model = fconn.execute("SELECT agent, model FROM runs WHERE id = ?", (run_id,)).fetchone()
     last = conn.execute("SELECT coalesce(ended_at, started_at) FROM sessions WHERE id = ?",
                         (session[0],)).fetchone()[0]
@@ -2657,8 +2709,8 @@ def lesson_clusters(conn, fconn) -> list[dict]:
     meta = session_meta(conn, set(latest))
     clusters: dict[tuple[str, str], dict] = {}
     for (harness, native_id), lessons in latest.items():
-        seen = meta[(harness, native_id)][1]
-        for lesson in lessons:
+        _project, seen, _cwd, session_id = meta[(harness, native_id)]
+        for lesson in relocated(conn, session_id, harness, lessons):
             key = (lesson["repo"], lesson["label"])
             c = clusters.setdefault(key, {"repo": key[0], "label": key[1], "lessons": []})
             c["lessons"].append({"harness": harness, "native_id": native_id, "seen": seen,
@@ -2810,12 +2862,12 @@ def main(argv: list[str] | None = None) -> int:
                          "instead of printing it")
     rd.set_defaults(func=cmd_read)
 
-    ex = sub.add_parser("expand", help="the full text behind one ord, paged")
+    ex = sub.add_parser("expand", help="the full text behind one or more ords, paged")
     ex.add_argument("session", help="native id or numeric id")
-    ex.add_argument("ord", type=int)
-    ex.add_argument("--offset", type=int, default=0)
+    ex.add_argument("ord", type=int, nargs="+")
+    ex.add_argument("--offset", type=int, default=0, help="where to start, with one ord")
     ex.add_argument("--chars", type=int, default=EXPAND_CHARS,
-                    help=f"characters to print (default {EXPAND_CHARS})")
+                    help=f"characters to print of each ord (default {EXPAND_CHARS})")
     ex.add_argument("--run-id", type=int, help="log this expansion")
     ex.set_defaults(func=cmd_expand)
 

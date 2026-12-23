@@ -214,6 +214,70 @@ def test_export_copies_tree_then_skips_unchanged(tmp_path, capsys):
     assert "copied=0 unchanged=2" in capsys.readouterr().out
 
 
+FAKE_DOCKER = """\
+#!{python}
+# `docker run --rm -v <name>:/v:ro alpine <command>`, with a directory as the volume.
+import pathlib, sys, tarfile
+volume, command = pathlib.Path({volumes!r}, sys.argv[4].split(":")[0]), sys.argv[6:]
+with open({log!r}, "a") as log:
+    log.write(command[0] + "\\n")
+if not (volume / command[-1]).is_dir():
+    sys.exit(1)
+if command[0] == "sh":  # the image's `stat -c "%s %Y %n"`, which BSD stat lacks
+    for f in sorted((volume / command[-1]).rglob("*")):
+        if f.is_file():
+            print(f.stat().st_size, int(f.stat().st_mtime), f.relative_to(volume))
+else:
+    with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as tar:
+        tar.add(volume / command[-1], command[-1])
+"""
+
+
+def test_volume_export_streams_a_volume_only_when_a_file_in_it_changed(tmp_path, capsys):
+    log, docker = tmp_path / "log", tmp_path / "docker"
+    docker.write_text(FAKE_DOCKER.format(python=sys.executable, log=str(log),
+                                         volumes=str(tmp_path)))
+    docker.chmod(0o755)
+    slug = tmp_path / "vol" / "projects" / "slug"
+    slug.mkdir(parents=True)
+    (slug / "a b.jsonl").write_text('{"a": 1}\n')
+    dest = tmp_path / "cache"
+    src = {"harness": "claude", "kind": "volume", "name": "vol", "origin": "volume-sweep",
+           "subdir": "projects", "skipped": []}
+
+    def export():
+        log.write_text("")
+        tr.export_sources(dest, [src], dry_run=False, docker=str(docker))
+        return capsys.readouterr().out, log.read_text().split()
+
+    out, commands = export()
+    assert "copied=1 unchanged=0" in out and commands == ["sh", "tar"]
+    out, commands = export()
+    assert "copied=0 unchanged=1" in out and commands == ["sh"]
+
+    (slug / "a b.jsonl").write_text('{"a": 1}\n{"b": 2}\n')
+    (slug / "c.jsonl").write_text("{}\n")
+    out, commands = export()
+    assert "copied=2 unchanged=0" in out and commands == ["sh", "tar"]
+    copy = dest / "raw/claude/vol/projects/slug/a b.jsonl"
+    assert copy.read_text() == '{"a": 1}\n{"b": 2}\n'
+
+
+def test_volume_without_the_subdirectory_still_warns(tmp_path, capsys):
+    docker = tmp_path / "docker"
+    docker.write_text(FAKE_DOCKER.format(python=sys.executable, log=str(tmp_path / "log"),
+                                         volumes=str(tmp_path)))
+    docker.chmod(0o755)
+    (tmp_path / "empty").mkdir()
+    src = {"harness": "claude", "kind": "volume", "name": "empty", "origin": "volume-sweep",
+           "subdir": "projects", "skipped": []}
+
+    tr.export_sources(tmp_path / "cache", [src], dry_run=False, docker=str(docker))
+    captured = capsys.readouterr()
+    assert "copied=0 unchanged=0" in captured.out
+    assert "volume empty export failed (rc=1)" in captured.err
+
+
 def test_pi_export_skips_spill(tmp_path, capsys):
     origin = tmp_path / "sessions"
     (origin / "spill").mkdir(parents=True)

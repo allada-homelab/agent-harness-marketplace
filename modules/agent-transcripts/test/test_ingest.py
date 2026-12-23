@@ -1980,6 +1980,17 @@ def test_ingest_exits_75_and_changes_nothing_while_another_run_holds_the_lock(
     assert _index_state(cache) == before
 
 
+def test_ingest_says_when_it_parses_every_file_again(cache, capsys, monkeypatch):
+    said = "full build: parsing every file"
+    tr.ingest(cache, rebuild=False)
+    assert said in capsys.readouterr().err
+    tr.ingest(cache, rebuild=False)
+    assert said not in capsys.readouterr().err
+    monkeypatch.setattr(tr, "PARSER_VERSION", tr.PARSER_VERSION + 1)
+    tr.ingest(cache, rebuild=False)
+    assert said in capsys.readouterr().err
+
+
 def test_ingest_succeeds_once_the_lock_holder_is_killed(cache, hold_lock):
     holder = hold_lock(cache)
     holder.send_signal(signal.SIGKILL)
