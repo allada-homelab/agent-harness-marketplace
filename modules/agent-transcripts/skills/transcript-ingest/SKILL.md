@@ -75,7 +75,7 @@ Options: `--dest DIR` overrides the cache root (default `$AGENT_TRANSCRIPT_DIR`,
   the new messages in one batch at the end. If that update fails, the run still succeeds
   but marks the index dirty (`meta.fts_dirty = 1`), and searches refuse until `fts` runs.
   `fts` refuses (exit 1) an index whose schema is older than this code: run `ingest`.
-- **Newer schema.** An index built by a newer version of this module is refused, never
+- **Newer index.** An index built by a newer version of this module is refused, never
   rebuilt over: each harness installs its own copy, and two versions rebuilding over each
   other would never settle.
 - **Exit codes.** `ingest` exits **0** when the run completed, even when some files failed
@@ -102,7 +102,7 @@ Options: `--dest DIR` overrides the cache root (default `$AGENT_TRANSCRIPT_DIR`,
   `parser_version`, `status`, `error`, `parsed_at`. A file is re-parsed when it is new, its
   size or mtime changed, or its recorded parser version is older than the current one.
 - `sessions` — `harness`, `native_id`, the owning file, `cwd`, `project_key`, `kind`
-  (`main` or `subagent`), `parent_native_id`, `started_at`, `ended_at`, `model`, `title`,
+  (`main`, `subagent` or `scripted`), `parent_native_id`, `started_at`, `ended_at`, `model`, `title`,
   and `fingerprint` — a SHA-256 over the message count and the first and last messages'
   id, role, timestamp and text, which ingest uses to tell a copy of a session (kept once,
   even when its lines carry different metadata, as a Claude workflow agent's second log
@@ -114,7 +114,10 @@ Options: `--dest DIR` overrides the cache root (default `$AGENT_TRANSCRIPT_DIR`,
   without one, and for pi and dsh). A subagent's `started_at` is its
   first record of its own, not the parent turns Claude copies into its log. Remote
   Control's `<session>/remote-control/<session>.jsonl` mirrors the main log and is not
-  indexed; the subagents beside it are.
+  indexed; the subagents beside it are. A `scripted` session is one a program started
+  (`claude -p`, the Agent SDK) and no person wrote in: Claude logs what started a session and
+  who wrote each message. A session a person starts from a phone also comes through the SDK and
+  stays `main`. pi and dsh logs do not say, so theirs are `main`.
 - `messages` — per session: `ord`, `native_id`, `parent_native_id`, `on_main_path`, `role`
   (`user`, `assistant`, `tool_result`, `system`), `ts`, `text`, `model`, `stop_reason`,
   token counts, and `injected`. The original record is not stored; the raw file is

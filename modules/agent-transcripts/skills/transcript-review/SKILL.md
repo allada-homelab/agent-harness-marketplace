@@ -36,9 +36,8 @@ transcript-ingest skill", run that skill's `ingest` and ask again.
 
 Each row is one candidate session with a `why`: `issues=N` (the sweep found that many),
 `ends-on-user` (the last turn is the user's, so it may be unfinished), `correction` (a short
-user turn that reads like the user pulling the reins) or `sample` (a random control). The CLI
-reviewers that `dual-agent-pr-review` starts are main sessions in the index but not the
-user's, so the queue leaves them out.
+user turn that reads like the user pulling the reins) or `sample` (a random control). Sessions
+a program started, such as a CLI reviewer, are not the user's, so the queue leaves them out.
 
 The table is sorted worst-first. Unless the user asked for more, take the first few rows —
 three to five — and review those; the queue is a ranking, not a work list to finish.

@@ -164,7 +164,7 @@ WITH u AS (
 )
 SELECT u.root, p.project_key, p.started_at, round(sum(units) / 1e6, 1) AS m_units,
        round(100.0 * sum(CASE WHEN sub THEN units END) / sum(units)) AS pct_subagent
-FROM u LEFT JOIN sessions p ON p.native_id = u.root AND p.harness = u.harness AND p.kind = 'main'
+FROM u LEFT JOIN sessions p ON p.native_id = u.root AND p.harness = u.harness AND p.kind <> 'subagent'
 GROUP BY u.harness, u.root ORDER BY m_units DESC
 ```
 
@@ -300,12 +300,11 @@ Each was confirmed against a real index; get one wrong and a count or a judgment
   messages, seen 2026-12-22). A sum over both sessions counts them twice: count each
   `messages.native_id` once. `../transcript-review/review.py read <session> --index` names the
   session it continues and the last copied ord.
-- **Scripted sessions can be half of a window.** Headless review rounds and scheduled jobs
-  open with a long template, which counts as user text, so they top any "most user text"
-  ranking (121 of 245 recent main sessions in one index, seen 2026-11-16). Tell them apart
-  by a shared long opening, not by the `injected` flag. A reviewer that `dual-agent-pr-review`
-  started has an exact mark: its only user turn names a `/dual-review/runs/` directory (791 of
-  1,897 main sessions in one index, seen 2026-12-22).
+- **Scripted sessions are a kind of their own.** Headless review rounds and scheduled jobs are
+  `kind = 'scripted'`, so `kind = 'main'` is what a person took part in (half of the sessions
+  that are not subagents were scripted in one index, seen 2026-12-23). Their prompt still counts
+  as `user` text: without the filter they top any "most user text" ranking. pi and dsh logs do
+  not mark them.
 
 ## Full-text search
 
