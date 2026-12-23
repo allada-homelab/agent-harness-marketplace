@@ -5,6 +5,7 @@ okf_version: "0.3"
 # Gotcha
 
 * [/goal skips its check while background work runs](./claude-goal-skipped-during-background-work.md) - /goal skips its check on any turn that ends with background work running, so a fan-out run goes unevaluated; keep the deadline in a state file, not in the goal text.
+* [A blocked call names a hook number, not the plugin](./hook-block-does-not-name-its-plugin.md) - 'PreToolUse:Bash hook error: [command hook 13]' in a transcript does not say which plugin blocked. Since Claude Code 2.1.317 it is a number, so match the message text to the hook's source.
 * [A SIGNALS_VERSION bump makes an older installed review refuse the shared index](./signals-version-bump-breaks-shared-index.md) - 'no session signals at version' from review.py after a SIGNALS_VERSION bump: ingest rewrites the shared transcripts.db, so ingest only after the fleet pin carries the bump.
 * [annotate() resets parser-set injected flags on non-system rows](./annotate-wipes-parser-injected.md) - annotate() in transcripts.py clears injected on every non-system row outside its target set; keep harness-injected turns as role=system or the flag is wiped.
 * [Artifacts live beside dsh sessions, not inside them](./artifacts-live-beside-dsh-sessions.md) - Artifacts go in $DSH_HOME/artifacts/<key>/, a sibling of sessions/ (never inside sessions/<key>/), keyed like dsh's projectKey; dsh's chatfile viewer must allowlist that root.
