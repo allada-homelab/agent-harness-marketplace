@@ -194,7 +194,15 @@ elif argv[:2] == ["pr", "merge"]:
 elif argv[:2] == ["pr", "ready"]:
     replay["pr_view"] = [dict(v, isDraft=False) for v in replay.get("pr_view") or []]
     save()
-elif argv[:2] == ["pr", "list"] and "-R" in argv:
+elif argv[:2] == ["api", "user"]:
+    print("me")
+elif argv[:2] == ["pr", "list"] and "merged" in argv:
+    # merged_heads: the head commits of the PRs merged into the base.
+    print(json.dumps([{"headRefOid": sha} for sha in replay.get("merged_heads", [])]))
+elif argv[:2] == ["pr", "list"] and "author,isCrossRepository" in argv:
+    # pr_authors: who opened the PRs that have the branch as their head.
+    print(json.dumps([{"author": {"login": who}, "isCrossRepository": False} for who in replay.get("pr_authors", [])]))
+elif argv[:2] == ["pr", "list"] and ("-R" in argv or not {"--author", "--base", "--head"} & set(argv)):
     # open_prs: every open PR of the repo.
     print(json.dumps(replay.get("open_prs", [])))
 elif argv[:2] == ["pr", "list"] and "--author" in argv:
