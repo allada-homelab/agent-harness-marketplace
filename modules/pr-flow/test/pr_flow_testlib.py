@@ -27,21 +27,27 @@ def _base_env():
                 XDG_CONFIG_HOME="/nonexistent")  # the machine's own private-words list must not reach a test
 
 
-def popen(*args, cwd):
-    """Start pr-flow.py without waiting, for tests that race several invocations."""
-    return subprocess.Popen([sys.executable, str(SCRIPT), *args], cwd=cwd, env=_base_env(), text=True,
+def popen(*args, cwd, **kw):
+    """Start pr-flow.py without waiting. Keywords as for `run`."""
+    return subprocess.Popen([sys.executable, str(SCRIPT), *args], cwd=cwd, env=_env(cwd, **kw), text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
 
-def run(*args, cwd, env=None, replay=None, input=None):
-    """Run pr-flow.py with a fake gh. `replay` is a dict of canned responses for fake_gh.py."""
+def run(*args, cwd, input=None, **kw):
+    """Run pr-flow.py with a fake gh. `replay` is a dict of canned responses for fake_gh.py, `events` the steps of its
+    `gh event listen`."""
+    return subprocess.run([sys.executable, str(SCRIPT), *args], cwd=cwd, env=_env(cwd, **kw), text=True,
+                          capture_output=True, input=input)
+
+
+def _env(cwd, env=None, replay=None, events=None):
     e = _base_env()
     if replay is not None:
         p = cwd / ".gh-replay.json"
         p.write_text(json.dumps(replay))
         e["FAKE_GH_REPLAY"] = str(p)
         e["FAKE_GH_LOG"] = str(cwd / ".gh-log")
-    if env:
-        e.update(env)
-    return subprocess.run([sys.executable, str(SCRIPT), *args], cwd=cwd, env=e, text=True, capture_output=True,
-                          input=input)
+    if events is not None:
+        e["FAKE_GH_EVENTS"] = str(cwd / ".gh-events")
+        (cwd / ".gh-events").write_text(json.dumps(events))
+    return dict(e, **(env or {}))

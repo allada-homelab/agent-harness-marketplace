@@ -15,6 +15,7 @@ import json
 import os
 import re
 import secrets
+import select
 import shutil
 import signal
 import subprocess
@@ -1954,7 +1955,68 @@ def _ordinal(n):
     return f"{n}{suffix}"
 
 
+EVENT_SETTLE = 3    # seconds from an event to the read: events come in groups, and after a push the PR lists no check at first
+QUIET_POLL = 180    # seconds between reads while an event will tell: a failed job sends none until its whole run has ended
+
+
+class Events:
+    """`gh event listen` on the watched PR. That it attached, an event, and the loss of the stream are each a reason to read
+    the PR now, never news about the PR. While it is not attached (`on`), `watch` polls at its usual interval."""
+    child, on = None, False
+
+    def __init__(self, reviews):
+        # Always the same types: GitHub keeps one subscription per PR and set for 24 hours, and an account gets 100.
+        # A review sends an event for each of its comments, so only a wait for an approval asks for them.
+        kinds = ["check_suite.status.changed", "head.changed", "merge_conflict", "state.changed"] + ["review.submitted"] * reviews
+        self.types = ",".join(f"com.github.pull_request.{kind}.v1" for kind in kinds)
+
+    def __enter__(self):
+        # By default these end this process at once and leave the child running.
+        self.signals = [s for s in (signal.SIGTERM, signal.SIGHUP) if signal.getsignal(s) == signal.SIG_DFL]
+        for s in self.signals:
+            signal.signal(s, lambda signum, _: sys.exit(128 + signum))
+        return self
+
+    def stop(self, *_):
+        if self.child:
+            self.child.kill()
+            self.child.wait()
+        for s in self.signals:
+            signal.signal(s, signal.SIG_DFL)
+
+    __exit__ = stop
+
+    def pause(self, seconds, url, cwd, left):
+        """Sleep for `seconds`, or until there is a reason to read the PR. The child ends by itself once the watch's `left`
+        seconds are over, for the one case nothing here can handle: a SIGKILL of this process."""
+        if url and not self.child:
+            self.child = subprocess.Popen(
+                [GH, "event", "listen", "--follow", "--timeout", f"{left + 1:.0f}", "--resource", url, "--event", self.types],
+                cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        end = time.monotonic() + seconds
+        while (rest := end - time.monotonic()) > 0:
+            if not self.child or self.child.returncode is not None:
+                return time.sleep(rest)
+            if not select.select([self.child.stdout], [], [], rest)[0]:
+                return
+            time.sleep(EVENT_SETTLE * SLEEP_SCALE)
+            said = os.read(self.child.stdout.fileno(), 65536).decode(errors="replace").strip()
+            was, self.on = self.on, any(line.startswith(("{", "Listening for events")) for line in said.splitlines())
+            if not said or self.child.poll() is not None:
+                self.on = False
+                self.child.kill()   # it closed its output, so it is ending
+                self.child.wait()
+                warn(f"no events from GitHub, polling instead: gh event listen ended ({' '.join(said.split())[:200]})")
+            if was or self.on:
+                return
+
+
 def cmd_watch(a):
+    with Events(reviews=a.await_approval) as events:
+        return watch(a, events)
+
+
+def watch(a, events):
     cwd = Path.cwd()
     ctx = repo_ctx(cwd)
     if not a.pr and (protected(ctx.main_root, ctx.branch) or ctx.branch == "HEAD"):
@@ -2024,7 +2086,7 @@ def cmd_watch(a):
         runs again too, and its old skip reads as passed until GitHub lists the new job."""
         for c in pr.get("statusCheckRollup") or []:
             if run_id(c) in rerunning:
-                c.update(status="QUEUED", conclusion="")
+                c.update(status="QUEUED", conclusion="", held=True)
         for run, before in list(rerunning.items()):
             try:
                 attempt, ended = run_attempt(cwd, run, owner, repo)
@@ -2189,10 +2251,23 @@ def cmd_watch(a):
             # toward --interval-max here is what turned a ready PR into a multi-minute wait. A head
             # still stale past the grace window is not about to catch up, so it backs off again.
             interval = min(interval, a.no_checks_poll)
-        warn(f"next poll in {interval:.0f}s")
-        time.sleep(min(interval, max(0.0, deadline - time.time())) * SLEEP_SCALE)
-        interval = a.interval if awaiting else min(interval * 1.5, a.interval_max)
+        wait = interval
+        # Only the end of a running check run is sure to send an event: not a commit status, the CodeQL run of GitHub's
+        # default setup, a required check that has not reported, or a hold on a failed or rerun check.
+        running = split_checks(pr)[1]
+        if (events.on and running and not (consecutive_fails or stale_since or fail_since)
+                and all(c.get("__typename") == "CheckRun" and c.get("workflowName") != "CodeQL" and not c.get("held") for c in running)):
+            wait = QUIET_POLL
+        left = max(0.0, deadline - time.time())
+        counted = consecutive_fails or unknown_polls   # their limits count reads, so an event may not shorten these waits
+        warn(f"next poll in {wait:.0f}s" + (", or when GitHub reports a change" if events.on and not counted else ""))
+        if counted:
+            time.sleep(min(wait, left) * SLEEP_SCALE)
+        else:
+            events.pause(min(wait, left) * SLEEP_SCALE, pr.get("url"), ctx.main_root, left)
+        interval = a.interval if awaiting else min(wait * 1.5, a.interval_max)
 
+    events.stop()   # before a merge, which its signal handlers could cut short
     if verdict == "green" and a.draft:
         verdict = AWAITING  # --draft watches CI only; it never reports a PR merge-ready
     st = load_state(ctx, ctx.branch, pr.get("number"))
@@ -2725,7 +2800,7 @@ def main(argv=None):
                    help=f"with git config pr-flow.strictOpen, open with over {SIMPLIFY_LINES} lines of code that no commit's `Simplified:` trailer covers; "
                         "the reason goes into a new PR's body")
     o.set_defaults(fn=cmd_open)
-    w = sub.add_parser("watch", help="poll the PR until a terminal verdict")
+    w = sub.add_parser("watch", help="wait for the PR's terminal verdict")
     w.add_argument("pr", nargs="?", help="PR number or URL (default: the checked-out branch's PR)")
     m = w.add_mutually_exclusive_group()
     m.add_argument("--merge", action="store_true", help="merge when green, by a method the repo allows (merge commit, else rebase, "
@@ -2739,7 +2814,7 @@ def main(argv=None):
                                                  "a newer push ends the watch unmerged")
     w.add_argument("--await-approval", action="store_true",
                    help="with --merge: once CI is green, wait for a person's approval and then merge, even in a repo that "
-                        "does not require one; looks every 5 minutes")
+                        "does not require one")
     w.add_argument("--timeout", type=float, help="seconds before giving up (default: 3600, with --await-approval 86400)")
     w.add_argument("--interval", type=float, default=15)
     w.add_argument("--interval-max", type=float, default=60)

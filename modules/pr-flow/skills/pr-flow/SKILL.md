@@ -111,7 +111,7 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
    it covers the user's open PRs in the repo.
 5. **Watch** — `pr-flow watch`, after every push, before reporting it: a push
    alone is not a result, and `watch` confirms the PR head matches the commit
-   you pushed. Run `watch` from outside the worktree (using `-C <worktree>`):
+   you pushed. GitHub tells it when CI ends, so never poll beside it. Run `watch` from outside the worktree (using `-C <worktree>`):
    a merge tears the worktree down, except when your shell's cwd is inside
    it — then it is kept and the teardown command is printed. `pr-flow watch <number|url>` watches a PR by
    number or URL instead of the checked-out branch's. A draft PR is watched

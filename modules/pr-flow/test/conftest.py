@@ -17,7 +17,7 @@ def repo(tmp_path):
     # info/exclude is shared by every linked worktree — ignore the fake-gh test double's
     # debug artifacts everywhere so they never count as "dirty" for teardown's git status check.
     with (main_root / ".git" / "info" / "exclude").open("a") as f:
-        f.write(".gh-log\n.gh-replay.json\n")
+        f.write(".gh-*\n")
     git("config", "user.email", "t@example.com", cwd=main_root)
     git("config", "user.name", "t", cwd=main_root)
     git("config", "pr-flow.strictOpen", "true", cwd=main_root)
