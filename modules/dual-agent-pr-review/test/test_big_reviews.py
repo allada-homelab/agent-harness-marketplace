@@ -300,6 +300,8 @@ def stacked(world):  # noqa: F811
                                             "baseRefName": base, "headRefOid": heads[number], "files": [{"path": "app.txt" if number == 8 else "third.txt"}]})
     first = json.loads((world.root / "gh/pr.json").read_text())
     above = [json.loads((world.root / f"gh/pr{number}.json").read_text()) for number in (8, 9)]
+    for number in (11, 12, 13):
+        world.git("-C", origin, "update-ref", f"refs/pull/{number}/head", heads[8])
     fork = {**above[0], "number": 11, "url": URL.replace("/7", "/11"), "isCrossRepository": True}
     release = {**above[0], "number": 50, "url": URL.replace("/7", "/50"), "title": "release", "headRefName": "main", "baseRefName": "production"}
     other = {**above[0], "number": 12, "url": URL.replace("/7", "/12"), "title": "on main", "headRefName": "other", "baseRefName": "main"}
@@ -313,7 +315,9 @@ def stacked(world):  # noqa: F811
 def test_reviewers_look_whether_a_pr_above_repairs_it(stacked):
     out = stacked.call("start", URL)
     prompt = (stacked.run / "round1/claude.prompt.md").read_text()
-    assert f"> - #8 at `{stacked.heads[8]}`: PR 8\n> - #9 at `{stacked.heads[9]}`: PR 9\n>\n" in prompt and "end its `claim` with: Fixed in #<number>, above." in prompt
+    # Not the fork's #11, nor #7 itself and #12, which stand on main like nearly every PR.
+    assert re.findall(r"^> - #(\d+) at `(\w+)`", prompt, re.M) == [("8", stacked.heads[8]), ("13", stacked.heads[8]), ("9", stacked.heads[9])]
+    assert "end its `claim` with: Fixed in #<number>, above." in prompt
     assert "pull requests stacked on this one" in out
     assert stacked.git("-C", str(stacked.root / "work"), "show", f"{stacked.heads[8]}:app.txt").startswith("1\n")
 
