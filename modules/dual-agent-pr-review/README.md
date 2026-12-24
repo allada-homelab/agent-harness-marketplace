@@ -48,7 +48,7 @@ Nothing has to be set. To change something, write only that to `.claude/dual-rev
 |---|---|
 | `peer` | the second reviewer of every review: `codex`, `sonnet` or `agy`; empty picks one for each PR |
 | `claude_model`, `claude_effort` | the first reviewer |
-| `sonnet_model`, `sonnet_effort` | the second reviewer when that is a Claude model too; take another model than the first |
+| `sonnet_model`, `sonnet_effort` | the second reviewer when that is a Claude model too; it has to be another model than the first |
 | `codex_model`, `codex_effort`, `agy_model` | the other second reviewers |
 | `label` | stands in front of every comment on a line |
 | `closing` | the last sentence of a review that has comments |

@@ -230,7 +230,7 @@ check "it says how to install Codex" "Install it with: npm i -g @openai/codex, t
 check "and what the review is worth without it" "two Claude models review, which is weaker evidence than two model families" "$got"
 check "a small PR says so too" "$SONNET — Codex cannot run here: codex (" "$(CODEX_LOGGED_OUT=1 peer 30 10)"
 refuse "where Codex could run, nothing is called weaker" "weaker evidence" "$(CODEX_USED="0 0 true" peer 31 10)"
-check "but a codex the user named does" "is not logged in" "$(CODEX_LOGGED_OUT=1 peer 28 300 --peer codex)"
+check "but a codex the user named does, and the way around it is said" "login, or use --peer sonnet" "$(CODEX_LOGGED_OUT=1 peer 28 300 --peer codex)"
 check "300 are read by Codex when its limit has room" "$SOL — first review of 300 changed lines; Codex limit: 5 hours 94% used, resets" "$(CODEX_USED="94 79 true" peer 21 300)"
 check "a 5-hour window without room for one run means Sonnet" "$SONNET — the Codex limit has no room: 5 hours 95% used" "$(CODEX_USED="95 0 true" peer 22 300)"
 check "so does a week at 80%" "week 80% used" "$(CODEX_USED="0 80 null" peer 23 300 | grep "^$SONNET")"

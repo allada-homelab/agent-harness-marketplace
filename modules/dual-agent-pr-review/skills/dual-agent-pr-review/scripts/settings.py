@@ -29,8 +29,10 @@ def load():
         given = {}
     except ValueError as error:
         sys.exit(f"ERROR: {FILE} is not JSON: {error}")
-    if not isinstance(given, dict) or not all(key in DEFAULTS and isinstance(value, str) for key, value in given.items()):
-        sys.exit(f"ERROR: {FILE} holds one JSON object of texts, with no other names than: {', '.join(DEFAULTS)}")
+    may_be_empty = ("peer", "label", "closing")
+    if not isinstance(given, dict) or not all(
+            key in DEFAULTS and isinstance(value, str) and (value or key in may_be_empty) for key, value in given.items()):
+        sys.exit(f"ERROR: {FILE} holds one JSON object of texts. The names are: {', '.join(DEFAULTS)}. Only {', '.join(may_be_empty)} may be empty")
     env = {key: os.environ[name] for key, name in ENVIRONMENT.items() if os.environ.get(name)}
     values = {**DEFAULTS, **given, **env}
     return {**values, **{key: os.path.expanduser(values[key]) for key in ("runs", "worktrees")}}

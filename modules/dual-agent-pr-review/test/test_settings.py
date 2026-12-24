@@ -49,8 +49,8 @@ def test_an_empty_label_leaves_no_gap(world):
     assert world.posted["comments"][0]["body"].startswith("**[Blocking")
 
 
-@pytest.mark.parametrize("text, complaint", [('{"label": ', "is not JSON"), ('{"lable": "x"}', "with no other names than: peer, claude_model"),
-                                             ('{"label": null}', "one JSON object of texts"), ('["label"]', "one JSON object of texts")])
+@pytest.mark.parametrize("text, complaint", [('{"label": ', "is not JSON"), ('{"lable": "x"}', "The names are: peer, claude_model"),
+                                             ('{"label": null}', "one JSON object of texts"), ('{"runs": ""}', "Only peer, label, closing may be empty"), ('["label"]', "one JSON object of texts")])
 def test_a_file_that_would_be_misread_is_refused(world, text, complaint):
     write(world, text)
     assert complaint in world.call("start", URL, rc=1)
@@ -59,10 +59,10 @@ def test_a_file_that_would_be_misread_is_refused(world, text, complaint):
 
 def test_settings_prints_what_is_in_force(world):
     out = world.call("settings")
-    assert "settings.json does not exist, so these are the defaults" in out and '"claude_model": "opus"' in out
+    assert "settings.json (there is none)" in out and '"claude_model": "opus"' in out
     write(world, {"claude_model": "big-1"})
     out = world.call("settings")
-    assert "does not exist" not in out and '"claude_model": "big-1"' in out and '"peer": "sonnet"' in out
+    assert "there is none" not in out and '"claude_model": "big-1"' in out and '"peer": "sonnet"' in out
 
 
 def test_without_codex_two_claude_models_review_and_both_reports_say_what_that_is_worth(world):
@@ -72,12 +72,14 @@ def test_without_codex_two_claude_models_review_and_both_reports_say_what_that_i
     (world.root / "bin/codex").chmod(0o755)
     out = review(world)
     assert "first reviewer: opus/medium" in out and "second reviewer: sonnet/high — Codex cannot run here: codex (" in out
-    assert "is not logged in. Run: " in out and "WARNING" not in out
+    assert "is not logged in. Run: " in out and "--peer sonnet" not in out
     assert "weaker evidence than two model families" in world.ledger.splitlines()[0]
     assert "— two Claude models, which is weaker evidence than two model families; what should be fixed" in world.posted["body"]
 
 
-def test_the_same_model_twice_is_warned_about(world):
-    write(world, {"claude_model": "sonnet"})
-    world.found()
-    assert "WARNING: both reviewers are sonnet" in world.call("start", URL)
+@pytest.mark.parametrize("model, peer", [("sonnet", "sonnet"), ("claude-sonnet-9", "sonnet"), ("claude-sonnet-9", "agy")])
+def test_one_model_does_not_review_twice(world, model, peer):
+    write(world, {"claude_model": model})
+    world.env.update(DUAL_REVIEW_PEER=peer, AGY_BIN="/bin/echo")
+    assert f"the two Claude reviewers are the same model ({model}, sonnet)" in world.call("start", URL, rc=1)
+    assert not list((world.root / "runs").iterdir())

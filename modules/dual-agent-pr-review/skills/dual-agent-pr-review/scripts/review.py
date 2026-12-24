@@ -640,7 +640,7 @@ def main():
     elif args.command == "finish":
         finish(Run(args.run), args.post)
     elif args.command == "settings":
-        print(f"{settings.FILE}{'' if settings.FILE.exists() else ' does not exist, so these are the defaults'}\n{dump(SETTINGS)}")
+        print(f"{settings.FILE}{'' if settings.FILE.exists() else ' (there is none)'}\n{dump(SETTINGS)}")
     else:
         runs(args.open)
 

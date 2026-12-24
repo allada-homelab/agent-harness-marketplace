@@ -83,7 +83,7 @@ resolve_codex() {
   found=$(ls -d "$HOME"/.cursor-server/extensions/openai.chatgpt-*/bin/*/codex \
                 "$HOME"/.vscode-server/extensions/openai.chatgpt-*/bin/*/codex 2>/dev/null \
           | sort -V | tail -1) || true
-  [[ -n "$found" && -x "$found" ]] || die "codex CLI not found. Install it with: npm i -g @openai/codex, then run: codex login"
+  [[ -n "$found" && -x "$found" ]] || die "codex CLI not found. Install it with: npm i -g @openai/codex, then run: codex login, or use --peer sonnet"
   echo "$found"
 }
 
@@ -131,7 +131,7 @@ require_peer() {
   if [[ $PEER == codex ]]; then
     local codex_bin; codex_bin=$(resolve_codex) || exit 1
     "$codex_bin" login status >/dev/null 2>&1 \
-      || die "codex ($codex_bin) is not logged in. Run: $codex_bin login"
+      || die "codex ($codex_bin) is not logged in. Run: $codex_bin login, or use --peer sonnet"
     codex_sandbox_mode >/dev/null
   fi
 }
@@ -186,7 +186,8 @@ choose_peer() {
   local lines="$1" earlier="$2" limit why rc=0
   PEER=sonnet
   why=$( (PEER=codex; require_peer) 2>&1 ) || {
-    PEER_WHY="Codex cannot run here: ${why#ERROR: }. Until it can, two Claude models review, which is weaker evidence than two model families"; return; }
+    why="${why#ERROR: }"
+    PEER_WHY="Codex cannot run here: ${why%, or use --peer sonnet}. So two Claude models review, which is weaker evidence than two model families"; return; }
   if [[ -n "$earlier" ]]; then PEER_WHY="Codex reads only the first review of a PR"; return; fi
   if (( lines < CODEX_MIN_LINES )); then PEER_WHY="$lines changed lines, and Codex reads PRs from $CODEX_MIN_LINES"; return; fi
   limit=$(codex_room) || rc=$?
@@ -670,6 +671,11 @@ cmd_prepare() {
     codex) : "${peer_model:=$CODEX_MODEL}" "${peer_effort:=$CODEX_EFFORT}" ;;
     *)     : "${peer_model:=$SONNET_MODEL}" "${peer_effort:=$SONNET_EFFORT}" ;;
   esac
+  # One model twice agrees with itself. Beside Codex the second Claude model takes rounds too, so it is
+  # compared on every run. An alias and the full name of a model hold each other.
+  local second="$SONNET_MODEL"; [[ $PEER != sonnet ]] || second="$peer_model"
+  [[ "$claude_model" != *"$second"* && "$second" != *"$claude_model"* ]] \
+    || die "the two Claude reviewers are the same model ($claude_model, $second). Take another one for the first (--claude-model, or claude_model in the settings) or for the second (--peer sonnet --peer-model, or sonnet_model in the settings)"
 
   local run_dir="$RUNS_ROOT/$slug"
   local wt="$WORKTREE_ROOT/${owner_repo##*/}/pr-${num}-review"
@@ -847,7 +853,6 @@ repository is tagged \`INFERRED:\` in \`evidence\`, which keeps its finding non-
   [[ -z "$since" ]] || info "re-review of $since (prior head $prior_head) — see prior.md"
   info "skill version: $MODULE_VERSION"
   info "first reviewer: $claude_model/$claude_effort"
-  [[ "$claude_model" != "$peer_model" ]] || info "WARNING: both reviewers are $claude_model, so it proves little when they agree"
   info "second reviewer: $peer_model${peer_effort:+/$peer_effort} — $PEER_WHY"
   info "its sandbox: $(sandbox_note)"
   echo "$run_dir"
