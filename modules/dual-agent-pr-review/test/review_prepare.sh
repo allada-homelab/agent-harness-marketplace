@@ -23,6 +23,7 @@ refuse() { local name="$1" not="$2" got="$3"; [[ "$got" != *"$not"* ]] && pass "
 echo "── dual_review.sh prepare ──"
 
 # The user's git config must not reach the reviewers' diff.
+unset GIT_CONFIG_GLOBAL  # `git config --global` would write to the file it names
 export HOME="$SANDBOX/home" GIT_CONFIG_NOSYSTEM=1; mkdir -p "$HOME"
 unset XDG_CONFIG_HOME
 git config --global user.email t@example.test; git config --global user.name t

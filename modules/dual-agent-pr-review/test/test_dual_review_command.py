@@ -123,6 +123,7 @@ class World:
                     "ANSWERS": str(root / "answers"), "GH": str(root / "gh"), "DUAL_REVIEW_RUNS": str(root / "runs"),
                     "DUAL_REVIEW_WORKTREES": str(root / "wt"), "DUAL_REVIEW_PEER": "sonnet"}
         self.env.pop("XDG_CONFIG_HOME", None)
+        self.env.pop("GIT_CONFIG_GLOBAL", None)  # `git config --global` would write to the file it names
         self.env.pop("CLAUDE_CONFIG_DIR", None)
         self.first_env = dict(self.env)
         self.git("config", "--global", "user.email", "t@example.test")
