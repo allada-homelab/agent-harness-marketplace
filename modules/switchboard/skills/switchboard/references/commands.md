@@ -24,6 +24,8 @@ it acts as `<user>-terminal`, which can hold leases and post like any session.
 | `lease <resource> leave` | Leave the queue. |
 | `lease <resource> wait [--timeout <dur>]` | Block until you hold it (polls every 15 s); exit 3 at the timeout (default 240m). Run it in the background. |
 | `lease <resource> acquire [--purpose P] [--ttl <dur>]` | Take it now if it is free and it is your turn (nobody is queued before you, or each of them let 12 minutes pass). Exit 1 otherwise, with the reason. |
+| `lease <resource> acquire --for-user [--purpose P] [--ttl <dur>]` | The user holds it, not you: for 2h unless `--ttl` says otherwise. From your own lease it goes to them at once, ahead of the queue; that ends your lease and records no result, so `post` yours. When they already hold it, this extends it and never shortens it. |
+| `lease <resource> release --for-user --result "<their words>" --state "<s>"` | End the user's lease, from any session, when they say they are done. |
 | `lease <resource> renew [--ttl <dur>]` | Extend your lease (default 60m). `acquire --ttl` on a lease you hold extends it too. |
 | `lease <resource> release --result "<r>" --state "<s>"` | Give it up; records the result, the shared-state statement and an observed snapshot, posts them, and tells the next in queue. `--note` and `--summary` are aliases of `--result`. `--state` is what is left running or was reset, with the command that showed it, or the literal `NOT checked`. A release of an adapter's resource without it is refused. |
 | `lease <resource> kick --note "<why>"` | Remove someone else's lease and tell them directly to stop what they started for it. The next turn is yours, ahead of the queue: `acquire` it, or `leave`. It also works on a free resource with a queue. Ask them or the user first; it does not stop their processes. `--reason` and `--result` are aliases. |
@@ -42,6 +44,10 @@ resource is enforced and probed.
   process ended, or someone `kick`s it. A session older than 0.14.0 does not check this.
 - Each place in the queue has 12 minutes to take a free resource, counted from the release or the
   lapse; then the next one may take it. The one that missed its turn keeps its place.
+- A lease the user holds (`--for-user`, or `acquire` in a plain terminal) ends when its time is up,
+  also while the resource is in use: no tool call renews it, and it is no session's, so every session's
+  commands on the resource are denied. Whoever takes it after that is told to tell them. A session older
+  than 0.18.0 respects it for at most 12 hours, and can keep it theirs for up to 2 hours after it was given.
 - It ends early when its holder's Claude Code or pi process exits (the pid is gone) or `/clear`
   (pi: `/new`, `/resume`, `/fork`) replaces the holder session in the same process. One dsh server
   hosts many sessions, so a dsh session has no pid: it counts as live for 12h after it was last seen. An ended holder's lease is free to the first
