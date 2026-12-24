@@ -21,8 +21,8 @@ This module is claude-only.
    reviewers use about $1 to $4 of Claude usage; the session that judges comes on top.
 
 `no-post` shows the review and leaves nothing on GitHub. Without it, a review of someone else's PR ends as a **pending
-draft** that only you can see, on the PR's **Files changed** tab under **Finish your review**. You send it or delete it; the
-plugin never sends it by itself. On your own PR you get a fix list instead.
+draft** that only you can see, on the PR's **Files changed** tab under **Finish your review**. You send it there or with one
+word in the chat, or you delete it; the plugin never sends it by itself. On your own PR you get a fix list instead.
 
 ## Who the second reviewer is
 
@@ -68,6 +68,8 @@ with a review.
 | `dual-review start <PR>` | snapshots the PR, runs both reviewers, prints what to judge |
 | `dual-review next <run>` | goes on up to the next judgment: later rounds, a side that failed |
 | `dual-review finish <run>` | checks the decisions, writes the ledger, leaves a pending draft on someone else's PR |
+| `dual-review drafts` | lists every draft you have not sent yet: age, what it recommends, whether the author pushed since or the PR is over |
+| `dual-review submit <link> approve\|comment\|changes` | sends one draft, on your word for that PR; the link is the draft's own |
 | `dual-review show <run> [id]` | prints the findings, what was argued, and the open step |
 | `dual-review runs [--open]` | lists the runs, or the unfinished ones of the last 14 days |
 | `dual-review settings` | prints the settings in force |
@@ -78,8 +80,14 @@ with a review.
 The agent writes two small files into the run folder: `pairs.json` (which findings are the same)
 and `decisions.json` (what becomes of each). A blocker the reviewers did not settle can only become
 an open question, a "needs check" on an outside claim nobody confirmed, or one the author deferred:
-`finish` refuses the rest. It posts nothing when the PR is closed, already approved by the user or
-already carries a draft of theirs, and it never publishes a review.
+`finish` refuses the rest. It posts nothing when the PR is closed or already approved by the user, and
+it never publishes a review.
+
+GitHub keeps one draft per person and PR. `finish` replaces yours when it still has this tool's words,
+after both texts are saved in the run folder; one you wrote or edited stays, and you are asked. Only
+`submit` publishes: one draft and one word per call. It refuses when another draft has taken its place,
+when the PR is over, and when its change is no longer the reviewed one. It prints what becomes public,
+and records it in the run folder.
 
 ## Are the reviews any good?
 

@@ -352,7 +352,8 @@ cmd_preflight() {
 # One GraphQL call gets inline threads with their resolved/outdated state, which
 # REST does not expose and which decides whether a comment is still live. GitHub
 # refuses this call at times with quota left, so it is tried three times; after
-# that it returns 1 with the last error in <out>.err.
+# that it returns 1 with the last error in <out>.err. GitHub also gives the user their own
+# unsent draft here. Nobody else has seen it and `finish` may replace it, so it is no comment.
 fetch_pr_comments() {
   local owner="$1" repo="$2" num="$3" out="$4"
   local raw pause
@@ -363,7 +364,7 @@ fetch_pr_comments() {
         pullRequest(number:$num){
           reviewThreads(first:100){ nodes{
             isResolved isOutdated path line originalLine
-            comments(first:50){ nodes{ databaseId author{login} body url createdAt diffHunk } } } }
+            comments(first:50){ nodes{ databaseId author{login} body url createdAt diffHunk state } } } }
           reviews(first:100){ nodes{ author{login __typename} body url createdAt state } }
           comments(first:100){ nodes{ author{login __typename} body url createdAt } } } } }' 2>"$out.err") && break
     raw=""; sleep "$pause"
@@ -372,19 +373,20 @@ fetch_pr_comments() {
 
   jq '
     def person: (.author.login // "unknown");
+    def sent: map(select(.state != "PENDING"));
     # A bot comment on the whole PR that names no source file reports a state (coverage, an
     # owner, a ticket, "no findings"). It claims nothing about the code, so it is left out.
     def status: .author.__typename == "Bot" and (.body | gsub("<!--[\\s\\S]*?-->"; "")
       | test("[\\w/.-]+\\.(py|tsx?|jsx?|go|sql|ya?ml|sh|md|json|tf|rb|java|kt|rs|css|html|graphql|toml)\\b") | not);
     [ ( .data.repository.pullRequest.reviewThreads.nodes[] | . as $t
-        | $t.comments.nodes[0] | select(. != null)
+        | ($t.comments.nodes | sent) as $said | $said[0] | select(. != null)
         | { kind: "inline", author: person, path: $t.path, comment_id: .databaseId,
             line: ($t.line // $t.originalLine),
             resolved: $t.isResolved, outdated: $t.isOutdated,
             url: .url, created_at: .createdAt, body: .body,
             diff_hunk: (.diffHunk // ""),
-            replies: [ $t.comments.nodes[1:][] | { author: person, body: .body } ] } )
-    , ( .data.repository.pullRequest.reviews.nodes[] | select((.body // "") != "" and (status | not))
+            replies: [ $said[1:][] | { author: person, body: .body } ] } )
+    , ( .data.repository.pullRequest.reviews.nodes | sent[] | select((.body // "") != "" and (status | not))
         | { kind: ("review(" + (.state|ascii_downcase) + ")"), author: person,
             path: null, line: null, resolved: false, outdated: false,
             url: .url, created_at: .createdAt, body: .body, diff_hunk: "", replies: [] } )
