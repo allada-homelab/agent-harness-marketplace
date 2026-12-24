@@ -192,7 +192,7 @@ choose_peer() {
   if (( lines < CODEX_MIN_LINES )); then PEER_WHY="$lines changed lines, and Codex reads PRs from $CODEX_MIN_LINES"; return; fi
   why=$( (PEER=codex; require_peer) 2>&1 ) || { PEER_WHY="Codex cannot run here: ${why#ERROR: }"; return; }
   # A big PR is read in parts, by a pair of reviewers each.
-  CODEX_RUN_PERCENT=$((CODEX_RUN_PERCENT * $(python3 "$SKILL_DIR/scripts/areas.py" <<<"$meta")))
+  CODEX_RUN_PERCENT=$((CODEX_RUN_PERCENT * $(python3 -B "$SKILL_DIR/scripts/areas.py" <<<"$meta")))
   limit=$(codex_room) || rc=$?
   if [[ $rc -eq 1 ]]; then PEER_WHY="the Codex limit has no room: $limit"; return; fi
   PEER=codex PEER_WHY="first review of $lines changed lines; Codex limit: ${limit:-could not be read}"

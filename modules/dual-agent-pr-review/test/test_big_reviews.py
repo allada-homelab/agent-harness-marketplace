@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from test_dual_review_command import MODULE, URL, blocking, finding, saved, verdict, world  # noqa: F401  (fixtures)
 
+sys.dont_write_bytecode = True  # another test reads every file of the skill as text
 sys.path.insert(0, str(MODULE / "skills/dual-agent-pr-review/scripts"))
 import areas  # noqa: E402
 
