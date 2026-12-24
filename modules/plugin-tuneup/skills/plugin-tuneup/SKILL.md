@@ -14,8 +14,9 @@ Arguments: $ARGUMENTS
 The `plugin-tuneup` command holds the facts and the ledger. If it is not on
 PATH, run `python3 <folder of this file>/tuneup.py` with the same arguments.
 `plugin-tuneup --help` lists the commands. No target given: run
-`plugin-tuneup status`, then ask which plugin. One plugin at a time, except in a
-sweep.
+`plugin-tuneup status`. It lists the plugins that had a run and, by use, those
+that had none. Recommend one, say why, and ask. One plugin at a time, except in
+a sweep.
 
 ## Who decides
 
@@ -27,6 +28,16 @@ and on a merge only after they approved merging. The user's own instructions
 
 Improve the plugin that exists. Propose a rewrite only when the user asks for
 one, or as one item with what it would drop.
+
+**You cannot ask the user** (you work for another agent), or they approved the
+work beforehand: what your brief quotes them as approving is `approved`, with
+those words as the reason, and you deliver it without stopping in step 4. The
+rest stays `confirmed`: hand back the plan with its questions. If nothing was
+approved, that is the end of your work.
+
+**There is an audit already:** `add` its findings with the place in it as
+evidence, then go on at step 3. They need the same proof as your own. Do only
+the passes that it left out.
 
 ## 1. Begin
 
@@ -44,7 +55,7 @@ without new evidence.
 | Depth | When | What it does |
 |---|---|---|
 | `quick` | the default when there was a run before | what changed: shipped fixes, commits and sessions since the last run. No agents. As a first run: all passes, from what `show`, `evidence` and one reading of the source tell. |
-| `full` | the default for a first run | all passes over the whole plugin, readers in parallel |
+| `full` | the default for a first run | all passes over the whole plugin; readers in parallel when it is too much to read in one go |
 
 With `--only` it is a sweep: read `./references/sweeps.md` now, it says which
 passes to do and what to add to them.
@@ -75,17 +86,27 @@ Record what you find at once, not at the end; a closed session loses the rest:
 plugin-tuneup add <target> <bug|improvement|feature|journey|sharing> "<what goes wrong, for whom>" --evidence "<file:line or session>"
 ```
 
+Also record one to three numbers that the fixes should move, so that the next
+run can compare. Take them from `evidence` and count them the same way as last
+time: for example, the failures of one command per 100 uses, or the sessions in
+which the user had to step in.
+
+```
+plugin-tuneup measure <target> "<name>" <value> --how "<how counted>"
+```
+
 ## 3. Confirm
 
 A finding counts only after you saw it: the line in the source that causes it,
-a command that shows it, or a session where it happened. A reader's report, a
-README and a name are not proof.
+a command that shows it, or a session where it happened. For a feature or a
+journey: a session in which somebody needed it, or the step that you walked. A
+reader's report, a README and a name are not proof.
 
 - Is it already fixed? Compare the version in the evidence with the source on
   the default branch and its history.
 - Not true, works as meant, or plainly not worth a change:
   `set <target> <id> refuted --why "..."`, so that no later run reports it again.
-- True: `set <target> <id> confirmed --evidence "..."`.
+- True: `set <target> <id> confirmed --evidence "..."`, each with its own proof.
 
 ## 4. Plan and ask
 
@@ -100,18 +121,16 @@ Stop and wait for the answer. Record each answer in the user's words:
 
 Read `./references/delivery.md`. Small pull requests in order, a test for each
 fix that fails without it, a review in a fresh context when the change is
-risky, and a check through the real entry point. Then
-`set <target> <id> shipped --version <the version that has it> --pr <url>`.
+risky, and a check through the real entry point. Once a pull request is open,
+record it: `set <target> <id> <its status> --pr <url>`. The item then counts as
+built, and the next run asks about it. When users can install it:
+`set <target> <id> shipped --version <the version that has it>`.
 
 ## 6. Close
 
-1. `plugin-tuneup measure <target> "<name>" <value> --how "<how counted>"`:
-   one to three numbers that the fixes should move, counted the same way as last
-   time. Take them from `evidence`: for example, the failures of one command per
-   100 uses, or the sessions in which the user had to step in.
-2. `plugin-tuneup finish <target>`. It refuses while a finding is neither
+1. `plugin-tuneup finish <target>`. It refuses while a finding is neither
    confirmed nor refuted.
-3. Report, short: what changed for the user, what waits on them, what was not
+2. Report, short: what changed for the user, what waits on them, what was not
    run or not checked, the numbers before and now, and when a re-run is worth
    it (after about a week of use on the new version, or a set number of uses).
 

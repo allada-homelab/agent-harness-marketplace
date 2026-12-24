@@ -39,7 +39,7 @@ the notes of each run.
 | `confirmed` | proved; waits for your decision |
 | `refuted` | not true, or not worth its cost; kept so that it does not come back |
 | `approved`, `dropped`, `later` | your decision, with your words |
-| `shipped` | in a version you can install |
+| `shipped` | in a version you can install; before that, an open item with a pull request (`--pr`) is listed as built |
 | `works`, `failed` | seen in real use after it shipped |
 
 ## Commands
@@ -47,27 +47,34 @@ the notes of each run.
 ```
 plugin-tuneup show <target>       parts, versions, size, and what ties it to one person or machine
 plugin-tuneup evidence <target>   uses, failures and hook actions in real sessions, per version
+              [--since <date>]    look further back than the last run, or 30 days
+              [--instead <regex>] shell commands and tools that may have done its job without it
 plugin-tuneup around <file> <time>  read a session around a moment that evidence printed
 plugin-tuneup begin <target> [--only bugs|features]   start a run, or go on with an open one
 plugin-tuneup add <target> <kind> "<title>" [--evidence E]
-plugin-tuneup set <target> <id>... <status> [--why W] [--evidence E] [--version V] [--pr URL]
+plugin-tuneup set <target> <id>... <status> [--why W] [--evidence E] [--version V] [--pr URL] [--title T]
 plugin-tuneup measure <target> "<name>" <value> --how "<how it was counted>"
 plugin-tuneup finish <target>     close the run
-plugin-tuneup status [<target>]
+plugin-tuneup status              the plugins that had a run and, by use, those that had none: what to do next
+plugin-tuneup status <target>     everything recorded about one
 ```
 
-A target is an installed plugin's name, `<plugin>/<skill>`, or the path of a
-plugin's or a skill's folder.
+A target is an installed plugin's name, `<plugin>/<skill>` or
+`<plugin>:<skill>`, or the path of a plugin's or a skill's folder.
 
 ## Needs and limits
 
 - `python3` on macOS or Linux, standard library only. Nothing leaves the machine.
 - `evidence` reads Claude Code's transcripts (`projects` in `$CLAUDE_CONFIG_DIR`,
   or in `.claude` in the home folder). Other harnesses' sessions are not read.
-- It finds a plugin by its skills, agents, commands, MCP tools and hook texts.
-  It does not see a hook that stayed silent, or a skill that worked only through
-  text that was already loaded.
+- It finds a plugin by its skills, agents, commands, scripts, MCP tools and hook
+  texts, and by the slash commands you type. It does not see a hook that stayed
+  silent, a skill that worked only through text that was already loaded, or a
+  script that another script starts.
 - A version with a `?` is taken from the install times, not from the session.
+- Sessions in a temporary folder count as tests and are left out. Sessions that
+  a script started (`claude -p`, the SDK) and uses that a schedule started count,
+  and are named.
 - Optional: with agent-transcripts installed, whole sessions are read with that
   plugin; with pr-flow, pull requests go through it. Without them the skill
   uses the files and the repository's own way.

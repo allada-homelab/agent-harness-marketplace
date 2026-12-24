@@ -8,8 +8,9 @@ in the run folder that `begin` printed.
 
 ## Readers
 
-A quick run uses no agents. In a full run, give the wide parts to read-only
-agents at the same time and keep the judging yourself. Usual split: one for the
+A quick run uses no agents, and neither does a plugin that you can read in one
+go, up to about 500 lines of code. In another full run, give the wide parts to
+read-only agents at the same time and keep the judging yourself. Usual split: one for the
 plugin's code, one for its text and journeys, and one per five to eight
 sessions worth reading. Start them with the Agent tool on Claude Code
 (`delegate_agent` on pi and dsh); without subagents, do the parts one by one.
@@ -44,11 +45,21 @@ says nothing about the fix. `evidence` lists uses and failures per version.
   check in code, or less friction.
 - **Tests:** which promise in the README has no test?
 - **Weight:** what is there that nobody used? Propose removing it.
+- **The cut:** are several skills steps of one job, so that the user must know
+  the order? Is one skill several tools for different moments? `evidence`
+  counts uses per skill and script.
+- **A hook's price:** it runs on every call it matches, and nearly always has
+  nothing to say. Time that silent case on a real input, and multiply by the
+  calls in a day.
 
 ## 3. Real use
 
-Start from `evidence`: failures by number of sessions, what its hooks did, and
-what the user typed. It is a list of leads. A non-zero exit can be the right
+Start from `evidence`: failures by number of sessions, what its hooks did and
+which tool the agent used after a block, and what the user typed: naming the
+plugin, and next after a turn that used it. That second list holds most
+corrections, and a run without a single failure can still have one. A first run
+looks at 30 days; for something used seldom, go back further with
+`--since <date>`. It is a list of leads. A non-zero exit can be the right
 answer, and a hook that blocks often can be doing its job; the question is what
 the agent or the user had to do next. A plugin that is only a hook has no uses,
 only hook actions.
@@ -56,10 +67,20 @@ only hook actions.
 Read around each one that matters: `plugin-tuneup around <file> <time>` with the
 file and time that `evidence` printed. Look at what was asked before it and what
 the agent or the user did next. `evidence` names the newest case of each kind;
-look at two or three more before you say what "usually" happens. If the agent-transcripts plugin is installed, its
+look at two or three more before you say what "usually" happens. Also read two
+or three whole uses that did not fail (`--rows 40`): what was slow, long or done
+by hand there shows in no count. If the agent-transcripts plugin is installed, its
 `transcript-query` counts across sessions and its `transcript-analyze` reads a
-whole one. A session in which someone worked on this plugin is not real use;
-`evidence` leaves out the runs of this skill, and `--exclude <session>` the rest.
+whole one. A session in which someone worked on this plugin is not real use:
+`evidence` leaves out the runs of this skill on it and what ran in a temporary
+folder, and names the sessions that a script started; `--exclude <session>`
+drops others.
+
+**Count where it was not used, too.** Often the main fault is that a session did
+the job by hand. Think which shell command or tool that takes, and search for
+it: `plugin-tuneup evidence <target> --instead "gh pr (create|merge)"`, or the
+name of a tool such as `mcp__.*__read_channel`. Read some of the matches, then ask
+why: the plugin did not come up, was refused, or could not do it.
 
 Look for:
 
@@ -72,6 +93,12 @@ Look for:
 - what went well and must survive the changes
 
 Count sessions, not lines. One session with thirty failures is one problem.
+
+**When only an experiment can answer** (which way is cheaper, does the model get
+it right), write down first: the question, which result would change the plan,
+how many cases that takes, and the most it may cost. Ask the user before it
+spends money or a real share of their usage. Label the cases by hand before you
+see a result, and say how sure the answer is.
 
 ## 4. Journeys
 
