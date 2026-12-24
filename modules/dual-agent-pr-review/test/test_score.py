@@ -205,7 +205,7 @@ def test_a_replay_counts_what_the_new_model_finds_again(answered):
     assert str(answered.run) not in (folder / "config.env").read_text(), "it leads to the old answers"
     asked = (answered.root / "gh/asked").read_text()
     assert asked.startswith("new-2") and str(folder) in asked and str(answered.run) not in asked
-    assert "worktree" not in answered.git("-C", str(answered.root / "work"), "worktree", "list").replace("worktrees", "")
+    assert "/replay/" not in answered.git("-C", str(answered.root / "work"), "worktree", "list")
 
 
 def test_a_replay_with_another_brief(answered):
@@ -231,11 +231,11 @@ def codex(world, body):
 
 
 def test_codex_read_the_code_of_a_replay(answered):
-    """Its log names the folder of every command, and a read of the run folder alone voids an answer."""
+    """Its log names the folder of every command. In a batch with a failed read, commands that name the run folder do not count."""
     codex(answered, f"""open(sys.argv[sys.argv.index('--output-last-message') + 1], 'w').write({json.dumps(json.dumps({"summary": "s", "findings": [finding("CX-1", line=2)]}))})
-for name in ('app.txt', 'other.txt'):
-    print(f"exec\\n/bin/zsh -lc 'cat {{name}}' in {{os.getcwd()}}\\n succeeded in 0ms:\\none", file=sys.stderr)
-print("tokens used\\n1,200", file=sys.stderr)
+for name in ('app.txt', 'gone.txt'):
+    print(f"exec\\n/bin/zsh -lc 'cat {{name}}' in {{os.getcwd()}}", file=sys.stderr)
+print(" succeeded in 0ms:\\none\\n exited 1 in 0ms:\\ncat: gone.txt: No such file or directory\\ntokens used\\n1,200", file=sys.stderr)
 """)
     out = answered.call("replay", "codex", "--go")
     assert "now: gpt-6.2-sol/medium" in out and "gave no result" not in out
