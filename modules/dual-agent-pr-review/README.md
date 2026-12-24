@@ -16,6 +16,25 @@ checks with the end of their logs, the installed version of each library beside 
 locks, and a few questions picked from the diff (a removed test, a changed query, a new route or
 tool, a new code file).
 
+## The `dual-review` command
+
+The module puts one command on `PATH`. It runs everything that needs no judgment and stops where the
+judging agent has to decide; what is open is read from the run folder, so another session can go on
+with a review.
+
+| Command | What it does |
+|---|---|
+| `dual-review start <PR>` | snapshots the PR, runs both reviewers, prints what to judge |
+| `dual-review next <run>` | goes on up to the next judgment: later rounds, a side that failed |
+| `dual-review finish <run>` | checks the decisions, writes the ledger, leaves a pending draft on someone else's PR |
+| `dual-review show <run> [id]` | prints the findings, what was argued, and the open step |
+| `dual-review runs [--open]` | lists the runs, or the unfinished ones of the last 14 days |
+
+The agent writes two small files into the run folder: `pairs.json` (which findings are the same)
+and `decisions.json` (what becomes of each). `finish` refuses a decision that lowers a blocker the
+reviewers did not settle, and posts nothing when the PR is closed, already approved by the user or
+already carries a draft of theirs. It never publishes a review.
+
 Requires the `claude`, `gh`, `jq` and `python3` CLIs on `PATH`, plus `codex` or `agy` when that is the second reviewer.
 
 This module is claude-only.
