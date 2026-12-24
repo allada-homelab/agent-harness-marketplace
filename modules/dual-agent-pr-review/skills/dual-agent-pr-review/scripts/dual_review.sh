@@ -1160,7 +1160,7 @@ cmd_status() {
 
 # Lines an inline review comment can anchor to: the head-side ranges of every
 # hunk in diff.patch. GitHub rejects a whole review (422) when one of its
-# comments points outside them, so Step 8 checks each anchor before posting.
+# comments points outside them, so `dual-review finish` checks each anchor before posting.
 # With <path> <line>, exits 0 when that line is anchorable and 1 when it is not.
 cmd_anchors() {
   local run_dir="${1:?run_dir}" want_path="${2:-}" want_line="${3:-}"

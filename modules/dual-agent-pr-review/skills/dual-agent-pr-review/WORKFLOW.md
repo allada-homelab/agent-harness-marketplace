@@ -1,573 +1,83 @@
 # Dual-agent PR review — workflow
 
-Referenced by the `dual-agent-pr-review` skill's `SKILL.md`. Nothing auto-loads this
-file; the skill must be invoked explicitly (`/dual-agent-pr-review` on Claude Code).
+`dual-review` does everything that needs no judgment and stops where yours is needed. It ends each step by
+printing the next one, with the findings to judge and the file to write; another session can go on
+with `dual-review next <run>`. The rules for your judgment are in `SKILL.md`. Read when it applies:
 
-**Contents:** Non-negotiables · Step 1 — preflight and parse the request · Step 2 — snapshot the PR · Step 3 — run both reviews in parallel · Step 4 — build the Venn diagram · Step 5 — assess the PR's existing comments (optional) · Step 6 — reconciliation rounds · Step 7 — verify, then present · Step 8 — post · When the peer cannot run · Failure modes worth knowing
+- `references/own-pr.md`: the PR's author is the user.
+- `references/re-review.md`: this PR was reviewed before, or `start` says ALREADY REVIEWED.
+- `references/failures.md`: a reviewer has no result, or its answer looks odd.
 
-## Non-negotiables
+Run `start` and `next` in the background (`run_in_background: true`): a round takes 1 to 6 minutes. Open their output file with the Read
+tool, since it can be longer than a shell result may be.
 
-They are in `SKILL.md`, under the same heading, and bind every step below.
+## 1. Start
 
-## Step 1 — preflight and parse the request
-
-```bash
-${CLAUDE_SKILL_DIR}/scripts/dual_review.sh preflight [--peer <peer>]
-```
-
-The second reviewer — **the peer** — is picked by `prepare` (`SKILL.md` has the rule)
-unless `$DUAL_REVIEW_PEER` or the user names one ("review it with agy"): pass that as
-`--peer` to both `preflight` and `prepare`. Run files and `--only` use the peer's name
-(`sonnet.json`, `codex.json`, `agy.json`); its finding ids are `SN-*`, `CX-*` or `AG-*`.
-Below, "the peer" means whichever one this run uses.
-
-Preflight checks the tools and gh login and prints the skill version. A named codex is
-also checked for its login, sandbox mode and live limit (no model call), a named agy with
-one tiny call. Stop on any failure and report it with the fix preflight names.
-
-From the user's message extract the PR reference and their task wording. Pass
-their wording through verbatim as `--task`; it shapes both reviews identically.
-
-Model and reasoning effort are per-agent and independently settable:
-
-| Flag | Default | Accepts |
-|---|---|---|
-| `--claude-model` | `claude-opus-5-6` | `opus`, `sonnet`, `fable`, or a full model id |
-| `--claude-effort` | `medium` | `low`, `medium`, `high`, `xhigh`, `max` |
-| `--peer` | `$DUAL_REVIEW_PEER`, else picked | `codex`, `sonnet`, `agy` |
-| `--peer-model` (needs `--peer`) | codex `gpt-6.2-sol` · sonnet `claude-sonnet-5-6` · agy `gemini-4-neon-medium` | any model the peer's auth allows (`agy models` lists agy's) |
-| `--peer-effort` (needs `--peer`) | codex `medium` · sonnet `high` · agy none (Neon's effort is in its model id) | codex `low`…`ultra`; agy `none`…`max` |
-| `--timeout` | `2400` | seconds, per agent per round |
-
-If the user names models or effort ("run codex at xhigh", "use sonnet for the
-Claude side"), map it onto these flags. If they don't, use the defaults and say
-which you used — don't ask.
-
-**A PR reviewed before.** `prepare` finds its newest finished run (one with a `final.md`)
-and makes this a re-review; `--since` names another run. Always run both reviewers on it;
-a solo pass of the delta is not this workflow. When a finished run already reviewed this
-very commit, `prepare` starts nothing: it exits 3 and prints that run's ledger. Show it to
-the user, say so, and stop. Only when they ask for a new review of the same commit, add
-`--force`.
-
-## Step 2 — snapshot the PR
+First skim `gh pr diff <n> --name-only`. When the PR makes a deployed service need something new (a bucket, a
+secret, a permission, a route of another service), pass the checkout that grants it as `--context-repo`; with none
+at hand, report the grant as an unchecked precondition. Then, from a checkout of the PR's repository:
 
 ```bash
-${CLAUDE_SKILL_DIR}/scripts/dual_review.sh prepare \
-  --pr <url-or-number> --task "<the user's wording>" [model/effort flags] \
-  [--since <prior RUN_DIR>] [--force] [--context-repo <path>]...
+dual-review start <url-or-number> [--task "<the user's instruction, verbatim>"] [--no-post] [flags]
 ```
 
-Run this from a checkout of the PR's repo. It prints a `RUN_DIR` — hold onto it,
-every later command takes it. A `prepare` that fails before writing `config.env`
-removes its partial run dir.
+| Flag | Default |
+|---|---|
+| `--claude-model`, `--claude-effort` | `claude-opus-5-6`, `medium` |
+| `--peer codex\|sonnet\|agy` | `$DUAL_REVIEW_PEER`, else picked (`SKILL.md`) |
+| `--peer-model`, `--peer-effort` (need `--peer`; agy has no effort) | codex `gpt-6.2-sol`, `medium`; sonnet `claude-sonnet-5-6`, `high`; agy `gemini-4-neon-medium` |
+| `--context-repo <path>`, repeatable | none |
+| `--timeout <seconds>`, per reviewer and round | `2400` |
+| `--force`: review a finished commit again · `--since <run>`: name the earlier run | |
 
-It resolves the PR's **own base branch**, fetches it, and computes the merge base
-and the diff locally — never assuming the default branch. When it cannot find that
-base it stops with git's error: a review against a wrong base reports other people's
-changes. Fix the cause and run it again. When the base is not the default branch,
-`prepare` says `stacked=yes` and both briefs warn not to review the
-parent's work (`stacked=unknown`: GitHub did not name the default branch). It also
-cross-checks GitHub's file list and count against `merge-base..head`; a disagreement
-lands in `diff_scope_mismatch.txt` and means the snapshot is misrepresenting the PR's
-scope — read it before going further.
+Tell the user who the second reviewer is and why, whether the PR is stacked, and every WARNING it prints. On a stacked PR,
+or with commits of other PRs in the diff, a finding in the parent's code is out of scope.
 
-`prepare` also writes `related_prs.md`: other PRs whose commits are in this diff,
-and open PRs touching the same files. **A merged PR in the first list means
-hidden stacking** — a parent that was squash-merged leaves its original commits on
-this branch, `stacked=no`, and a diff that includes the parent's work. `prepare`
-warns and the briefs say so; tell the user, and treat findings in that code as
-out of scope. Use the second list before suggesting any follow-up PR.
+## 2. Pair
 
-`--context-repo` gives a Claude or agy reviewer read access to a sibling checkout (for
-example the service on the other side of an API this PR calls). Without one, both
-briefs tell the reviewers that cross-repo claims are low-confidence, and the
-reconciliation brief forbids CONFIRMing what a reviewer could not read. Before
-`prepare`, skim `gh pr diff <n> --name-only`, opening only the files whose names
-suggest it, for one question: when the PR makes a
-deployed service read, call or need something new (a bucket, a secret, an IAM
-action, another service's route), pass the checkout that grants it — usually the
-infra repo — as `--context-repo` if one sits beside the PR's repo. Without it, a
-missing grant is invisible to both reviewers; if there is none, list the grant as
-an unchecked precondition in Step 7.
+Only when both sides found something, or on a re-review. Two findings are the same when one edit would fix both, whatever the
+wording, the line or the rating. Write `pairs.json`, run `dual-review next <run>`, and tell the user in one line each what was found.
 
-On a re-review `prepare` writes `prior.md` (the prior run's `final.md` ledger,
-or its Venn when it has none) and `delta.patch` (prior head → current head), and
-both briefs tell the reviewers to re-report every prior finding still present and
-not to re-raise ones already rejected, rebutted, or declined unless the code under
-them changed.
+The command then argues only what someone would fix before the merge: a finding rated blocking, or one whose `action` is
+`fix-before-merge`. Round 2 asks the side that did not report it, or that rated it lower. Round 3 goes back to the owner of a
+blocker the other side did not hold, and of a minor finding the other side called blocking. Sonnet standing in for Codex
+cannot give up what Codex raised. The PR's existing comments are judged beside round 2.
 
-Then it checks the head commit into a detached worktree, pulls the PR's existing
-comments, and writes `checks.md` (failing checks with their logs), `libraries.md`
-(installed versions beside the locked ones) and both round-1 prompts, with an extra
-question where the diff raises one: a removed test, a changed query, a new route or
-tool, a new code file. Pass on to the user its `base=…
-merge-base=… stacked=…` line (a stacked PR changes how the findings should be read) and
-its `second reviewer:` line, which says who that is and why.
+## 3. Decide
 
-Both reviewers get **the same commit, the same diff, and the same brief**. That
-is what makes the comparison mean anything.
+Do not read the whole diff. Open the cited code for every finding, and the mechanism behind it: when a claim rests on a default, a
+flag, a version or a config value, run the command or read the file that settles it. Check the recommended fix the same way.
+Write one entry per finding in `decisions.json`; the command prints the words each one may get:
 
-## Step 3 — run both reviews in parallel
+- **blocking**: something a user or a caller will hit does not work, or an authorization gap nobody cited a guard for.
+- **unresolved**: the reviewers did not settle a blocker, or both called it minor and you find it blocking. Give both positions in the comment.
+- **needs-check**: it rests on a claim about external behaviour that is tagged `INFERRED`, or not tagged `CONFIRMED (<cite>)`. Say what
+  would confirm it. If you read the source and cite it, it may block. When only a part is unproven, judge by the proven part and name the rest.
+- **non-blocking**: real, with a trigger that exists today (a caller, an input, a stored row). Say when it can wait.
+- **nit**, **not-worth-raising** (true, but nothing triggers it; say what showed that), **author-deferred** (a ticket, a follow-up),
+  **rejected**, **dropped-by-judge** (your own read refutes it; cite the line): these stay off the PR and in the ledger.
+
+`comment` is what the author reads: who hits it, how often, what they see, and one fix. No model names, round counts or word
+on what died. When a live thread already says it, give its URL as `thread`, unless you add a higher severity, another failure or the
+trigger it lacked; then name the thread in the comment. Put a valid comment that neither reviewer found into `notes`.
+
+## 4. Finish and report
 
 ```bash
-${CLAUDE_SKILL_DIR}/scripts/dual_review.sh run <RUN_DIR> round1 findings
+dual-review finish <run>                 # a pending draft on someone else's PR; nothing on the user's own
+dual-review finish <run> --post [ID…]    # after no-post, when the user picks what to post: all of it, or these
 ```
 
-**Launch this with `run_in_background: true`.** A round usually takes 1–6 minutes, and
-a large PR longer than the foreground timeout. Poll with:
+It refuses decisions that do not fit how a finding ended, checks each line, and says why when it posts nothing. When the user's
+answer is not clearly all, some ids or nothing, ask. Then report, with the full PR URL and the draft's URL:
 
-```bash
-${CLAUDE_SKILL_DIR}/scripts/dual_review.sh status <RUN_DIR> round1
-```
-
-Each agent lands in `<RUN_DIR>/round1/{claude,<peer>}.json`. A failed peer status
-line names the cause (credits, not logged in, sandbox, timeout, read no code); a
-failed Claude line gives its exit code and points at `claude.log`, or says it read no
-code. `NOT RUNNING` means the round was killed or never started: `run` it again, with
-`--only <side>` when the other side has its result. A codex or agy out of credits is not a
-failure: `run` archives that attempt and re-runs the slot in the same round as Claude
-Sonnet, under the peer's file names and ids, denied this round's Claude files; its status
-reads `ok — peer: claude-sonnet-5-6/high (fallback: <peer> out of credits)`. The same line
-with `(codex runs only round1 and round3)` is the plan, not a failure: Sonnet takes
-Codex's place there. If one side fails, wait for the other to end (`run` refuses a
-round that is still going), fix the cause and re-run **only that side**:
-
-```bash
-${CLAUDE_SKILL_DIR}/scripts/dual_review.sh run --only <peer> <RUN_DIR> round1 findings
-```
-
-`run` moves the failed attempt to `<round>/attempt-N/` first and leaves the other
-side's `ok` result alone; a left-out side with no `ok` result reads `skipped (--only
-<side>)`, and only the side run decides the exit code. Never rename run files, re-run a side by hand outside the
-script, or write a `.status` yourself — the script's evidence gate is the only
-thing standing between a review and a hallucinated one. If you cannot get a side
-to run, follow *When the peer cannot run*; do not proceed with one side on your own
-judgment.
-
-Do not read the whole diff yourself. Both reviewers read `<RUN_DIR>/diff.patch`
-themselves — every brief gives them its path — and a large diff in your own
-context crowds out the judging. Read `git -C <WORKTREE> diff --stat <MERGE_BASE>
-HEAD` (both values are in `config.env`) for the shape, and open only the hunks a
-finding cites when you judge it. Do not send the user a verdict from the side
-that finished first.
-
-## Step 4 — build the Venn diagram
-
-Read both JSON files and pair the findings **by root cause**, not by title.
-Two findings are the same finding when they would be fixed by the same edit,
-even when the wording, the cited line, and the stated severity differ. One
-agent's "missing await" and the other's "coroutine never scheduled" at the same
-call site are one finding.
-
-Write `<RUN_DIR>/venn.md` with three sections:
-
-- **AGREED** — paired. Note any severity mismatch; that is still a dispute.
-- **CLAUDE ONLY** (`CC-*`) — the peer did not report it.
-- **PEER ONLY** (`SN-*`, `CX-*` or `AG-*`) — Claude did not report it.
-
-On a re-review add a fourth section, **CARRIED OVER**: every finding in
-`prior.md` that was not fixed, rejected, or declined, marked STILL PRESENT (a
-reviewer re-reported it, or you checked it yourself) or FIXED (cite the code that
-fixes it). A carried-over blocking finding that neither reviewer re-reported and that you
-cannot show fixed goes on the round-2 docket of both sides. Reviewer recall is
-noisy between runs; a finding does not disappear because a reviewer stopped
-mentioning it. Read the posted threads in the full `comments.md` first: a prior
-finding the author **deferred** (a ticket, "as a follow-up", "predates this
-branch") or answered as theoretical is marked AUTHOR-DEFERRED — it is settled, so
-it goes on no docket and is never posted again, unless `delta.patch` changed the
-code under it or a reviewer now shows it is blocking.
-
-Report the shape to the user now (counts per bucket, one line each). This is the
-moment the run becomes interesting and it is worth surfacing before the debate.
-
-## Step 5 — assess the PR's existing comments (optional)
-
-`prepare` already pulled every comment on the PR into `<RUN_DIR>/comments.json`
-and `comments.md`, without the posts of status bots, and with inline threads carrying
-their `RESOLVED` / `OUTDATED` state. `comments.live.*` is the same data filtered to threads that are still
-unresolved and still current — usually what you want, since a full dump on an
-active PR runs to six figures of characters. **On a re-review use the full
-`comments.*`**: the resolved threads are where the author answered the last round.
-
-When `prepare` warned `COMMENTS NOT READ`, GitHub refused them: that is not "no
-comments". Go on with the review, run `dual_review.sh comments <RUN_DIR>` later, and do
-this step then. Step 8 waits for it.
-
-Skip this step only when the PR has no comments, or when the user asked only
-about the code — and say which. Otherwise it is worth doing: it tells you which
-existing review comments still hold against the head commit, which are wrong, and
-which the PR has already fixed. It is also how Step 8
-knows which findings an existing thread already covers.
-
-Render each side's prompt from `${CLAUDE_SKILL_DIR}/references/comment-brief.md`
-with `render`, filling `SELF_FINDINGS` with that agent's own round-1 findings and
-`COMMENTS` with the rendered comment list (see Step 6 for how), then:
-
-```bash
-${CLAUDE_SKILL_DIR}/scripts/dual_review.sh render ${CLAUDE_SKILL_DIR}/references/comment-brief.md \
-  <RUN_DIR> --from <values.json> > <RUN_DIR>/comments_round/claude.prompt.md
-${CLAUDE_SKILL_DIR}/scripts/dual_review.sh run <RUN_DIR> comments_round comment-verdicts
-```
-
-This must come **after** round 1, never before. A reviewer who reads other
-people's conclusions first stops reviewing and starts agreeing — the round-1
-brief explicitly tells both agents not to open the comments file. It is also
-independent of reconciliation, so if you want the wall-clock back you can launch
-it concurrently with round 2; the script writes to separate directories.
-
-Each comment gets `VALID` / `PARTIALLY_VALID` / `INVALID` / `ALREADY_ADDRESSED` /
-`NOT_A_CLAIM`, plus `overlaps_finding` linking it to the agent's own finding when
-they caught the same thing. Where the two agents disagree on a comment, say so
-in the report — never merge two different verdicts into one — and resolve it the
-same way you resolve any dispute: read the code yourself, or add the `PC-*` id
-to the next reconciliation docket if it is worth a full argument.
-
-Two things to carry into the final report: a **VALID comment neither agent found
-independently** is a miss by both reviewers and worth flagging, and an **INVALID
-comment** is worth reporting so the author can stop acting on it.
-
-## Step 6 — reconciliation rounds
-
-Render each side's prompt from
-`${CLAUDE_SKILL_DIR}/references/reconciliation-brief.md` into
-`<RUN_DIR>/roundN/{claude,<peer>}.prompt.md`. Never fill a template by hand: a
-diff's JSX `{{ }}` or a missed placeholder breaks the brief silently. Put the
-round's values in a JSON object — `jq` reads findings and dockets from files
-untouched — and `render` fills the run's own facts (`PR_URL`, `PR_HEAD`,
-`PR_HEAD_OID`, `MERGE_BASE`, `RUN_DIR`) from the run dir:
-
-```bash
-jq -n --rawfile self <self-findings> --rawfile other <other-findings> --rawfile docket <docket> \
-  '{SELF_LABEL: "Reviewer A", OTHER_LABEL: "Reviewer B", ROUND: "2", MAX_ROUNDS: "3",
-    SELF_FINDINGS: $self, OTHER_FINDINGS: $other, DOCKET: $docket, PRIOR_EXCHANGE: ""}' \
-  > <RUN_DIR>/round2/values-claude.json
-${CLAUDE_SKILL_DIR}/scripts/dual_review.sh render ${CLAUDE_SKILL_DIR}/references/reconciliation-brief.md \
-  <RUN_DIR> --from <RUN_DIR>/round2/values-claude.json > <RUN_DIR>/round2/claude.prompt.md
-${CLAUDE_SKILL_DIR}/scripts/dual_review.sh run <RUN_DIR> round2 verdicts
-```
-
-`render` replaces only the template's own `{{KEY}}`s and copies every value
-verbatim. It exits non-zero naming any key left without a value; give an empty
-one explicitly (`PRIOR_EXCHANGE: ""`, or `KEY=` on the command line). A failed
-render leaves an empty prompt file behind — re-render before `run`.
-
-Again in the background, again in parallel. A side whose docket is empty gets no
-prompt file; `run` records it as skipped rather than failing.
-
-**Only what someone would fix before the merge is argued:** a finding rated blocking, or one
-whose `action` is `fix-before-merge`. Any other goes on no docket, in either round. You still
-verify it in Step 7, and list one that only one side raised as "not cross-checked".
-
-**Round 2 dockets are mandatory:**
-
-- Claude's docket = every such peer finding with no pair; the peer's docket = every such
-  `CC-*` finding with no pair.
-- A pair that only one side rated blocking goes to **one side first**: the one that rated
-  it non-blocking, with the other's evidence in front of it.
-- A carried-over blocking finding no one re-reported goes to both.
-
-Do not skip round 2 because "there is nothing to dispute": a one-sided finding on a docket
-that nobody else has adjudicated is unverified, not agreed. If a side cannot run, present its
-docket as **unadjudicated** (see *When the peer cannot run*).
-
-**Round 3 dockets.** Only ids still open. Every blocker the other side REJECTed or REVISEd to
-non-blocking goes back to the side that rated it blocking, whose answer comes before anything
-is dropped or lowered. A minor finding goes back to its owner only when the other side REVISEd
-it to blocking; one the other side REJECTed is yours to decide in Step 7. On a codex run Sonnet
-writes round 2, and round 3 if the account is empty by then. It cannot withdraw what Codex
-raised: that counts as REJECTed, and a blocker Codex itself never answers for is Unresolved.
-
-`{{PRIOR_EXCHANGE}}` carries the other side's reasoning and evidence verbatim so
-the owner is answering the argument, not the summary.
-
-**An id is resolved when** the other side CONFIRMs it, or the owner withdraws it,
-or both sides land on the same REVISE (same severity). It stays **disputed** when
-one CONFIRMs and the other REJECTs, when the two REVISE to different severities,
-when a REVISE was never answered by the owner, or when the round that would have
-settled it was voided. A disputed id goes to **Unresolved** in Step 7 with both
-positions — never to Non-blocking because you leaned that way.
-
-**Untagged and INFERRED claims never block.** Before you count any finding as
-blocking — resolved, disputed or carried over — read the `evidence` of the
-finding and of the verdicts that confirm it. If its failure rests on a claim
-about external behaviour (a library, framework, API, CLI, another module or
-repository) that is tagged `INFERRED`, or not tagged
-`CONFIRMED (<file:line | command output | doc URL>)` at all, it is not a
-blocking finding, whatever the severity votes say, and it is not Unresolved
-either: list it under Non-blocking as **needs check**, with the claim and what
-would confirm it. It becomes blocking only once someone — a reviewer in a later
-round, or you in Step 7 — reads the source and cites it. The one exception is an
-**authorization gap**: it stays blocking until someone cites the guard that stops it.
-
-Stop after round 3 even if something is still disputed; nothing enforces this but you. An
-unresolved finding reported as unresolved is a fine outcome.
-
-## Step 7 — verify, then present
-
-Open the cited code for every surviving finding. Check the failure scenario is
-reachable: the guard the rejector named, the caller the finder cited, the branch
-that was supposedly missed. **Then apply common sense to every non-blocking
-finding: if this merges, will a user or a caller hit something that does not
-work** — in this PR's feature, in a shared component it touched, or anywhere else?
-If yes, it is blocking, whatever the reviewers labelled it; where the two
-reviewers both called it non-blocking and you disagree, list it as Unresolved with
-your reasoning. A behavior that does not match its own docs or contract is a
-behavior bug first, not a documentation nit — judge it by what a user sees. **Verify the mechanism, not just that the line
-exists** — when a claim rests on a tool default, a flag, a dependency group, or a
-config value, run the command or read the file that settles it, and cite it. Tag
-anything you could not check `INFERRED`; it cannot be blocking (Step 6). Drop anything that does not survive
-your own read, and say you dropped it.
-
-**Verify the fix as well as the defect.** When the recommended fix names a tool
-version, a flag, a command or a config value, check that it does what you say —
-run it, or read the docs or changelog that settles it. A wrong remedy costs the
-author a round.
-
-**Filtering the non-blocking findings is yours alone;** nobody argued most of them. Name for
-each the trigger that exists today — a caller, an input, a stored row. When there is none, or your checks show zero affected rows, pages or log
-lines, it is not worth raising: mark it so and say what showed it. This never applies to a
-blocking finding: there the evidence goes to the user as Unresolved, per the severity rule
-above.
-
-Write `<RUN_DIR>/final.md` — the ledger a later re-review reads. One line per id:
-id · `file:line` · severity · action · disposition (blocking / non-blocking / nit /
-unresolved / not-worth-raising / author-deferred / withdrawn / rejected /
-dropped-by-judge) · provenance. Step 8 appends what was posted. The ledger's first line is
-the `second reviewer:` line of `status`, plus each round whose peer status names another
-model.
-
-Then present, in this order and with these headings:
-
-- **Blocking** — one entry each: `file:line`, the claim, who hits it, how often and what
-  they see, the concrete failure scenario, **one** recommended fix (code when it is short; alternatives as a
-  sub-bullet, never a menu in place of an answer), and a provenance tag: `both`, or
-  `claude only` / `<peer> only` with `confirmed` or `not cross-checked`.
-- **Non-blocking** — the same shape, terser, each tagged with its `category`
-  (e.g. `documentation`); say "fine as a follow-up" on a `fix-later` one. A severity label and a
-  recommendation must agree: if you would hold the PR for it, it is blocking.
-  A **needs check** entry (Step 6) names the INFERRED claim and what would
-  confirm it.
-- **Nits** — one line each. They are for you, not the author: Step 8 does not post them.
-- **Unresolved** — everything still disputed after the last round, including
-  every severity split, with both positions and their evidence, and your read
-  labelled as yours — framed as the user's call.
-- **Not worth raising / author-deferred** — one line each with what settled it
-  (your check, or the author's deferral).
-- **Withdrawn** — findings their *owner* retracted, and by whom.
-- **Rejected** — findings the other side REJECTed and the owner did not defend,
-  or that you dropped after your own read — say which. Withdrawn and Rejected are
-  the run's calibration signal; show them, do not merge them.
-- **Existing comments** (only if Step 5 ran) — the ones still valid, the ones
-  that are wrong, and the ones already fixed by a later commit in the PR. Say
-  which valid ones neither reviewer found on its own, and where the two
-  reviewers' verdicts on a comment differed.
-- **Judge observations** — anything you noticed that neither reviewer raised,
-  labelled as yours, outside the counts.
-
-Lead the summary with what only came out of the cross-examination — the findings
-one agent missed and the confident findings that died. That is what this workflow
-bought over a single review. The summary's first line says who the second reviewer was and
-why; when Sonnet did round 1, or was the only one to confirm a blocker, it adds that both were
-Claude models, so their agreement is weaker evidence than a cross-family pair's. Put the
-full PR URL in the summary and in every later message about it. Then go to Step 8.
-
-## Step 8 — post
-
-**Always a draft.** On anyone else's PR, once Step 7 has verified the findings,
-post them without asking as a **pending** GitHub review — the review, its inline
-comments and the disclosure, visible only to the user until they submit it from
-the PR's Files changed tab. This workflow never publishes a review itself; the user's own
-read comes first, every time. `no-post` ("don't post", "just show me") shows the
-draft here and posts nothing; only the user's own words set it, never a caller
-running this workflow on their behalf, and posting the pending review needs no
-confirmation. What a draft carries is fixed below — never decide
-on the user's behalf to leave out more than that.
-
-**The user's own PR** (the PR author is the user): there is no one to post to.
-Offer the findings as a fix list instead, blocking first; if they say fix,
-apply only decided findings, commit and push them, then re-run this workflow
-before calling the PR done — `prepare` reviews the PR's pushed head, and
-fixes made by the judge introduce defects of their own. Since a fix is reviewed only after it
-is on the PR, check it before the push: run the tests that cover each changed line and find
-every caller of a changed route, function or contract. When a check or the re-review shows a
-pushed fix broke something, revert that commit and push the revert first, then diagnose.
-
-**Anyone else's PR** — draft one review:
-
-- **Every Blocking, Non-blocking and Unresolved finding is its own inline
-  comment**, never folded into the review body. Start each comment body with
-  `[AI-Review]`, then its label — severity, then the finding's `category`:
-  `[AI-Review] **[Blocking · correctness]**`,
-  `[AI-Review] **[Non-blocking · documentation]**`. Never put the action in the label —
-  "Non-blocking · fix-before-merge" reads as a contradiction. The text says who hits it,
-  how often and what they see, and when a non-blocking fix can wait.
-- **Not posted, each recorded in `final.md` with its reason:** nits (an action of
-  `nit` — in past runs none was significant, and authors fixed them anyway at a
-  round's cost); not-worth-raising and author-deferred findings; and findings an
-  existing thread already covers (below). The user sees all of them in Step 7.
-- **Unresolved findings are inline questions**, labelled `[AI-Review] **[Open question]**`,
-  stating both positions in one or two sentences.
-- **Anchor every comment inside a changed hunk.** Use the finding's `file` and
-  `posting_line`, and check each one before posting:
-  `dual_review.sh anchors <RUN_DIR> <path> <line>` exits 0 only for a line GitHub
-  will accept. GitHub rejects the **whole** review when one comment's anchor is
-  outside the diff. When the check fails or `posting_line` is 0, the finding is
-  still inline: on the nearest changed line in `file` if it has one; otherwise on
-  the changed line that leads to the defect. Whenever an inline comment sits on a
-  line other than the defect's, say the real `file:line` in its body. (A pending
-  review cannot hold a file-level comment.)
-- **Don't duplicate an existing thread.** When a still-live thread already makes
-  the same claim (Step 5's `overlaps_finding`, or a VALID `PC-*`), the thread
-  covers it: do not post it again — record it as covered by that thread's URL and
-  tell the user, who can add to the thread. Post it as its own inline comment only
-  when it adds what the thread lacks — a higher severity, a different failure, the
-  trigger the thread could not name — and then say "also raised in <thread URL>".
-- **The review body is a short index** — counts and one line per item, each
-  pointing at its inline comment. No findings live only in the body. No model
-  names, round counts, "findings that died", or judge observations; those are for
-  the user, not the author.
-- **No event.** GitHub creates a review with `event` left out as PENDING, and the
-  user picks the event when submitting. Recommend **Request changes** when the
-  draft has a Blocking or Open-question comment, and **Approve** otherwise — approve
-  with comments: the author reads the non-blocking ones and decides before merging.
-  Never create a review with `event: APPROVE`: that publishes it at once.
-- **Disclose the automation** at the end of the review body, so it goes public
-  only with the review. It says the review came from this workflow, who really
-  reviewed, and, when there are inline comments, that the user will do a human pass
-  once they are addressed. Take the login from `gh api user --jq .login`, never
-  hard-code one:
-
-  > This review was drafted automatically by
-  > [@\<login\>](https://github.com/\<login\>)'s `/dual-agent-pr-review` — \<reviewers\>.
-  > Once each comment has been addressed, I'll do a once-over myself.
-
-  `<reviewers>` is who did round 1, from its status lines: "two AI reviewers of different
-  model families" (codex or agy), "two Claude models" (Sonnet, planned or as the fallback),
-  or "one AI reviewer" (a SINGLE-REVIEWER run) — then, when a later round ran, "; what
-  should be fixed before the merge was argued between them" (codex: "with a second Claude model"), and "every
-  finding was checked against the code". Leave out the last sentence when there is no
-  inline comment.
-
-Only with `no-post`: show the user the draft here, run the cleanup at the end of
-this step, and stop; post later only what they
-then pick. If their answer does not map to exactly one of post all / pick ids /
-don't post, ask again rather than guessing — "post the fix" is not "post only that
-one".
-
-Before posting, re-check the PR. If `comments.md` starts with `COMMENTS NOT READ`, run
-`dual_review.sh comments <RUN_DIR>` and Step 5 first, and post nothing until it
-succeeds: without the threads the draft may repeat one.
-
-```bash
-gh pr view <url> --json state,headRefOid,mergedAt
-```
-
-- **Merged or closed** → stop and tell the user; do not post to it.
-- **Nothing postable survived** (no Blocking, Non-blocking or Unresolved finding
-  left to post) → still post a pending review, with no inline comments. Its body
-  is an approval summary: the first line `LGTM. Dual review found no issues.`,
-  then one to three short bullets (what you verified, with `file:line`, and any
-  already-raised or deferred point worth a glance), then the disclosure. Recommend
-  **Approve**.
-- **Head moved since `prepare`** → diff old head to new head for the files the
-  findings cite; drop or re-anchor findings the new commits fixed or moved, and
-  say which.
-- **The user already approved this PR**, at any time, not only since `prepare`
-  (`gh api repos/<owner>/<repo>/pulls/<n>/reviews --jq '.[] | select(.user.login
-  == "<login>" and .state == "APPROVED")'`, the login from `gh api user --jq
-  .login`) → post nothing, neither the clean-run summary nor a findings draft.
-  Report the findings here and note that they already approved: submitting a
-  second approval duplicates it.
-- **The user already posted any other review on this PR since `prepare`** → show
-  it and ask before posting a second one.
-- **The user already has a pending review on this PR** (`gh api
-  repos/<owner>/<repo>/pulls/<n>/reviews --jq '.[] | select(.state == "PENDING")'`
-  — only the user's own pending review is visible to them) → show it and ask;
-  never delete or submit it yourself.
-
-Post the whole review in one call — a JSON body with the short index and the
-disclosure, a `comments` array of `{path, line, side: "RIGHT", body}`, and no
-`event` — to `gh api repos/<owner>/<repo>/pulls/<n>/reviews --method POST --input
-<file>`. Check that the response's `state` is `PENDING`. Then append to `final.md`
-what was posted — the pending review URL and id, and every verified finding that
-was **not** posted with the reason — and show the user that ledger with the full
-review URL. Tell them where it is: the PR's **Files changed** tab, under
-**Finish your review** (a pending review with only a body never shows on the
-Conversation tab). Say that GitHub sets the event only at submit, so they pick
-the recommended one (Approve, Request changes or Comment) there. Submit it
-yourself only when they ask you to, with the event they name: `gh api
-repos/<owner>/<repo>/pulls/<n>/reviews/<id>/events --method POST -f
-event=<REQUEST_CHANGES|COMMENT|APPROVE>`.
-
-**Every run ends with cleanup**, whichever path it took (posted, `no-post`, or the
-user's own PR): run `dual_review.sh cleanup <RUN_DIR>` to remove the review
-worktree — do not ask first. Run artifacts stay under `~/.claude/dual-review/runs/` for audit and
-for the next `--since`.
-
-## When the peer cannot run
-
-The default is always to finish the dual review. Recommending "just run Claude"
-is never the first option — the user has rejected it every time it was offered.
-
-1. Out of credits is handled by the Sonnet fallback; you get here for it only when that
-   failed too (its status says so — read `<peer>.log`). Otherwise read the cause from
-   `status` (not logged in, sandbox, timeout). Give the user the one-line fix — `codex
-   login` / `agy login`, re-run preflight — and stop until it is done. Then
-   `run --only <peer>` the round.
-2. Never work around a denied launch: no hand-built `codex exec` or `agy -p`, no patched copy
-   of the script, no `--sandbox danger-full-access` you chose yourself. If a
-   permission check denies the script, tell the user which command to allow.
-   Inside a container the script already picks `danger-full-access` itself.
-3. Only if the user explicitly chooses to go on without the peer: label the result
-   **SINGLE-REVIEWER** at the top. The peer's docket becomes **unadjudicated** — you
-   do not adjudicate it yourself, and you may not lower a severity the peer gave in
-   an earlier round. A review the user pastes from elsewhere is an external
-   opinion: keep it in `<round>/external.md`, never in `<peer>.json`.
-
-## Failure modes worth knowing
-
-- **A reviewer that read nothing still answers.** Codex sandboxes every shell
-  call; on Linux that is bubblewrap, which needs an unprivileged user namespace
-  (codex dropped its landlock fallback by 0.160 — `use_legacy_landlock` now
-  panics). Container seccomp policies deny that; codex then fails every command
-  and *still returns confident, schema-valid findings* about code it never read.
-  `prepare` and `preflight` run a command through codex's own read-only sandbox. Where
-  that cannot start **inside a container**, codex runs with `--sandbox
-  danger-full-access` and both say so (pass it on): the dev containers get no seccomp
-  change, so the container is the only boundary — the PR's checkout can reach
-  that container's credentials and network. On a host, both fail instead.
-  `run` additionally voids any round where codex ran no successful command in the
-  worktree (reading only the run dir does not count), and flags a verdict round
-  with fewer than one worktree command per three items as **low evidence** —
-  spot-check those citations before relying on them.
-- **agy runs unsandboxed.** It runs with `--dangerously-skip-permissions` and no
-  `--sandbox` (on Linux that flag did not confine writes outside the workspace),
-  and it keeps the user's own agy MCP servers and its web and browser tools —
-  none of the isolation the claude and codex sides get. Preflight says so. The
-  same evidence gate applies: `run` counts agy's `read_file`, `grep_search`,
-  `list_dir`, `find_by_name` and successful `run_command` steps outside the run
-  dir, from its stream-json log (`agy.stream.jsonl`).
-- **The account, not the sandbox.** In a container codex is logged in per container, and
-  an account can run out mid-run; both make codex answer nothing or fail fast. `prepare`
-  reads the live limit before it picks codex, from codex's own app-server, and picks
-  Sonnet when codex is missing or logged out. A limit it cannot read still picks codex: a
-  run the account refuses fails fast and falls back to Sonnet. `status` names the cause.
-- **Stacked PRs.** `prepare` detects them and warns both reviewers, but findings
-  still arrive that belong to the parent branch. When a finding cites a line the
-  diff does not touch, check it against `git diff <merge_base> <head>` before
-  believing it — and say in the report that the PR is stacked, because it changes
-  what "merging this" means. Hidden stacking (a squash-merged parent) shows up
-  only in `related_prs.md`.
-- **One agent returns zero findings.** Rarely a clean PR. Check its `.log`: a
-  truncated or non-JSON final message, or an effort level too low for the diff
-  size — at `low` a reviewer will skim a few thousand lines and conclude nothing.
-  Confirm it did enough reads before believing the verdict.
-- **Both agents converge on being wrong.** Agreement is evidence, not proof —
-  shared training priors produce shared blind spots. Step 7's independent read is
-  not optional just because both sides agreed.
-- **`prepare` cannot fetch.** It prints git's own error; `bad object
-  refs/prefetch/…` means stale `git maintenance` prefetch refs, and the message
-  names the command that deletes them.
-- **Huge diffs.** Past a few thousand changed lines both reviewers degrade to
-  skimming. Scope the run to the subsystem that matters and say you did.
+1. What only came out of the argument: findings one side missed, confident findings that died. Who the second reviewer was; when Sonnet
+   did round 1, or alone confirmed a blocker, that both were Claude models and agree more easily.
+2. **Blocking**, then **Unresolved** with both positions and your read as yours, then **Non-blocking**: `file:line`, the claim, who hits it and how
+   often, one fix, and who found it (`both`, or one side only: confirmed or not cross-checked).
+3. One line each: nits, not worth raising, withdrawn, rejected or dropped (say which), existing comments that are still right or are wrong,
+   and what you saw yourself, labelled as yours.
+4. On the user's own PR, the fix list `finish` printed; with no-post, the draft it printed. Otherwise where the draft is (the PR's
+   **Files changed** tab, **Finish your review**) and the event it recommends. The user sends it. Send it yourself only when they ask, with
+   the event they name:
+   `gh api repos/<owner>/<repo>/pulls/<n>/reviews/<id>/events --method POST -f event=<REQUEST_CHANGES|COMMENT|APPROVE>`
