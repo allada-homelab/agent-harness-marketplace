@@ -68,8 +68,9 @@ dual-review finish <run>                 # a pending draft on someone else's PR;
 dual-review finish <run> --post [ID…]    # after no-post, when the user picks what to post: all of it, or these
 ```
 
-It refuses decisions that do not fit how a finding ended, checks each line, and says why when it posts nothing. When the user's
-answer is not clearly all, some ids or nothing, ask. Then report, with the full PR URL and the draft's URL:
+It refuses decisions that do not fit how a finding ended, checks each line, and says why when it posts nothing. It replaces an unsent
+draft of the user's that still has this tool's words, and says so. One that they wrote or edited stays: ask them to send or delete it. When the
+user's answer to a no-post review is not clearly all, some ids or nothing, ask. Then report, with the full PR URL:
 
 1. What only came out of the argument: findings one side missed, confident findings that died. Who the second reviewer was; when Sonnet
    did round 1, or alone confirmed a blocker, that both were Claude models and agree more easily.
@@ -77,7 +78,19 @@ answer is not clearly all, some ids or nothing, ask. Then report, with the full 
    often, one fix, and who found it (`both`, or one side only: confirmed or not cross-checked).
 3. One line each: nits, not worth raising, withdrawn, rejected or dropped (say which), existing comments that are still right or are wrong,
    and what you saw yourself, labelled as yours.
-4. On the user's own PR, the fix list `finish` printed; with no-post, the draft it printed. Otherwise where the draft is (the PR's
-   **Files changed** tab, **Finish your review**) and the event it recommends. The user sends it. Send it yourself only when they ask, with
-   the event they name:
-   `gh api repos/<owner>/<repo>/pulls/<n>/reviews/<id>/events --method POST -f event=<REQUEST_CHANGES|COMMENT|APPROVE>`
+4. On the user's own PR, the fix list `finish` printed; with no-post, the draft it printed. Otherwise, last, the line `finish` ends with: the
+   draft's link and the word it recommends. The user can answer with that one word.
+
+With several PRs, report each one when it is ready, with its line. Do not wait for the slowest.
+
+## 5. Send
+
+```bash
+dual-review drafts                                  # every unsent draft: age, what it recommends, whether the author pushed or the PR is over
+dual-review submit <PR> approve|comment|changes     # makes one draft public
+```
+
+`approve` sends the comments along: the author takes them or not before the merge. Run `submit` only on the user's own word for that PR, one PR
+and one word per call. When it is not clear which PR or which word they mean ("send them all"), ask. As an agent that works for another one, hand the
+line up and stop. `submit` refuses when the PR is over or the author changed it since the review, and says what to do: pass that on, and do not send
+the draft another way.
