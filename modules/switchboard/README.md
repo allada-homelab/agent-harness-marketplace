@@ -45,6 +45,7 @@ session's next prompt or tool call (or its Stop hook).
 |---|---|
 | "When the stack is free, run X" | `lease … join`, then `wait` in the background: the session wakes when its turn comes |
 | "Take over the stack now" | `lease … kick --note "<their words>"` gives the turn to the session that kicks, ahead of the queue, and asks the old holder to stop what it started |
+| "I'm using the stack", "done with it", or a session hands you a URL to try | `lease … acquire --for-user` makes the lease yours for 2 hours, and no session can change the stack; `release --for-user` ends it |
 | "Is the stack on my branch?" | `stack status`: what runs, the checkout it serves and its branch |
 | "Which session was on this PR?" | `find <PR, ticket, branch, file or word>` |
 | "Pick up where session X left off" | `show X`: its status, worktrees and branches, opened PRs, changes not marked as undone, transcript |

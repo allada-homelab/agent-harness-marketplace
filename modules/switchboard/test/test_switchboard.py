@@ -505,6 +505,151 @@ class Switchboard(unittest.TestCase):
         self.cli("B", *lease, "leave")
         self.cli("C", *lease, "kick", "--note", "nobody", ok=False)
 
+    def test_the_user_holds_a_lease_that_a_session_took_for_them(self):
+        probed = self.home / "probed.json"
+        (self.home / "state" / "adapters" / "demo.py").write_text(
+            DEMO_ADAPTER.replace(".get(command.strip())", '.get("make up" if "make up" in command else "")') + f"def probe():\n    import json\n    return json.load(open({str(probed)!r}))\n")
+        probed.write_text(json.dumps({"running": True, "summary": "runs from /w", "served_from": ["/w"], "facts": {}}))
+        (self.cwd / ".demo-root").touch()
+        for s in "ABC":
+            self.hook(s, "session-start", adapters="demo")
+        def stack(who, *args, ok=True):
+            out = self.cli(who, "stack", *args, ok=ok, adapters="demo")
+            return out.stdout + out.stderr
+        def left():
+            with self.db() as db:
+                holder, name, expires, purpose = db.execute("SELECT holder, holder_name, expires, purpose FROM leases").fetchone()
+            return holder.partition(":")[0], name, round((expires - time.time()) / 60), purpose
+        def queue():
+            with self.db() as db:
+                return [s for s, in db.execute("SELECT session FROM queue ORDER BY id")]
+        def gate(who, command="make up"):
+            return self.sub_tool(who, command).get("permissionDecisionReason", "")
+        users = ("human", "the user", 120, "tries PR 5 at :3000")
+        for_user = ("acquire", "--for-user", "--purpose", "tries PR 5 at :3000")
+
+        stack("A", "acquire", "--ttl", "4h", "--purpose", "prove PR 5")
+        self.cli("A", "ledger", "add", "seeded 2 rows", "--resource", "db", "--rollback", "delete them")
+        self.assertIn("held by", stack("B", *for_user, ok=False))
+        self.assertEqual(left()[0], "sid-A", "another session's lease is not theirs to give")
+        self.assertIn("it gives it to the user itself", self.agent("A", "a1", "stack", *for_user, ok=False))
+        stack("B", "join", "--est", "30", "--purpose", "waits")
+        stack("A", "join", "--est", "30", "--purpose", "after them")
+        for command, why in (("switchboard stack acquire --for-user --purpose 'a; b' && make up", "after it gives the lease"),
+                             ('switchboard stack acquire --purpose x 2>&1 \\\n "--for-user"; make up', "after it gives the lease"),
+                             ("make up && switchboard stack acquire --for-user", ""),
+                             ('A=1 /p/bin/switchboard lease "demo-stack" acquire --for && make up', "after it gives the lease"),
+                             ('git commit -m "doc: switchboard stack acquire --for-user" && make up', ""),
+                             ("switchboard stack acquire --purpose 'not --for-user' && make up", "")):
+            self.assertIn(why, gate("A", command)) if why else self.assertEqual(gate("A", command), "", command)
+        out = stack("A", *for_user)
+        self.assertIn("acquired demo-stack for 120m for the user: tries PR 5", out)
+        self.assertIn("not marked as undone: #", out, "the session hears what it leaves, as at a release")
+        self.assertEqual((left(), queue()), (users, ["sid-B", "sid-A"]), "ahead of the queue, and A keeps its later turn")
+        stack("A", "leave")
+
+        for who in "AB":  # also the session that gave it to them
+            self.assertIn("the user is using it", gate(who))
+            self.assertIn("Ask the user before you change it", gate(who))
+            self.assertIn("ask them if you need it", stack(who, "acquire", ok=False))
+            self.assertIn("the user does. Only when they say", stack(who, "release", "--result", "x", "--state", "x", ok=False))
+            stack(who, "renew", "--ttl", "9h", ok=False)
+            self.hook(who, "post-tool", adapters="demo", tool_name="Bash", tool_input={"command": "ls"})
+            self.hook(who, "prompt", adapters="demo", prompt="go on")
+        self.assertEqual(left(), users, "no session extends it")
+        self.assertIn("demo-stack: held by the user since", self.hook("C", "session-start", adapters="demo"))
+        self.assertNotIn("-terminal", self.cli("B", "who", "--all", adapters="demo").stdout, "a lease alone lists no session")
+        with self.db() as db:  # versions before 0.18.0 honour a lease only while its holder's session is live
+            self.assertEqual(db.execute("SELECT ended_at, pid FROM sessions WHERE id LIKE 'human:%'").fetchall(), [(None, None)])
+        self.assertIn("already the user's", stack("C", "acquire", "--for-user", "--ttl", "3h"))
+        stack("C", "acquire", "--for-user", "--ttl", "5m")
+        self.assertEqual(left(), ("human", "the user", 180, "tries PR 5 at :3000"))
+
+        out = stack("C", "release", "--for-user", "--result", "'done, thanks'", "--state", "runs from /w")
+        self.assertIn("released demo-stack; next: ", out)
+        self.assertIn("the user is done: 'done, thanks'", self.cli("A", "feed", adapters="demo").stdout)
+        self.assertIn("you are first in the queue", self.hook("B", "prompt", adapters="demo", prompt="?"))
+        self.assertIn("the user doesn't hold", stack("C", "release", "--for-user", "--result", "x", "--state", "x", ok=False))
+        self.assertIn("is first in the queue", stack("C", *for_user, ok=False), "a free resource goes by the queue")
+        stack("B", "acquire", "--for-user")
+        self.assertEqual((left(), queue()), (("human", "the user", 120, None), []), "B's turn, not B's plan")
+        stack("B", "join", "--est", "30", "--purpose", "waits")
+        self.cli("A", "lease", "box", "acquire")
+        self.cli("A", "lease", "box", "join", "--est", "5", "--purpose", "an older place, on another resource")
+        with self.db() as db:
+            db.execute("UPDATE queue SET id = (SELECT min(id) - 1 FROM queue) WHERE resource = 'box'")
+        stack("C", "kick", "--note", "the user said: I use it now")
+        self.cli("A", "lease", "box", "release", "--result", "x")
+        self.cli("A", "lease", "box", "leave")
+        stack("C", *for_user)
+        # They agree to a change while B waits: the lease goes to C and back to them, and never to B.
+        stack("C", "kick", "--note", "the user said: yes, restart it")
+        stack("B", "acquire", ok=False)
+        stack("C", "acquire", "--purpose", "restart it for them")
+        stack("C", *for_user)
+        self.assertEqual((left(), queue()), (users, ["sid-B"]))
+        self.assertIn("it is your turn", stack("C", "kick", "--note", "the user said: take it"))
+        self.assertIn("kicked the user, next in turn", self.cli("C", "feed", adapters="demo").stdout)
+        stack("C", "acquire", "--purpose", "C's own")
+        self.assertEqual(left()[0], "sid-C")
+
+    def test_the_users_lease_ends_by_itself_and_the_next_holder_tells_them(self):
+        probed = self.home / "probed.json"
+        (self.home / "state" / "adapters" / "demo.py").write_text(
+            DEMO_ADAPTER + f"def probe():\n    import json\n    return json.load(open({str(probed)!r}))\n")
+        probed.write_text(json.dumps({"running": True, "summary": "runs from /w", "served_from": ["/w"], "facts": {}}))
+        def stack(who, *args, ok=True):
+            return self.cli(who, "lease", "demo-stack", *args, ok=ok, adapters="demo").stdout
+        for s in "AB":
+            self.hook(s, "session-start")
+        stack("A", "acquire", "--for-user", "--ttl", "20m", "--purpose", "a short look")
+        stack("B", "join", "--est", "30", "--purpose", "waits")
+        with self.db() as db:
+            db.execute("UPDATE sessions SET last_seen = last_seen - 13 * 3600 WHERE id LIKE 'human:%'")
+        self.assertIn("held by the user", stack("B", "status"), "it lasts as long as was asked, however quiet they are")
+        with self.db() as db:
+            db.execute("UPDATE sessions SET last_seen = ?", (time.time(),))
+            self.assertAlmostEqual(db.execute("SELECT expires FROM leases").fetchone()[0] - time.time(), 20 * 60, delta=30)
+            db.execute("UPDATE leases SET expires = ?", (time.time() - 5,))  # the stack still runs, and they were here just now
+        self.assertIn("free (last lease, the user's, lapsed)", stack("B", "status"))
+        self.assertIn("is first in the queue", stack("A", "acquire", "--for-user", ok=False), "more time was not asked for in time")
+        out = stack("B", "wait", "--timeout", "1")
+        self.assertIn("took over from the user, whose lease had lapsed", out)
+        self.assertIn("you must tell them in your reply that you took it", out)
+        self.hook("B", "post-tool", tool_name="Bash", tool_input={"command": "ls"})
+        self.assertNotIn("must tell them", stack("B", "acquire"), "said once")
+
+    def test_a_person_in_a_terminal_holds_a_lease_as_the_user(self):
+        self.hook("A", "session-start")
+        self.cli("A", "lease", "other", "acquire", "--for-user")
+        env = self.env(None)
+        def terminal(*args):
+            return subprocess.run([sys.executable, str(BIN), *args], capture_output=True, text=True, env=env, cwd=self.cwd).stdout
+        self.assertIn("for 120m", terminal("lease", "box", "acquire"))  # they took it in a terminal themselves
+        self.assertIn("held by the user until", self.cli("A", "lease", "box", "acquire", ok=False).stdout)
+        self.assertIn("-terminal", self.cli("A", "who").stdout, "a terminal is listed")
+        self.assertIn("box: held by the user since", self.cli("A", "who").stdout, "no adapter reports it")
+        self.assertIn("box: held by the user since", self.hook("B", "session-start"))
+        terminal("lease", "box", "renew")
+        with self.db() as db:
+            self.assertAlmostEqual(db.execute("SELECT expires FROM leases WHERE resource = 'box'").fetchone()[0] - time.time(), 7200, delta=30)
+        self.assertIn("released box", terminal("lease", "box", "release", "--result", "done"))
+        self.cli("A", "lease", "box", "acquire")
+        terminal("lease", "box", "join", "--est", "3h", "--purpose", "mine next")
+        self.cli("B", "lease", "box", "join", "--est", "30", "--purpose", "b")
+        self.cli("A", "lease", "box", "join", "--est", "30", "--purpose", "a, last")
+        self.cli("A", "lease", "box", "release", "--result", "x")
+        self.assertIn("for 180m for the user: mine next", self.cli("A", "lease", "box", "acquire", "--for-user").stdout, "their own turn")
+        with self.db() as db:
+            self.assertEqual([s for s, in db.execute("SELECT session FROM queue ORDER BY id")], ["sid-B", "sid-A"], "A keeps its own")
+        self.assertIn("next: ", self.cli("A", "lease", "box", "release", "--for-user", "--result", "done").stdout)
+        self.cli("B", "lease", "box", "acquire")
+        with self.db() as db:
+            db.execute("UPDATE sessions SET last_seen = last_seen - 13 * 3600 WHERE id LIKE 'human:%'")
+        self.cli("A", "who")
+        self.cli("A", "lease", "box", "acquire", "--for-user", ok=False)
+        self.assertNotIn("-terminal", self.cli("A", "who").stdout, "a closed terminal does not come back")
+
     def test_a_change_stays_listed_until_it_is_undone(self):
         for s in "AB":
             self.hook(s, "session-start")
@@ -603,6 +748,8 @@ class Switchboard(unittest.TestCase):
         seen = "UPDATE ledger SET observed = ? WHERE kind = 'release'"
         self.assertIn("MISMATCH", but(seen, json.dumps({"running": False, "served_from": []})), "it was down when the lease ended")
         self.assertIn("MISMATCH", but(seen, json.dumps({"running": True, "served_from": ["/other"]})))
+        self.assertIn("MISMATCH", but("INSERT INTO leases (resource, holder, holder_name, since, expires)"
+                                      " VALUES ('demo-stack', 'human:u', 'the user', 1, 2)"), "the user had it last, and may still use it")
         self.assertIn("MISMATCH", but("UPDATE sessions SET pid = (SELECT pid FROM sessions WHERE id = 'sid-A') WHERE id = 'sid-C'"),
                       "the holder's process lives on after /clear")
         # A kicked holder that is live: the kick is another, ended session's entry.
@@ -976,6 +1123,9 @@ class Switchboard(unittest.TestCase):
             ("python3 /p/bin/switchboard lease demo-stack wait && cd x && make up 2>&1 | tail -3", "allow"),
             (f"{take}; make up", "deny"),  # runs without the lease when the acquire fails, like the next five
             (f"{take} && true || make up", "deny"),
+            (f"{take} && make up --force", "allow"),
+            (f"{take} --for-user && make up", "deny"),  # then the user holds it
+            (f"{take} --for && make up", "deny"),
             (f"{take} | tail -1 && make up", "deny"),
             (f"{take} && true\nmake up", "deny"),
             (f"{take} && true & make up", "deny"),
@@ -1332,7 +1482,7 @@ class InProcess(unittest.TestCase):
                             (self.b["id"], self.b["name"]))
             return self.facts
         self.sb.observe = hijack
-        args = type("Args", (), {"resource": "box", "action": "release", "result": "done", "state": "NOT checked"})()
+        args = type("Args", (), {"resource": "box", "action": "release", "result": "done", "state": "NOT checked", "for_user": False})()
         with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "sid-A"}):
             with self.assertRaises(SystemExit) as ctx:
                 self.sb.cmd_lease(args)
