@@ -73,6 +73,9 @@ with a review.
 | `dual-review show <run> [id]` | prints the findings, what was argued, and the open step |
 | `dual-review runs [--open]` | lists the runs, or the unfinished ones of the last 14 days |
 | `dual-review settings` | prints the settings in force |
+| `dual-review score`, `misses` | what became of the posted comments, and what others found that the reviewers had not |
+| `dual-review lessons <owner/repo>` | what the reviewers are told about a repository |
+| `dual-review replay claude\|codex` | tries another model or brief on old PRs with known answers |
 
 The agent writes two small files into the run folder: `pairs.json` (which findings are the same)
 and `decisions.json` (what becomes of each). A blocker the reviewers did not settle can only become
@@ -85,3 +88,16 @@ after both texts are saved in the run folder; one you wrote or edited stays, and
 `submit` publishes: one draft and one word per call. It refuses when another draft has taken its place,
 when the PR is over, and when its change is no longer the reviewed one. It prints what becomes public,
 and records it in the run folder.
+
+## Are the reviews any good?
+
+The answers to its comments on GitHub say it. `dual-review score` counts, for the last 30 days (`--days N`), which comments were
+fixed, agreed to, declined or left without an answer, by month, model and category, and lists the declined blockers.
+Authors also fix small things to be polite, so it shows beside them what the reviewers missed: comments of other people
+and bots on the same code that an answer confirmed. `dual-review misses` lists those.
+
+**Lessons.** What authors declined twice, and what was missed twice, can become a line in a small file per repository. The
+agent proposes it; the reviewers read it only after you approved it.
+
+**Replay.** `dual-review replay claude --model <model>` gives old PRs with known answers to another model, or `--brief <file>`
+to other instructions, and counts what it finds again. It prints the price and starts only with `--go`.

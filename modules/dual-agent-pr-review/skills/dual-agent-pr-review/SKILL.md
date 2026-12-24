@@ -1,7 +1,7 @@
 ---
 name: dual-agent-pr-review
 description: Review a GitHub PR with two independent CLI reviewers (Claude Code and Codex, Claude Sonnet or Antigravity) in parallel, then reconcile their findings into one evidence-backed consensus set. Also lists the review drafts it left that the user has not sent, and sends one on the user's word ("approve 123").
-argument-hint: "<PR url or number> [— review instructions] [claude:<model>/<effort>] [codex:<model>/<effort> | sonnet | agy:<model>] [force] [no-post]"
+argument-hint: "drafts | score | misses | <PR url or number> [— review instructions] [claude:<model>/<effort>] [codex:<model>/<effort> | sonnet | agy:<model>] [force] [no-post]"
 allowed-tools: Read, Grep, Glob, Bash, Write, Edit, WebFetch
 user-invocable: true
 harness: [claude]
@@ -21,6 +21,7 @@ When the user only wants to see or send drafts, go straight to its step 5.
 
 ## Parsing `$ARGUMENTS`
 
+- `score`, `misses`, `lessons` or `replay` is no PR: read `${CLAUDE_SKILL_DIR}/references/score.md` instead.
 - The PR is a full URL or a bare number. If none is given, ask for one; everything else has a default.
 - What follows an em/en dash or `--` is the user's review instruction: pass it **verbatim** as `--task`.
 - `start` picks the second reviewer (the peer): Codex for the first review of a PR of 300 or more changed lines while the

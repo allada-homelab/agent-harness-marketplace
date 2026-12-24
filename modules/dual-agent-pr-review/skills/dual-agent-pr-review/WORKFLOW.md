@@ -7,6 +7,7 @@ with `dual-review next <run>`. The rules for your judgment are in `SKILL.md`. Re
 - `references/own-pr.md`: the PR's author is the user.
 - `references/re-review.md`: this PR was reviewed before, or `start` says ALREADY REVIEWED.
 - `references/failures.md`: a reviewer has no result, or its answer looks odd.
+- `references/score.md`: the user asks how good the reviews are, wants them better, or thinks of another model.
 
 Run `start` and `next` in the background (`run_in_background: true`): a round takes 1 to 6 minutes. Open their output file with the Read
 tool, since it can be longer than a shell result may be.

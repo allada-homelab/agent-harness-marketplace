@@ -759,6 +759,7 @@ cmd_prepare() {
   python3 "$SKILL_DIR/scripts/pr_facts.py" libraries "$src_repo" "$wt" "$run_dir/changed_files.txt" "$run_dir/libraries.md" \
     > "$run_dir/context_repos.txt" || echo "The libraries could not be listed." > "$run_dir/libraries.md"
   local questions; questions=$(python3 "$SKILL_DIR/scripts/pr_facts.py" questions "$run_dir/diff.patch") || questions=""
+  questions+=$'\n\n'$(python3 -B "$SKILL_DIR/scripts/lessons.py" "$owner_repo")
 
   info "looking for related PRs…"
   local related_note=""
@@ -844,10 +845,9 @@ repository is tagged \`INFERRED:\` in \`evidence\`, which keeps its finding non-
        PR_CHANGED: .changedFiles, PR_ADDITIONS: .additions, PR_DELETIONS: .deletions,
        MERGE_BASE: $mb, RUN_DIR: $rd, ID_PREFIX: $id, TASK: $task,
        STACKED_NOTE: $stacked, RELATED_NOTE: $related, PRIOR_NOTE: $prior, CONTEXT_NOTE: $context, QUESTIONS_NOTE: $questions}' \
-      <<<"$meta" > "$run_dir/round1/.values.json"
-    fill_template "$SKILL_DIR/references/review-brief.md" "$run_dir/round1/.values.json" > "$run_dir/round1/$who.prompt.md"
+      <<<"$meta" > "$run_dir/round1/values.json"  # `replay` fills another brief from it
+    fill_template "$SKILL_DIR/references/review-brief.md" "$run_dir/round1/values.json" > "$run_dir/round1/$who.prompt.md"
   done
-  rm -f "${run_dir:?}/round1/.values.json"
 
   info "base=$base_ref  merge-base=$merge_base  stacked=$stacked"
   info "existing comments: $n_comments total, $n_live unresolved and current (status bots left out)"
