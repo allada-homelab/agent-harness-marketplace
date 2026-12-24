@@ -9,7 +9,6 @@ Every step is found from the files of the run folder, so another session can go 
 
 import argparse
 import json
-import os
 import re
 import signal
 import subprocess
@@ -19,42 +18,22 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import docket
+import drafts
+from base import RUNS, dump, gh, start_time, stop
 
 SKILL = Path(__file__).resolve().parents[1]
 SCRIPT = str(SKILL / "scripts" / "dual_review.sh")
-RUNS = Path(os.environ.get("DUAL_REVIEW_RUNS") or Path.home() / ".claude/dual-review/runs")
 SCHEMAS = {"round1": "findings", "comments_round": "comment-verdicts", "round2": "verdicts", "round3": "verdicts"}
 # What the judge writes for a finding that goes on the PR, worst first, and the label it gets there.
 LABELS = {"blocking": "Blocking", "unresolved": "Open question", "needs-check": "Non-blocking", "non-blocking": "Non-blocking"}
-
-
-def stop(message):
-    sys.stdout.flush()
-    sys.exit(message)
 
 
 def script(*args, **kwargs):
     return subprocess.run(["bash", SCRIPT, *map(str, args)], check=False, text=True, **kwargs)
 
 
-def gh(*args):
-    done = subprocess.run(["gh", *args], check=False, text=True, capture_output=True)
-    if done.returncode:
-        stop(f"gh {' '.join(args[:3])}: {done.stderr.strip()} {done.stdout.strip()}")
-    return done.stdout
-
-
 def me():
     return gh("api", "user", "--jq", ".login").strip()
-
-
-def dump(value):
-    return json.dumps(value, indent=2, ensure_ascii=False)
-
-
-def start_time(folder):
-    """When a run started, `YYYYmmdd-HHMMSS`: its folder's name says so."""
-    return re.search(r"\d{8}-\d{6}", folder.name)[0]
 
 
 class Run:
@@ -349,11 +328,6 @@ def posted(decision):
     return decision["as"] in LABELS and not decision.get("thread") and not decision.get("left_out")
 
 
-def holds_up(decision):
-    """True for what should be settled before the merge, whether this review says it or a thread on the PR already does."""
-    return decision["as"] in ("blocking", "unresolved") and not decision.get("left_out")
-
-
 def title(row, decision):
     return decision.get("title") or row.lead()["title"]
 
@@ -445,7 +419,8 @@ def draft(run, decided, body, login):
         index.append(f"- **{label}:** {title(row, decision)} (`{spot[0]}:{spot[1]}`)")
     if lost:
         refuse(run, lost)
-    raised = [f"- **{LABELS[d['as']]}**, already raised in {d['thread']}: {title(row, d)}" for row, d in decided if holds_up(d) and d.get("thread")]
+    raised = [f"- **{LABELS[d['as']]}**, already raised in {d['thread']}: {title(row, d)}" for row, d in decided
+              if d["as"] in ("blocking", "unresolved") and d.get("thread") and not d.get("left_out")]
     if index:
         top = [", ".join(f"{n} {label.lower()}" for label, n in Counter(labels).items()) + ". Details are in the inline comments.", *body, "", *index, *raised]
     else:
@@ -460,10 +435,7 @@ def held_back(run, state, login, asked):
         return f"the PR is {state.lower()}"
     reviews = gh("api", "--paginate", f"repos/{run.owner_repo}/pulls/{run.number}/reviews", "--jq",
                  ".[] | {state, html_url, submitted_at, login: .user.login}")
-    mine = [review for review in map(json.loads, reviews.splitlines()) if review["login"] == login]
-    waiting = [review["html_url"] for review in mine if review["state"] == "PENDING"]
-    if waiting:
-        return f"the user has an unsent draft on this PR already, {waiting[0]}: show it, and run finish again once they sent or deleted it"
+    mine = [review for review in map(json.loads, reviews.splitlines()) if review["login"] == login and review["state"] != "PENDING"]
     if any(review["state"] == "APPROVED" for review in mine):
         return "the user already approved this PR"
     since = datetime.strptime(start_time(run.dir), "%Y%m%d-%H%M%S").timestamp()
@@ -527,7 +499,7 @@ def finish(run, post):
     if unknown:
         stop(f"not a finding that goes on the PR: {', '.join(sorted(unknown))}")
     review = None if own else draft(run, decided, decisions.get("body", []), login)
-    text, reason = ledger(run, decided, decisions.get("notes", [])), None
+    text, reason, old, notes = ledger(run, decided, decisions.get("notes", [])), None, None, [run.pr["title"]]
     if own:
         reason = "it is the user's own PR"
     elif answer and not asked:
@@ -538,16 +510,23 @@ def finish(run, post):
         if not (run.dir / "comments.json").exists():
             stop(f"GitHub did not give the PR's comments, so the draft may repeat one: run `dual-review next {run.dir}`, which asks again.")
         now = json.loads(gh("pr", "view", run.pr["url"], "--json", "state,headRefOid"))
+        if now["headRefOid"] != run.pr["headRefOid"]:
+            notes.append("the author pushed since")
         reason = held_back(run, now["state"], login, asked)
         if not reason:
             review["commit_id"], reason = commit_for(run, now["headRefOid"], decided, decisions.get("head"))
+        if not reason:
+            old, reason = drafts.in_the_way(run.pr["url"])
         if reason and answer:
             stop(f"Nothing new is posted: {reason}.")
         if not reason:
             (run.dir / "review.json").write_text(dump(review))
+            if old:
+                drafts.remove(old, run.dir)
             answer = json.loads(gh("api", f"repos/{run.owner_repo}/pulls/{run.number}/reviews", "--method", "POST", "--input", str(run.dir / "review.json")))
             (run.dir / "posted.json").write_text(dump(answer))
     outcome = f"nothing: {reason}" if reason else f"{answer['state']} review {answer['html_url']} (id {answer['id']}), {len(run.read('review.json')['comments'])} comment(s)"
+    outcome += f", in place of the user's unsent draft of {old.created[:10]}, which they had not changed" if old else ""
     final.write_text(f"{text}\nPosted: {outcome}\n")
     script("cleanup", run.dir, stdout=subprocess.DEVNULL)
     print(final.read_text())
@@ -556,12 +535,14 @@ def finish(run, post):
                  for row, d in decided if posted(d)]
         print("\n".join([f"Offer the user this fix list; {SKILL}/references/own-pr.md says what to do when they say fix.", *fixes]) if fixes else "Nothing to fix.")
     elif reason:
-        print("The draft:\n" + "\n\n".join([review["body"], *(f"{c['path']}:{c['line']}\n{c['body']}" for c in review["comments"])]))
+        print("The draft:\n" + drafts.text(review["body"], review["comments"]))
     elif answer["state"] != "PENDING":
         stop(f"ERROR: GitHub reports the review as {answer['state']}, not as a draft. Tell the user now.")
     else:
-        event = "Request changes" if any(holds_up(d) for _, d in decided) else "Approve"
-        print(f"Only the user sees this draft: the PR's Files changed tab, under Finish your review. Recommend: {event}.")
+        sent = run.read("review.json")
+        print("Only the user sees this draft. Give them this line; their one word for this PR sends it:\n"
+              + drafts.offer(answer["html_url"], sent["body"], sent["comments"], notes)
+              + f"\n`dual-review submit {answer['html_url']} {'|'.join(drafts.WORDS)}`")
 
 
 # ── the commands ──
@@ -624,6 +605,10 @@ def main():
     choice.add_argument("--no-post", dest="post", action="store_false", help="the user wants nothing posted")
     p = commands.add_parser("runs", help="list the runs, newest first")
     p.add_argument("--open", action="store_true", help="only the unfinished ones of the last 14 days")
+    commands.add_parser("drafts", help="list the drafts on GitHub that the user has not sent yet")
+    p = commands.add_parser("submit", help="send one draft; only on the user's own word for that PR")
+    p.add_argument("draft", help="its link, as `drafts` and `finish` print it")
+    p.add_argument("word", choices=drafts.WORDS)
     args, flags = parser.parse_known_args()
     if flags and args.command != "start":
         parser.error(f"unknown: {' '.join(flags)}")
@@ -635,6 +620,10 @@ def main():
         show(args.run, args.id)
     elif args.command == "finish":
         finish(Run(args.run), args.post)
+    elif args.command == "drafts":
+        drafts.show()
+    elif args.command == "submit":
+        drafts.submit(args.draft, args.word)
     else:
         runs(args.open)
 

@@ -1,6 +1,6 @@
 {
   "name": "dual-agent-pr-review",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Review a GitHub PR with Claude Code and a second reviewer (Codex, Claude Sonnet or Antigravity) in parallel, then reconcile their findings into one consensus set.",
   "author": {
     "name": "David Allada",
