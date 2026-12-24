@@ -50,7 +50,8 @@ it never publishes a review.
 GitHub keeps one draft per person and PR. `finish` replaces yours when it still has this tool's words,
 after both texts are saved in the run folder; one you wrote or edited stays, and you are asked. Only
 `submit` publishes: one draft and one word per call. It refuses when another draft has taken its place,
-when the PR is over, and when its change is no longer the reviewed one. It prints what becomes public, and records it in the run folder.
+when the PR is over, and when its change is no longer the reviewed one. It prints what becomes public,
+and records it in the run folder.
 
 Requires the `claude`, `gh`, `jq` and `python3` CLIs on `PATH`, plus `codex` or `agy` when that is the second reviewer.
 
