@@ -54,7 +54,8 @@ elif args[:2] == ["api", "graphql"]:
         for alias, number in re.findall(r"(p\d+): .*?number: (\d+)", args[-1]):
             nodes = [drafts[number]] if number in drafts else []
             more = json.loads((root / f"pr{number}.json").read_text()) if number != "7" else {}
-            data[alias] = {"pullRequest": {**pr, **more, "reviews": {"nodes": nodes}} if more is not None else None}
+            given = more is not None and not (root / "hide").exists()
+            data[alias] = {"pullRequest": {**pr, **more, "reviews": {"nodes": nodes}} if given else None}
         print(json.dumps({"data": data}))
         sys.exit("gh: Could not resolve" if any(v["pullRequest"] is None for v in data.values()) else 0)
     show(json.loads((root / "comments.json").read_text()))

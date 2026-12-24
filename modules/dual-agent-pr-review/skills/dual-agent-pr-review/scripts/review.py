@@ -542,7 +542,7 @@ def finish(run, post):
         sent = run.read("review.json")
         print("Only the user sees this draft. Give them this line; their one word for this PR sends it:\n"
               + drafts.offer(answer["html_url"], sent["body"], sent["comments"], notes)
-              + f"\n`dual-review submit {run.pr['url']} {'|'.join(drafts.WORDS)}`")
+              + f"\n`dual-review submit {answer['html_url']} {'|'.join(drafts.WORDS)}`")
 
 
 # ── the commands ──
@@ -607,7 +607,7 @@ def main():
     p.add_argument("--open", action="store_true", help="only the unfinished ones of the last 14 days")
     commands.add_parser("drafts", help="list the drafts on GitHub that the user has not sent yet")
     p = commands.add_parser("submit", help="send one draft; only on the user's own word for that PR")
-    p.add_argument("pr", help="URL or number")
+    p.add_argument("draft", help="its link, as `drafts` and `finish` print it")
     p.add_argument("word", choices=drafts.WORDS)
     args, flags = parser.parse_known_args()
     if flags and args.command != "start":
@@ -623,7 +623,7 @@ def main():
     elif args.command == "drafts":
         drafts.show()
     elif args.command == "submit":
-        drafts.submit(args.pr, args.word)
+        drafts.submit(args.draft, args.word)
     else:
         runs(args.open)
 

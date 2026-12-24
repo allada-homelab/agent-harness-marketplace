@@ -28,7 +28,7 @@ with a review.
 | `dual-review next <run>` | goes on up to the next judgment: later rounds, a side that failed |
 | `dual-review finish <run>` | checks the decisions, writes the ledger, leaves a pending draft on someone else's PR |
 | `dual-review drafts` | lists every draft you have not sent yet: age, what it recommends, whether the author pushed since or the PR is over |
-| `dual-review submit <PR> approve\|comment\|changes` | sends one draft, on your word for that PR |
+| `dual-review submit <link> approve\|comment\|changes` | sends one draft, on your word for that PR; the link is the draft's own |
 | `dual-review show <run> [id]` | prints the findings, what was argued, and the open step |
 | `dual-review runs [--open]` | lists the runs, or the unfinished ones of the last 14 days |
 
@@ -40,8 +40,8 @@ it never publishes a review.
 
 GitHub keeps one draft per person and PR. `finish` replaces yours when it still has this tool's words,
 after both texts are saved in the run folder; one you wrote or edited stays, and you are asked. Only
-`submit` publishes: one PR and one word per call. It refuses when the PR is over or its change is no
-longer the reviewed one, prints what becomes public, and records it in the run folder.
+`submit` publishes: one draft and one word per call. It refuses when another draft has taken its place,
+when the PR is over, and when its change is no longer the reviewed one. It prints what becomes public, and records it in the run folder.
 
 Requires the `claude`, `gh`, `jq` and `python3` CLIs on `PATH`, plus `codex` or `agy` when that is the second reviewer.
 
