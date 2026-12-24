@@ -161,6 +161,17 @@ def test_a_usage_limit_stops_before_or_at_the_judge(world, index, capsys, monkey
     assert reports(world) == 0
 
 
+def test_calls_that_always_fail_do_not_hold_back_the_report(world, index, capsys, monkeypatch):
+    monkeypatch.setattr(mn, "CALL_SESSIONS", 1)
+    for day in (1, 2, 3):
+        talk(index, f"day{day}", ended=f"2026-06-0{day}T00:00:00Z")
+    index.close()
+    world.answers(read(), REFUSED, REFUSED, judged(change("F1")))
+
+    out = run(world, capsys, rc=1)
+    assert "two calls in a row gave nothing usable" in out and "## 1. Run the linter" in out
+
+
 def test_a_report_paid_from_credits_is_kept_and_said(world, index, capsys):
     talk(index, "one")
     index.close()
@@ -248,15 +259,49 @@ def test_a_continued_session_and_a_second_copy_count_once(world, index):
     assert [event[1:] for event in line.events] == [("first", "first", 4), ("first", "again", 6)]
 
 
-def test_the_window_holds_for_failures_and_findings(world, index, capsys):
+def test_the_example_of_a_session_with_two_logs_opens(world, index, capsys):
+    for n in range(4):
+        failing(index, f"s{n}", ended=f"2026-06-0{n + 1}T00:00:00Z")
+    index.conn.execute("UPDATE sessions SET native_id = 's2' WHERE native_id = 's3'")
+    index.close()
+    world.answers(answer(*(entry(s=f"S{i}") for i in range(1, 5))), judged(change("T1")))
+
+    out = run(world, capsys)
+    assert f"--dest {world.root} expand`." in out and "- **Example:** `expand 3 4`" in out
+    assert rv.main(["--dest", str(world.root), "expand", "3", "4"]) == 0
+    assert "no such table users" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("status", ["[exit code: 1]", "Command exited with code 1"])
+def test_dsh_and_pi_name_the_exit_code_last(world, index, status):
+    for n, body in enumerate(["", "", "", "building the target\nerror: bad flag --x\n\n"]):
+        failing(index, f"s{n}", said=body + status, tool="bash")
+    index.close()
+
+    [line] = mr.failures(rv.connect(world.root), None)  # and none for the silent ones
+    assert line.text == "bash: error: bad flag --x"
+
+
+def test_a_script_and_its_workers_are_not_the_users(world, index):
+    talk(index, "script", kind="scripted")
+    failing(index, "worker", kind="subagent", parent="script")
+    index.close()
+    assert mr.failures(rv.connect(world.root), None) == []
+
+
+def test_the_window_holds_for_all_but_what_was_read_here_and_not_reported(world, index, capsys):
     for n in range(3):
         failing(index, f"s{n}")
     index.close()
-    world.answers(read(n=3), REFUSED)
+    world.answers(read(n=3), LIMIT)
     run(world, capsys, rc=1)
+    with world.store() as fconn:  # one that another skill read
+        fconn.execute("INSERT INTO runs (skill, model, started_at, args)"
+                      " VALUES ('transcript-analyze', 'm', 'now', '{}')")
+        fconn.execute("UPDATE session_analyses SET run_id = 2 WHERE native_id = 's0'")
 
-    world.answers()
-    assert "no report: nothing went wrong" in run(world, capsys, "--days", "30")
+    world.answers(judged(change("F1")))  # days later they are older than the window
+    assert "judging 2 findings and 0 failures" in run(world, capsys, "--days", "30")
 
 
 def test_a_problem_the_readers_named_in_several_sessions_is_a_finding(world, index, capsys):
@@ -364,7 +409,12 @@ def test_the_report_says_what_was_not_read(world, index, capsys, monkeypatch):
 def test_control_characters_do_not_reach_the_terminal(world, index, capsys):
     talk(index, "one")
     index.close()
-    world.answers(read(), judged(change("F1", title="a\x1b[31mb\u2028c\u0007d")))
+    broken = answer(text="API Error: \x1b]0;title\u0007", is_error=True)
+    world.answers(broken)
+    assert "API Error: ]0;title" in (first := run(world, capsys, rc=1)) and "\x1b" not in first
+    world.answers(read(), broken)
+    assert "API Error: ]0;title" in (second := run(world, capsys, rc=1)) and "\x1b" not in second
+    world.answers(judged(change("F1", title="a\x1b[31mb\u2028c\u0007d")))
 
     out = run(world, capsys)
     assert "## 1. a[31mb cd" in out and "\x1b" not in out + report(world)

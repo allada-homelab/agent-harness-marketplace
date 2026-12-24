@@ -26,12 +26,11 @@ first refresh after an update several more.
 - Sonnet reads the newest sessions first until the next call would pass `--limit` (default 10
   dollars, the report included). The rest waits for the next run.
 - Code then counts each failed call and hook message that came back in three sessions or more,
-  and one Opus call proposes at most ten changes from that and the new findings. The report is
-  printed, and written with the whole table to `<cache>/work/run-<id>/report.md`.
+  and one Opus call, asked for at most ten, proposes changes from that and the new findings.
+  The report is printed, and written with the whole table to `<cache>/work/run-<id>/report.md`.
 - `--known` names the user's list of known problems, when they keep one: a JSON file, or a
   folder of them, whose `items` have a `title`, a `status` (`fixed`, `shipped` or `works`;
-  `dropped` or `refuted`; else open) and, when fixed, the `version` and the UTC time `at`. What was
-  last seen before its fix goes under "Already fixed".
+  `dropped` or `refuted`; else open) and, when fixed, the `version` and the UTC time `at`.
 
 Each call is recorded when it returns: after a stop, the same command goes on from there and
 reads nothing twice. Exit 1 is a run that stopped, left a session without an answer, or has no
@@ -41,10 +40,9 @@ It uses the user's claude.ai plan. It stops before it spends anything when an AP
 or a cloud provider would pay, and after the first call that used paid usage credits, so that
 one call may be charged. Pass `--allow-paid` only when the user says so.
 
-Workers' own transcripts are counted, not read: for one in depth use `transcript-analyze`.
-
 Open each change's example with the `expand` command the report names before you pass the
-report on, and say which ones do not show the problem. Then go to "After the report".
+report on, and say which ones do not show the problem. Workers' own transcripts are counted,
+not read: for one in depth use `transcript-analyze`.
 
 ## Without `claude`: dispatch readers
 

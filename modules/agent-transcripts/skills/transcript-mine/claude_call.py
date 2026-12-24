@@ -46,6 +46,11 @@ def account() -> tuple[str, bool]:
             f" {status.get('apiProvider')}, billed per token"), False
 
 
+def printable(text: str) -> str:
+    """Without the control characters a transcript or an answer can hold: a terminal obeys them."""
+    return "".join(c for c in text if c.isprintable() or c == "\n")
+
+
 def loads(text: str):
     """JSON, with `?` for half a surrogate pair, which sqlite and stdout refuse."""
     return json.loads(json.dumps(json.loads(text), ensure_ascii=False).encode("utf-8", "replace"))
@@ -82,9 +87,10 @@ def ask(model: str, system: str, text: str) -> Answer:
             credits |= bool(info.get("isUsingOverage"))
             rejected = info.get("status") == "rejected"
     if result is None:
-        return Answer(error=done.stderr.strip()[-500:] or f"exit {done.returncode}, no result")
+        return Answer(error=printable(done.stderr.strip()[-500:])
+                      or f"exit {done.returncode}, no result")
     failed, text = bool(result.get("is_error")), result.get("result") or ""
-    return Answer(error=(text or result.get("subtype")) if failed else "",
+    return Answer(error=printable(text or result.get("subtype") or "failed") if failed else "",
                   text="" if failed else text, dollars=result.get("total_cost_usd") or 0.0,
                   model=model, credits=credits, refused=failed and rejected)
 

@@ -227,8 +227,8 @@ def record(fconn, run_id: int, piece: Piece, analysis: dict) -> None:
 
 def read(conn, fconn, pieces: list[Piece], args, limit: float) -> tuple[str, float, list, set]:
     """Make the calls one after another. One that gives nothing usable is skipped, two in a row
-    stop the run. Returns (what stopped it, dollars spent, what was read, sessions without an
-    answer)."""
+    end the reading. Returns (why no other call may follow, dollars spent, what was read,
+    sessions without an answer)."""
     run_id, spent, total, lost, done, failed, stop = None, 0.0, 0, 0, [], set(), ""
     in_a_row = 0
     calls = packed(pieces)
@@ -268,9 +268,8 @@ def read(conn, fconn, pieces: list[Piece], args, limit: float) -> tuple[str, flo
             in_a_row += 1
             line = f"nothing usable, {cost}: {answer.error or 'not the answer it was asked for'}"
         print(f"call {n}/{len(calls)}: {line}", flush=True)
-        stop = stopped(answer, args.allow_paid) or (
-            "two calls in a row gave nothing usable" if in_a_row == 2 else "")
-        if stop:
+        stop = stopped(answer, args.allow_paid)
+        if stop or in_a_row == 2:
             break
     print(f"read {len({piece.session for piece in done} - failed)} sessions, {total} findings,"
           f" ${spent:.2f} at list price" + (f", run id {run_id}" if run_id else ""))
@@ -278,8 +277,9 @@ def read(conn, fconn, pieces: list[Piece], args, limit: float) -> tuple[str, flo
         print(f"{lost} findings dropped: no such quote in what was read")
     if failed:
         print(f"{len(failed)} sessions got no usable answer and stay unread")
-    if stop:
-        print(f"stopped: {stop}\nwhat was read is recorded; the same command goes on from there")
+    if stop or in_a_row == 2:
+        print(f"stopped: {stop or 'two calls in a row gave nothing usable'}\n"
+              "what was read is recorded; the same command goes on from there")
     return stop, spent, done, failed
 
 
@@ -303,8 +303,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--days", type=days, default=30,
                     help="sessions active in the last N days, or `all` (default 30)")
     ap.add_argument("--limit", type=dollars, default=10.0, metavar="DOLLARS",
-                    help="stop before this much at list price (default 10); the rest waits for"
-                         " the next run")
+                    help="stop before this much at list price, the report's share of"
+                         f" {mine_report.JUDGE_DOLLARS} included (default 10); the rest waits"
+                         " for the next run")
     ap.add_argument("--known", type=Path, metavar="PATH",
                     help="problems already known, a JSON file or a folder of them: the report"
                          " leaves out what a newer fix or a decision covers")

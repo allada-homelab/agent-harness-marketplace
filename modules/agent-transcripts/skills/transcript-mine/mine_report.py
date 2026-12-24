@@ -12,12 +12,13 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from claude_call import answered, ask, short, stopped
+from claude_call import answered, ask, printable, short, stopped
 from review import (CWD_RESET, HOOK_ROW, SAME_CHARS, SEVERITIES, cell, continued_from,
                     load_findings, now_iso, one_line, relocated, root_session, session_id_of,
                     thread_start, whole_analyses, work_dir, write_private)
@@ -25,6 +26,8 @@ from review import (CWD_RESET, HOOK_ROW, SAME_CHARS, SEVERITIES, cell, continued
 REVIEW = Path(__file__).resolve().parent.parent / "transcript-review/review.py"
 JUDGE = "opus"
 SKILL = "transcript-mine-report"  # the `runs` row that says up to where a report went
+READ_HERE = """SELECT id FROM runs
+WHERE skill = 'transcript-mine' AND json_extract(args, '$.extraction') IS NOT NULL"""
 SESSIONS_MIN = 3  # a failure of fewer sessions is no line of the table
 # What the judge may be sent, and what that costs at most, the answer included. Measured on
 # 2026-12-23: 204,000 characters, 776 findings among them, cost $0.48 at list price.
@@ -64,7 +67,7 @@ its `known`."""
 class Evidence:
     """One recorded finding, or one line of the table."""
     text: str
-    events: list[tuple[str, str, str, int]]  # (when, task, session, ord), oldest first
+    events: list[tuple[str, str, str, int]]  # (when, task, what `expand` takes), oldest first
     counted: bool = False  # by code, in the index; a reader found the others
     acted: bool = False  # a finding: the user had to do something because of it
     severity: str = ""  # a finding's
@@ -75,7 +78,9 @@ MASKS = [(re.compile(pattern), mask) for pattern, mask in (
     (r"\b[0-9a-f]{7,40}\b", "<id>"), (r"\d+", "<n>"),
     (r"\"[^\"]{0,80}\"|'[^']{0,80}'|`[^`]{0,80}`", "<text>"))]
 BLOCKED = re.compile(r"\S+ hook error: (?:\[[^\]]*\]: )?")
-EXIT_CODE = re.compile(r"\AExit code \d+\s*")
+# Claude Code puts it above a command's output, dsh and pi below.
+EXIT_CODE = re.compile(
+    r"^(?:Exit code \d+|\[exit code:\s*-?\d+\]|Command exited with code \d+)\s*$", re.M)
 FAILED_SQL = """
 SELECT s.harness, s.native_id, m.ord, coalesce(m.ts, s.ended_at, s.started_at, '') AS at, t.name,
   substr(m.text, 1, 1000), substr(m.text, -1000)
@@ -83,7 +88,7 @@ FROM sessions s JOIN (SELECT min(id) AS id FROM sessions GROUP BY harness, nativ
   ON keep.id = s.id
 JOIN messages m ON m.session_id = s.id
 LEFT JOIN tool_calls t ON t.result_message_id = m.id AND t.is_error = 1
-WHERE s.kind != 'scripted' AND (:since IS NULL OR at >= :since)
+WHERE (:since IS NULL OR at >= :since)
   AND (t.id IS NOT NULL OR m.role = 'system' AND m.text LIKE :hint)
 ORDER BY at
 """
@@ -103,7 +108,7 @@ def said(tool: str | None, head: str, tail: str) -> str | None:
     head = re.sub(r"</?tool_use_error>", "", head)
     if hook := HOOK_ROW.match(head) or BLOCKED.match(head):
         who, lines = "hook", head[hook.end():].splitlines()
-    elif EXIT_CODE.match(head):
+    elif EXIT_CODE.search(head) or EXIT_CODE.search(tail):
         who, lines = tool, CWD_RESET.sub("", EXIT_CODE.sub("", tail)).splitlines()[::-1]
     else:
         who, lines = tool, head.splitlines()
@@ -113,9 +118,20 @@ def said(tool: str | None, head: str, tail: str) -> str | None:
     return None
 
 
-def task_of(conn, harness: str, native_id: str) -> str:
-    """The session a task began in: a worker's is its dispatcher's, a continued one's the first."""
-    return thread_start(conn, harness, root_session(conn, harness, native_id))[0]
+def placed(conn, harness: str, native_id: str) -> tuple[str, str, int] | None:
+    """(the session its task began in: a worker's is its dispatcher's, a continued one's the
+    first; what `expand` takes for it; the last ord Claude copied into it from another one).
+    None for a script's session and its workers."""
+    root = root_session(conn, harness, native_id)
+    if conn.execute("SELECT 1 FROM sessions WHERE harness = ? AND native_id = ?"
+                    " AND kind = 'scripted'", (harness, root)).fetchone():
+        return None
+    logs = conn.execute("SELECT count(*) FROM sessions WHERE native_id = ?",
+                        (native_id,)).fetchone()
+    copied = continued_from(conn, harness, native_id)
+    return (thread_start(conn, harness, root)[0],
+            native_id if logs[0] == 1 else str(session_id_of(conn, harness, native_id)),
+            copied[1] if copied else -1)
 
 
 def failures(conn, since: str | None) -> list[Evidence]:
@@ -123,39 +139,43 @@ def failures(conn, since: str | None) -> list[Evidence]:
     count too, which no reader sees; what Claude copied into a continued session does not."""
     from transcripts import HOOK_CONTEXT  # noqa: PLC0415  transcript-ingest
     groups: dict[str, Evidence] = {}
-    placed: dict[tuple, tuple[str, int]] = {}  # session -> (its task, the last ord copied into it)
+    places: dict[tuple, tuple[str, str, int] | None] = {}
     for harness, native_id, ord_, when, tool, head, tail in conn.execute(
             FAILED_SQL, {"since": since, "hint": f"%{HOOK_CONTEXT}%"}):
         session = (harness, native_id)
-        if session not in placed:
-            copied = continued_from(conn, *session)
-            placed[session] = task_of(conn, *session), copied[1] if copied else -1
-        task, copied_to = placed[session]
+        if session not in places:
+            places[session] = placed(conn, *session)
+        if places[session] is None:
+            continue
+        task, opens, copied_to = places[session]
         if ord_ > copied_to and (line := said(tool, head, tail)):
             group = groups.setdefault(masked(line), Evidence("", [], counted=True))
             group.text = one_line(line, SAME_CHARS)  # the newest one's own words
-            group.events.append((when, task, native_id, ord_))
+            group.events.append((when, task, opens, ord_))
     return list(groups.values())
 
 
-def recorded(conn, fconn, since: str | None, after: int) -> list[tuple[str, Evidence]]:
-    """(label, finding) of what went badly in the sessions active since then, from the
-    analyses stored after row `after`."""
+def recorded(conn, fconn, since: str | None, after: int = 0,
+             always: frozenset = frozenset()) -> list[tuple[str, Evidence]]:
+    """(label, finding) of what went badly in the sessions active since then, and in those the
+    runs `always` read, from the analyses stored after row `after`."""
     out = []
-    for (harness, native_id), (*_, body) in whole_analyses(fconn, "id > ?", (after,)).items():
+    for (harness, native_id), (run_id, *_, body) in whole_analyses(
+            fconn, "id > ?", (after,)).items():
         row = conn.execute("SELECT id, coalesce(ended_at, started_at, '') FROM sessions"
                            " WHERE id = ?", (session_id_of(conn, harness, native_id),)).fetchone()
-        if not row or (since and row[1] < since):
+        place = row and placed(conn, harness, native_id)
+        if not place or (since and row[1] < since and run_id not in always):
             continue
+        task, opens, _ = place
         times = dict(conn.execute("SELECT ord, ts FROM messages WHERE session_id = ?", row[:1]))
-        task = task_of(conn, harness, native_id)
         for item in relocated(conn, row[0], harness, body["went_badly"]):
             at, acted = times.get(item["ord"]) or row[1], bool(item.get("user_acted"))
             severity = item.get("severity", "medium")  # older records have none
             out.append((item["label"], Evidence(
                 f"{severity}{', the user had to act' if acted else ''} |"
                 f" {item.get('subject') or item['category']} | {item['label']}: {item['note']}",
-                [(at, task, native_id, item["ord"])], acted=acted, severity=severity)))
+                [(at, task, opens, item["ord"])], acted=acted, severity=severity)))
     return out
 
 
@@ -214,7 +234,7 @@ def question(findings: dict, lines: dict, known: dict) -> str:
     out += [f"{key} | {item.get('status', 'open')} | {item['target']} |"
             f" {one_line(item['title'], 200)}" for key, item in known.items()]
     out += ["", "FINDINGS: id | session | date | severity | subject | what happened"]
-    out += [f"{key} | {item.events[0][1][:8]} | {item.events[0][0][:10]} |"
+    out += [f"{key} | {item.events[0][1][-8:]} | {item.events[0][0][:10]} |"
             f" {one_line(item.text, 600)}" for key, item in findings.items()]
     return "\n".join(out) + ANSWER
 
@@ -267,20 +287,15 @@ def described(n: int, change: dict, note: str, evidence: dict) -> list[str]:
     if acted:
         how.append(f"the user had to act in {acted}")
     ids = sorted(sessions(*items))
-    more = f" and {len(ids) - 8} more" if len(ids) > 8 else ""
+    more = f" and {len(ids) - 5} more" if len(ids) > 5 else ""
     return [f"## {n}. {change['title']}", "",
             f"- **Where:** {change['where']}",
             f"- **Problem:** {change['problem']}",
             f"- **Change:** {change['change']}",
             f"- **How often:** {'; '.join(how)}",
             *([f"- **Known:** {note}"] if note else []),
-            f"- **Sessions:** {', '.join(i[:8] for i in ids[:8])}{more}",
+            f"- **Sessions:** {', '.join(ids[:5])}{more}",
             f"- **Example:** `expand {session} {ord_}`", ""]
-
-
-def printable(text: str) -> str:
-    """Without the control characters a transcript or an answer can hold: a terminal obeys them."""
-    return "".join(c for c in text if c.isprintable() or c == "\n")
 
 
 def table_rows(lines: dict) -> list[str]:
@@ -322,8 +337,10 @@ def write(conn, fconn, dest: Path, *, since: str | None, known: list[dict], budg
                 "SELECT coalesce(max(ended_at), '') FROM sessions").fetchone()[0]),
             "analysis": fconn.execute(
                 "SELECT coalesce(max(id), 0) FROM session_analyses").fetchone()[0]}
-    every = recorded(conn, fconn, since, 0)
-    found = recorded(conn, fconn, since, last["analysis"])
+    every = recorded(conn, fconn, since)
+    # What this command read is judged once, also when its session has left the window since.
+    found = recorded(conn, fconn, since, last["analysis"],
+                     frozenset(run_id for run_id, in fconn.execute(READ_HERE)))
     new = [item for _, item in found]
     lines = {f"T{i}": line for i, line in enumerate(
         table(conn, every, found, since, last["at"]), 1)}
@@ -365,7 +382,8 @@ def write(conn, fconn, dest: Path, *, since: str | None, known: list[dict], budg
     out = [f"# What to change, {datetime.now():%Y-%m-%d}", "",
            f"From {len(new)} findings in {len(sessions(*new))} sessions, and {len(lines)} failures"
            f" and hook messages that came back in {SESSIONS_MIN} or more. Judge: {answer.model},"
-           f" ${answer.dollars:.2f} at list price. `expand` is `uv run --script {REVIEW} expand`.", "",
+           f" ${answer.dollars:.2f} at list price. `expand` is"
+           f" `uv run --script {REVIEW} --dest {shlex.quote(str(dest))} expand`.", "",
            *(body or ["Nothing to change.", ""]),
            "## Not in this report", "", *(f"- {line}" for line in unread),
            "- What was active in the last hour waits for the next run.",
