@@ -23,9 +23,9 @@ dual-review start <url-or-number> [--task "<the user's instruction, verbatim>"] 
 
 | Flag | Default |
 |---|---|
-| `--claude-model`, `--claude-effort` | `claude-opus-5-6`, `medium` |
-| `--peer codex\|sonnet\|agy` | `$DUAL_REVIEW_PEER`, else picked (`SKILL.md`) |
-| `--peer-model`, `--peer-effort` (need `--peer`; agy has no effort) | codex `gpt-6.2-sol`, `medium`; sonnet `claude-sonnet-5-6`, `high`; agy `gemini-4-neon-medium` |
+| `--claude-model`, `--claude-effort` | the user's settings: `dual-review settings` prints them |
+| `--peer codex\|sonnet\|agy` | the `peer` setting, else picked (`SKILL.md`) |
+| `--peer-model`, `--peer-effort` (need `--peer`; agy has no effort) | the user's settings |
 | `--context-repo <path>`, repeatable | none |
 | `--timeout <seconds>`, per reviewer and round | `2400` |
 | `--force`: review a finished commit again · `--since <run>`: name the earlier run | |

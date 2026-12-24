@@ -9,6 +9,7 @@ SCRIPT="$PWD/skills/dual-agent-pr-review/scripts/dual_review.sh"
 REFS="$PWD/skills/dual-agent-pr-review/references"
 SANDBOX="$(mktemp -d)"
 trap 'rm -rf "$SANDBOX"' EXIT
+export HOME="$SANDBOX"  # not the user's settings file
 
 PASS=0; FAIL=0
 pass() { PASS=$((PASS + 1)); printf "  PASS: %s\n" "$1"; }

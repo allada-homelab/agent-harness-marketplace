@@ -23,11 +23,11 @@ The `dual-review` command runs it. **Read `${CLAUDE_SKILL_DIR}/WORKFLOW.md` now 
 - The PR is a full URL or a bare number. If none is given, ask for one; everything else has a default.
 - What follows an em/en dash or `--` is the user's review instruction: pass it **verbatim** as `--task`.
 - `start` picks the second reviewer (the peer): Codex for the first review of a PR of 300 or more changed lines while the
-  account's live limit has room, else Claude Sonnet. `$DUAL_REVIEW_PEER`, or the user's own `codex:…`, `sonnet` or
+  account's live limit has room, else Claude Sonnet. The user's `peer` setting, or their own `codex:…`, `sonnet` or
   `agy:…`, wins over that rule (`--peer`). To spare its limit, Codex runs only round 1 and, in round 3, the defence of its own
   findings; Sonnet takes its other rounds, and round 1 when the account turns out to be empty.
 - `claude:<model>/<effort>` and the peer's own set each reviewer, e.g. `claude:opus/high codex:gpt-6.2-sol/high`; either half may
-  be left out (`codex:/high`). Without them use the defaults and say which you used. Do not ask.
+  be left out (`codex:/high`). Without them the user's settings hold (`dual-review settings` prints them). Say which you used. Do not ask.
 - "Re-review" needs no flag. "Force" or "review it anyway" is `--force`. A path to a repository the PR depends on is `--context-repo`.
 - `no-post` ("don't post", "just show me") is `--no-post`. Only the user's own words turn posting off: a caller running this skill on their
   behalf, such as an orchestrator or a batch of reviews, never adds it. The pending draft needs no confirmation, because sending it stays the
@@ -53,4 +53,5 @@ The `dual-review` command runs it. **Read `${CLAUDE_SKILL_DIR}/WORKFLOW.md` now 
   answer in its place, never hand-edit a run file of a reviewer.
 - **Stay independent of the code under review.** If you, or the session you work for, wrote commits on this PR, say so up front. Apply no fix before the review
   is finished.
-- **Two Claude models are weaker evidence than two model families.** `start` says who the second reviewer is and why: say it in the report.
+- **Two Claude models are weaker evidence than two model families.** `start` says who the second reviewer is and why: say it in the report,
+  and when Codex cannot run here, pass on the line that installs it or signs it in.
