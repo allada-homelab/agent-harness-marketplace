@@ -78,9 +78,10 @@ MASKS = [(re.compile(pattern), mask) for pattern, mask in (
     (r"\b[0-9a-f]{7,40}\b", "<id>"), (r"\d+", "<n>"),
     (r"\"[^\"]{0,80}\"|'[^']{0,80}'|`[^`]{0,80}`", "<text>"))]
 BLOCKED = re.compile(r"\S+ hook error: (?:\[[^\]]*\]: )?")
-# Claude Code puts it above a command's output, dsh and pi below.
+# Claude Code puts it above a command's output, dsh and pi below, after a note on what they cut.
 EXIT_CODE = re.compile(
-    r"^(?:Exit code \d+|\[exit code:\s*-?\d+\]|Command exited with code \d+)\s*$", re.M)
+    r"^(?:Exit code \d+|\[exit code:\s*-?\d+\]|Command exited with code \d+"
+    r"|\[(?:Showing l|output truncated).*\])\s*$", re.M)
 FAILED_SQL = """
 SELECT s.harness, s.native_id, m.ord, coalesce(m.ts, s.ended_at, s.started_at, '') AS at, t.name,
   substr(m.text, 1, 1000), substr(m.text, -1000)

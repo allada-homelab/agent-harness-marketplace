@@ -330,7 +330,7 @@ def test_two_calls_in_a_row_that_give_nothing_stop_the_run(world, index, capsys,
     days(index, 6)
     world.answers(bad, answer(entry()), bad, bad, answer(entry()))
 
-    assert "stopped: two calls in a row gave nothing usable" in run(world, capsys, rc=1)
+    assert "reading stopped: two calls in a row gave nothing usable" in run(world, capsys, rc=1)
     assert len(world.calls()) == 4 and [r[0] for r in world.rows()] == ["day5"]
 
 

@@ -278,7 +278,7 @@ def read(conn, fconn, pieces: list[Piece], args, limit: float) -> tuple[str, flo
     if failed:
         print(f"{len(failed)} sessions got no usable answer and stay unread")
     if stop or in_a_row == 2:
-        print(f"stopped: {stop or 'two calls in a row gave nothing usable'}\n"
+        print(f"reading stopped: {stop or 'two calls in a row gave nothing usable'}\n"
               "what was read is recorded; the same command goes on from there")
     return stop, spent, done, failed
 

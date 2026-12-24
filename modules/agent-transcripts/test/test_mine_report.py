@@ -272,7 +272,10 @@ def test_the_example_of_a_session_with_two_logs_opens(world, index, capsys):
     assert "no such table users" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("status", ["[exit code: 1]", "Command exited with code 1"])
+@pytest.mark.parametrize("status", [
+    "[exit code: 1]", "Command exited with code 1",
+    "[output truncated; full output: /tmp/a/b.log]\n[exit code: 1]",
+    "[Showing lines 9-12 of 12. Full output: /tmp/a/b.log]\n\nCommand exited with code 1"])
 def test_dsh_and_pi_name_the_exit_code_last(world, index, status):
     for n, body in enumerate(["", "", "", "building the target\nerror: bad flag --x\n\n"]):
         failing(index, f"s{n}", said=body + status, tool="bash")
