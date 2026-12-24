@@ -3,13 +3,13 @@ type: decision
 title: Dual-review posts only worth-raising findings
 description: dual-agent-pr-review posts only blocking, non-blocking and unresolved findings as a pending draft; nits and not-worth-raising ones stay in final.md, since low tiers were noise.
 tags: [skills, github]
-generated: {by: okf-wiki/opus, at: 2026-12-23T22:57:26Z}
+generated: {by: okf-wiki/opus, at: 2026-12-24T01:33:42Z}
 verified:
-  - {by: okf-wiki/opus, at: 2026-10-21T12:27:19Z, commit: cf48a38493be}
   - {by: okf-wiki/opus, at: 2026-10-21T12:27:53Z, commit: 14857723fa51}
   - {by: okf-wiki/opus, at: 2026-12-23T21:04:01Z, commit: 1d3bc4105f5b}
   - {by: okf-wiki/opus, at: 2026-12-23T21:09:24Z, commit: 1d3bc4105f5b}
   - {by: okf-wiki/opus, at: 2026-12-23T22:57:26Z, commit: b2f1d5cd79a6}
+  - {by: okf-wiki/opus, at: 2026-12-24T01:33:42Z, commit: 3fc26b5a3cac}
 sources:
   - {id: pr115, resource: https://github.com/allada-homelab/agent-harness-marketplace/pull/115}
   - {id: audit, resource: "Outcome audit 2026-10-21: 63 comments delivered on 12 PRs in three private repos, outcomes checked against later commits and replies"}
@@ -20,7 +20,7 @@ sources:
 
 ## Decision
 
-`dual-agent-pr-review` (0.1.16) posts no nits inline. The judge drops a non-blocking finding that nothing today triggers as not worth raising; it, author-deferred findings on a re-review, and findings an existing live thread already covers are not posted. The reviewers argue only what one of them would fix before the merge: rated blocking, or with action `fix-before-merge` (0.5.0 argued only what was rated blocking). So that filter is the judge's alone [^replay]. Every review stays a pending draft; nothing is submitted by the workflow. Recommend Request changes when the draft has a Blocking or Open-question comment [^pr115], otherwise Approve with comments: since 0.4.0, because the author reads the non-blocking ones and decides before merging.
+`dual-agent-pr-review` (0.1.16) posts no nits inline. The judge drops a non-blocking finding that nothing today triggers as not worth raising; it, author-deferred findings on a re-review, and findings an existing live thread already covers are not posted. The reviewers argue only what one of them would fix before the merge: rated blocking, or with action `fix-before-merge` (0.5.0 argued only what was rated blocking). So that filter is the judge's alone [^replay]. Since 0.7.0 code applies these rules (`docket.py` who argues what, `review.py` what is posted); the judge decides each finding. Every review stays a pending draft; nothing is submitted by the workflow. Recommend Request changes when the draft has a Blocking or Open-question comment [^pr115], otherwise Approve with comments: since 0.4.0, because the author reads the non-blocking ones and decides before merging.
 
 ## Why
 
@@ -41,5 +41,5 @@ A new audit shows nits or not-worth-raising findings catching real defects, or B
 
 ## Verify
 
-- `modules/dual-agent-pr-review/skills/dual-agent-pr-review/WORKFLOW.md` :: `Always a draft`
-- `modules/dual-agent-pr-review/skills/dual-agent-pr-review/WORKFLOW.md` :: `Only what someone would fix before the merge is argued:`
+- `modules/dual-agent-pr-review/skills/dual-agent-pr-review/scripts/review.py` :: `that keeps it a draft only the user sees`
+- `modules/dual-agent-pr-review/skills/dual-agent-pr-review/scripts/docket.py` :: `Only what someone would fix before the merge is argued.`

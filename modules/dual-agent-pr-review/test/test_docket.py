@@ -1,13 +1,15 @@
 """docket.py decides who argues what and what the judge may make of a finding. A rule lost here either
 brings back rounds nobody needs, or quietly lowers a blocker: every real blocker the workflow lost, it lost that way."""
 
+import json
 import sys
 from pathlib import Path
 
 import pytest
 
 sys.dont_write_bytecode = True  # another test reads every file of the skill as text
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "dual-agent-pr-review" / "scripts"))
+SKILL = Path(__file__).resolve().parents[1] / "skills" / "dual-agent-pr-review"
+sys.path.insert(0, str(SKILL / "scripts"))
 import docket
 
 MINOR, BLOCKER = "non-blocking", "blocking"
@@ -178,3 +180,9 @@ def test_a_judge_who_finds_a_minor_finding_blocking_overrules_one_reviewer_but_n
     assert "blocking" in Review([finding("CC-1", MINOR)]).allowed
     both = Review([finding("CC-1", MINOR)], [finding("CX-1", MINOR)], same=[["CC-1", "CX-1"]])
     assert "blocking" not in both.allowed and "unresolved" in both.allowed
+
+
+def test_a_verdict_can_only_confirm_reject_or_revise():
+    schema = json.loads((SKILL / "schemas" / "verdicts.json").read_text())
+    verdict_word = schema["properties"]["verdicts"]["items"]["properties"]["verdict"]
+    assert verdict_word["enum"] == ["CONFIRM", "REJECT", "REVISE"]

@@ -140,7 +140,7 @@ def test_every_brief_carries_the_facts_and_the_merge_base():
 
 
 def test_an_authorization_gap_blocks_until_a_guard_is_cited():
-    for text in ("references/review-brief.md", "references/reconciliation-brief.md", "WORKFLOW.md"):
+    for text in ("references/review-brief.md", "references/reconciliation-brief.md", "SKILL.md"):
         flat = " ".join((SKILL / text).read_text().lower().replace("*", "").split())
         assert "authorization gap" in flat and "guard" in flat.split("authorization gap", 1)[1][:200], text
 

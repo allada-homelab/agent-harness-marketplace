@@ -25,9 +25,8 @@ def test_every_reviewer_brief_states_the_tags(brief):
 
 
 def test_the_judge_never_counts_an_inferred_claim_as_blocking():
-    workflow = (SKILL / "WORKFLOW.md").read_text()
-    assert "Untagged and INFERRED claims never block." in workflow
-    assert "**needs check**" in workflow
+    assert "**An external-behaviour claim blocks only when CONFIRMED.**" in (SKILL / "SKILL.md").read_text()
+    assert "- **needs-check**: it rests on a claim about external behaviour that is tagged `INFERRED`" in (SKILL / "WORKFLOW.md").read_text()
 
 
 def test_the_retired_spellings_are_gone():

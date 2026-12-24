@@ -274,7 +274,7 @@ Two are the same when one edit would fix both, whatever the wording, the line or
 Write {dir}/pairs.json, then run `dual-review next {dir}` in the background:
 {{"same": [["CC-1", "{peer}1"]]}}      ({{"same": []}} when none are)"""
 CARRIED = """
-This is a re-review. Read {dir}/prior.md and the author's answers in {dir}/comments.md. A blocking finding of the last
+This is a re-review: follow {skill}/references/re-review.md. Read {dir}/prior.md and the author's answers in {dir}/comments.md. A blocking finding of the last
 review that nobody reported again, that the author did not defer and that you cannot show fixed goes to both reviewers:
 {{"same": [], "carried": [{{"id": "OLD-1", "file": "a.py", "line": 3, "title": "…", "claim": "…"}}]}}"""
 CLEAN = """
@@ -300,7 +300,7 @@ def tell(run, step):
     if step == "done":
         print((run.dir / "final.md").read_text())
         return
-    values = {"dir": run.dir, "peer": docket.PREFIX[run.peer], "posted": ", ".join(LABELS),
+    values = {"dir": run.dir, "skill": SKILL, "peer": docket.PREFIX[run.peer], "posted": ", ".join(LABELS),
               "no_post": ", which posts nothing: the user said so" if (run.dir / "no-post").exists() else ""}
     print(f"\n{run.pr['url']} at {run.pr['headRefOid'][:9]}\nrun folder: {run.dir}\n{run.second_reviewer()}")
     print("\n".join(f"{name} {side}: {run.status(name, side)}" for name in SCHEMAS for side in run.sides if run.status(name, side)))
@@ -332,7 +332,7 @@ def advance(run):
             again = f"run `dual-review next {run.dir}`"
             if any(": running" in script("status", run.dir, name, capture_output=True).stdout for name in step):
                 stop(f"\nAnother session is running this round. When it has ended, {again}.")
-            message = f"\nA reviewer has no result, see above. Fix the cause, then {again}: it runs only what is missing."
+            message = f"\nA reviewer has no result, see above; {SKILL}/references/failures.md says what to do. Fix the cause, then {again}: it runs only what is missing."
             if not any("claude" in sides for sides in step.values()):
                 message += f"\nOnly when the user chooses to go on without {run.peer}: `dual-review next {run.dir} --single-reviewer`"
             stop(message)
@@ -554,7 +554,7 @@ def finish(run, post):
     if own:
         fixes = [f"- **{LABELS[d['as']]}** {place(row.lead())}: {title(row, d)}\n  {d.get('comment') or row.lead().get('suggested_fix') or d['why']}"
                  for row, d in decided if posted(d)]
-        print("\n".join(["Offer the user this fix list; for each one, leaving it is an option.", *fixes]) if fixes else "Nothing to fix.")
+        print("\n".join([f"Offer the user this fix list; {SKILL}/references/own-pr.md says what to do when they say fix.", *fixes]) if fixes else "Nothing to fix.")
     elif reason:
         print("The draft:\n" + "\n\n".join([review["body"], *(f"{c['path']}:{c['line']}\n{c['body']}" for c in review["comments"])]))
     elif answer["state"] != "PENDING":

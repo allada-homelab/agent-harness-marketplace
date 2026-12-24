@@ -622,3 +622,10 @@ def test_the_pr_comes_before_the_flags(world):
     assert "comes first" in world.call("start", "--task", "x y", URL, rc=1)
     assert "comes first" in world.call("start", "--timeout", "900", URL, rc=1)
     assert "is not a run folder" in world.call("next", "nothing", rc=1)
+
+
+def test_the_files_it_sends_the_judge_to_exist():
+    skill = MODULE / "skills" / "dual-agent-pr-review"
+    named = {name for file in ("scripts/review.py", "SKILL.md", "WORKFLOW.md") for name in re.findall(r"references/([\w-]+\.md)", (skill / file).read_text())}
+    assert {"own-pr.md", "re-review.md", "failures.md"} <= named
+    assert not [name for name in named if not (skill / "references" / name).exists()]
