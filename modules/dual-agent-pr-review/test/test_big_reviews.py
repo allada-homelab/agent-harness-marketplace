@@ -210,6 +210,28 @@ def test_only_a_big_push_after_a_big_review_is_split_again(big):
     assert parts(big) == ["round1-1", "round1-2", "round1-3", "round1-borders"]
 
 
+def test_a_push_that_wrote_nothing_is_not_split_again(big):
+    big.call("start", URL)
+    finish(big)
+    answer_later(big, 7)
+    big.push("a new lock\n", "uv.lock")
+    big.call("start", URL)
+    assert parts(big) == [] and "uv.lock" in (big.run / "delta.patch").read_text()
+
+
+def test_a_moved_head_with_the_same_content_is_not_split_again(big):
+    big.call("start", URL)
+    finish(big)
+    answer_later(big, 7)
+    origin = str(big.root / "origin")
+    big.git("-C", origin, "commit", "-q", "--amend", "-m", "another message")
+    head = big.git("-C", origin, "rev-parse", "HEAD")
+    big.git("-C", origin, "update-ref", "refs/pull/7/head", head)
+    big.pull(headRefOid=head)
+    big.call("start", URL, "--force")
+    assert parts(big) == [] and (big.run / "delta.patch").read_text() == ""
+
+
 def test_the_same_commit_reviewed_again_by_force_is_split(big):
     big.call("start", URL)
     finish(big)

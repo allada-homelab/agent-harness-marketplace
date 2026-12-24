@@ -85,7 +85,7 @@ def some(files, most):
 
 def plan(run):
     """Before round 1: names its parts when the PR is big, and writes their prompts and diffs. After a review of the
-    PR, only a big change since is split again."""
+    PR, only a big change since is split again; without a delta.patch, as for the same commit by force, all of it is new."""
     if (run.dir / "areas.json").exists() or run.status("round1", "claude") or run.status("round1", run.peer):
         return
     # The same files in the same order as the diff, whose own header quotes a name that is not ASCII.
@@ -93,8 +93,8 @@ def plan(run):
     diff = [(path, lines, text) for path, (_, lines, text) in zip(names, texts)]
     files = [(path, lines) for path, lines, _ in diff if lines and written(path, run.worktree)]
     total, delta = sum(lines for _, lines in files), run.dir / "delta.patch"
-    since = sum(lines for path, lines, _ in sections(delta) if written(path, run.worktree)) if delta.exists() else 0
-    if min(total, since or total) <= BIG:
+    since = sum(lines for path, lines, _ in sections(delta) if written(path, run.worktree)) if delta.exists() else total
+    if min(total, since) <= BIG:
         return
     if len(names) != len(texts):
         print(f"WARNING: the diff has {len(texts)} files and git names {len(names)}, so this big PR is not split. Say that it was read in one go.")

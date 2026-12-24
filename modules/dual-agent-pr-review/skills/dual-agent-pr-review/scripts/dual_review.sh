@@ -586,7 +586,7 @@ write_checks() {
 }
 
 # Re-review: writes prior.md (the prior run's ledger) and delta.patch (prior head
-# → current head) into run_dir, and prints the brief's re-review note.
+# → current head, when it moved) into run_dir, and prints the brief's re-review note.
 write_prior() {
   local since="$1" run_dir="$2" src_repo="$3" head_oid="$4"
   local prior_head; prior_head=$(jq -r .headRefOid "$since/pr.json")
@@ -601,7 +601,8 @@ write_prior() {
       echo; cat "$since/venn.md"
     else echo "(The prior run left neither final.md nor venn.md.)"; fi
   } > "$run_dir/prior.md"
-  if git -C "$src_repo" cat-file -e "${prior_head}^{commit}" 2>/dev/null; then
+  if [[ "$prior_head" == "$head_oid" ]]; then :
+  elif git -C "$src_repo" cat-file -e "${prior_head}^{commit}" 2>/dev/null; then
     # Limited to the PR's own files: a merge from the base between the two heads
     # would otherwise flood the delta with unrelated base-branch changes.
     local pr_files=() f
