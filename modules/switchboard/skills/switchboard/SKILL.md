@@ -88,8 +88,9 @@ and follow rule 1 by hand, because the lease rule is not enforced.
    - Two things justify it: the user says they are using it, or you hand them something running on it to
      try. Never take it because you think they might want it. Tell them until when they have it.
    - Until then a command that changes the resource is denied in every session, yours included. When you
-     need a change, tell the user what and ask. On their yes, end their lease as below, take it, make
-     the change, and give it back to them.
+     need a change, tell the user what and ask. On their yes: `kick --note "<their words>"`, `acquire`,
+     make the change, and give it back with `acquire --for-user`. Don't `release` it for that: the next
+     session in the queue would get it.
    - They say they are done: `release --for-user --result "<their words>" --state "…"`, from any session.
      They need longer: `acquire --for-user --ttl <dur>`. Never do either without their words.
    - Their time ends by itself. After that the next session may take the lease without asking, and must

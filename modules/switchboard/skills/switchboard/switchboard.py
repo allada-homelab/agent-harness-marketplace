@@ -933,9 +933,9 @@ def try_acquire(db, resource: str, row: sqlite3.Row, purpose: str | None, ttl_mi
                     "INSERT INTO leases (resource, holder, holder_name, purpose, since, expires) VALUES (?,?,?,?,?,?)",
                     (resource, taker["id"], taker_name, purpose, t, t + minutes * 60),
                 )
-                # A session that gives its lease away keeps a place it took for after the user.
-                db.execute("DELETE FROM queue WHERE resource = ? AND session IN (?, ?)",
-                           (resource, taker["id"], taker["id"] if passes else row["id"]))
+                # The place this turn used up. A session keeps its own when it gives its lease, or the user's turn, to them.
+                used = mine["session"] if mine and not passes else taker["id"]
+                db.execute("DELETE FROM queue WHERE resource = ? AND session IN (?, ?)", (resource, taker["id"], used))
             db.execute("COMMIT")
         except BaseException:
             db.execute("ROLLBACK")
@@ -1091,6 +1091,9 @@ def is_abandoned(db, resource: str, observed: dict, me_id: str | None) -> bool:
     served, last = observed.get("served_from") or [], last_holder(db, resource)
     holder = db.execute("SELECT s.* FROM ledger l JOIN sessions s ON s.id = l.session WHERE l.resource = ? AND l.kind = 'acquire'"
                         " ORDER BY l.id DESC LIMIT 1", (resource,)).fetchone()
+    lease = lease_row(db, resource)
+    if lease and is_user(lease["holder"]):  # their time ran out, which does not say they are gone
+        return False
     # Without a pid (a terminal, dsh, agy) nothing shows that the holder is gone.
     if not served or not holder or not holder["pid"] or is_live(holder):
         return False
@@ -1303,7 +1306,8 @@ def takes_lease_first(cmd: str, resource: str) -> bool:
 
 def after_giving(cmd: str, resource: str) -> str:
     """What `cmd` runs after it gave the lease to the user (`acquire --for-user`, or a prefix of the flag), or ""."""
-    for m in re.finditer(rf"switchboard\s+(?:stack|lease\s+{re.escape(resource)})\s+acquire\b"
+    for m in re.finditer(r"(?:^|[;&|(\n])\s*(?:\w+=\S*\s+)*(?:python3\s+)?(?:\S*/)?switchboard\s+"
+                         rf"(?:stack|lease\s+['\"]?{re.escape(resource)}['\"]?)\s+acquire\b"
                          r"""((?:\\[\s\S]|'[^']*'|"(?:\\.|[^"\\])*"|>&\d|[^;&|\n'"\\])*)""", cmd):
         words = re.sub(r"""'[^']*\s[^']*'|"[^"]*\s[^"]*"|['"\\]""", "", m[1])  # a quoted text can name the flag
         if re.search(r"\s--f", words):
@@ -1424,8 +1428,9 @@ def gate(db, row: sqlite3.Row, tool: str, tool_input: dict, cwd: str, me_id: str
         if holder_live(db, lease) and is_user(lease["holder"]):
             return (
                 f"switchboard: that command {what} the shared {adapter.RESOURCE}, and the user is using it (now: {state}). Ask the user "
-                f"before you change it. Only when they say they are done: `{cmd_prefix} release --for-user --result \"<their words>\" "
-                f"--state \"…\"`, then take the lease. To get a turn after them: `{cmd_prefix} join --est <min> --purpose \"...\"` then "
+                f"before you change it. On their yes: `{cmd_prefix} kick --note \"<their words>\"`, `acquire`, make the change, and "
+                f"`acquire --for-user` again. When they say they are done: `{cmd_prefix} release --for-user --result \"<their words>\" "
+                f"--state \"…\"`. To get a turn after them: `{cmd_prefix} join --est <min> --purpose \"...\"` then "
                 f"`{cmd_prefix} wait`. If the command does not change it, the match is a bug in the adapter: tell the user."
             )
         return (
@@ -1952,7 +1957,7 @@ def cmd_lease(args) -> None:
             ).rowcount == 1
             if act == "kick" and gone:  # whoever kicks was told to take it: the next turn is theirs, not the queue's
                 db.execute("INSERT INTO queue (id, resource, session, name, est_min, purpose, joined_at)"
-                           " SELECT min(id) - 1, ?1, ?2, ?3, ?4, NULL, ?5 FROM queue WHERE resource = ?1"
+                           " SELECT min(id) - 1, ?1, ?2, ?3, ?4, NULL, ?5 FROM queue WHERE true"  # ids are shared by all resources
                            " ON CONFLICT (resource, session) DO UPDATE SET id = excluded.id",
                            (resource, row["id"], row["name"], MIN_LEASE_MIN, now()))
             db.execute("COMMIT")

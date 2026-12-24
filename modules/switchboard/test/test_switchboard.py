@@ -538,6 +538,8 @@ class Switchboard(unittest.TestCase):
         for command, why in (("switchboard stack acquire --for-user --purpose 'a; b' && make up", "after it gives the lease"),
                              ('switchboard stack acquire --purpose x 2>&1 \\\n "--for-user"; make up', "after it gives the lease"),
                              ("make up && switchboard stack acquire --for-user", ""),
+                             ('A=1 /p/bin/switchboard lease "demo-stack" acquire --for && make up', "after it gives the lease"),
+                             ('git commit -m "doc: switchboard stack acquire --for-user" && make up', ""),
                              ("switchboard stack acquire --purpose 'not --for-user' && make up", "")):
             self.assertIn(why, gate("A", command)) if why else self.assertEqual(gate("A", command), "", command)
         out = stack("A", *for_user)
@@ -572,7 +574,18 @@ class Switchboard(unittest.TestCase):
         stack("B", "acquire", "--for-user")
         self.assertEqual((left(), queue()), (("human", "the user", 120, None), []), "B's turn, not B's plan")
         stack("B", "join", "--est", "30", "--purpose", "waits")
+        self.cli("A", "lease", "box", "acquire")
+        self.cli("A", "lease", "box", "join", "--est", "5", "--purpose", "an older place, on another resource")
+        with self.db() as db:
+            db.execute("UPDATE queue SET id = (SELECT min(id) - 1 FROM queue) WHERE resource = 'box'")
         stack("C", "kick", "--note", "the user said: I use it now")
+        self.cli("A", "lease", "box", "release", "--result", "x")
+        self.cli("A", "lease", "box", "leave")
+        stack("C", *for_user)
+        # They agree to a change while B waits: the lease goes to C and back to them, and never to B.
+        stack("C", "kick", "--note", "the user said: yes, restart it")
+        stack("B", "acquire", ok=False)
+        stack("C", "acquire", "--purpose", "restart it for them")
         stack("C", *for_user)
         self.assertEqual((left(), queue()), (users, ["sid-B"]))
         self.assertIn("it is your turn", stack("C", "kick", "--note", "the user said: take it"))
@@ -624,8 +637,11 @@ class Switchboard(unittest.TestCase):
         self.cli("A", "lease", "box", "acquire")
         terminal("lease", "box", "join", "--est", "3h", "--purpose", "mine next")
         self.cli("B", "lease", "box", "join", "--est", "30", "--purpose", "b")
+        self.cli("A", "lease", "box", "join", "--est", "30", "--purpose", "a, last")
         self.cli("A", "lease", "box", "release", "--result", "x")
         self.assertIn("for 180m for the user: mine next", self.cli("A", "lease", "box", "acquire", "--for-user").stdout, "their own turn")
+        with self.db() as db:
+            self.assertEqual([s for s, in db.execute("SELECT session FROM queue ORDER BY id")], ["sid-B", "sid-A"], "A keeps its own")
         self.assertIn("next: ", self.cli("A", "lease", "box", "release", "--for-user", "--result", "done").stdout)
         self.cli("B", "lease", "box", "acquire")
         with self.db() as db:
@@ -732,6 +748,8 @@ class Switchboard(unittest.TestCase):
         seen = "UPDATE ledger SET observed = ? WHERE kind = 'release'"
         self.assertIn("MISMATCH", but(seen, json.dumps({"running": False, "served_from": []})), "it was down when the lease ended")
         self.assertIn("MISMATCH", but(seen, json.dumps({"running": True, "served_from": ["/other"]})))
+        self.assertIn("MISMATCH", but("INSERT INTO leases (resource, holder, holder_name, since, expires)"
+                                      " VALUES ('demo-stack', 'human:u', 'the user', 1, 2)"), "the user had it last, and may still use it")
         self.assertIn("MISMATCH", but("UPDATE sessions SET pid = (SELECT pid FROM sessions WHERE id = 'sid-A') WHERE id = 'sid-C'"),
                       "the holder's process lives on after /clear")
         # A kicked holder that is live: the kick is another, ended session's entry.
