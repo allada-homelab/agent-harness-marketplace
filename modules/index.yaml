@@ -4,7 +4,7 @@
 # `tags` are for client-side exclusion. Regenerate: bin/render-index.py --write
 modules:
 - name: agent-transcripts
-  version: 0.29.0
+  version: 0.30.0
   kinds:
   - skills
   - dsh-plugin
@@ -73,9 +73,9 @@ modules:
     tags:
     - observability
     command: true
-    summary: Reads every agent session that was not read before, once, and records what went wrong in
-      it, newest first, with one resumable command that prints its cost before it spends anything; then
-      rolls the run up into recurring problems and fixes.
+    summary: Reads every agent session that was not read before, once, and reports what to change in the
+      user's plugins, skills, hooks and instructions, with how often each problem came back, in which
+      sessions, and what is already fixed.
   - name: transcript-query
     path: modules/agent-transcripts/skills/transcript-query/SKILL.md
     harness:

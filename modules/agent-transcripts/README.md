@@ -10,7 +10,7 @@ questions about tool use, sessions and activity across harnesses, `transcript-sw
 scans it for sessions worth a closer look, `transcript-review` judges those sessions one
 at a time, `transcript-analyze` reads one whole session and writes an analysis of it,
 `transcript-mine` reads every session that was not read before, once, newest first, and
-records what went wrong in it,
+reports what to change,
 `transcript-learn` turns what sessions taught into changes to each repo's agent knowledge,
 and the optional `transcript-decide` labels turns and sessions with a decision model.
 The raw files are
@@ -101,8 +101,14 @@ context.
 
 `transcript-mine` reads every main session of a window of history (the last 30 days by
 default; `/transcript-mine 14`, or `all`) that no recorded analysis covers yet. Its `mine.py`
-is one command: it refreshes the index, prints the amount, the cost and who pays, then has
-Sonnet read the sessions through `claude -p`, one call after another, up to a dollar limit.
+is one command: it refreshes the index, prints the amount, the cost and who pays, has
+Sonnet read the sessions through `claude -p`, one call after another, up to a dollar limit,
+and writes a report. For that, code counts each failed call and hook message that came back in
+three sessions or more, one Opus call proposes changes from that table and the recorded
+findings, and code keeps what cites an existing finding and takes the counts, sessions and
+dates from the index. A list of known problems (`--known`) keeps what is already fixed out.
+Neither model gets tools, MCP servers, plugins or settings, and neither leaves a session behind;
+hooks that an administrator forces on the machine still load.
 Each analysis stores the ids of the messages it covers (`session_analyses.read_after` and
 `read_to`), so a stopped run goes on where it stopped, and a session that went on later gives
 only its new messages; reports join the parts. The skill has the options and the stop rules.
@@ -118,7 +124,7 @@ the session's flags and the ords to start from, and an outline reading mode for 
 too long to read whole), and `mine-status` counts what is done, where done means the run
 recorded an analysis of the session, so a stopped run resumes where it left off. Readers
 treat each worker as `read --index` marks it, and reply in one line.
-At the end `themes` rolls the run up and one synthesizer clusters the recorded
+There, at the end, `themes` rolls the run up and one synthesizer clusters the recorded
 analyses into recurring problems with fixes, asking before `transcript-learn` lands
 anything.
 
