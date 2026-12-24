@@ -200,6 +200,12 @@ def resolve_session(conn: sqlite3.Connection, ident: str) -> sqlite3.Row:
     return rows[0]
 
 
+def session_id_of(conn, harness: str, native_id: str) -> int | None:
+    """The row that stands for a session; an ingest gives a session that went on a new one."""
+    return conn.execute("SELECT min(id) FROM sessions WHERE harness = ? AND native_id = ?",
+                        (harness, native_id)).fetchone()[0]
+
+
 def sweep_kinds(dest: Path, harness: str, native_id: str) -> list[tuple[str, int, str]]:
     """(kind, count, severity) the sweep already recorded for this session, if any."""
     db = findings_path(dest)
@@ -1888,7 +1894,7 @@ def cmd_read(args) -> int:
     if args.all:
         for n in range(1, len(pages) + 1):  # the whole text holds every page
             log_access(dest, args.run_id, harness, native_id, kind="page", page=n,
-                       page_count=len(pages), page_chars=args.page_chars)
+                       page_count=len(pages), page_chars=args.page_chars, ord=last_ord(pages[n - 1]))
         print(whole_text(conn, session, mode, [u for p in pages for u in p], units), end="")
         return 0
     if args.around is not None:
@@ -1917,9 +1923,9 @@ def cmd_read(args) -> int:
     if not 1 <= args.page <= max(len(pages), 1) or not pages:
         print(f"no page {args.page}; this session has {len(pages)} page(s)", file=sys.stderr)
         return 2
-    log_access(dest, args.run_id, harness, native_id, kind="page", page=args.page,
-               page_count=len(pages), page_chars=args.page_chars)
     page = pages[args.page - 1]
+    log_access(dest, args.run_id, harness, native_id, kind="page", page=args.page,
+               page_count=len(pages), page_chars=args.page_chars, ord=last_ord(page))
     header.append(
         f"page {args.page}/{len(pages)} · ords {page[0].ord}–{last_ord(page)} · "
         f"`→ [ord] ok 12k` is a hidden result of that size: `review.py expand {native_id} <ord>` shows it"
@@ -2129,25 +2135,26 @@ def validate_delegation(section, conn, session_id: int, harness: str) -> dict:
     return {"brief_quality": section["brief_quality"], "items": items}
 
 
-def coverage_gap(fconn, run_id: int, harness: str, native_id: str) -> str | None:
-    """None when this run's logged reads cover every page at one page size, else why not."""
-    logged: dict[tuple[int, int], set[int]] = {}
-    for page, page_count, page_chars in fconn.execute(
-        "SELECT page, page_count, page_chars FROM analysis_access"
-        " WHERE run_id = ? AND harness = ? AND native_id = ? AND kind = 'page'",
+def pages_read(fconn, run_id: int, harness: str, native_id: str) -> tuple[str | None, int | None]:
+    """(None when this run's logged reads cover every page at one page size, else why not;
+    the last ord on those pages)."""
+    logged: dict[tuple[int, int], dict[int, int | None]] = {}
+    for page, page_count, page_chars, last in fconn.execute(
+        "SELECT page, page_count, page_chars, ord FROM analysis_access"
+        " WHERE run_id = ? AND harness = ? AND native_id = ? AND kind = 'page' ORDER BY id",
         (run_id, harness, native_id),
     ):
-        logged.setdefault((page_chars, page_count), set()).add(page)
+        logged.setdefault((page_chars, page_count), {})[page] = last
     if not logged:
         return (f"run {run_id} logged no page reads of this session; read every page with "
-                f"`read <session> --page N --run-id {run_id}`")
-    gaps = [(page_chars, sorted(set(range(1, page_count + 1)) - seen))
+                f"`read <session> --page N --run-id {run_id}`"), None
+    gaps = [(page_chars, sorted(set(range(1, page_count + 1)) - seen.keys()), seen)
             for (page_chars, page_count), seen in logged.items()]
-    page_chars, missing = min(gaps, key=lambda g: len(g[1]))
+    page_chars, missing, seen = min(gaps, key=lambda g: len(g[1]))
     if not missing:
-        return None
+        return None, max((o for o in seen.values() if o is not None), default=None)
     return (f"run {run_id} has not read every page: at --page-chars {page_chars} page(s) "
-            f"{', '.join(map(str, missing))} were never read with --run-id {run_id}")
+            f"{', '.join(map(str, missing))} were never read with --run-id {run_id}"), None
 
 
 def begin_recording(args, skill: str, validate, noun: str):
@@ -2288,7 +2295,7 @@ def cmd_record_analysis(args) -> int:
             print(f"record-analysis: refused {args.session} run {args.run_id}")
         return started
     fconn, run_id, harness, native_id, analysis = started
-    gap = coverage_gap(fconn, run_id, harness, native_id)
+    gap, last = pages_read(fconn, run_id, harness, native_id)
     if gap:
         print(f"refused: {gap}", file=sys.stderr)
         print(f"record-analysis: refused {args.session} run {run_id}")
@@ -2296,9 +2303,9 @@ def cmd_record_analysis(args) -> int:
     warnings = analysis_warnings(fconn, run_id, harness, native_id, analysis)
 
     conn = connect(resolve_dest(args.dest))
-    read_to = conn.execute("SELECT native_id FROM messages WHERE session_id = ? ORDER BY ord DESC"
-                           " LIMIT 1", (resolve_session(conn, args.session)[0],)).fetchone()[0]
-    store_analysis(fconn, run_id, harness, native_id, analysis, None, read_to)
+    read_to = conn.execute("SELECT native_id FROM messages WHERE session_id = ? AND ord = ?",
+                           (session_id_of(conn, harness, native_id), last)).fetchone()
+    store_analysis(fconn, run_id, harness, native_id, analysis, None, read_to and read_to[0])
     fconn.commit()
     print(f"recorded analysis of {harness}/{native_id} in run {run_id}: "
           f"outcome={analysis['outcome']}, " + ", ".join(
@@ -2484,14 +2491,18 @@ def joined(earlier: dict, later: dict) -> dict:
 def whole_analyses(fconn, where: str, params) -> dict[tuple[str, str], tuple]:
     """(harness, native_id) -> (run_id, created_at, outcome, body) of each session's newest
     analysis among the rows `where` selects, joined to those of them it goes on from: a
-    selection of one run has what that run read, and one of all runs the whole session."""
+    selection of one run has what that run read, and one of all runs the whole session. Of two
+    runs at once, which go on from the same message, the later one stands for both."""
     found: dict[tuple[str, str], tuple] = {}
-    for harness, native_id, run_id, created_at, outcome, body, read_after in fconn.execute(
-            "SELECT harness, native_id, run_id, created_at, outcome, body, read_after"
+    ended: dict[tuple, dict] = {}  # (session, id of the last message read) -> analysis
+    for harness, native_id, run_id, created_at, outcome, body, read_after, read_to in fconn.execute(
+            "SELECT harness, native_id, run_id, created_at, outcome, body, read_after, read_to"
             f" FROM session_analyses WHERE {where} ORDER BY id", params):
         key, body = (harness, native_id), json.loads(body)
-        if read_after and key in found:
-            body = joined(found[key][3], body)
+        if read_after:  # where none is known to end, it goes on from the newest
+            earlier = ended.setdefault((key, read_after), found[key][3] if key in found else {})
+            body = joined(earlier, body)
+        ended[key, read_to] = body
         found[key] = (run_id, created_at, outcome, body)
     return found
 
@@ -2525,9 +2536,8 @@ def cmd_analyzed(args) -> int:
 def relocated(conn, session_id: int | None, harness: str, items: list[dict]) -> list[dict]:
     """Recorded items, each with the ord its message has in today's index. A later parser that
     keeps more of a log's records renumbers the messages after them, so a recorded ord can
-    point a few messages away. The message's id finds it; for an item recorded without one,
-    the nearest message holding the quote wins, and a quote the index no longer holds keeps
-    its recorded ord."""
+    point a few messages away. The message's id finds it; when that message does not hold the
+    quote, the nearest one that does wins, and a quote the index no longer holds stays."""
     out, texts = [], None
     for item in items:
         ord_, needle = item["ord"], quote_needle(item["quote"])
@@ -2535,7 +2545,7 @@ def relocated(conn, session_id: int | None, harness: str, items: list[dict]) -> 
                            (session_id, item.get("id"))).fetchone()
         if now:
             ord_ = now[0]
-        elif needle not in normalize(message_haystack(conn, session_id, ord_, harness) or ""):
+        if needle not in normalize(message_haystack(conn, session_id, ord_, harness) or ""):
             if texts is None:  # each message's own text: message_haystack also credits a call
                 # with its result's text, and `expand` on the call would not show the quote
                 texts = [(o, normalize(text or "")) for o, text in conn.execute(
@@ -2544,7 +2554,7 @@ def relocated(conn, session_id: int | None, harness: str, items: list[dict]) -> 
                     "SELECT m.ord, t.name, t.arguments FROM tool_calls t JOIN messages m"
                     " ON m.id = t.message_id WHERE m.session_id = ?", (session_id,))]
             ord_ = min((o for o, text in texts if needle in text),
-                       key=lambda o: abs(o - item["ord"]), default=ord_)
+                       key=lambda o: abs(o - ord_), default=ord_)
         out.append({**item, "ord": ord_})
     return out
 

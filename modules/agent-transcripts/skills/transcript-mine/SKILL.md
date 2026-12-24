@@ -29,21 +29,22 @@ It does everything up to the report:
 - It reads the newest sessions first, in one `claude -p` call after another, until the next
   call would pass `--limit` (default 10 dollars). The rest waits for the next run.
 - A session that went on after it was read gives only its new messages.
-- Each call is recorded when it returns. After a stop (a usage limit, the network, an
-  interrupt) the same command goes on from there. Do not run it again before the reason it
-  printed is gone.
+- Each call is recorded when it returns, so a stop loses at most the call that was running,
+  and the same command goes on from there. A call that gives nothing usable is skipped and its
+  sessions stay unread; a usage limit stops the run, and so do two such calls in a row. Do not
+  run it again before the reason it printed is gone.
 - It uses the user's claude.ai plan. It stops before it spends anything when an API key, a
   token or a cloud provider would pay, and after the first call that used paid usage credits,
   so that one call may be charged. Pass `--allow-paid` only when the user says so.
 
 The reading model gets no tools, MCP servers, plugins or settings, and leaves no session
 behind. Hooks and plugins that an administrator forces on the machine still load. A finding
-whose quote is not in the session is dropped and counted. The script does not read workers'
+whose quote is not in what was read is dropped and counted. The script does not read workers'
 own transcripts, only what their session shows of them; for one such session in depth use the
 `transcript-analyze` skill.
 
-Then go to "Report", with the run id it printed. Exit 1 is a run that stopped early; report
-what it read and the reason. When it says there is no `claude`, read the sessions as follows.
+Then go to "Report", with the run id it printed. Exit 1 is a run that stopped early or
+skipped a call; report what it read and the reason. When it says there is no `claude`, read the sessions as follows.
 
 ## Without `claude`: dispatch readers
 

@@ -1388,6 +1388,21 @@ def test_record_analysis_stores_a_valid_analysis_after_every_page_is_read(index,
     assert json.loads(row[1])["went_badly"][0]["label"] == "reinstall-loop"
 
 
+def test_record_analysis_covers_only_the_messages_whose_pages_were_read(index, store, tmp_path,
+                                                                        capsys):
+    s = index.session("grown")
+    bad = index.call(s, "Bash", "{}", is_error=1, result="npm ERR! peer dep missing")
+    index.conn.commit()
+    read_all(tmp_path, capsys, "grown", store[1])
+    index.user(s, "asked after the reading")
+    index.close()
+    read(tmp_path, capsys, "grown", "--page", "2", "--page-chars", "60", "--run-id", str(store[1]))
+
+    assert record_analysis(tmp_path, "grown", analysis(bad, "npm ERR! peer dep"), store[1]) == 0
+    assert store[0].execute("SELECT read_to FROM session_analyses").fetchone() == (
+        f"id-{s}-{bad + 1}",)
+
+
 def test_record_analysis_refuses_when_a_page_was_never_read(index, store, tmp_path, capsys):
     bad = analyzed_session(index, pages_of_text=3)
     run_id = fi.start_run(store[0], "transcript-analyze", "m", None, "{}")

@@ -82,6 +82,7 @@ CREATE TABLE IF NOT EXISTS session_analyses (
     UNIQUE(run_id, harness, native_id)
 );
 
+-- What a run's reader was shown; `ord` is the message expanded, or the last one on a page.
 CREATE TABLE IF NOT EXISTS analysis_access (
     id          INTEGER PRIMARY KEY,
     run_id      INTEGER NOT NULL REFERENCES runs(id),

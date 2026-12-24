@@ -30,7 +30,8 @@ with calls.open("a") as log:
     log.write(json.dumps({{"argv": sys.argv[1:], "env": dict(os.environ),
                           "files": os.listdir(), "prompt": sys.stdin.read()}}) + "\\n")
 for event in json.loads((here / "answers.json").read_text())[n]:
-    print(json.dumps(event))
+    sys.stdout.buffer.write((json.dumps(event, ensure_ascii=False) + "\\n").encode(
+        "utf-8", "surrogatepass"))  # as Claude Code writes it: nothing escaped
 """
 UV = """#!{python}
 import json, pathlib, sys
@@ -51,18 +52,19 @@ def entry(findings=(), s="S1", goal="fix the bug", summary="it was fixed"):
             "findings": list(findings)}
 
 
-def answer(*entries, text=None, cost=0.5, credits=False, **result):
+def answer(*entries, text=None, cost=0.5, credits=False, status="allowed", **result):
     """The events of one `claude -p --output-format stream-json` call."""
     return [{"type": "system", "subtype": "init", "model": "claude-sonnet-x"},
             {"type": "rate_limit_event",
-             "rate_limit_info": {"status": "allowed", "isUsingOverage": credits}},
+             "rate_limit_info": {"status": status, "isUsingOverage": credits}},
             {"type": "result", "subtype": "success", "is_error": False, "total_cost_usd": cost,
              "result": text if text is not None else
              "```json\n" + json.dumps({"sessions": list(entries)}) + "\n```", **result}]
 
 
 LIMIT = answer(text="You've hit your weekly limit · resets Dec 29, 4am", cost=0, is_error=True,
-               api_error_status=429)
+               status="rejected", credits=True)  # the flag stays set when credits run out too
+REFUSED = answer(text="API Error: refused under the usage policy", cost=0.3, is_error=True)
 
 
 class World:
@@ -195,8 +197,10 @@ def test_a_resumed_session_gives_only_its_new_part(world, index, capsys):
     run(world, capsys)
     go_on(index, s, "now add a test", "the test is flaky, ignoring it")
     index.close()
-    world.answers(answer(entry([found(4, "the test is flaky", label="flaky-ignored"),
-                                found(2, "skipping the lint error")], summary="and tested")))
+    world.answers(answer(entry([
+        found(4, "the test is flaky", label="flaky-ignored"),
+        found(2, "skipping the lint error"),  # from the part read before
+        found(4, "skipping the lint error")], summary="and tested")))  # its quote is there
 
     out = run(world, capsys)
 
@@ -204,7 +208,7 @@ def test_a_resumed_session_gives_only_its_new_part(world, index, capsys):
     assert "[4]" in prompt and "fix the bug in one" not in prompt
     assert "Messages up to [2] were read before" in prompt
     assert "the first goal" in prompt and "the lint error was skipped" in prompt
-    assert "1 findings dropped" in out  # the one from the part read before
+    assert "2 findings dropped" in out
     assert world.rows() == [("one", None, "id-1-2"), ("one", "id-1-2", "id-1-4")]
     # One report of the session has both parts; a run's own has what that run read.
     whole = rv.latest_analysis(world.store(), "claude", "one", None)[2]
@@ -223,7 +227,7 @@ def test_an_analysis_from_before_read_marks_counts_up_to_its_date(world, index, 
     run_id = fi.start_run(conn, "transcript-analyze", "m", None, "{}")
     conn.execute("INSERT INTO session_analyses (run_id, harness, native_id, goal, outcome, summary,"
                  " body, created_at) VALUES (?, 'claude', 'one', 'g', 'completed', 's',"
-                 " '{\"goal\": \"g\", \"summary\": \"s\", \"went_badly\": []}',"
+                 " '{\"goal\": \"g\", \"summary\": \"s\", \"went_badly\": [{\"note\": \"old\"}]}',"
                  " '2026-06-02T12:00:00+00:00')", (run_id,))
     conn.commit()
     world.answers(answer(entry()))
@@ -232,6 +236,8 @@ def test_an_analysis_from_before_read_marks_counts_up_to_its_date(world, index, 
 
     prompt = world.calls()[0]["prompt"]
     assert "now add a test" in prompt and "fix the bug in one" not in prompt
+    whole = rv.latest_analysis(world.store(), "claude", "one", None)[2]
+    assert whole["goal"] == "fix the bug" and whole["went_badly"] == [{"note": "old"}]
 
 
 def test_messages_copied_from_the_session_it_continues_are_not_read_again(world, index, capsys):
@@ -273,7 +279,8 @@ def test_a_usage_limit_stops_the_run_and_the_next_one_goes_on(world, index, caps
 
     out = run(world, capsys, rc=1)
 
-    assert "stopped: You've hit your weekly limit · resets Dec 29, 4am" in out
+    assert "You've hit your weekly limit · resets Dec 29, 4am" in out
+    assert "stopped: the usage limit is reached" in out
     assert "the same command goes on from there" in out
     assert [r[0] for r in world.rows()] == ["new"] and len(world.calls()) == 2  # no retry
 
@@ -282,13 +289,155 @@ def test_a_usage_limit_stops_the_run_and_the_next_one_goes_on(world, index, caps
     assert [r[0] for r in world.rows()] == ["new", "old"]
 
 
-def test_a_call_that_dies_says_why(world, index, capsys):
-    talk(index, "one")
+def days(index, n):
+    """Sessions day1 to dayN, newest last, that ask for one call each."""
+    for day in range(1, n + 1):
+        talk(index, f"day{day}", ended=f"2026-06-0{day}T00:00:00Z")
     index.close()
+
+
+def test_a_call_that_dies_says_why(world, index, capsys):
+    days(index, 1)
     world.answers()  # the stand-in fails: it has no answer
 
-    assert "stopped: Traceback" in run(world, capsys, rc=1)
+    assert "call 1/1: nothing usable, $0.00 (so far $0.00): Traceback" in run(world, capsys, rc=1)
     assert world.rows() == []
+
+
+def test_a_call_that_always_fails_does_not_hold_back_the_others(world, index, capsys, monkeypatch):
+    monkeypatch.setattr(mn, "CALL_SESSIONS", 1)
+    days(index, 3)
+    world.answers(REFUSED, answer(entry()), answer(entry()))
+
+    out = run(world, capsys, rc=1)
+
+    assert "nothing usable, $0.30 (so far $0.30): API Error: refused" in out
+    assert "stopped" not in out
+    assert [r[0] for r in world.rows()] == ["day2", "day1"]
+
+
+@pytest.mark.parametrize("bad", [REFUSED, answer(text="sorry, prose", cost=0.3)])
+def test_two_calls_in_a_row_that_give_nothing_stop_the_run(world, index, capsys, monkeypatch, bad):
+    monkeypatch.setattr(mn, "CALL_SESSIONS", 1)
+    days(index, 6)
+    world.answers(bad, answer(entry()), bad, bad, answer(entry()))
+
+    assert "stopped: two calls in a row gave nothing usable" in run(world, capsys, rc=1)
+    assert len(world.calls()) == 4 and [r[0] for r in world.rows()] == ["day5"]
+
+
+@pytest.mark.parametrize("raw", [
+    {"s": "S1"},
+    {**entry(), "findings": {"0": found(2, "skipping the lint error")}},
+    {**entry(), "goal": " "},
+    {**entry(), "summary": None},
+    entry([found(2, "words nobody said")]),
+])
+def test_an_entry_that_is_no_reading_leaves_its_session_unread(world, index, capsys, raw):
+    days(index, 1)
+    world.answers(answer(raw))
+
+    assert "1 sessions got no usable answer and stay unread" in run(world, capsys, rc=1)
+    assert world.rows() == []
+    assert world.store().execute("SELECT count(*) FROM runs").fetchone() == (0,)
+
+
+def test_a_session_indexed_again_during_the_call_keeps_its_findings(world, index, capsys,
+                                                                    monkeypatch):
+    s = talk(index, "one")
+    talk(index, "gone", ended="2026-06-01T00:00:00Z")
+    index.conn.execute("UPDATE messages SET text = 'you are skipping the lint error'"
+                       " WHERE native_id = 'id-1-1'")  # gets the cited message's old number
+    index.conn.commit()
+    world.answers(answer(entry([found(2, "skipping the lint error")]), entry(s="S2")))
+    ask = mn.ask
+
+    def ingest_then_ask(text):  # an ingest gives a changed session a new id, and may drop one
+        index.conn.execute("PRAGMA foreign_keys = OFF")
+        index.conn.execute("INSERT INTO messages (session_id, ord, native_id, on_main_path, role,"
+                           " text) VALUES (999, 1, 'new-first', 1, 'system', 'now kept')")
+        index.conn.execute("UPDATE messages SET session_id = 999, ord = ord + 1 WHERE session_id = ?",
+                           (s,))
+        index.conn.execute("UPDATE sessions SET id = 999 WHERE id = ?", (s,))
+        index.conn.execute("DELETE FROM sessions WHERE native_id = 'gone'")
+        index.conn.commit()
+        return ask(text)
+    monkeypatch.setattr(mn, "ask", ingest_then_ask)
+
+    out = run(world, capsys)
+
+    index.close()
+    assert "dropped" not in out and "1 sessions got no usable answer" in out
+    assert world.rows() == [("one", None, "id-1-2")]
+    [kept] = rv.latest_analysis(world.store(), "claude", "one", None)[2]["went_badly"]
+    assert (kept["ord"], kept["id"]) == (3, "id-1-2")
+
+
+@pytest.mark.parametrize("change", ["read_to = read_to", "read_to = NULL"])  # NULL: an old row
+def test_two_runs_at_once_count_a_finding_once(world, index, capsys, change):
+    s = talk(index, "one")
+    index.conn.commit()
+    world.answers(answer(entry([found(2, "skipping the lint error")])))
+    run(world, capsys)
+    with world.store() as fconn:
+        fconn.execute(f"UPDATE session_analyses SET {change}")
+    index.conn.execute("UPDATE messages SET ts = '2026-06-02T00:00:00.000Z'")
+    go_on(index, s, "now add a test", "the test is flaky, ignoring it")
+    index.close()
+    conn, args = rv.connect(world.root), mn.argparse.Namespace(limit=10, days="all",
+                                                               allow_paid=False)
+    both = [mn.unread(conn, world.store(), None) for _ in range(2)]  # planned before either read
+    world.answers(*[answer(entry([found(4, "the test is flaky")]))] * 2)
+    for pieces in both:
+        mn.read(conn, world.store(), pieces, args)
+
+    whole = rv.latest_analysis(world.store(), "claude", "one", None)[2]
+    assert [f["ord"] for f in whole["went_badly"]] == [2, 4]
+
+
+def test_the_findings_stay_when_the_message_they_end_at_leaves_the_index(world, index, capsys):
+    s = talk(index, "one")
+    index.conn.commit()
+    world.answers(answer(entry([found(2, "skipping the lint error")])))
+    run(world, capsys)
+    index.conn.execute("UPDATE messages SET ts = '2026-06-02T00:00:00.000Z'")
+    index.conn.execute("DELETE FROM messages WHERE native_id = 'id-1-2'")
+    go_on(index, s, "now add a test", "the test is flaky, ignoring it")
+    index.close()
+    world.answers(answer(entry([found(4, "the test is flaky")])))
+    run(world, capsys)
+
+    whole = rv.latest_analysis(world.store(), "claude", "one", None)[2]
+    assert [f["ord"] for f in whole["went_badly"]] == [2, 4]
+
+
+@pytest.mark.parametrize("odd", ["\u2028", "\u0085", "\ud83d"])
+def test_odd_characters_in_an_answer_do_not_lose_it(world, index, capsys, odd):
+    days(index, 1)
+    world.answers(answer(text=json.dumps({"sessions": [entry(summary=f"a{odd}b")]},
+                                         ensure_ascii=odd == "\ud83d")))
+
+    run(world, capsys)
+    assert world.store().execute("SELECT summary FROM session_analyses").fetchone()[0] == (
+        "a?b" if odd == "\ud83d" else f"a{odd}b")
+
+
+def test_a_quote_too_short_to_place_is_no_evidence(world, index, capsys):
+    s = talk(index, "one", said="the build is fine")
+    go_on(index, s, "no", "fixed")
+    index.close()
+    world.answers(answer(entry([found(2, "the"), found(3, "no"), found(2, "the build is")])))
+
+    assert "1 findings dropped" in run(world, capsys)
+    [first, second] = rv.latest_analysis(world.store(), "claude", "one", None)[2]["went_badly"]
+    assert (first["quote"], second["quote"]) == ("no", "the build is")
+
+
+@pytest.mark.parametrize("limit", ["nan", "0", "-1", "ten"])
+def test_a_limit_that_is_no_limit_is_refused(world, capsys, limit):
+    with pytest.raises(SystemExit) as exc:
+        mn.main(["--limit", limit])
+    assert exc.value.code == 2 and "--limit" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("status, says", [
@@ -338,9 +487,7 @@ def test_usage_credits_stop_the_run_after_the_call_that_used_them(world, index, 
 def test_the_limit_leaves_the_oldest_sessions_for_the_next_run(world, index, capsys, monkeypatch):
     monkeypatch.setattr(mn, "DOLLARS_PER_CHAR", 0.01)
     monkeypatch.setattr(mn, "CALL_SESSIONS", 1)
-    for day in (1, 2, 3):
-        talk(index, f"day{day}", ended=f"2026-06-0{day}T00:00:00Z")
-    index.close()
+    days(index, 3)
     [text] = {len(p.text) for p in mn.unread(rv.connect(world.root), world.store(), None)}
     limit = str(text * 0.01 * 2.5)
     world.answers(answer(entry(), cost=0.01), answer(entry(), cost=0.01))
@@ -365,12 +512,10 @@ def test_a_run_that_costs_more_than_estimated_still_ends_at_the_limit(world, ind
 
 def test_an_answer_that_is_not_json_leaves_its_sessions_unread(world, index, capsys, monkeypatch):
     monkeypatch.setattr(mn, "CALL_SESSIONS", 2)
-    for day in (1, 2, 3, 4):
-        talk(index, f"day{day}", ended=f"2026-06-0{day}T00:00:00Z")
-    index.close()
+    days(index, 4)
     world.answers(answer(text="I could not read these."), answer(entry()))  # and S2 left out
 
-    out = run(world, capsys)
+    out = run(world, capsys, rc=1)
     assert "3 sessions got no usable answer and stay unread" in out
     assert [r[0] for r in world.rows()] == ["day2"]
 
@@ -387,7 +532,7 @@ def test_a_long_session_is_read_in_parts_that_know_the_earlier_ones(world, index
     monkeypatch.setattr(mn, "CALL_CHARS", 700)
     long_session(index)
     parts = mn.unread(rv.connect(world.root), world.store(), None)
-    assert len(parts) == 2 and parts[0].last == parts[1].after
+    assert len(parts) == 2 and max(parts[0].ids) == parts[1].after
     world.answers(answer(entry([found(4, "step 0 went wrong")], goal="the first goal")),
                   answer(entry([found(8, "step 2 went wrong")], summary="the whole story")))
 
@@ -406,7 +551,7 @@ def test_a_part_without_an_answer_holds_back_the_later_parts(world, index, capsy
     long_session(index)
     world.answers(answer(text="no"), answer(entry()))
 
-    run(world, capsys)
+    run(world, capsys, rc=1)
     assert world.rows() == [] and len(world.calls()) == 1
 
 
