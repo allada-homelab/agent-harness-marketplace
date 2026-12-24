@@ -1,13 +1,15 @@
 """What review.py and drafts.py both need: the run folders, GitHub, and how to stop."""
 
 import json
-import os
 import re
 import subprocess
 import sys
 from pathlib import Path
 
-RUNS = Path(os.environ.get("DUAL_REVIEW_RUNS") or Path.home() / ".claude/dual-review/runs")
+import settings
+
+SETTINGS = settings.load()
+RUNS = Path(SETTINGS["runs"])
 
 
 def stop(message):

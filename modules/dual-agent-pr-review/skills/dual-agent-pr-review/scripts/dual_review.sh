@@ -7,14 +7,11 @@ set -euo pipefail
 
 SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MODULE_VERSION="$(jq -r '.version // "unknown"' "$SKILL_DIR/../../package.json" 2>/dev/null || echo unknown)"
-RUNS_ROOT="${DUAL_REVIEW_RUNS:-$HOME/.claude/dual-review/runs}"
-WORKTREE_ROOT="${DUAL_REVIEW_WORKTREES:-$HOME/.git-worktree}"
-# The peer reviewer the user named. Empty: prepare picks one (choose_peer) and writes
-# it to the run dir's config.env, which the later commands read.
-PEER="${DUAL_REVIEW_PEER:-}"
-# Neon's effort is part of the model id, so agy gets no separate effort default.
-CODEX_DEFAULT_MODEL="gpt-6.2-sol" CODEX_DEFAULT_EFFORT="medium" AGY_DEFAULT_MODEL="gemini-4-neon-medium"
-SONNET_MODEL="claude-sonnet-5-6" SONNET_EFFORT="high"
+# The user's settings: PEER, RUNS, WORKTREES and <reviewer>_MODEL and _EFFORT. An empty PEER:
+# prepare picks one (choose_peer) and writes it to the run dir's config.env, which the later commands read.
+SETTINGS="$(python3 -B "$SKILL_DIR/scripts/settings.py")" || exit 1
+eval "$SETTINGS"
+RUNS_ROOT="$RUNS" WORKTREE_ROOT="$WORKTREES"
 # A Codex account runs out within days when it reads every PR. So by default it reads
 # only the first review of a PR of this many changed lines, and only while its 5-hour
 # window has room for one more run (about this many percent) and its week is below this.
@@ -86,7 +83,7 @@ resolve_codex() {
   found=$(ls -d "$HOME"/.cursor-server/extensions/openai.chatgpt-*/bin/*/codex \
                 "$HOME"/.vscode-server/extensions/openai.chatgpt-*/bin/*/codex 2>/dev/null \
           | sort -V | tail -1) || true
-  [[ -n "$found" && -x "$found" ]] || die "codex CLI not found. Install it (npm i -g @openai/codex), set CODEX_BIN, or use --peer sonnet."
+  [[ -n "$found" && -x "$found" ]] || die "codex CLI not found. Install it with: npm i -g @openai/codex, then run: codex login, or use --peer sonnet"
   echo "$found"
 }
 
@@ -188,9 +185,11 @@ codex_room() {
 choose_peer() {
   local lines="$1" earlier="$2" meta="$3" limit why rc=0
   PEER=sonnet
+  why=$( (PEER=codex; require_peer) 2>&1 ) || {
+    why="${why#ERROR: }"
+    PEER_WHY="Codex cannot run here: ${why%, or use --peer sonnet}. So two Claude models review, which is weaker evidence than two model families"; return; }
   if [[ -n "$earlier" ]]; then PEER_WHY="Codex reads only the first review of a PR"; return; fi
   if (( lines < CODEX_MIN_LINES )); then PEER_WHY="$lines changed lines, and Codex reads PRs from $CODEX_MIN_LINES"; return; fi
-  why=$( (PEER=codex; require_peer) 2>&1 ) || { PEER_WHY="Codex cannot run here: ${why#ERROR: }"; return; }
   # A big PR is read in parts, by a pair of reviewers each.
   CODEX_RUN_PERCENT=$((CODEX_RUN_PERCENT * $(python3 -B "$SKILL_DIR/scripts/areas.py" <<<"$meta")))
   limit=$(codex_room) || rc=$?
@@ -335,7 +334,7 @@ cmd_preflight() {
   # every round. One tiny call settles it.
   local probe_dir probe_rc=0 answer probe_note=answered
   probe_dir=$(mktemp -d "${TMPDIR:-/tmp}/dual-review-probe.XXXXXX")
-  ( cd "$probe_dir" && run_with_timeout 120 "$peer_bin" -p "Reply with the single word OK." --model "$AGY_DEFAULT_MODEL" \
+  ( cd "$probe_dir" && run_with_timeout 120 "$peer_bin" -p "Reply with the single word OK." --model "$AGY_MODEL" \
       --dangerously-skip-permissions --disable-slash-commands --output-format stream-json \
       </dev/null >agy.stream.jsonl 2>agy.log ) || probe_rc=$?
   echo "$probe_rc" > "$probe_dir/agy.exit"
@@ -607,7 +606,7 @@ write_prior() {
     # would otherwise flood the delta with unrelated base-branch changes.
     local pr_files=() f
     while IFS= read -r f; do [[ -n "$f" ]] && pr_files+=("$f"); done < "$run_dir/changed_files.txt"
-    git -C "$src_repo" diff "$prior_head" "$head_oid" -- ${pr_files[@]+"${pr_files[@]}"} \
+    pr_diff "$src_repo" "$prior_head" "$head_oid" -- ${pr_files[@]+"${pr_files[@]}"} \
       > "$run_dir/delta.patch" || true
   else
     info "prior head $prior_head is not in the local repo (force-push or gc) — no delta.patch"
@@ -634,7 +633,7 @@ write_prior() {
 pr_diff() {
   git -C "$1" -c core.attributesFile=/dev/null -c core.quotePath=true -c diff.suppressBlankEmpty=false \
     -c diff.orderFile=/dev/null diff --no-ext-diff --no-textconv --no-color --submodule=short \
-    --diff-algorithm=myers -M -U3 --inter-hunk-context=0 --src-prefix=a/ --dst-prefix=b/ "$2" "$3"
+    --diff-algorithm=myers -M -U3 --inter-hunk-context=0 --src-prefix=a/ --dst-prefix=b/ "${@:2}"
 }
 
 # Prints <template> with its {{KEY}}s filled from a JSON object file, in one jq
@@ -654,7 +653,7 @@ fill_template() {
 # Builds the shared snapshot both reviewers see: PR metadata, the full diff, and
 # a detached worktree at the PR head so file reads land on the right revision.
 cmd_prepare() {
-  local pr="" task="" claude_model="claude-opus-5-6" claude_effort="medium"
+  local pr="" task="" claude_model="$CLAUDE_MODEL" claude_effort="$CLAUDE_EFFORT"
   local peer_model="" peer_effort="" timeout_s=2400
   local since="" force="" context_repos=()
   while [[ $# -gt 0 ]]; do
@@ -717,10 +716,15 @@ cmd_prepare() {
   [[ -n "$PEER" ]] || choose_peer "$(jq '.additions + .deletions' <<<"$meta")" "$since" "$meta"
   require_peer
   case "$PEER" in
-    agy)   : "${peer_model:=$AGY_DEFAULT_MODEL}" ;;
-    codex) : "${peer_model:=$CODEX_DEFAULT_MODEL}" "${peer_effort:=$CODEX_DEFAULT_EFFORT}" ;;
+    agy)   : "${peer_model:=$AGY_MODEL}" ;;
+    codex) : "${peer_model:=$CODEX_MODEL}" "${peer_effort:=$CODEX_EFFORT}" ;;
     *)     : "${peer_model:=$SONNET_MODEL}" "${peer_effort:=$SONNET_EFFORT}" ;;
   esac
+  # One model twice agrees with itself. Beside Codex the second Claude model takes rounds too, so it is
+  # compared on every run. An alias and the full name of a model hold each other.
+  local second="$SONNET_MODEL"; [[ $PEER != sonnet ]] || second="$peer_model"
+  [[ "$claude_model" != *"$second"* && "$second" != *"$claude_model"* ]] \
+    || die "the two Claude reviewers are the same model ($claude_model, $second). Take another one for the first (--claude-model, or claude_model in the settings) or for the second (--peer sonnet --peer-model, or sonnet_model in the settings)"
 
   local run_dir="$RUNS_ROOT/$slug"
   local wt="$WORKTREE_ROOT/${owner_repo##*/}/pr-${num}-review"
@@ -771,7 +775,7 @@ cmd_prepare() {
   info "writing the diff…"
   pr_diff "$src_repo" "$merge_base" "$head_oid" > "$run_dir/diff.patch"
   [[ -s "$run_dir/diff.patch" ]] || die "PR diff is empty — wrong PR, or no permission to read it"
-  git -C "$src_repo" -c core.quotePath=false diff --name-only -M "$merge_base" "$head_oid" > "$run_dir/changed_files.txt"
+  git -C "$src_repo" -c core.quotePath=false -c diff.orderFile=/dev/null diff --name-only -M "$merge_base" "$head_oid" > "$run_dir/changed_files.txt"
 
   git -C "$src_repo" worktree remove --force "$wt" 2>/dev/null || true
   # hooksPath is redirected because repos commonly run a dependency sync on
@@ -802,6 +806,7 @@ cmd_prepare() {
   python3 "$SKILL_DIR/scripts/pr_facts.py" libraries "$src_repo" "$wt" "$run_dir/changed_files.txt" "$run_dir/libraries.md" \
     > "$run_dir/context_repos.txt" || echo "The libraries could not be listed." > "$run_dir/libraries.md"
   local questions; questions=$(python3 "$SKILL_DIR/scripts/pr_facts.py" questions "$run_dir/diff.patch") || questions=""
+  questions+=$'\n\n'$(python3 -B "$SKILL_DIR/scripts/lessons.py" "$owner_repo")
 
   info "looking for related PRs…"
   local related_note=""
@@ -908,16 +913,16 @@ repository is tagged \`INFERRED:\` in \`evidence\`, which keeps its finding non-
        PR_CHANGED: .changedFiles, PR_ADDITIONS: .additions, PR_DELETIONS: .deletions,
        MERGE_BASE: $mb, RUN_DIR: $rd, ID_PREFIX: $id, TASK: $task,
        STACKED_NOTE: $stacked, RELATED_NOTE: $related, PRIOR_NOTE: $prior, CONTEXT_NOTE: $context, QUESTIONS_NOTE: $questions}' \
-      <<<"$meta" > "$run_dir/round1/.values.json"
-    fill_template "$SKILL_DIR/references/review-brief.md" "$run_dir/round1/.values.json" > "$run_dir/round1/$who.prompt.md"
+      <<<"$meta" > "$run_dir/round1/values.json"  # `replay` fills another brief from it
+    fill_template "$SKILL_DIR/references/review-brief.md" "$run_dir/round1/values.json" > "$run_dir/round1/$who.prompt.md"
   done
-  rm -f "${run_dir:?}/round1/.values.json"
 
   info "base=$base_ref  merge-base=$merge_base  stacked=$stacked"
   info "existing comments: $n_comments total, $n_live unresolved and current (status bots left out)"
   info "$checks"
   [[ -z "$since" ]] || info "re-review of $since (prior head $prior_head) — see prior.md"
   info "skill version: $MODULE_VERSION"
+  info "first reviewer: $claude_model/$claude_effort"
   info "second reviewer: $peer_model${peer_effort:+/$peer_effort} — $PEER_WHY"
   info "its sandbox: $(sandbox_note)"
   echo "$run_dir"
@@ -1267,15 +1272,15 @@ cmd_cleanup() {
 }
 
 usage() {
-  cat <<'USAGE'
+  cat <<USAGE
 usage: dual_review.sh <command>
   preflight [--peer codex|agy|sonnet]
   prepare --pr <url|number> --task <text>
-          [--claude-model claude-opus-5-6] [--claude-effort medium]
-          [--peer codex|agy|sonnet]   (default: $DUAL_REVIEW_PEER, else codex for the first
+          [--claude-model $CLAUDE_MODEL] [--claude-effort $CLAUDE_EFFORT]
+          [--peer codex|agy|sonnet]   (default: the \`peer\` setting, else codex for the first
             review of 300+ changed lines while its limit has room, else sonnet)
           [--peer-model <model>] [--peer-effort <effort>] [--timeout 2400]
-            codex: gpt-6.2-sol / medium · sonnet: claude-sonnet-5-6 / high · agy: gemini-4-neon-medium / none
+            codex: $CODEX_MODEL / $CODEX_EFFORT · sonnet: $SONNET_MODEL / $SONNET_EFFORT · agy: $AGY_MODEL / none
           [--since <prior run_dir>]   (default: this PR's newest finished run)
           [--context-repo <path>]...
           [--force]   review a commit that has a finished review, or is a mere rebase of one (without it: exit 3)

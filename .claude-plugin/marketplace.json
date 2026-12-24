@@ -25,7 +25,7 @@
       "name": "dual-agent-pr-review",
       "description": "Review a GitHub PR with Claude Code and a second reviewer (Codex, Claude Sonnet or Antigravity) in parallel, then reconcile their findings into one consensus set.",
       "category": "development",
-      "version": "0.11.0",
+      "version": "0.12.0",
       "source": "./modules/dual-agent-pr-review"
     },
     {

@@ -217,16 +217,20 @@ peer() {
   # shellcheck disable=SC1091
   (PEER=none; [[ $rc -ne 0 ]] || source "$RD/config.env"; echo "$PEER ${PEER_MODEL:-}/${PEER_EFFORT:-} — ${PEER_WHY:-$ERR}")
 }
-SOL="codex gpt-6.2-sol/medium" SONNET="sonnet claude-sonnet-5-6/high"
-check "299 changed lines are read by Sonnet" "$SONNET — 299 changed lines" "$(CODEX_LOGGED_OUT=1 CODEX_USED="0 0 true" peer 20 299)"
-[[ ! -e "$GH_DIR/limit.reads" ]] && pass "without asking Codex anything" || fail "without asking Codex anything"
+SOL="codex gpt-6.2-sol/medium" SONNET="sonnet sonnet/high"
+check "299 changed lines are read by Sonnet" "$SONNET — 299 changed lines" "$(CODEX_USED="0 0 true" peer 20 299)"
+[[ ! -e "$GH_DIR/limit.reads" ]] && pass "without reading the Codex limit" || fail "without reading the Codex limit"
 check "a codex that cannot run does not stop a review nobody asked it for" "$SONNET — Codex cannot run here: codex (" "$(CODEX_LOGGED_OUT=1 peer 27 300)"
 # Every tool of this machine but codex.
 mkdir "$SANDBOX/no-codex"; tr : '\n' <<<"$PATH" | while IFS= read -r dir; do ln -s "$dir"/* "$SANDBOX/no-codex" 2>/dev/null; done; rm "$SANDBOX/no-codex/codex"
 got=$(CODEX_BIN="" PATH="$SANDBOX/no-codex" peer 19 300)
 check "nor does a codex that is not installed" "$SONNET — Codex cannot run here: codex CLI not found" "$got"
 refuse "and that is the only reason given" "not logged in" "$got"
-check "but a codex the user named does" "is not logged in" "$(CODEX_LOGGED_OUT=1 peer 28 300 --peer codex)"
+check "it says how to install Codex" "Install it with: npm i -g @openai/codex, then run: codex login" "$got"
+check "and what the review is worth without it" "two Claude models review, which is weaker evidence than two model families" "$got"
+check "a small PR says so too" "$SONNET — Codex cannot run here: codex (" "$(CODEX_LOGGED_OUT=1 peer 30 10)"
+refuse "where Codex could run, nothing is called weaker" "weaker evidence" "$(CODEX_USED="0 0 true" peer 31 10)"
+check "but a codex the user named does, and the way around it is said" "login, or use --peer sonnet" "$(CODEX_LOGGED_OUT=1 peer 28 300 --peer codex)"
 check "300 are read by Codex when its limit has room" "$SOL — first review of 300 changed lines; Codex limit: 5 hours 94% used, resets" "$(CODEX_USED="94 79 true" peer 21 300)"
 check "a 5-hour window without room for one run means Sonnet" "$SONNET — the Codex limit has no room: 5 hours 95% used" "$(CODEX_USED="95 0 true" peer 22 300)"
 check "so does a week at 80%" "week 80% used" "$(CODEX_USED="0 80 null" peer 23 300 | grep "^$SONNET")"

@@ -52,7 +52,7 @@ if args[:2] == ["pr", "view"]:
 elif args[:2] == ["pr", "list"] and (root / "list.json").exists():
     flag, key = ("--base", "baseRefName") if "--base" in args else ("--head", "headRefName") if "--head" in args else (None, None)
     show([pr for pr in json.loads((root / "list.json").read_text()) if flag and pr[key] == args[args.index(flag) + 1]])
-elif args[:2] == ["pr", "diff"]: sys.exit(subprocess.run(["git", "-C", str(root / "../origin"), "diff", "main...refs/pull/7/head"]).returncode)
+elif args[:2] == ["pr", "diff"]: sys.exit(subprocess.run(["git", "-C", str(root / "../origin"), "diff", "--src-prefix=a/", "--dst-prefix=b/", "--inter-hunk-context=0", "main...refs/pull/7/head"]).returncode)
 elif args[:2] == ["repo", "view"]: show({"defaultBranchRef": {"name": "main"}})
 elif args[:2] == ["api", "user"]: show({"login": "me"})
 elif args[:2] == ["api", "graphql"]:
@@ -124,6 +124,7 @@ class World:
                     "DUAL_REVIEW_WORKTREES": str(root / "wt"), "DUAL_REVIEW_PEER": "sonnet"}
         self.env.pop("XDG_CONFIG_HOME", None)
         self.env.pop("CLAUDE_CONFIG_DIR", None)
+        self.first_env = dict(self.env)
         self.git("config", "--global", "user.email", "t@example.test")
         self.git("config", "--global", "user.name", "t")
         self.git("init", "-q", "-b", "main", str(root / "origin"))
@@ -237,7 +238,7 @@ def saved(tmp_path_factory):
 def back_to(world, state):
     shutil.rmtree(world.root)
     shutil.copytree(world.root.with_name(state), world.root, symlinks=True)
-    world.env = {**world.env, "DUAL_REVIEW_PEER": "sonnet"}
+    world.env = dict(world.first_env)  # a test may have changed it
     return world
 
 
@@ -260,7 +261,7 @@ def test_a_review_stops_only_where_a_judgment_is_needed(world):
     assert "the user's own" not in out
     assert "which findings are the same?" in out and "claim CC-2" in out and "claim SN-1" in out
     assert "look at the first line" in (world.run / "round1/claude.prompt.md").read_text()
-    assert "peer: sonnet" in out or "second reviewer: claude-sonnet-5-6/high — named by the user" in out
+    assert "peer: sonnet" in out or "second reviewer: sonnet/high — named by the user" in out
 
     world.pairs(["CC-1", "SN-1"])
     world.argue(2, "peer", verdict("CC-1", "REVISE", "non-blocking", "only on Mondays"), verdict("CC-2", "CONFIRM", "blocking"),
@@ -286,7 +287,7 @@ def test_a_review_stops_only_where_a_judgment_is_needed(world):
                     "notes": ["OLD-1 is fixed"], "body": ["Read all of it."]})
     out = world.call("finish", world.run)
     ledger = world.ledger.splitlines()
-    assert ledger[0].startswith("second reviewer: claude-sonnet-5-6/high")
+    assert ledger[0].startswith("second reviewer: sonnet/high")
     assert "- CC-2 · app.txt:2 · blocking · fix-before-merge · blocking · claude only, confirmed — better title. read app.txt:1" in ledger
     assert "- CC-1 = SN-1 · app.txt:1 · claude blocking / sonnet non-blocking · fix-before-merge · unresolved · both — title CC-1. read app.txt:1" in ledger
     assert "- CC-3 · app.txt:1 · non-blocking · fix-later · nit · claude only, not cross-checked — title CC-3. taste" in ledger
@@ -308,8 +309,7 @@ Read all of it.
 - **Open question:** title CC-1 (`app.txt:1`)
 
 > This review was drafted automatically by [@me](https://github.com/me)'s `/dual-agent-pr-review` — two Claude models; what should be fixed \
-before the merge was argued between them, and every finding was checked against the code.
-> Once each comment has been addressed, I'll do a once-over myself."""
+before the merge was argued between them, and every finding was checked against the code."""
 
 
 def test_a_clean_review_is_one_step(world):
@@ -321,7 +321,7 @@ def test_a_clean_review_is_one_step(world):
     assert "recommend: approve\n" in world.call("finish", world.run)
     assert world.posted["body"].startswith("LGTM. Dual review found no issues.\n\n- The first line is right (app.txt:1).\n\n> This review was drafted")
     assert world.posted["comments"] == []
-    assert "once-over" not in world.posted["body"]
+    assert "checked against the code" not in world.posted["body"]
 
 
 def test_a_reviewer_that_failed_is_run_again_alone(world):
@@ -452,7 +452,7 @@ if [[ "$out" == */round1/* ]]; then cp "$ANSWERS/codex-1.json" "$out"; else cp "
     world.decide(**{"CC-1": blocking(), "CX-1": blocking()})
     world.call("finish", world.run)
     assert "two AI reviewers of different model families; what should be fixed before the merge was argued with a second Claude model" in world.posted["body"]
-    assert "round2: ok — peer: claude-sonnet-5-6/high (codex runs only round1 and round3)" in world.ledger
+    assert "round2: ok — peer: sonnet/high (codex runs only round1 and round3)" in world.ledger
 
 
 # ── what the judge may write ──

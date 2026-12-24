@@ -161,7 +161,7 @@ def test_codex_opened_what_it_was_given_not_what_a_command_printed(big, record):
     (big.root / "bin/codex").chmod(0o755)
     big.write("answers/opened.json", {"claude": ["a/1.py"], "peer": ["b/1.py"]})
     out = big.call("start", URL)
-    assert "peer: claude-sonnet-5-6/high (fallback: codex out of credits)" in (big.run / "round1/codex.status").read_text()
+    assert "ok — peer: sonnet/high (fallback: codex out of credits)" in (big.run / "round1/codex.status").read_text()
     assert ("Nobody opened 1 of its 5 files: `b/2.py`." if record
             else "Nobody opened 3 of its 5 files, as far as the records of 5 of the 6 reviewers show: `a/2.py`, `app.txt`, `b/2.py`.") in out
 
@@ -240,6 +240,12 @@ def test_the_same_commit_reviewed_again_by_force_is_split(big):
     assert parts(big) == ["round1-1", "round1-2", "round1-borders"]
 
 
+def every_area_has_its_own_diff(world):  # noqa: F811
+    for part, files in json.loads((world.run / "areas.json").read_text()).items():
+        diff = world.run / part / "diff.patch"
+        assert files == [] or sorted(set(re.findall(r"^diff --git a/(\S+)", diff.read_text(), re.M))) == sorted(files)
+
+
 def test_a_file_that_became_a_link_does_not_shift_the_others(big):
     path = big.root / "origin/app.txt"
     path.unlink()
@@ -248,9 +254,20 @@ def test_a_file_that_became_a_link_does_not_shift_the_others(big):
     big.push("x\n", "z.py")
     listed(big, "a/1.py", "a/2.py", "app.txt", "b/1.py", "b/2.py", "uv.lock", "z.py")
     big.call("start", URL)
-    for part, files in json.loads((big.run / "areas.json").read_text()).items():
-        diff = big.run / part / "diff.patch"
-        assert files == [] or sorted(set(re.findall(r"^diff --git a/(\S+)", diff.read_text(), re.M))) == sorted(files)
+    every_area_has_its_own_diff(big)
+
+
+def test_the_users_git_settings_change_nothing(big):
+    (big.root / "order").write_text("b/*\n")
+    big.git("config", "--global", "diff.orderFile", str(big.root / "order"))
+    big.git("config", "--global", "diff.noprefix", "true")
+    big.call("start", URL)
+    every_area_has_its_own_diff(big)
+    finish(big)
+    answer_later(big, 7)
+    big.push("a new lock\n", "uv.lock")
+    big.call("start", URL)
+    assert "diff --git a/uv.lock b/uv.lock" in (big.run / "delta.patch").read_text() and parts(big) == []
 
 
 def test_a_diff_that_does_not_fit_the_list_of_files_is_not_split(big):

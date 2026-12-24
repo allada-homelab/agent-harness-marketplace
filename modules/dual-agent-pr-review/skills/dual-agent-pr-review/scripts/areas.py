@@ -133,7 +133,7 @@ def gather(run):
         said = "\n".join(f"{part}: {answer['summary']}" for part, answer in answers)
         (run.dir / f"round1/{side}.json").write_text(dump({"summary": said, "findings": findings}))
         # A part that Sonnet answered in Codex's place says so, and later steps look for that.
-        (run.dir / f"round1/{side}.status").write_text(max((run.status(part, side) for part, _ in answers), key=lambda status: "peer: claude" in status) + "\n")
+        (run.dir / f"round1/{side}.status").write_text(max((run.status(part, side) for part, _ in answers), key=lambda status: "ok — peer: " in status) + "\n")
 
 
 def calls(folder, side):
