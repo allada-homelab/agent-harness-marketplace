@@ -19,7 +19,8 @@ from pathlib import Path
 
 import docket
 import drafts
-from base import RUNS, dump, gh, start_time, stop
+import settings
+from base import RUNS, SETTINGS, dump, gh, start_time, stop
 
 SKILL = Path(__file__).resolve().parents[1]
 SCRIPT = str(SKILL / "scripts" / "dual_review.sh")
@@ -71,7 +72,7 @@ class Run:
 
     def stood_in(self, name):
         """True when Claude Sonnet answered this round in the peer's place."""
-        return "peer: claude" in self.status(name, self.peer)
+        return "ok — peer: " in self.status(name, self.peer)
 
     def second_reviewer(self):
         return script("status", self.dir, "round1", capture_output=True).stdout.splitlines()[0]
@@ -386,6 +387,8 @@ def anchor(ranges, finding, at):
 def disclosure(run, login, index):
     """Who really reviewed; it goes public with the review."""
     text = "two Claude models" if run.peer == "sonnet" or run.stood_in("round1") else "two AI reviewers of different model families"
+    if "weaker evidence" in run.second_reviewer():
+        text += ", which is weaker evidence than two model families"
     later = [name for name in ("round2", "round3") if any(run.answer(name, side) for side in run.sides)]
     if not run.answer("round1", run.peer):
         text = "one AI reviewer"
@@ -393,7 +396,7 @@ def disclosure(run, login, index):
         text += "; what should be fixed before the merge was argued " + (
             "with a second Claude model" if any(map(run.stood_in, later)) and not run.stood_in("round1") else "between them")
     text = f"> This review was drafted automatically by [@{login}](https://github.com/{login})'s `/dual-agent-pr-review` — {text}"
-    return text + (", and every finding was checked against the code.\n> Once each comment has been addressed, I'll do a once-over myself." if index else ".")
+    return text + (", and every finding was checked against the code." + (f"\n> {SETTINGS['closing']}" if SETTINGS["closing"] else "") if index else ".")
 
 
 def draft(run, decided, body, login):
@@ -414,7 +417,7 @@ def draft(run, decided, body, login):
         kind = f" · {finding['category']}" if finding.get("category") else ""
         if spot != (finding["file"], finding["line"]) and place(finding) not in text:
             text += f"\n\nThe defect is at `{place(finding)}`."
-        comments.append({"path": spot[0], "line": spot[1], "side": "RIGHT", "body": f"[AI-Review] **[{label}{kind}]** {text}"})
+        comments.append({"path": spot[0], "line": spot[1], "side": "RIGHT", "body": f"{SETTINGS['label']} **[{label}{kind}]** {text}".lstrip()})
         labels.append(label)
         index.append(f"- **{label}:** {title(row, decision)} (`{spot[0]}:{spot[1]}`)")
     if lost:
@@ -605,6 +608,7 @@ def main():
     choice.add_argument("--no-post", dest="post", action="store_false", help="the user wants nothing posted")
     p = commands.add_parser("runs", help="list the runs, newest first")
     p.add_argument("--open", action="store_true", help="only the unfinished ones of the last 14 days")
+    commands.add_parser("settings", help="print the settings in force, and the file that changes them")
     commands.add_parser("drafts", help="list the drafts on GitHub that the user has not sent yet")
     p = commands.add_parser("submit", help="send one draft; only on the user's own word for that PR")
     p.add_argument("draft", help="its link, as `drafts` and `finish` print it")
@@ -620,6 +624,8 @@ def main():
         show(args.run, args.id)
     elif args.command == "finish":
         finish(Run(args.run), args.post)
+    elif args.command == "settings":
+        print(f"{settings.FILE}{'' if settings.FILE.exists() else ' (there is none)'}\n{dump(SETTINGS)}")
     elif args.command == "drafts":
         drafts.show()
     elif args.command == "submit":
