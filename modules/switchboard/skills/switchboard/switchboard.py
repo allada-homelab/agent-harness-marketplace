@@ -38,6 +38,7 @@ ADAPTER_DIR = HOME / "adapters"
 # A session with no pid (a human at a terminal) counts as live this long after its last command.
 PIDLESS_LIVE_SECS = 12 * 3600
 MIN_LEASE_MIN = 60
+USER_LEASE_MIN = 120  # a lease the user holds: no tool call renews it, so it ends then
 TURN_MIN = 12  # each place in the queue of a free resource; longer than a 10-minute foreground command
 # A lapsed lease stays with its holder while the resource is in use, until that session was quiet this long.
 IN_USE_QUIET_MIN = 120
@@ -471,7 +472,16 @@ def my_session_id() -> str:
             break
     if claude and (agent := my_agent(claude)):
         return f"{claude}/{agent[0]}"
-    return claude or os.environ.get("SWITCHBOARD_SESSION_ID") or f"human:{os.environ.get('USER', 'user')}"
+    return claude or os.environ.get("SWITCHBOARD_SESSION_ID") or user_id()
+
+
+def user_id() -> str:
+    """The person at this machine: what they run in a plain terminal, and the leases sessions take for them."""
+    return f"human:{os.environ.get('USER', 'user')}"
+
+
+def is_user(sid: str) -> bool:
+    return sid.startswith("human:")
 
 
 def harness_of(sid: str) -> str:
@@ -555,10 +565,18 @@ def upsert_session(db, sid: str, cwd: str | None, pid: int | None) -> sqlite3.Ro
     return db.execute("SELECT * FROM sessions WHERE id = ?", (sid,)).fetchone()
 
 
+def users_row(db) -> sqlite3.Row:
+    """The user, as the holder of a lease a session takes for them. That lists no session, unless they use a terminal now."""
+    row = db.execute("SELECT * FROM sessions WHERE id = ?", (user_id(),)).fetchone()
+    if row and not is_live(row):
+        db.execute("UPDATE sessions SET cwd = NULL, repo = NULL, branch = NULL WHERE id = ?", (row["id"],))
+    return upsert_session(db, user_id(), None, None)
+
+
 def me(db) -> sqlite3.Row:
     sid = my_session_id()
     row = db.execute("SELECT * FROM sessions WHERE id = ?", (sid,)).fetchone()
-    if row and not row["ended_at"]:
+    if row and not row["ended_at"] and row["cwd"]:
         db.execute("UPDATE sessions SET last_seen=? WHERE id=?", (now(), sid))
         return row
     pid = None if sid.startswith("human:") else session_pid(sid)
@@ -566,7 +584,8 @@ def me(db) -> sqlite3.Row:
 
 
 def live_sessions(db) -> list[sqlite3.Row]:
-    rows = db.execute("SELECT * FROM sessions WHERE ended_at IS NULL ORDER BY last_seen DESC").fetchall()
+    # The user has a row without a folder when they only hold a lease that a session took for them.
+    rows = db.execute("SELECT * FROM sessions WHERE ended_at IS NULL AND cwd IS NOT NULL ORDER BY last_seen DESC").fetchall()
     live = []
     for r in rows:
         if is_live(r):
@@ -785,6 +804,8 @@ def lease_row(db, resource: str) -> sqlite3.Row | None:
 def holder_live(db, lease: sqlite3.Row | None) -> bool:
     if not lease or lease["expires"] < now():
         return False
+    if is_user(lease["holder"]):
+        return True
     row = db.execute("SELECT * FROM sessions WHERE id = ?", (lease["holder"],)).fetchone()
     return bool(row) and is_live(row)
 
@@ -820,7 +841,7 @@ def ledger(db, who: sqlite3.Row, kind: str, body: str, resource=None, rollback=N
 def may_be_in_use(db, lease: sqlite3.Row | None) -> bool:
     """Whether a lapsed lease's holder is still around, so the resource must be probed before it is taken:
     a person may be using the stack while the session that holds it is quiet."""
-    if not lease or not adapter_for(lease["resource"]):
+    if not lease or is_user(lease["holder"]) or not adapter_for(lease["resource"]):
         return False
     holder = db.execute("SELECT * FROM sessions WHERE id = ?", (lease["holder"],)).fetchone()
     return bool(holder) and is_live(holder) and now() - holder["last_seen"] < IN_USE_QUIET_MIN * 60
@@ -843,21 +864,35 @@ def turn_starts(db, resource: str, lease: sqlite3.Row | None, ahead: list[sqlite
 
 
 def try_acquire(db, resource: str, row: sqlite3.Row, purpose: str | None, ttl_min: int | None,
-                step_in: bool = False) -> tuple[bool, str]:
-    """Take the lease if it is this session's turn. With `step_in` a session also takes over its subagent's."""
+                step_in: bool = False, user: sqlite3.Row | None = None) -> tuple[bool, str]:
+    """Take the lease if it is this session's turn. With `step_in` a session also takes over its subagent's.
+    With `user` the lease goes to them: at this session's turn, or straight from this session's own lease."""
     if ttl_min is not None and ttl_min <= 0:
         die("--ttl must be greater than 0")
+    taker = user or row
+    taker_name = "the user" if is_user(taker["id"]) else taker["name"]
+    least = USER_LEASE_MIN if is_user(taker["id"]) else MIN_LEASE_MIN
     probed, reclaim = None, False  # the lapsed lease that was probed; whether it is ours and still in use
     while True:
         db.execute("BEGIN IMMEDIATE")
         try:
             lease = lease_row(db, resource)
             own = bool(lease) and kin(lease["holder"], row["id"])
-            if holder_live(db, lease):
+            passes = own and bool(user) and holder_live(db, lease) and lease["holder"] != row["parent"]
+            if user and holder_live(db, lease) and lease["holder"] == user["id"]:
+                db.execute("UPDATE leases SET expires = max(expires, ?), purpose = coalesce(?, purpose) WHERE resource = ?",
+                           (now() + (ttl_min or least) * 60, purpose, resource))
+                lease = lease_row(db, resource)
+                db.execute("COMMIT")
+                return True, f"already the user's, now until {hhmm(lease['expires'])}: {lease['purpose'] or 'no purpose given'}"
+            if holder_live(db, lease) and not passes:
                 covered = lease["holder"] == row["parent"]  # it stays the session's: its other subagents use it too
                 own = covered or lease["holder"] == row["id"] or own and step_in
+                if covered and user:
+                    db.execute("COMMIT")
+                    return False, f"your session {lease['holder_name']} holds it: it gives it to the user itself"
                 if own:  # never shortens it
-                    to = (lease["holder"], lease["holder_name"]) if covered else (row["id"], row["name"])
+                    to = (lease["holder"], lease["holder_name"]) if covered else (row["id"], taker_name)
                     db.execute("UPDATE leases SET expires = max(expires, ?), purpose = coalesce(?, purpose), holder = ?,"
                                " holder_name = ? WHERE resource = ?",
                                (now() + (ttl_min or 0) * 60, None if covered else purpose, *to, resource))
@@ -871,33 +906,36 @@ def try_acquire(db, resource: str, row: sqlite3.Row, purpose: str | None, ttl_mi
                                       "go on, and leave the release to it")
                     moved = f" (taken over from {was['holder_name']}, in the same session)" * (was["holder"] != row["id"])
                     return True, f"already yours until {hhmm(lease['expires'])}{moved}"
-                return False, f"held by {lease['holder_name']} until {hhmm(lease['expires'])} ({lease['purpose'] or 'no purpose'})"
-            if lease and lease["expires"] > now():  # its holder ended: free from now, when that is first seen
+                return False, (f"held by {lease['holder_name']} until {hhmm(lease['expires'])} ({lease['purpose'] or 'no purpose'})"
+                               + "; ask them if you need it before then" * is_user(lease["holder"]))
+            if lease and lease["expires"] > now() and not passes:  # its holder ended: free from now, when that is first seen
                 db.execute("UPDATE leases SET expires = ? WHERE resource = ?", (now(), resource))
                 lease = lease_row(db, resource)
             key = lease and (lease["holder"], lease["since"], lease["expires"])
-            probe_first = key != probed and may_be_in_use(db, lease)
+            probe_first = not passes and key != probed and may_be_in_use(db, lease)
             queue = prune_queue(db, resource)
-            mine = next((q for q in queue if q["session"] == row["id"]), None)
+            mine = next((q for q in queue if q["session"] in (row["id"], taker["id"])), None)
             ahead = queue[:queue.index(mine)] if mine else queue
             turn = turn_starts(db, resource, lease, ahead)
-            if ahead and turn > now() and not (own and (probe_first or reclaim)):
+            if ahead and turn > now() and not (passes or own and (probe_first or reclaim)):
                 db.execute("COMMIT")
                 where = f"you are #{len(ahead) + 1}" if mine else "you are not queued: `join` first"
                 return False, (f"no current lease, but {queue[0]['name']} is first in the queue ({where}; yours at {hhmm(turn)} "
                                "if nobody takes it)")
             if not probe_first:
-                est = mine["est_min"] if mine else MIN_LEASE_MIN
-                purpose = purpose or (mine["purpose"] if mine else None)
-                minutes = ttl_min or max(est, MIN_LEASE_MIN)
+                planned = mine if mine and mine["session"] == taker["id"] else None  # a session's plan is not the user's
+                purpose = purpose or (planned["purpose"] if planned else None)
+                minutes = ttl_min or max(planned["est_min"] if planned else 0, least)
                 prev = lease
                 t = now()
                 db.execute("DELETE FROM leases WHERE resource = ?", (resource,))
                 db.execute(
                     "INSERT INTO leases (resource, holder, holder_name, purpose, since, expires) VALUES (?,?,?,?,?,?)",
-                    (resource, row["id"], row["name"], purpose, t, t + minutes * 60),
+                    (resource, taker["id"], taker_name, purpose, t, t + minutes * 60),
                 )
-                db.execute("DELETE FROM queue WHERE resource = ? AND session = ?", (resource, row["id"]))
+                # The place this turn used up. A session keeps its own when it gives its lease, or the user's turn, to them.
+                used = mine["session"] if mine and not passes else taker["id"]
+                db.execute("DELETE FROM queue WHERE resource = ? AND session IN (?, ?)", (resource, taker["id"], used))
             db.execute("COMMIT")
         except BaseException:
             db.execute("ROLLBACK")
@@ -913,9 +951,9 @@ def try_acquire(db, resource: str, row: sqlite3.Row, purpose: str | None, ttl_mi
             probed, reclaim = key, used
     observed = observe(resource)
     left = last_holder(db, resource)
-    note = f"acquired {resource} for {minutes}m: {purpose or 'no purpose given'}"
+    note = f"acquired {resource} for {minutes}m{' for the user' * bool(user)}: {purpose or 'no purpose given'}"
     running = (observed or {}).get("running")
-    if prev and not kin(prev["holder"], row["id"]):
+    if prev and not kin(prev["holder"], row["id"]) and prev["holder"] != taker["id"]:
         note += f" (took over from {prev['holder_name']}, whose lease had lapsed)"
         if observed and running is not False:
             post(db, row, f"I took {resource}: your lease on it had lapsed, and it may still run what you started. "
@@ -926,8 +964,11 @@ def try_acquire(db, resource: str, row: sqlite3.Row, purpose: str | None, ttl_mi
              topic="lease", to=left["session"].partition("/")[0])
     ledger(db, row, "acquire", note, resource, observed=observed)
     post(db, row, note, topic="lease", resource=resource)
-    if purpose and not row["doing"]:
+    if purpose and not user and not row["doing"]:
         set_doing(db, row["id"], purpose)
+    if prev and is_user(prev["holder"]) and not is_user(taker["id"]):
+        note += (f"\nThe user had it until {hhmm(prev['expires'])}, and that time is up. You may use it, and you must tell them "
+                 "in your reply that you took it.")
     if observed and running is not False:
         note += f"\n{'still running' if running else 'unknown whether it runs'}: {observed.get('summary')}"
     return True, note + recent_changes(db, resource, row)
@@ -990,6 +1031,16 @@ def release_warnings(db, row: sqlite3.Row, resource: str, lease: sqlite3.Row, ob
     return out
 
 
+def not_undone(db, row: sqlite3.Row, lease: sqlite3.Row) -> list[str]:
+    return [f"not marked as undone: {line}. Undo it and run `switchboard ledger undone <id>`, or leave it for the next session to see."
+            for line in in_place_lines(changes_of(db, row["id"], lease["since"]))]
+
+
+def leftovers(db, row: sqlite3.Row, resource: str, lease: sqlite3.Row, observed: dict | None) -> list[str]:
+    """What a session that gives its lease away hears about its own changes."""
+    return [f"warning: {w}" for w in release_warnings(db, row, resource, lease, observed)] + not_undone(db, row, lease)
+
+
 # ---------------------------------------------------------------- reporting
 
 
@@ -1040,6 +1091,9 @@ def is_abandoned(db, resource: str, observed: dict, me_id: str | None) -> bool:
     served, last = observed.get("served_from") or [], last_holder(db, resource)
     holder = db.execute("SELECT s.* FROM ledger l JOIN sessions s ON s.id = l.session WHERE l.resource = ? AND l.kind = 'acquire'"
                         " ORDER BY l.id DESC LIMIT 1", (resource,)).fetchone()
+    lease = lease_row(db, resource)
+    if lease and is_user(lease["holder"]):  # their time ran out, which does not say they are gone
+        return False
     # Without a pid (a terminal, dsh, agy) nothing shows that the holder is gone.
     if not served or not holder or not holder["pid"] or is_live(holder):
         return False
@@ -1080,7 +1134,7 @@ def reality_lines(db, resource: str, observed: dict | None, lease: sqlite3.Row |
                          "Whoever takes the lease may stop it; post what you stopped.")
         else:
             lines.append(f"MISMATCH: {resource} is running but nobody has a current lease{hint}")
-    elif live and served:
+    elif live and served and not is_user(lease["holder"]):  # they may try any checkout
         holder = db.execute("SELECT * FROM sessions WHERE id = ?", (lease["holder"],)).fetchone()
         repo = holder["repo"] if holder else None
         if repo and repo not in served:
@@ -1110,6 +1164,12 @@ def lease_lines(db, resource: str, me_id: str | None = None) -> list[str]:
             start += q["est_min"] * 60
         lines.append("queue: " + " | ".join(parts))
     return lines
+
+
+def user_lease_lines(db) -> list[str]:
+    """What the user holds that no adapter reports: no session's line would show it."""
+    return [lease_lines(db, r["resource"])[0] for r in db.execute("SELECT * FROM leases ORDER BY resource").fetchall()
+            if is_user(r["holder"]) and holder_live(db, r) and not adapter_for(r["resource"])]
 
 
 def live_holders(db) -> dict[str, str]:
@@ -1159,6 +1219,7 @@ def digest_text(db, row: sqlite3.Row, probe: bool) -> str:
     for adapter in load_adapters():
         if probe and _adapter_applies(adapter, row["cwd"] or os.getcwd()):
             lines += lease_report(db, adapter.RESOURCE, row["id"])
+    lines += user_lease_lines(db)
     recent = db.execute("SELECT * FROM posts WHERE to_session IS NULL ORDER BY id DESC LIMIT 50").fetchall()
     recent = concerned(db, row, recent)[:4]
     if recent:
@@ -1241,6 +1302,17 @@ def takes_lease_first(cmd: str, resource: str) -> bool:
     plain = re.sub(r"""'[^']*'|"[^"\\$`]*\"""", "''", cmd.strip())
     return bool(re.match(rf"(?:python3\s+)?(?:\S*/)?switchboard\s+(?:stack|lease\s+{re.escape(resource)})\s+(?:acquire|wait)\b"
                          r"(?!.*\s(?:-h|--help)\b)[^;&|\n$`<>()]*&&(?:(?!\|\|)[^;&\n]|&&|>&\d)+$", plain))
+
+
+def after_giving(cmd: str, resource: str) -> str:
+    """What `cmd` runs after it gave the lease to the user (`acquire --for-user`, or a prefix of the flag), or ""."""
+    for m in re.finditer(r"(?:^|[;&|(\n])\s*(?:\w+=\S*\s+)*(?:python3\s+)?(?:\S*/)?switchboard\s+"
+                         rf"(?:stack|lease\s+['\"]?{re.escape(resource)}['\"]?)\s+acquire\b"
+                         r"""((?:\\[\s\S]|'[^']*'|"(?:\\.|[^"\\])*"|>&\d|[^;&|\n'"\\])*)""", cmd):
+        words = re.sub(r"""'[^']*\s[^']*'|"[^"]*\s[^"]*"|['"\\]""", "", m[1])  # a quoted text can name the flag
+        if re.search(r"\s--f", words):
+            return cmd[m.end():].lstrip(" \t\n;&|")
+    return ""
 
 
 def end_agent(db, child: sqlite3.Row, parent: sqlite3.Row) -> None:
@@ -1342,12 +1414,25 @@ def gate(db, row: sqlite3.Row, tool: str, tool_input: dict, cwd: str, me_id: str
         if not what or not any(_adapter_applies(adapter, d) for d in dirs):
             continue
         lease = lease_row(db, adapter.RESOURCE)
-        if holder_live(db, lease) and lease["holder"] in (me_id, row["id"]) or takes_lease_first(cmd, adapter.RESOURCE):
+        given = after_giving(cmd, adapter.RESOURCE)
+        gives = bool(given) and bool(_adapter_classify(adapter, given))
+        if not gives and (holder_live(db, lease) and lease["holder"] in (me_id, row["id"]) or takes_lease_first(cmd, adapter.RESOURCE)):
             continue
         state = lease_lines(db, adapter.RESOURCE)[0].partition(": ")[2]
         # Recorded so misfires can be found and turned into adapter tests.
         ledger(db, row, "deny", f"{what}: {' '.join(cmd.split())[:300]}", adapter.RESOURCE)
         cmd_prefix = "switchboard stack" if len(adapters) == 1 else f"switchboard lease {adapter.RESOURCE}"
+        if gives:
+            return (f"switchboard: that command {what} the shared {adapter.RESOURCE} after it gives the lease to the user. Make the "
+                    "change first, and give it to them when it is ready to try.")
+        if holder_live(db, lease) and is_user(lease["holder"]):
+            return (
+                f"switchboard: that command {what} the shared {adapter.RESOURCE}, and the user is using it (now: {state}). Ask the user "
+                f"before you change it. On their yes: `{cmd_prefix} kick --note \"<their words>\"`, `acquire`, make the change, and "
+                f"`acquire --for-user` again. When they say they are done: `{cmd_prefix} release --for-user --result \"<their words>\" "
+                f"--state \"…\"`. To get a turn after them: `{cmd_prefix} join --est <min> --purpose \"...\"` then "
+                f"`{cmd_prefix} wait`. If the command does not change it, the match is a bug in the adapter: tell the user."
+            )
         return (
             f"switchboard: that command {what} the shared {adapter.RESOURCE}, whose lease {'this subagent' if me_id != row['id'] else 'this session'} doesn't hold "
             f"(now: {state}). Take it first with `{cmd_prefix} acquire --purpose \"...\"` (`… acquire … && <command>` in one "
@@ -1523,6 +1608,8 @@ def cmd_who(args) -> None:
         print(f"(+{quiet} quiet for over {IDLE_HIDE_SECS // 3600}h: `switchboard who --all`)")
     for adapter in load_adapters():
         print("\n".join(lease_report(db, adapter.RESOURCE, me_row["id"])))
+    for line in user_lease_lines(db):
+        print(line)
 
 
 def cmd_show(args) -> None:
@@ -1782,9 +1869,23 @@ def cmd_lease(args) -> None:
         print(f"left the {resource} queue")
         return
     if act == "acquire":
-        ok, msg = try_acquire(db, resource, row, args.purpose, args.ttl, step_in=True)
+        user, left = None, []
+        if args.for_user:
+            user = users_row(db)
+            lease = lease_row(db, resource)
+            if holder_live(db, lease) and kin(lease["holder"], row["id"]) and lease["holder"] != user["id"]:  # this ends its lease, as a release does
+                left = leftovers(db, row, resource, lease, observe(resource))
+        ok, msg = try_acquire(db, resource, row, args.purpose, args.ttl, step_in=True, user=user)
         print(msg)
         if ok:
+            for line in left:
+                print(line)
+        if ok and (user or is_user(row["id"])):
+            verb = f"switchboard {'stack' if args.cmd == 'stack' else 'lease ' + resource}"
+            print("Only the user uses it until then: no session may change it, and no tool call extends it. Tell them until when. "
+                  f"They need longer: `{verb} acquire --for-user --ttl <dur>`. They say they are done: "
+                  f"`{verb} release --for-user --result \"<their words>\" --state \"<what is left running>\"`.")
+        elif ok:
             print("Each tool call you make keeps it alive; for a longer idle stretch, `renew --ttl 2h`. "
                   "Done: `release --result \"pass: … | fail: …\" --state \"<left running or reset, and the command "
                   "that showed it> | NOT checked\"`.")
@@ -1812,7 +1913,7 @@ def cmd_lease(args) -> None:
     if act == "renew":
         if args.ttl is not None and args.ttl <= 0:
             die("--ttl must be greater than 0")
-        mins = args.ttl or MIN_LEASE_MIN
+        mins = args.ttl or (USER_LEASE_MIN if is_user(row["id"]) else MIN_LEASE_MIN)
         t = now()
         new_expires = t + mins * 60
         db.execute("BEGIN IMMEDIATE")
@@ -1830,8 +1931,12 @@ def cmd_lease(args) -> None:
         print(f"renewed {resource} until {hhmm(new_expires)}")
         return
     if act in ("release", "kick"):
-        if act == "release" and (not lease or not kin(lease["holder"], row["id"])):
-            die(f"you don't hold {resource}")
+        users = bool(lease) and is_user(lease["holder"])
+        if act == "release" and args.for_user and not users:
+            die(f"the user doesn't hold {resource}")
+        if act == "release" and not args.for_user and (not lease or not kin(lease["holder"], row["id"])):
+            die(f"you don't hold {resource}" + ": the user does. Only when they say they are done, add `--for-user`, with their words "
+                                               "as --result" * (users and holder_live(db, lease)))
         if act == "release" and lease["holder"] == row["parent"]:
             die(f"your session {lease['holder_name']} holds {resource}, and others may use it under that lease: it releases it itself")
         # Only an adapter's resource needs a state: a claim on a ticket leaves nothing running.
@@ -1840,7 +1945,7 @@ def cmd_lease(args) -> None:
         if act == "kick" and not lease and not prune_queue(db, resource):
             die(f"{resource} has no lease to kick, and nobody is queued: `acquire` it")
         observed = observe(resource)
-        text = args.result if act == "release" else f"kicked {lease['holder_name'] if lease else 'nobody'}, next in turn: {args.note}"
+        text = "the user is done: " * (act == "release" and args.for_user) + args.result if act == "release" else f"kicked {lease['holder_name'] if lease else 'nobody'}, next in turn: {args.note}"
         if act == "release" and args.state:
             text += f" | state: {args.state}"
         warnings = release_warnings(db, row, resource, lease, observed) if act == "release" else []
@@ -1852,7 +1957,7 @@ def cmd_lease(args) -> None:
             ).rowcount == 1
             if act == "kick" and gone:  # whoever kicks was told to take it: the next turn is theirs, not the queue's
                 db.execute("INSERT INTO queue (id, resource, session, name, est_min, purpose, joined_at)"
-                           " SELECT min(id) - 1, ?1, ?2, ?3, ?4, NULL, ?5 FROM queue WHERE resource = ?1"
+                           " SELECT min(id) - 1, ?1, ?2, ?3, ?4, NULL, ?5 FROM queue WHERE true"  # ids are shared by all resources
                            " ON CONFLICT (resource, session) DO UPDATE SET id = excluded.id",
                            (resource, row["id"], row["name"], MIN_LEASE_MIN, now()))
             db.execute("COMMIT")
@@ -1882,8 +1987,8 @@ def cmd_lease(args) -> None:
         for w in warnings:
             print(f"warning: {w}")
         if act == "release":
-            for line in in_place_lines(changes_of(db, row["id"], lease["since"])):
-                print(f"not marked as undone: {line}. Undo it and run `switchboard ledger undone <id>`, or leave it for the next session to see.")
+            for line in not_undone(db, row, lease):
+                print(line)
         return
 
 
@@ -1974,7 +2079,9 @@ def main(argv: list[str] | None = None) -> None:
         a = lsub.add_parser("acquire")
         a.add_argument("--purpose")
         a.add_argument("--ttl", "--minutes", "--est", dest="ttl", type=minutes,
-                       help="lease length: 90, 90m, 2h (default max(est, 60m))")
+                       help="lease length: 90, 90m, 2h (default max(est, 60m); 2h for the user)")
+        a.add_argument("--for-user", action="store_true",
+                       help="the user holds it, not you: only when they say they use it, or you hand them something on it to try")
         a = lsub.add_parser("wait")
         a.add_argument("--timeout", type=minutes, default=240, help="90, 2h; exit 3 when reached")
         a = lsub.add_parser("renew")
@@ -1985,6 +2092,7 @@ def main(argv: list[str] | None = None) -> None:
         a.add_argument("--state",
                        help="shared state you leave: what is left running or was reset, with the command that "
                             "showed it; or the literal `NOT checked`")
+        a.add_argument("--for-user", action="store_true", help="end the user's lease: only when they say they are done")
         a = lsub.add_parser("kick")
         a.add_argument("--note", "--reason", "--result", dest="note", required=True)
         s.set_defaults(fn=cmd_lease, resource=None)

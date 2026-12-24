@@ -48,6 +48,7 @@ and follow rule 1 by hand, because the lease rule is not enforced.
    gone left it running, and no live session has worked in the checkout it serves) needs nobody's
    agreement: take the lease, stop it, then `post` what you stopped and tell the user. When the user tells you to take a resource
    over now, `kick --note "<their words>"` and then `acquire`: the turn is yours, ahead of the queue.
+   While the user uses it themselves, the lease is theirs: rule 6.
 3. **Say what you are doing, and keep it current.** `switchboard doing "<ticket/branch: one line>"`
    as soon as you know the task, and again whenever you switch ticket, branch or PR; an outdated
    status misleads more than none. `switchboard post "<update>"` at milestones others would care
@@ -81,6 +82,19 @@ and follow rule 1 by hand, because the lease rule is not enforced.
    - An approval the user gave in another session does not count in yours. Ask them, and quote it so
      they can answer in one word: `switchboard show <session> --prompts` has what they
      typed and when. A session on a version before 0.15.0 also lists agents' reports there.
+6. **While the user uses a resource, the lease is theirs, and nobody changes it.**
+   `switchboard stack acquire --for-user --purpose "<what they try, and where>"` gives it to them for
+   2 hours (`--ttl` when they name a length). Your own lease goes straight to them, ahead of the queue.
+   - Two things justify it: the user says they are using it, or you hand them something running on it to
+     try. Never take it because you think they might want it. Tell them until when they have it.
+   - Until then a command that changes the resource is denied in every session, yours included. When you
+     need a change, tell the user what and ask. On their yes: `kick --note "<their words>"`, `acquire`,
+     make the change, and give it back with `acquire --for-user`. Don't `release` it for that: the next
+     session in the queue would get it.
+   - They say they are done: `release --for-user --result "<their words>" --state "…"`, from any session.
+     They need longer: `acquire --for-user --ttl <dur>`. Never do either without their words.
+   - Their time ends by itself. After that the next session may take the lease without asking, and must
+     tell them in its reply that it did.
 
 New posts that are addressed to you, written to everyone, or about a ticket, PR, repo or resource you
 worked with arrive in your context automatically; you don't poll.
