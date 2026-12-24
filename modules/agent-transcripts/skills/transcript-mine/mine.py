@@ -2,27 +2,26 @@
 # /// script
 # requires-python = ">=3.12"
 # ///
-"""Read every session that was not read before, once, and record what went wrong in it.
+"""Read every session that was not read before, once, and report what to change.
 
 One run refreshes the index, finds the messages no recorded analysis covers, prints how much
 that is, what reading it costs and who pays, then makes one `claude -p` call at a time, newest
 sessions first, up to `--limit`. Each call is recorded when it returns, so a run that stops
 loses at most the call it was in: the next one goes on from there. The model gets no tools, MCP
 servers or settings, and its answer is data: a finding whose quote is not in what it read is
-dropped.
+dropped. After the reading, `mine_report.py` counts, asks one judge and writes the report.
 """
 
 from __future__ import annotations
 
 import argparse
-import json
-import os
 import subprocess
 import sys
-import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+from claude_call import account, answered, ask, short, stopped
 
 SKILLS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SKILLS / "transcript-analyze"))
@@ -33,15 +32,15 @@ from review import (  # noqa: E402
     latest_analysis, load_findings, message_haystack, normalize, paginate, quote_needle,
     read_units, read_up_to, relocated, resolve_dest, resolve_session, session_id_of,
     store_analysis)
+import mine_report  # noqa: E402
 
-MODEL, EFFORT = "sonnet", "medium"
+MODEL = "sonnet"
 # Goes up with any change to SYSTEM or ANSWER; each run's `args` say which one read its sessions.
 EXTRACTION = 1
 # One call's share. Measured on 2026-12-23: a call returns at most about 50 findings however
 # much it holds, so the same 7 sessions gave 68 in two calls of 230,000 characters and 51 and 54 in one
 # of 460,000. 250,000 characters are about 110,000 tokens, which fits a 200,000-token window.
 CALL_SESSIONS, CALL_CHARS = 7, 250_000
-CALL_MINUTES = 30
 # List price of Sonnet without prompt caching, the answer included, on those two calls.
 DOLLARS_PER_CHAR = 1.5 / 1_000_000
 QUOTE_MIN = 12  # a shorter quote can be found anywhere; 313 of 318 measured ones pass
@@ -93,36 +92,6 @@ class Piece:
     @property
     def dollars(self) -> float:
         return len(self.text) * DOLLARS_PER_CHAR
-
-
-@dataclass
-class Answer:
-    error: str = ""  # why there is none
-    text: str = ""
-    dollars: float = 0.0
-    model: str = MODEL
-    credits: bool = False  # this call was paid from usage credits, not the plan's own usage
-    refused: bool = False  # by a usage limit, which refuses every call until it resets
-
-
-def account() -> tuple[str, bool]:
-    """(who pays for a call, True when it is a claude.ai plan)."""
-    try:
-        done = subprocess.run(["claude", "auth", "status"], capture_output=True, text=True,
-                              timeout=60)
-    except FileNotFoundError:
-        raise SystemExit("no `claude` on PATH; dispatch readers instead (this skill's"
-                         " \"Without `claude`\")") from None
-    try:
-        status = json.loads(done.stdout)
-    except ValueError:
-        raise SystemExit("`claude auth status` printed no JSON; update Claude Code") from None
-    if not status.get("loggedIn"):
-        raise SystemExit("`claude` is not logged in; run `claude auth login`")
-    if status.get("authMethod") == "claude.ai" and status.get("subscriptionType"):
-        return f"claude.ai login, {status['subscriptionType']} plan", True
-    return (f"{status.get('apiKeySource') or status.get('authMethod')} on"
-            f" {status.get('apiProvider')}, billed per token"), False
 
 
 def refresh(dest: str | None) -> int:
@@ -197,61 +166,13 @@ def prompt(fconn, call: list[Piece]) -> str:
     return "\n".join(out) + ANSWER
 
 
-def loads(text: str):
-    """JSON, with `?` for half a surrogate pair, which sqlite and stdout refuse."""
-    return json.loads(json.dumps(json.loads(text), ensure_ascii=False).encode("utf-8", "replace"))
-
-
-def ask(text: str) -> Answer:
-    """One model call that can do nothing but answer, and leaves no session behind."""
-    # The cache would be written at twice the input price and never read. The watchdog makes
-    # Claude Code wait for a usage limit to reset instead of saying so.
-    env = {**os.environ, "DISABLE_PROMPT_CACHING": "1"}
-    env.pop("CLAUDE_CODE_RETRY_WATCHDOG", None)
-    with tempfile.TemporaryDirectory() as empty:
-        try:
-            done = subprocess.run(
-                ["claude", "-p", "--model", MODEL, "--effort", EFFORT, "--system-prompt", SYSTEM,
-                 "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--safe-mode",
-                 "--disable-slash-commands", "--no-session-persistence",
-                 "--output-format", "stream-json", "--verbose"],
-                input=text, capture_output=True, encoding="utf-8", errors="replace",
-                timeout=CALL_MINUTES * 60, cwd=empty, env=env)
-        except subprocess.TimeoutExpired:
-            return Answer(error=f"no answer in {CALL_MINUTES} minutes")
-    result, model, credits, rejected = None, MODEL, False, False
-    for line in done.stdout.split("\n"):  # splitlines() also splits inside a JSON string
-        try:
-            event = loads(line) if line.startswith("{") else {}
-        except ValueError:  # cut off when the process died
-            continue
-        if event.get("type") == "result":
-            result = event
-        elif event.get("subtype") == "init":
-            model = event.get("model", MODEL)
-        elif info := event.get("rate_limit_info"):
-            credits |= bool(info.get("isUsingOverage"))
-            rejected = info.get("status") == "rejected"
-    if result is None:
-        return Answer(error=done.stderr.strip()[-500:] or f"exit {done.returncode}, no result")
-    failed, text = bool(result.get("is_error")), result.get("result") or ""
-    return Answer(error=(text or result.get("subtype")) if failed else "",
-                  text="" if failed else text, dollars=result.get("total_cost_usd") or 0.0,
-                  model=model, credits=credits, refused=failed and rejected)
-
-
-def short(value, limit: int, default: str = "") -> str:
-    return (value.strip()[:limit] if isinstance(value, str) else "") or default
-
-
 def parsed(text: str) -> dict[str, dict]:
     """The answer's complete entries by their label; none when it is not the JSON asked for."""
     try:
-        entries = loads(text[text.index("{"):text.rindex("}") + 1])["sessions"]
-        return {entry["s"]: entry for entry in entries
+        return {entry["s"]: entry for entry in answered(text)["sessions"]
                 if short(entry.get("goal"), GOAL_MAX) and short(entry.get("summary"), SUMMARY_MAX)
                 and isinstance(entry.get("findings"), list)}
-    except (ValueError, KeyError, TypeError, AttributeError):
+    except (KeyError, TypeError, AttributeError):
         return {}
 
 
@@ -304,22 +225,22 @@ def record(fconn, run_id: int, piece: Piece, analysis: dict) -> None:
                    piece.ids[max(piece.ids)])
 
 
-def read(conn, fconn, pieces: list[Piece], args) -> int:
-    """Make the calls one after another. One that gives nothing usable is skipped, two in a
-    row stop the run. Returns 1 when any gave nothing, or something stopped the run."""
-    run_id, spent, total, lost, done, failed, stop = None, 0.0, 0, 0, set(), set(), ""
-    useless = in_a_row = 0
+def read(conn, fconn, pieces: list[Piece], args, limit: float) -> tuple[str, float, list, set]:
+    """Make the calls one after another. One that gives nothing usable is skipped, two in a row
+    end the reading. Returns (why no other call may follow, dollars spent, what was read,
+    sessions without an answer)."""
+    run_id, spent, total, lost, done, failed, stop = None, 0.0, 0, 0, [], set(), ""
+    in_a_row = 0
     calls = packed(pieces)
     for n, call in enumerate(calls, 1):
         # A part whose earlier part has no answer waits too, or that one would count as read.
         call = [piece for piece in call if piece.session not in failed]
         if not call:
             continue
-        if spent + sum(piece.dollars for piece in call) > args.limit:
-            print(f"the next call would pass the ${args.limit:g} limit; the rest waits for the"
-                  " next run")
+        if spent + sum(piece.dollars for piece in call) > limit:
+            print("the next call would pass the limit; the rest waits for the next run")
             break
-        answer = ask(prompt(fconn, call))
+        answer = ask(MODEL, SYSTEM, prompt(fconn, call))
         spent += answer.dollars
         entries, count, recorded = parsed(answer.text), 0, 0
         with fconn:  # all of a call's sessions, or none
@@ -335,7 +256,7 @@ def read(conn, fconn, pieces: list[Piece], args) -> int:
                         {"extraction": EXTRACTION, "days": args.days, "limit": args.limit},
                         commit=False)
                 record(fconn, run_id, piece, analysis)
-                done.add(piece.session)
+                done.append(piece)
                 recorded += 1
                 count += len(analysis["went_badly"])
                 lost += len(entry["findings"]) - len(analysis["went_badly"])
@@ -344,27 +265,22 @@ def read(conn, fconn, pieces: list[Piece], args) -> int:
         if recorded:
             in_a_row, line = 0, f"{len(call)} sessions, {count} findings, {cost}"
         else:
-            useless, in_a_row = useless + 1, in_a_row + 1
+            in_a_row += 1
             line = f"nothing usable, {cost}: {answer.error or 'not the answer it was asked for'}"
         print(f"call {n}/{len(calls)}: {line}", flush=True)
-        if answer.refused:
-            stop = "the usage limit is reached"
-        elif answer.credits and not args.allow_paid:
-            stop = ("that call used paid usage credits: the plan's own usage is spent."
-                    " --allow-paid goes on")
-        elif in_a_row == 2:
-            stop = "two calls in a row gave nothing usable"
-        if stop:
+        stop = stopped(answer, args.allow_paid)
+        if stop or in_a_row == 2:
             break
-    print(f"read {len(done - failed)} sessions, {total} findings, ${spent:.2f} at list price"
-          + (f", run id {run_id}" if run_id else ""))
+    print(f"read {len({piece.session for piece in done} - failed)} sessions, {total} findings,"
+          f" ${spent:.2f} at list price" + (f", run id {run_id}" if run_id else ""))
     if lost:
         print(f"{lost} findings dropped: no such quote in what was read")
     if failed:
         print(f"{len(failed)} sessions got no usable answer and stay unread")
-    if stop:
-        print(f"stopped: {stop}\nwhat was read is recorded; the same command goes on from there")
-    return 1 if stop or useless else 0
+    if stop or in_a_row == 2:
+        print(f"reading stopped: {stop or 'two calls in a row gave nothing usable'}\n"
+              "what was read is recorded; the same command goes on from there")
+    return stop, spent, done, failed
 
 
 def dollars(value: str) -> float:
@@ -387,13 +303,21 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--days", type=days, default=30,
                     help="sessions active in the last N days, or `all` (default 30)")
     ap.add_argument("--limit", type=dollars, default=10.0, metavar="DOLLARS",
-                    help="stop before this much at list price (default 10); the rest waits for"
-                         " the next run")
+                    help="stop before this much at list price, the report's share of"
+                         f" {mine_report.JUDGE_DOLLARS} included (default 10); the rest waits"
+                         " for the next run")
+    ap.add_argument("--known", type=Path, metavar="PATH",
+                    help="problems already known, a JSON file or a folder of them: the report"
+                         " leaves out what a newer fix or a decision covers")
     ap.add_argument("--allow-paid", action="store_true",
                     help="go on when an API key, a cloud provider or usage credits would pay")
     ap.add_argument("--dry-run", action="store_true", help="print what a run would read, and stop")
     args = ap.parse_args(argv)
+    for_reading = args.limit - mine_report.JUDGE_DOLLARS
+    if for_reading <= 0:
+        ap.error(f"--limit must be above {mine_report.JUDGE_DOLLARS}: that much is for the report")
 
+    known = mine_report.known_problems(args.known) if args.known else []
     who, plan = account()
     print(f"account: {who}", flush=True)
     if not (plan or args.allow_paid or args.dry_run):
@@ -407,14 +331,26 @@ def main(argv: list[str] | None = None) -> int:
     since = None if args.days == "all" else stamp(
         datetime.now(timezone.utc) - timedelta(days=args.days))
     waiting = unread(conn, fconn, since)
-    now = affordable(waiting, args.limit)
+    now = affordable(waiting, for_reading)
     print(f"not read yet: {size(waiting)}")
     print(f"this run: {size(now)} (limit ${args.limit:g}), {len(packed(now))} calls of about 90"
           " seconds; " + ("the rest waits for the next run" if len(now) < len(waiting)
-                          else "nothing is left after it"), flush=True)
-    if args.dry_run or not now:
+                          else "nothing is left after it"))
+    print("then one call that judges them for the report, at most"
+          f" ${mine_report.JUDGE_DOLLARS:.2f}", flush=True)
+    if args.dry_run:
         return 0
-    return read(conn, fconn, now, args)
+    stop, spent, done, failed = read(conn, fconn, now, args, for_reading)
+    if stop:
+        return 1
+    left_out = []
+    if left := [p for p in waiting if p not in done and p.session not in failed]:
+        left_out.append(f"{size(left)} wait for the next run")
+    if failed:
+        left_out.append(f"{len(failed)} sessions got no usable answer and stay unread")
+    rc = mine_report.write(conn, fconn, dest, since=since, known=known, budget=args.limit - spent,
+                           unread=left_out, allow_paid=args.allow_paid)
+    return rc or int(bool(failed))
 
 
 if __name__ == "__main__":
