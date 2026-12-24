@@ -28,6 +28,7 @@ print(json.dumps({"num_turns": 9, "permission_denials": [], "structured_output":
 
 # GitHub, from the files in $GH: `reviews.json` holds the PR's sent reviews, `drafts.json` the user's unsent ones by PR
 # number, at most one each, and `posted.json` the last one that came in. `calls.txt` lists what changed something.
+# `pr7.json` and so on say what is different for another PR than 7, and `list.json` holds the open ones.
 GH = r'''#!/usr/bin/env python3
 import json, os, re, subprocess, sys
 from pathlib import Path
@@ -43,7 +44,14 @@ def find(path):
     number, i = re.search(r"pulls/(\d+)/reviews/(\d+)", path).groups()
     if number not in drafts or str(drafts[number]["databaseId"]) != i: sys.exit("HTTP 404")
     return number
-if args[:2] == ["pr", "view"]: show(json.loads((root / "pr.json").read_text()))
+if args[:2] == ["pr", "view"]:
+    more = root / f"pr{args[2].rpartition('/')[2]}.json"
+    if "--repo" in args and "acme/shop" not in args: more = root / (args[args.index("--repo") + 1].replace("/", "-") + f"-{args[2]}.json")
+    if "--repo" in args and "acme/shop" not in args and not more.exists(): sys.exit("no pull request")
+    show({**json.loads((root / "pr.json").read_text()), **(json.loads(more.read_text()) if more.exists() else {})})
+elif args[:2] == ["pr", "list"] and (root / "list.json").exists():
+    flag, key = ("--base", "baseRefName") if "--base" in args else ("--head", "headRefName") if "--head" in args else (None, None)
+    show([pr for pr in json.loads((root / "list.json").read_text()) if flag and pr[key] == args[args.index(flag) + 1]])
 elif args[:2] == ["pr", "diff"]: sys.exit(subprocess.run(["git", "-C", str(root / "../origin"), "diff", "main...refs/pull/7/head"]).returncode)
 elif args[:2] == ["repo", "view"]: show({"defaultBranchRef": {"name": "main"}})
 elif args[:2] == ["api", "user"]: show({"login": "me"})
@@ -114,6 +122,7 @@ class World:
                     "ANSWERS": str(root / "answers"), "GH": str(root / "gh"), "DUAL_REVIEW_RUNS": str(root / "runs"),
                     "DUAL_REVIEW_WORKTREES": str(root / "wt"), "DUAL_REVIEW_PEER": "sonnet"}
         self.env.pop("XDG_CONFIG_HOME", None)
+        self.env.pop("CLAUDE_CONFIG_DIR", None)
         self.git("config", "--global", "user.email", "t@example.test")
         self.git("config", "--global", "user.name", "t")
         self.git("init", "-q", "-b", "main", str(root / "origin"))

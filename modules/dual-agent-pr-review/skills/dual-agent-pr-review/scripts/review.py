@@ -17,6 +17,7 @@ from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import areas
 import docket
 import drafts
 from base import RUNS, dump, gh, start_time, stop
@@ -43,15 +44,19 @@ class Run:
             stop(f"{self.dir} is not a run folder; `dual-review runs --open` lists the unfinished runs")
         self.pr = json.loads((self.dir / "pr.json").read_text())
         # config.env quotes its values for bash, so bash reads them.
-        read = 'source "$1"; printf "%s\\0" "$PEER" "$SRC_REPO" "$OWNER_REPO" "$PR_NUM" "$PRIOR_RUN"'
+        read = 'source "$1"; printf "%s\\0" "$PEER" "$SRC_REPO" "$OWNER_REPO" "$PR_NUM" "$PRIOR_RUN" "$WORKTREE"'
         values = subprocess.run(["bash", "-c", read, "_", str(self.dir / "config.env")], capture_output=True, text=True, check=True)
-        self.peer, self.repo, self.owner_repo, self.number, self.prior, _ = values.stdout.split("\0")
+        self.peer, self.repo, self.owner_repo, self.number, self.prior, self.worktree, _ = values.stdout.split("\0")
         self.sides = ["claude", self.peer]
 
     @property
     def single(self):
         """True when the user chose to go on without the peer. What it said before still counts."""
         return (self.dir / "single-reviewer").exists()
+
+    @property
+    def able(self):
+        return ["claude"] if self.single else self.sides
 
     def read(self, name):
         """A JSON file of the run folder, or None when it is not there."""
@@ -111,10 +116,11 @@ class Run:
         """What is open: the rounds to run, as {round: sides}, or the name of the judge's step."""
         if (self.dir / "final.md").exists():
             return "done"
-        able = ["claude"] if self.single else self.sides
-        missing = [side for side in able if self.answer("round1", side) is None]
-        if missing:
-            return {"round1": missing}
+        able = self.able
+        for names in self.read("areas.json") or [], ["round1"]:
+            missing = {name: [side for side in able if self.answer(name, side) is None] for name in names}
+            if any(missing.values()):
+                return {name: sides for name, sides in missing.items() if sides}
         if (all(self.findings().values()) or self.prior) and self.read("pairs.json") is None:
             return "pair"
         # The comment round only adds to the review, so a side that failed there does not hold it up.
@@ -159,11 +165,11 @@ class Run:
         processes = []
         for name, sides in rounds.items():
             for side in sides:
-                if name != "round1":
+                if not name.startswith("round1"):
                     self.write_prompt(name, side)
             # A side that has its answer keeps it, and one the user went on without stays out.
             alone = len(sides) == 1 and (self.single or any(self.answer(name, side) for side in self.sides))
-            command = ["bash", SCRIPT, "run", *(["--only", sides[0]] if alone else []), str(self.dir), name, SCHEMAS[name]]
+            command = ["bash", SCRIPT, "run", *(["--only", sides[0]] if alone else []), str(self.dir), name, SCHEMAS.get(name, "findings")]
             processes.append((name, subprocess.Popen(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)))
         for name, process in processes:
             output = process.communicate()[0]
@@ -283,6 +289,9 @@ def tell(run, step):
               "no_post": ", which posts nothing: the user said so" if (run.dir / "no-post").exists() else ""}
     print(f"\n{run.pr['url']} at {run.pr['headRefOid'][:9]}\nrun folder: {run.dir}\n{run.second_reviewer()}")
     print("\n".join(f"{name} {side}: {run.status(name, side)}" for name in SCHEMAS for side in run.sides if run.status(name, side)))
+    reach = areas.coverage(run)
+    if reach:
+        print(reach)
     if run.pr["author"]["login"] == me():
         print("The PR is the user's own: nothing is posted, and `finish` gives a fix list.")
     rows = run.rows()
@@ -305,6 +314,8 @@ def advance(run):
     """Does all that needs no judgment, then says what does."""
     if not (run.dir / "comments.json").exists():
         script("comments", run.dir)
+    areas.plan(run)
+    areas.gather(run)
     step, tried = run.step(), set()
     while isinstance(step, dict):
         if tried & set(step):
@@ -317,6 +328,7 @@ def advance(run):
             stop(message)
         tried |= set(step)
         run.launch(step)
+        areas.gather(run)
         step = run.step()
     if step != "pair":
         (run.dir / "venn.md").write_text(venn(run.rows(heard=1)))
@@ -426,7 +438,8 @@ def draft(run, decided, body, login):
     else:
         first = "Nothing new, but not settled yet:" if raised else "LGTM. Dual review found no issues."
         top = [first, "", *raised, *(f"- {line}" for line in body)]
-    return {"body": "\n".join([*top, "", disclosure(run, login, index)]), "comments": comments}
+    reach = areas.coverage(run)
+    return {"body": "\n".join([*top, "", *([reach, ""] if reach else []), disclosure(run, login, index)]), "comments": comments}
 
 
 def held_back(run, state, login, asked):
@@ -470,7 +483,8 @@ def ledger(run, decided, notes):
     if run.single:
         said = [name for name in SCHEMAS if run.answer(name, run.peer)]
         lines.append(f"SINGLE-REVIEWER: the user chose to go on without {run.peer}, which answered {', '.join(said) or 'nothing'}.")
-    lines += ["", f"# {run.pr['url']} at {run.pr['headRefOid']}", ""]
+    reach = areas.coverage(run)
+    lines += [*([reach] if reach else []), "", f"# {run.pr['url']} at {run.pr['headRefOid']}", ""]
     for row, d in decided:
         f = row.lead()
         rated = " / ".join(f"{side} {rating}" for side, rating in row.raised.items()) if len(set(row.raised.values())) > 1 else f["severity"]
@@ -543,16 +557,37 @@ def finish(run, post):
         print("Only the user sees this draft. Give them this line; their one word for this PR sends it:\n"
               + drafts.offer(answer["html_url"], sent["body"], sent["comments"], notes)
               + f"\n`dual-review submit {run.pr['url']} {'|'.join(drafts.WORDS)}`")
+    if (run.dir / "stack").exists():
+        print(f"\nNext in the stack: `dual-review start {(run.dir / 'stack').read_text()} --stack{' --no-post' * (run.dir / 'no-post').exists()}`")
 
 
 # ── the commands ──
-def start(pr, flags, no_post):
+def stack(pr):
+    """The open PRs that a PR is stacked on and the PR itself, lowest first, as URLs."""
+    pr, line = json.loads(gh("pr", "view", pr, "--json", "url,baseRefName")), []
+    while pr and pr["url"] not in line:
+        line.insert(0, pr["url"])
+        repo = "/".join(drafts.parts(pr["url"])[:2])
+        below = json.loads(gh("pr", "list", "--repo", repo, "--head", pr["baseRefName"], "--state", "open", "--json", "url,baseRefName,isCrossRepository"))
+        pr = next((p for p in below if not p["isCrossRepository"]), None)
+    return line
+
+
+def start(pr, flags, no_post, stacked):
     if sys.argv[2] != pr or not re.fullmatch(r"\d+|https?://\S+/pull/\d+\S*", pr):
         stop("`dual-review start <PR> [flags]`: the PR, a number or a URL, comes first")
-    prepared = script("prepare", "--pr", pr, *flags, stdout=subprocess.PIPE)
+    if stacked and "--force" in flags:
+        stop("--stack takes the PRs that have no review yet, so --force goes with one PR of it")
+    line = stack(pr) if stacked else [pr]
+    for one in line:
+        prepared = script("prepare", "--pr", one, *flags, stdout=subprocess.PIPE)
+        if prepared.returncode != 3:  # that one has its review
+            break
     if prepared.returncode:
         sys.exit(prepared.returncode)
     run = Run(prepared.stdout.strip())
+    if one != line[-1]:
+        (run.dir / "stack").write_text(line[-1])
     if no_post:
         (run.dir / "no-post").touch()
     advance(run)
@@ -592,6 +627,7 @@ def main():
                             epilog="Every other flag goes to `dual_review.sh prepare`: --task, --peer, --force, --context-repo and so on.")
     p.add_argument("pr", help="URL or number")
     p.add_argument("--no-post", action="store_true", help="the user wants nothing posted")
+    p.add_argument("--stack", action="store_true", help="the PRs this one is stacked on too, one a call: the lowest that has no review yet")
     p = commands.add_parser("next", help="go on with a run, up to the next step that needs a judgment")
     p.add_argument("run", help="run folder, or its name")
     p.add_argument("--single-reviewer", action="store_true", help="the user chose to go on without the peer")
@@ -613,7 +649,7 @@ def main():
     if flags and args.command != "start":
         parser.error(f"unknown: {' '.join(flags)}")
     if args.command == "start":
-        start(args.pr, flags, args.no_post)
+        start(args.pr, flags, args.no_post, args.stack)
     elif args.command == "next":
         go_on(args.run, args.single_reviewer)
     elif args.command == "show":

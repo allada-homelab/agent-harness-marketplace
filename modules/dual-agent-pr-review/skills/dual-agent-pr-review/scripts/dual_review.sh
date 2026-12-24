@@ -191,6 +191,8 @@ choose_peer() {
   if [[ -n "$earlier" ]]; then PEER_WHY="Codex reads only the first review of a PR"; return; fi
   if (( lines < CODEX_MIN_LINES )); then PEER_WHY="$lines changed lines, and Codex reads PRs from $CODEX_MIN_LINES"; return; fi
   why=$( (PEER=codex; require_peer) 2>&1 ) || { PEER_WHY="Codex cannot run here: ${why#ERROR: }"; return; }
+  # A big PR is read in parts, by a pair of reviewers each.
+  CODEX_RUN_PERCENT=$((CODEX_RUN_PERCENT * $(python3 "$SKILL_DIR/scripts/areas.py" "$lines")))
   limit=$(codex_room) || rc=$?
   if [[ $rc -eq 1 ]]; then PEER_WHY="the Codex limit has no room: $limit"; return; fi
   PEER=codex PEER_WHY="first review of $lines changed lines; Codex limit: ${limit:-could not be read}"
@@ -490,6 +492,44 @@ find_related_prs() {
   grep -q '(merged)' <<<"$prs"
 }
 
+# The open PRs stacked on branch <ref>, nearest first, a line each. Their commits are
+# fetched, so a reviewer can look whether one of them repairs a defect.
+stacked_above() {
+  local owner_repo="$1" queue="$2"$'\n' src_repo="$3" ref num oid head title seen=" "
+  while [[ -n "$queue" ]]; do
+    ref="${queue%%$'\n'*}" queue="${queue#*$'\n'}"
+    while IFS=$'\t' read -r num oid head title; do
+      [[ "$seen" != *" $num "* ]] && git -C "$src_repo" fetch -q origin "pull/$num/head" 2>/dev/null || continue
+      echo "> - #$num at \`$oid\`: $title"
+      seen+="$num " queue+="$head"$'\n'
+    done < <(gh pr list --repo "$owner_repo" --base "$ref" --state open --json number,title,headRefName,headRefOid,isCrossRepository 2>/dev/null \
+      | jq -r '.[] | select(.isCrossRepository | not) | [.number, .headRefOid, .headRefName, .title] | @tsv')
+  done
+}
+
+# Checks out each pull request of the owner's other repositories that the PR's text names
+# into <dir>, at that pull request's own commit. Prints a line for each. Another owner's
+# repository is not fetched: anybody can name one.
+checkout_linked() {
+  local owner_repo="$1" src_repo="$2" dir="$3" meta="$4" repo num to origin about
+  origin=$(git -C "$src_repo" remote get-url origin)
+  jq -r --arg self "$owner_repo" '($self | split("/")[0]) as $owner
+      | [.body // "" | scan("(?<![\\w.-])" + $owner + "/([\\w.-]+)(?:#|/pull/)([0-9]+)") | "\($owner)/\(.[0]) \(.[1])"]
+      | unique[] | select(startswith($self + " ") | not)' <<<"$meta" | while read -r repo num; do
+    to="$dir/${repo##*/}-$num"
+    if [[ "$origin" == *"$owner_repo"* ]] \
+        && about=$(gh pr view "$num" --repo "$repo" --json state,title -q '"\(.state | ascii_downcase): \(.title)"' 2>/dev/null) \
+        && git init -q "$to" \
+        && GIT_TERMINAL_PROMPT=0 run_with_timeout 300 git -C "$to" fetch -q --depth 1 "${origin/"$owner_repo"/$repo}" "pull/$num/head" 2>/dev/null \
+        && GIT_LFS_SKIP_SMUDGE=1 git -C "$to" -c core.hooksPath=/dev/null checkout -q --detach FETCH_HEAD 2>/dev/null; then
+      echo "- \`$to\`: $repo#$num at $(git -C "$to" rev-parse HEAD), $about"
+    else
+      rm -rf "${to:?}"
+      info "WARNING: the PR names $repo#$num, which could not be read"
+    fi
+  done
+}
+
 # The finished runs of a PR, oldest first, as `<start> <head> <base> <run dir>` lines; the
 # start is the end of the folder's name.
 finished_runs() {
@@ -769,6 +809,18 @@ cmd_prepare() {
     related_note+="${related_note:+$'\n\n'}\`$run_dir/related_prs.md\` lists related pull requests. Before suggesting
 a follow-up, check whether one of them already does it."
   fi
+  local above=""
+  if [[ $(jq .isCrossRepository <<<"$meta") == false && "$(jq -r .headRefName <<<"$meta")" != "$default_branch" ]]; then
+    above=$(stacked_above "$owner_repo" "$(jq -r .headRefName <<<"$meta")" "$src_repo")
+  fi
+  if [[ -n "$above" ]]; then
+    info "pull requests stacked on this one:"$'\n'"$above"
+    related_note+="${related_note:+$'\n\n'}> **Open pull requests are stacked on this one**, nearest first:
+$above
+>
+> Before you report a defect, look whether one of them repairs it: \`git show <commit>:<path>\`. If so, still report it, since this
+> pull request brings it in, rate it \`non-blocking\`, and end its \`claim\` with: Fixed in #<number>, above."
+  fi
 
   # Re-review: carry the prior run's outcome and the change since its head.
   local prior_note="" prior_head=""
@@ -777,12 +829,21 @@ a follow-up, check whether one of them already does it."
     prior_note=$(write_prior "$since" "$run_dir" "$src_repo" "$head_oid")
   fi
 
-  local context_note
+  local context_note="" linked
+  rm -rf "${wt:?}-linked"
+  linked=$(checkout_linked "$owner_repo" "$src_repo" "$wt-linked" "$meta")
+  if [[ -n "$linked" ]]; then
+    find "$wt-linked" -mindepth 1 -maxdepth 1 >> "$run_dir/context_repos.txt"
+    info "pull requests of other repositories that this one names, checked out at their own commits:"$'\n'"$linked"
+    context_note="This pull request names others in other repositories. Read them here, each at its own commit:
+$linked
+"
+  fi
   if (( ${#context_repos[@]} )); then
     printf '%s\n' "${context_repos[@]}" >> "$run_dir/context_repos.txt"
-    context_note="Read-only checkouts of related repositories you may read: $(printf '`%s` ' "${context_repos[@]}")
+    context_note+="Read-only checkouts of related repositories you may read: $(printf '`%s` ' "${context_repos[@]}")
 They are NOT at a revision matched to this PR; say which revision you read when you cite one."
-  else
+  elif [[ -z "$linked" ]]; then
     context_note="No other repository is available to you. A claim about code outside this
 repository is tagged \`INFERRED:\` in \`evidence\`, which keeps its finding non-blocking."
   fi
@@ -1189,6 +1250,7 @@ cmd_cleanup() {
   source "$run_dir/config.env"
   git -C "$SRC_REPO" worktree remove --force "$WORKTREE" 2>/dev/null \
     && echo "removed worktree $WORKTREE" || echo "worktree already gone"
+  rm -rf "${WORKTREE:?}-linked"
   if [[ -n "${BASE_LOCAL_REF:-}" ]]; then
     git -C "$SRC_REPO" update-ref -d "$BASE_LOCAL_REF" 2>/dev/null || true
   fi
