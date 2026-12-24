@@ -100,7 +100,8 @@ dual-review drafts                                  # every unsent draft: age, w
 dual-review submit <link> approve|comment|changes   # makes one draft public; <link> is the draft's own, from its line
 ```
 
-`approve` sends the comments along: the author takes them or not before the merge. Run `submit` only on the user's own word for that PR, one PR
+`approve` sends the comments along: the author takes them or not before the merge. The line recommends `comment` when files of a big PR were
+not opened. Run `submit` only on the user's own word for that PR, one PR
 and one word per call. When it is not clear which PR or which word they mean ("send them all"), or they have not seen the line of that draft, ask. As an agent that works for another one, hand the
 line up and stop. `submit` refuses when the PR is over or the author changed it since the review, and says what to do: pass that on, and do not send
 the draft another way.
