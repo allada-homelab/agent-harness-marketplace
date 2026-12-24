@@ -628,6 +628,20 @@ def main():
     p = commands.add_parser("runs", help="list the runs, newest first")
     p.add_argument("--open", action="store_true", help="only the unfinished ones of the last 14 days")
     commands.add_parser("settings", help="print the settings in force, and the file that changes them")
+    for name, text in (("score", "what became of the comments that were posted, by month, model and category"),
+                       ("misses", "what others found beside a review, and its author confirmed")):
+        p = commands.add_parser(name, help=text)
+        p.add_argument("--days", type=int, default=30, help="how far back; 30 without it")
+    p = commands.add_parser("lessons", help="what the reviewers are told about a repository, and what waits for approval")
+    p.add_argument("repo", metavar="owner/repo")
+    p = commands.add_parser("replay", help="old PRs with known answers for another model or brief; says the price first")
+    p.add_argument("side", choices=["claude", "codex"])
+    p.add_argument("--model")
+    p.add_argument("--effort")
+    p.add_argument("--brief", metavar="FILE", help="a changed copy of references/review-brief.md")
+    p.add_argument("--days", type=int, default=90)
+    p.add_argument("--last", type=int, default=10, help="how many PRs; 10 without it")
+    p.add_argument("--go", action="store_true", help="start it: this costs money")
     args, flags = parser.parse_known_args()
     if flags and args.command != "start":
         parser.error(f"unknown: {' '.join(flags)}")
@@ -641,8 +655,18 @@ def main():
         finish(Run(args.run), args.post)
     elif args.command == "settings":
         print(f"{settings.FILE}{'' if settings.FILE.exists() else ' (there is none)'}\n{dump(SETTINGS)}")
-    else:
+    elif args.command == "runs":
         runs(args.open)
+    else:  # these read this file as a module, so they are loaded only when they are needed
+        import lessons
+        import replay
+        import score
+        if args.command == "replay":
+            replay.replay(args.side, args.model, args.effort, args.brief, args.days, args.last, args.go)
+        elif args.command == "lessons":
+            lessons.show(args.repo)
+        else:
+            getattr(score, args.command)(args.days)
 
 
 if __name__ == "__main__":
