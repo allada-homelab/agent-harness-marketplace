@@ -64,8 +64,8 @@ def again(run, repo, tree, folder, side, model, effort, brief):
     for name in SNAPSHOT:
         if (run.dir / name).exists():
             shutil.copy(run.dir / name, folder)
-    who = "PEER" if side == "codex" else "CLAUDE"
-    changed = {"RUN_DIR": folder, "SRC_REPO": repo, "WORKTREE": tree, "PEER": "codex", f"{who}_MODEL": model, f"{who}_EFFORT": effort}
+    who, peer = ("PEER", "codex") if side == "codex" else ("CLAUDE", "sonnet")  # `run` wants the peer to work, even for --only claude
+    changed = {"RUN_DIR": folder, "SRC_REPO": repo, "WORKTREE": tree, "PEER": peer, f"{who}_MODEL": model, f"{who}_EFFORT": effort}
     kept = [line for line in (run.dir / "config.env").read_text().splitlines() if line.split("=")[0] not in changed]
     (folder / "config.env").write_text("\n".join([*kept, *(f"{key}={shlex.quote(str(value))}" for key, value in changed.items())]) + "\n")
 

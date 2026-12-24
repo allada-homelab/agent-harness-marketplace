@@ -168,6 +168,8 @@ def answered(reviewed):
            thread(4, "it leaks", "Good catch, fixed.", login="bot", line=20))
     (reviewed.root / "bin/claude").write_text(CLAUDE.replace("path = Path(", "open(os.environ['GH'] + '/asked', 'a').write(model + prompt)\npath = Path(").replace(
         '"num_turns": 9', '"total_cost_usd": 1.0, "num_turns": 9'))
+    reviewed.env.pop("CODEX_BIN", None)  # no Codex here: a replay of Claude must not need it
+    reviewed.env["PATH"] = ":".join(folder for folder in reviewed.env["PATH"].split(":") if not (Path(folder) / "codex").exists())
     raw = reviewed.run / "round1/claude.raw.json"
     raw.write_text(json.dumps({**json.loads(raw.read_text()), "total_cost_usd": 0.75, "modelUsage": {"big-1": {"costUSD": 0.75}}}))
     return reviewed
@@ -249,7 +251,5 @@ def test_a_replay_leaves_out_a_pr_whose_commit_is_gone(answered):
 
 
 def test_a_replay_says_why_it_could_not_start(answered):
-    answered.env.pop("CODEX_BIN", None)
-    answered.env["PATH"] = ":".join(folder for folder in answered.env["PATH"].split(":") if not (Path(folder) / "codex").exists())
     assert "codex CLI not found" in answered.call("replay", "codex", "--go", rc=1)
     assert "/replay/" not in answered.git("-C", str(answered.root / "work"), "worktree", "list")
