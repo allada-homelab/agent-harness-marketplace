@@ -1,4 +1,4 @@
-"""dual-review score and misses: were the reviews right? The answer stands on GitHub already, in what the authors
+"""dual-review score and misses: were the reviews right? The answer stands on GitHub already, in what people
 replied to each comment. Reads the run folders and one page of comments per PR; writes nothing."""
 
 import json
@@ -6,14 +6,15 @@ import re
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
+from functools import cached_property
 
 import review
 
 NEAR = 5  # lines between two comments that are taken to be about the same code
 ANSWERS = ("fixed", "agreed", "declined", "unclear", "no answer")
-# What an author's words mean. The first one found counts.
-CHANGED = r"(?<!not )(?<!already )\bfixed\b|\b(?:done|addressed|resolved|updated|renamed|reworded|restored|reverted|added|dropped)\b|\bin [0-9a-f]{7,40}\b"
-REFUSED = (r"\bnot (?:chang|fix|going|doing|acting|a (?:bug|problem)|an issue)|\bwon'?t (?:fix|change|do)|\bkeep(?:ing)?\b|\bdisagree|\bby design|\bintentional"
+# What the words of an answer mean. The first one found counts.
+CHANGED = r"\b(?:fixed|done|addressed|resolved|updated|renamed|reworded|restored|reverted|added|dropped)\b|\bin [0-9a-f]{7,40}\b"
+REFUSED = (r"\bno change|\bnot (?:done|chang|fix|going|doing|acting|a (?:bug|problem)|an issue)|\bwon'?t (?:fix|change|do)|\bkeep(?:ing)?\b|\bdisagree|\bby design|\bintentional"
            r"|\bfalse positive|\bout of scope|\bas is\b|\bI'?ll accept|\brisk\b[^.]*\b(?:small|low)\b|\bchose to\b|\bdeclin")
 RIGHT = r"\bagreed?\b|\bgood (?:catch|call|point)|\bconfirmed\b|\blegit\b|\breal\b|\baccurate\b|\byou'?re right|\bfollow[- ]?ups?\b|\bseparate (?:PR|ticket)"
 
@@ -24,7 +25,7 @@ def near(finding, comment):
 
 
 def outcome(comment):
-    """What the others made of a comment: `fixed`, `agreed` (right, but not changed here) or `declined`. It is a guess
+    """What the people on the PR made of a comment: `fixed`, `agreed` (right, but not changed here) or `declined`. It is a guess
     from their words; an answer with none of them is `unclear` and is printed for a person to read."""
     said = " ".join(answer["body"] for answer in comment["answers"])
     if not said:
@@ -46,6 +47,7 @@ class Review:
         peer = config.get("PEER", "codex")
         self.findings = {side: self.read(f"round1/{side}.json").get("findings", []) for side in ("claude", peer)}
         self.models = {"claude": self.model("claude", config["CLAUDE_MODEL"]), peer: self.model(peer, config.get("PEER_MODEL") or config.get("CODEX_MODEL"))}
+        self.efforts = {"claude": config["CLAUDE_EFFORT"], peer: config.get("PEER_EFFORT") or config.get("CODEX_EFFORT")}
         text = "".join((folder / name).read_text() for name in ("posted.json", "final.md") if (folder / name).exists())
         self.posted = set(map(int, re.findall(r"pullrequestreview-(\d+)", text)))
 
@@ -76,13 +78,14 @@ class Review:
         hunk = [line for line in comment["diff_hunk"].splitlines() if line[1:].strip()]
         return bool(hunk) and hunk[-1] in self.diff
 
-    @property
+    @cached_property
     def diff(self):
         return set((self.dir / "diff.patch").read_text(errors="replace").splitlines())
 
 
-def comments(url):
-    """The comments on the lines of a PR, each with its `answers`: what others than its writer replied."""
+def comments(url, author):
+    """The comments on the lines of a PR, each with its `answers`: what people replied, but not a bot and not its writer,
+    unless that is the PR's author. A colleague may have taken the PR over, so the author's word alone would lose answers."""
     owner_repo, number = re.fullmatch(r"https?://[^/]+/(.+)/pull/(\d+)", url).groups()
     fields = "{id, in_reply_to_id, body, path, original_line, diff_hunk, html_url, created_at, pull_request_review_id, login: .user.login}"
     pages = review.gh("api", "--paginate", f"repos/{owner_repo}/pulls/{number}/comments?per_page=100", "--jq", f".[] | {fields}")
@@ -90,23 +93,24 @@ def comments(url):
     first = {c["id"]: {**c, "answers": []} for c in every if not c["in_reply_to_id"]}
     for c in every:
         start = first.get(c["in_reply_to_id"])
-        if start and c["login"] != start["login"]:
+        if start and not c["login"].endswith("[bot]") and (c["login"] != start["login"] or c["login"] == author):
             start["answers"].append(c)
     return list(first.values())
 
 
-def read(days):
-    """[(comment, run)] of what the runs of the last `days` days posted, [(comment, run)] of what they missed, and the runs."""
+def read(days, owner_repo=""):
+    """[(comment, run)] of what the runs of the last `days` days posted, [(comment, run)] of what they missed, and the runs;
+    all of one repository when it is given."""
     oldest = (datetime.now() - timedelta(days=days)).strftime("%Y%m%d-%H%M%S")
     folders = sorted((p.parent for p in review.RUNS.glob("*/final.md") if review.start_time(p.parent) > oldest), key=review.start_time)
-    runs = [Review(folder) for folder in folders]
+    runs = [run for run in map(Review, folders) if f"/{owner_repo}/pull/" in run.pr["url"] or not owner_repo]
     by_pr = defaultdict(list)
     for run in runs:
         by_pr[run.pr["url"]].append(run)
     login = review.me()
     print(f"reading the comments of {len(by_pr)} PRs from GitHub, one call each", flush=True)
     with ThreadPoolExecutor(4) as pool:
-        found = dict(zip(by_pr, pool.map(comments, by_pr)))
+        found = dict(zip(by_pr, pool.map(lambda url: comments(url, by_pr[url][0].pr["author"]["login"]), by_pr)))
     posted, missed = [], []
     for url, its_runs in by_pr.items():
         for comment in found[url]:
@@ -159,8 +163,8 @@ def score(days):
         for row in seen(run):
             table[row]["missed"] += 1
     print(f"""
-What became of the {len(posted)} comments posted in {days} days, read from the authors' answers. Authors also fix small things to be
-polite, so read `fixed` beside `declined` and `missed`: what others found in the same code, the author confirmed, and no
+What became of the {len(posted)} comments posted in {days} days, read from the answers to them. Authors also fix small things to be
+polite, so read `fixed` beside `declined` and `missed`: what others found in the same code, an answer confirmed, and no
 reviewer had. A comment that both reviewers found counts for both models.
 """)
     columns, order = ("reviews", *ANSWERS, "missed"), ("", "month", "model", "found by", "rated", "category")
@@ -177,7 +181,7 @@ reviewer had. A comment that both reviewers found counts for both models.
 def misses(days):
     _, missed, runs = read(days)
     print(f"""
-{len(missed)} comments of others beside the {len(runs)} reviews of {days} days. The author confirmed each one, its line was in the diff we read, and
+{len(missed)} comments of others beside the {len(runs)} reviews of {days} days. An answer confirmed each one, its line was in the diff we read, and
 neither reviewer had a finding near it. This is a list to look at, not a number: some are a matter of taste.
 """)
     print("\n".join(line(*pair) for pair in missed))

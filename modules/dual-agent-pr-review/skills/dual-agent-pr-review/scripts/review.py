@@ -629,7 +629,7 @@ def main():
     p.add_argument("--open", action="store_true", help="only the unfinished ones of the last 14 days")
     commands.add_parser("settings", help="print the settings in force, and the file that changes them")
     for name, text in (("score", "what became of the comments that were posted, by month, model and category"),
-                       ("misses", "what others found beside a review, and its author confirmed")):
+                       ("misses", "what others found beside a review, and an answer confirmed")):
         p = commands.add_parser(name, help=text)
         p.add_argument("--days", type=int, default=30, help="how far back; 30 without it")
     p = commands.add_parser("lessons", help="what the reviewers are told about a repository, and what waits for approval")

@@ -83,10 +83,10 @@ already carries a draft of theirs, and it never publishes a review.
 
 ## Are the reviews any good?
 
-The authors' answers on GitHub say it. `dual-review score` counts, for the last 30 days (`--days N`), which comments were
+The answers to its comments on GitHub say it. `dual-review score` counts, for the last 30 days (`--days N`), which comments were
 fixed, agreed to, declined or left without an answer, by month, model and category, and lists the declined blockers.
 Authors also fix small things to be polite, so it shows beside them what the reviewers missed: comments of other people
-and bots on the same code that the author confirmed. `dual-review misses` lists those.
+and bots on the same code that an answer confirmed. `dual-review misses` lists those.
 
 **Lessons.** What authors declined twice, and what was missed twice, can become a line in a small file per repository. The
 agent proposes it; the reviewers read it only after you approved it.

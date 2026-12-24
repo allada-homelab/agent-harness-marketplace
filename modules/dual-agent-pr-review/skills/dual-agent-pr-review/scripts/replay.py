@@ -1,4 +1,4 @@
-"""dual-review replay: gives old PRs, where the authors' answers are known, to another model or with another brief, and
+"""dual-review replay: gives old PRs, where the answers to the comments are known, to another model or with another brief, and
 counts what it finds again. It costs what reviews cost, so without --go it only says the price."""
 
 import json
@@ -19,42 +19,54 @@ SNAPSHOT = ("pr.json", "diff.patch", "changed_files.txt", "comments.json", "comm
 KINDS = {"fixed": "right", "agreed": "right", "declined": "declined"}
 
 
-def known(days, owner_repo):
-    """({run: {"right", "declined", "missed": comments}} for this repository's runs with an answer, every run)."""
-    posted, missed, runs = score.read(days)
-    answers = {run: {"right": [], "declined": [], "missed": []} for run in runs if f"/{owner_repo}/pull/" in run.pr["url"]}
+def known(runs, posted, missed):
+    """{run: {"right", "declined", "missed": comments}} for the runs with an answer."""
+    answers = {run: {"right": [], "declined": [], "missed": []} for run in runs}
     for comment, run in posted:
-        if run in answers and score.outcome(comment) in KINDS:
+        if score.outcome(comment) in KINDS:
             answers[run][KINDS[score.outcome(comment)]].append(comment)
     for comment, run in missed:
-        if run in answers:
-            answers[run]["missed"].append(comment)
-    return {run: kinds for run, kinds in answers.items() if any(kinds.values())}, runs
+        answers[run]["missed"].append(comment)
+    return {run: kinds for run, kinds in answers.items() if any(kinds.values())}
 
 
-def price(side, model, runs, count):
-    """What `count` rounds will use, from the old first rounds of the same model."""
-    if side == "codex":
-        logs = [run.dir / "round1/codex.log" for run in runs if run.models.get("codex") == model]
-        used = [int(found[-1].replace(",", "")) for log in logs if log.exists()
-                and (found := re.findall(r"^tokens used\n([\d,]+)$", log.read_text(errors="replace"), re.M))]
-        return f"about {statistics.median(used) * count:,.0f} tokens of the Codex limit" if used else None
-    spent = [run.read("round1/claude.raw.json").get("total_cost_usd") for run in runs if model in run.models["claude"]]
-    spent = [cost for cost in spent if cost]
-    return f"about ${statistics.median(spent) * count:.2f}" if spent else None
+def price(side, model, effort, runs, count):
+    """What `count` rounds will use, from the old first rounds of this model at this effort."""
+    used = []
+    for run in runs:
+        for old in run.models:
+            if (old == "codex") != (side == "codex") or model not in run.models[old] or run.efforts[old] != effort:
+                continue
+            if side == "codex":
+                log = run.dir / "round1/codex.log"
+                tokens = re.findall(r"^tokens used\n([\d,]+)$", log.read_text(errors="replace"), re.M) if log.exists() else []
+                used += [int(tokens[-1].replace(",", ""))] if tokens else []
+            else:
+                used += filter(None, [run.read(f"round1/{old}.raw.json").get("total_cost_usd")])
+    if not used:
+        return f"not known, since no old review of this repository was done by {model} at {effort} effort"
+    each = statistics.median(used)
+    return f"about {f'{each * count:,.0f} tokens of the Codex limit' if side == 'codex' else f'${each * count:.2f}'}, going by {len(used)} old reviews"
 
 
-def again(run, repo, side, model, effort, brief):
-    """The findings of one old PR by the new reviewer and what they cost, or None when it could not run."""
-    folder = review.RUNS.parent / "replays" / f"{datetime.now():%Y%m%d-%H%M%S}-{run.dir.name}"
-    tree, head = folder / "worktree", run.pr["headRefOid"]
+def checkout(run, repo, tree):
+    """Checks the reviewed commit of an old PR out; False when nobody has that commit any more."""
+    git, head = ["git", "-C", repo], run.pr["headRefOid"]
+    if subprocess.run([*git, "cat-file", "-e", head], check=False, capture_output=True).returncode:
+        subprocess.run([*git, "fetch", "-q", "origin", f"pull/{run.pr['number']}/head"], check=False, capture_output=True)
+    return not subprocess.run([*git, "-c", "core.hooksPath=/dev/null", "worktree", "add", "-q", "--detach", str(tree), head], check=False).returncode
+
+
+def again(run, repo, tree, folder, side, model, effort, brief):
+    """The findings of one old PR by the new reviewer and what they cost, or None when it gave none."""
     (folder / "round1").mkdir(parents=True)
     for name in SNAPSHOT:
         if (run.dir / name).exists():
             shutil.copy(run.dir / name, folder)
-    changed = {"RUN_DIR": folder, "SRC_REPO": repo, "WORKTREE": tree, "PEER": "codex", f"{'PEER' if side == 'codex' else 'CLAUDE'}_MODEL": model,
-               f"{'PEER' if side == 'codex' else 'CLAUDE'}_EFFORT": effort}
-    (folder / "config.env").write_text((run.dir / "config.env").read_text() + "".join(f"{k}={shlex.quote(str(v))}\n" for k, v in changed.items()))
+    who = "PEER" if side == "codex" else "CLAUDE"
+    changed = {"RUN_DIR": folder, "SRC_REPO": repo, "WORKTREE": tree, "PEER": "codex", f"{who}_MODEL": model, f"{who}_EFFORT": effort}
+    kept = [line for line in (run.dir / "config.env").read_text().splitlines() if line.split("=")[0] not in changed]
+    (folder / "config.env").write_text("\n".join([*kept, *(f"{key}={shlex.quote(str(value))}" for key, value in changed.items())]) + "\n")
 
     def moved(name):
         return (run.dir / "round1" / name).read_text().replace(str(run.dir), str(folder))
@@ -68,13 +80,9 @@ def again(run, repo, side, model, effort, brief):
     else:
         prompt = moved("claude.prompt.md")
     (folder / "round1" / f"{side}.prompt.md").write_text(prompt)
-    git = ["git", "-C", repo]
-    if subprocess.run([*git, "cat-file", "-e", head], check=False, capture_output=True).returncode:
-        subprocess.run([*git, "fetch", "-q", "origin", f"pull/{run.pr['number']}/head"], check=False)
-    if subprocess.run([*git, "-c", "core.hooksPath=/dev/null", "worktree", "add", "-q", "--detach", str(tree), head], check=False).returncode:
-        return None
-    review.script("run", "--only", side, folder, "round1", "findings", capture_output=True)
-    subprocess.run([*git, "worktree", "remove", "--force", str(tree)], check=False)
+    ended = review.script("run", "--only", side, folder, "round1", "findings", capture_output=True)
+    if not (folder / "round1" / f"{side}.status").exists():
+        review.stop(ended.stderr)
     status = (folder / "round1" / f"{side}.status").read_text().strip()
     print(f"{run.pr['url']}: {status} · {folder}", flush=True)
     if not status.startswith("ok") or "peer: " in status:  # a stand-in answered, not the model that is tried
@@ -95,19 +103,29 @@ def replay(side, model, effort, brief, days, last, go):
     if not repo or (brief and not Path(brief).is_file()):
         review.stop("run this in a checkout of the PRs' repository" if not repo else f"no such brief: {brief}")
     owner_repo = review.gh("repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner").strip()
-    answers, runs = known(days, owner_repo)
-    # A brief can be filled again only where `prepare` kept its values.
-    chosen = [run for run in answers if (run.dir / "round1" / ("values.json" if brief else "claude.prompt.md")).exists()][-last:]
+    posted, missed, runs = score.read(days, owner_repo)
+    answers = known(runs, posted, missed)
+    # The newest first. A brief can be filled again only where `prepare` kept its values.
+    chosen = [run for run in reversed(list(answers)) if (run.dir / "round1" / ("values.json" if brief else "claude.prompt.md")).exists()][:last]
     if not chosen:
         review.stop(f"no review of {owner_repo} from the last {days} days has an answer on GitHub and can be run again")
-    print(f"\n{len(chosen)} old reviews of {owner_repo} by {model}/{effort}{f' with the brief {brief}' if brief else ''}. "
-          f"Price: {price(side, model, runs, len(chosen)) or f'not known, since no old review here was done by {model}'}.")
+    print(f"\n{len(chosen)} old reviews of {owner_repo}, once more by {model}/{effort}{f' with the brief {brief}' if brief else ''}. "
+          f"Price: {price(side, model, effort, runs, len(chosen))}.")
     if not go:
         print("Nothing was started. Add --go once the user agreed to the price.")
         return
     table, spent = {}, 0
     for run in chosen:
-        result = again(run, repo, side, model, effort, brief)
+        folder = review.RUNS.parent / "replays" / f"{datetime.now():%Y%m%d-%H%M%S}-{run.dir.name}"
+        # Not inside the folder of the run: `run` takes a read there for a read of the PR's papers, not of its code.
+        tree = Path(review.SETTINGS["worktrees"]) / "replay" / folder.name
+        if not checkout(run, repo, tree):
+            print(f"{run.pr['url']}: left out, its commit is gone")
+            continue
+        try:
+            result = again(run, repo, tree, folder, side, model, effort, brief)
+        finally:
+            subprocess.run(["git", "-C", repo, "worktree", "remove", "--force", str(tree)], check=False)
         if not result:
             print("It gave no result, so the replay stops here.")
             break
@@ -119,5 +137,5 @@ def replay(side, model, effort, brief, days, last, go):
     for who in [who for who in table if isinstance(who, str)]:
         hits = [f"{hit} of {of}" for hit, of in zip(table[who], table[who, "of"])]
         print(f"{who:<34}{hits[0]:>12}{hits[1]:>12}{hits[2]:>14}{table[who][3]:>16}")
-    print(f"\nright: the author fixed it or agreed. A comment counts as found when a finding is within {score.NEAR} lines of it. "
+    print(f"\nright: it was fixed or agreed to. A comment counts as found when a finding is within {score.NEAR} lines of it. "
           f"Read the other findings yourself.{f' It cost ${spent:.2f}.' if spent else ''}")

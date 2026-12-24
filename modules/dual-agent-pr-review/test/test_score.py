@@ -2,7 +2,9 @@
 
 import importlib
 import json
+import shutil
 import sys
+from pathlib import Path
 
 import pytest
 from test_dual_review_command import CLAUDE, GH, MODULE, URL, blocking, finding, saved, verdict, world  # noqa: F401
@@ -12,11 +14,11 @@ GH_COMMENTS = GH.replace('{"defaultBranchRef": {"name": "main"}}', '{"defaultBra
     'elif args[0] == "api" and "--method"', 'elif "/pulls/7/comments" in " ".join(args): show(json.loads((root / "threads.json").read_text()))\nelif args[0] == "api" and "--method"')
 
 
-def thread(number, body, answer=None, login="me", at=LATER, line=1, hunk="@@ -1,4 +1,4 @@\n-1\n+one", review=5):
+def thread(number, body, answer=None, login="me", by="ann", at=LATER, line=1, hunk="@@ -1,4 +1,4 @@\n-1\n+one", review=5):
     """A comment on a line of PR 7, and what its author answered."""
     first = {"id": number, "in_reply_to_id": None, "body": body, "path": "app.txt", "original_line": line, "diff_hunk": hunk, "created_at": "2026-01-01T00:00:00Z",
              "html_url": f"{URL}#discussion_r{number}", "pull_request_review_id": review, "user": {"login": login}}
-    reply = {**first, "id": number + 1000, "in_reply_to_id": number, "body": answer, "created_at": at, "user": {"login": "ann"}}
+    reply = {**first, "id": number + 1000, "in_reply_to_id": number, "body": answer, "created_at": at, "user": {"login": by}}
     return [first, reply] if answer else [first]
 
 
@@ -76,6 +78,31 @@ def test_a_review_older_than_the_window_is_left_out(reviewed):
     assert "of the 1 comments" in reviewed.call("score", "--days", "9999")
 
 
+def test_the_author_may_answer_a_review_of_their_own_pr(reviewed):
+    github(reviewed, thread(1, reviewed.mine[0], "Fixed."), thread(2, reviewed.mine[1], "Fixed.", line=40))
+    assert row(reviewed.call("score"), "all")["fixed"] == "2"
+    github(reviewed, thread(1, reviewed.mine[0], "Fixed.", by="me"))
+    assert row(reviewed.call("score"), "all")["no answer"] == "1"
+    pr = json.loads((reviewed.run / "pr.json").read_text())
+    (reviewed.run / "pr.json").write_text(json.dumps({**pr, "author": {"login": "me"}}))
+    assert row(reviewed.call("score"), "all")["fixed"] == "1"
+
+
+def test_a_run_of_an_old_version_counts(reviewed):
+    """Runs before 0.4 name no PEER, but a CODEX_MODEL, and have no decisions.json and no posted.json."""
+    config = [line for line in (reviewed.run / "config.env").read_text().splitlines() if not line.startswith(("PEER", "CODEX"))]
+    (reviewed.run / "config.env").write_text("\n".join([*config, "CODEX_MODEL=gpt-old", "CODEX_EFFORT=high"]) + "\n")
+    (reviewed.run / "round1/sonnet.json").rename(reviewed.run / "round1/codex.json")
+    (reviewed.run / "decisions.json").unlink()
+    posted = json.loads((reviewed.run / "posted.json").read_text())
+    (reviewed.run / "posted.json").unlink()
+    (reviewed.run / "final.md").write_text(f"Posted: {posted['html_url']}\n")
+    github(reviewed, thread(1, reviewed.mine[0], "Fixed."), thread(2, reviewed.mine[1], "Not a bug.", line=40))
+    out = reviewed.call("score")
+    assert row(out, "gpt-old")["declined"] == "1" and row(out, "opus")["fixed"] == "1"
+    assert "Claude only" in out and "the peer only" in out and "not known" not in out
+
+
 @pytest.fixture(scope="module")
 def score(tmp_path_factory):
     with pytest.MonkeyPatch.context() as patch:
@@ -90,7 +117,7 @@ def score(tmp_path_factory):
     ("Took your wording in bafa1e3b6.", "fixed"), ("Agreed, this is a follow-up.", "agreed"), ("Agreed, a real regression. Not fixed in #5.", "agreed"),
     ("yeah, legit", "agreed"), ("Leaving this for a follow-up.", "agreed"), ("Not changed. The edge is invisible.", "declined"),
     ("Leaving this as is for now.", "declined"), ("The risk of this is small.", "declined"), ("Keeping it, since the wrapper adds a lock.", "declined"),
-    ("#12 merged first.", "unclear"),
+    ("Not done. No case was added in 1234567.", "declined"), ("No change: these lines were not touched in 1234567.", "declined"), ("#12 merged first.", "unclear"),
 ])
 def test_what_an_answer_means(score, answer, meaning):
     assert score.outcome({"answers": [{"body": answer}]}) == meaning
@@ -105,6 +132,9 @@ def test_what_an_answer_means(score, answer, meaning):
     (False, {"answer": "Not a bug."}),
     (False, {"answer": None}),
     (False, {"login": "ann"}),  # the author's own remark
+    (True, {"by": "colleague"}),  # who took the PR over
+    (False, {"by": "bot"}),  # its writer closes it
+    (False, {"by": "other[bot]"}),
 ])
 def test_a_miss_is_code_we_read_that_the_author_confirmed_and_we_did_not_find(reviewed, found, more):
     values = {"answer": "Good catch, fixed.", "login": "bot", "line": 20, **more}
@@ -143,10 +173,22 @@ def answered(reviewed):
     return reviewed
 
 
+def copy_of(run, name, **pr):
+    folder = run.with_name(f"{name}-{run.name[-15:]}")
+    shutil.copytree(run, folder)
+    (folder / "pr.json").write_text(json.dumps({**json.loads((folder / "pr.json").read_text()), **pr}))
+
+
 def test_a_replay_says_its_price_and_starts_nothing(answered):
+    copy_of(answered.run, "other-pr7", url=URL.replace("/shop/", "/other/"))
     out = answered.call("replay", "claude", "--model", "big-1")
-    assert "1 old reviews of acme/shop by big-1/medium. Price: about $0.75." in out and "Nothing was started" in out
+    assert "1 old reviews of acme/shop, once more by big-1/medium. Price: about $0.75, going by 1 old reviews." in out and "Nothing was started" in out
     assert "Price: not known" in answered.call("replay", "claude", "--model", "new-2")
+    assert "Price: not known" in answered.call("replay", "claude", "--model", "big-1", "--effort", "max")
+    raw = answered.run / "round1/sonnet.raw.json"  # the second reviewer was that model
+    raw.write_text(json.dumps({**json.loads(raw.read_text()), "total_cost_usd": 0.25}))
+    assert "Price: about $0.25" in answered.call("replay", "claude", "--model", "sonnet", "--effort", "high")
+    assert "can be run again" in answered.call("replay", "claude", "--last", "0", rc=1)
     assert not (answered.root / "gh/asked").exists() and not (answered.root / "replays").exists()
 
 
@@ -159,7 +201,8 @@ def test_a_replay_counts_what_the_new_model_finds_again(answered):
     assert lines["then: sonnet"] == ["0", "of", "1", "1", "of", "1", "0", "of", "1", "0"]
     assert "It cost $1.00." in out
     folder = next((answered.root / "replays").iterdir())
-    assert not {"final.md", "decisions.json", "venn.md", "posted.json", "worktree"} & {path.name for path in folder.iterdir()}
+    assert not {"final.md", "decisions.json", "venn.md", "posted.json"} & {path.name for path in folder.iterdir()}
+    assert str(answered.run) not in (folder / "config.env").read_text(), "it leads to the old answers"
     asked = (answered.root / "gh/asked").read_text()
     assert asked.startswith("new-2") and str(folder) in asked and str(answered.run) not in asked
     assert "worktree" not in answered.git("-C", str(answered.root / "work"), "worktree", "list").replace("worktrees", "")
@@ -176,8 +219,37 @@ def test_a_replay_with_another_brief(answered):
 
 
 def test_a_replay_stops_when_another_model_answers_for_codex(answered):
-    answered.env["CODEX_BIN"] = str(answered.root / "bin/codex")
-    (answered.root / "bin/codex").write_text("#!/bin/sh\n[ \"$1\" = exec ] || exit 0\necho 'ERROR: Your workspace is out of credits.' >&2; exit 3\n")
-    (answered.root / "bin/codex").chmod(0o755)
+    codex(answered, "sys.exit('ERROR: Your workspace is out of credits.')")
     out = answered.call("replay", "codex", "--go")
     assert "gave no result, so the replay stops here" in out and "now: " not in out
+
+
+def codex(world, body):
+    (world.root / "bin/codex").write_text(f"#!/usr/bin/env python3\nimport json, os, sys\nif sys.argv[1] != 'exec': sys.exit(0)\n{body}")
+    (world.root / "bin/codex").chmod(0o755)
+    world.env["CODEX_BIN"] = str(world.root / "bin/codex")
+
+
+def test_codex_read_the_code_of_a_replay(answered):
+    """Its log names the folder of every command, and a read of the run folder alone voids an answer."""
+    codex(answered, f"""open(sys.argv[sys.argv.index('--output-last-message') + 1], 'w').write({json.dumps(json.dumps({"summary": "s", "findings": [finding("CX-1", line=2)]}))})
+for name in ('app.txt', 'other.txt'):
+    print(f"exec\\n/bin/zsh -lc 'cat {{name}}' in {{os.getcwd()}}\\n succeeded in 0ms:\\none", file=sys.stderr)
+print("tokens used\\n1,200", file=sys.stderr)
+""")
+    out = answered.call("replay", "codex", "--go")
+    assert "now: gpt-6.2-sol/medium" in out and "gave no result" not in out
+
+
+def test_a_replay_leaves_out_a_pr_whose_commit_is_gone(answered):
+    answered.found()
+    copy_of(answered.run, "shop-pr8", headRefOid="0" * 40)
+    out = answered.call("replay", "claude", "--go")
+    assert "left out, its commit is gone" in out and "now: opus/medium" in out
+
+
+def test_a_replay_says_why_it_could_not_start(answered):
+    answered.env.pop("CODEX_BIN", None)
+    answered.env["PATH"] = ":".join(folder for folder in answered.env["PATH"].split(":") if not (Path(folder) / "codex").exists())
+    assert "codex CLI not found" in answered.call("replay", "codex", "--go", rc=1)
+    assert "/replay/" not in answered.git("-C", str(answered.root / "work"), "worktree", "list")
