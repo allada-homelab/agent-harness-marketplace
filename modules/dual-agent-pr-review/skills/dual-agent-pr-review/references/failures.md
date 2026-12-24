@@ -17,7 +17,8 @@ What the reviewers can get wrong:
 - **Both are wrong.** Two models share blind spots. Your own read is not optional because they agree.
 - **A finding in foreign code.** On a stacked PR, check a line the diff does not touch against `git diff <merge base> <head>`. `related_prs.md` lists parents
   that were squash-merged, whose commits are still in the diff.
-- **A huge diff.** Past a few thousand changed lines both only skim. Name in `--task` the part that matters, and say you did.
+- **A huge diff.** The command splits it, and names the files nobody opened. When one of them matters, open it yourself, or review again with `--force`
+  and that part named in `--task`. A part of round 1 that failed (`round1-2`, `round1-borders`) runs again alone with `next`.
 
 What confines them: Claude runs on an allow-list and Codex in its own read-only sandbox. Inside a container where that sandbox cannot start, Codex runs with
 `danger-full-access`, so the container is the only boundary; `start` says so, pass it on. agy has no sandbox and keeps the user's own tools.

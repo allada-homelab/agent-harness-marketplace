@@ -29,10 +29,19 @@ dual-review start <url-or-number> [--task "<the user's instruction, verbatim>"] 
 | `--peer-model`, `--peer-effort` (need `--peer`; agy has no effort) | the user's settings |
 | `--context-repo <path>`, repeatable | none |
 | `--timeout <seconds>`, per reviewer and round | `2400` |
+| `--stack`: the PRs that this one is stacked on too, lowest first, one a call | |
 | `--force`: review a finished commit again · `--since <run>`: name the earlier run | |
 
 Tell the user who the second reviewer is and why, whether the PR is stacked, and every WARNING it prints. On a stacked PR,
 or with commits of other PRs in the diff, a finding in the parent's code is out of scope.
+
+- **Stack:** with `--stack`, `finish` prints the call for the next PR; run it, up to the top. Every PR has its own diff, so a finding goes to the PR
+  that brought it in. The reviewers also see the open PRs above. When a claim ends with "Fixed in #N, above", check that with
+  `git show <commit>:<path>` and say it in the comment.
+- **Big PR:** above 1,500 changed lines that a person wrote, up to four pairs of reviewers share the PR by area and one more pair reads only the borders
+  between them. Tell the user how many reviewers run: each pair costs about what a normal review does.
+- **Other repositories:** up to three PRs of the same owner that the PR's text names are checked out at their own commits, and the reviewers read them
+  there. A PR from a fork gets none, since a stranger wrote its text.
 
 ## 2. Pair
 
@@ -74,7 +83,8 @@ draft of the user's that still has this tool's words, and says so. One that they
 user's answer to a no-post review is not clearly all, some ids or nothing, ask. Then report, with the full PR URL:
 
 1. What only came out of the argument: findings one side missed, confident findings that died. Who the second reviewer was; when Sonnet
-   did round 1, or alone confirmed a blocker, that both were Claude models and agree more easily.
+   did round 1, or alone confirmed a blocker, that both were Claude models and agree more easily. For a big PR, the line that starts with
+   "Read in", with the files nobody opened: what those hold is not reviewed, so do not call the PR clean.
 2. **Blocking**, then **Unresolved** with both positions and your read as yours, then **Non-blocking**: `file:line`, the claim, who hits it and how
    often, one fix, and who found it (`both`, or one side only: confirmed or not cross-checked).
 3. One line each: nits, not worth raising, withdrawn, rejected or dropped (say which), existing comments that are still right or are wrong,
@@ -91,7 +101,8 @@ dual-review drafts                                  # every unsent draft: age, w
 dual-review submit <link> approve|comment|changes   # makes one draft public; <link> is the draft's own, from its line
 ```
 
-`approve` sends the comments along: the author takes them or not before the merge. Run `submit` only on the user's own word for that PR, one PR
+`approve` sends the comments along: the author takes them or not before the merge. The line recommends `comment` when files of a big PR were
+not opened. Run `submit` only on the user's own word for that PR, one PR
 and one word per call. When it is not clear which PR or which word they mean ("send them all"), or they have not seen the line of that draft, ask. As an agent that works for another one, hand the
 line up and stop. `submit` refuses when the PR is over or the author changed it since the review, and says what to do: pass that on, and do not send
 the draft another way.

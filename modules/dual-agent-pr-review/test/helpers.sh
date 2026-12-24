@@ -26,7 +26,7 @@ check() { local name="$1" want="$2" got="$3"; [[ "$got" == *"$want"* ]] && pass 
 echo "── dual_review.sh helpers ──"
 
 FN="$SANDBOX/fn.sh"
-for f in die info write_prior codex_failure_cause codex_worktree_execs cmd_anchors; do
+for f in die info pr_diff write_prior codex_failure_cause codex_worktree_execs cmd_anchors; do
   sed -n "/^$f() {/,/^}/p" "$SCRIPT" >> "$FN"
 done
 # Run a helper the way the script does: under set -euo pipefail, in a subshell.
