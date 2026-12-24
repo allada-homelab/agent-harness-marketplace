@@ -57,6 +57,12 @@ def test_a_file_that_would_be_misread_is_refused(world, text, complaint):
     assert not list((world.root / "runs").iterdir())
 
 
+def test_every_command_finds_the_runs_where_the_file_says(world):
+    review(world)
+    write(world, {"runs": world.env.pop("DUAL_REVIEW_RUNS")})
+    assert URL in world.call("runs") and world.drafts["7"]["url"] in world.call("drafts")
+
+
 def test_settings_prints_what_is_in_force(world):
     out = world.call("settings")
     assert "settings.json (there is none)" in out and '"claude_model": "opus"' in out

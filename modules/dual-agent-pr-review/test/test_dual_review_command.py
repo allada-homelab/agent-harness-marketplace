@@ -26,25 +26,61 @@ if not path.exists():
 print(json.dumps({"num_turns": 9, "permission_denials": [], "structured_output": json.loads(path.read_text())}))
 '''
 
-# GitHub, from the files in $GH: `reviews.json` holds the PR's reviews and `posted.json` what was sent.
+# GitHub, from the files in $GH: `reviews.json` holds the PR's sent reviews, `drafts.json` the user's unsent ones by PR
+# number, at most one each, and `posted.json` the last one that came in. `calls.txt` lists what changed something.
 GH = r'''#!/usr/bin/env python3
-import json, os, subprocess, sys
+import json, os, re, subprocess, sys
 from pathlib import Path
 root, args = Path(os.environ["GH"]), sys.argv[1:]
+drafts = json.loads((root / "drafts.json").read_text())
+def change(what):
+    (root / "drafts.json").write_text(json.dumps(drafts))
+    with (root / "calls.txt").open("a") as file: file.write(what + "\n")
 def show(value):
     jq = next((args[i + 1] for i, a in enumerate(args) if a in ("--jq", "-q")), ".")
     subprocess.run(["jq", "-rc", jq], input=json.dumps(value), text=True, check=True)
+def find(path):
+    number, i = re.search(r"pulls/(\d+)/reviews/(\d+)", path).groups()
+    if number not in drafts or str(drafts[number]["databaseId"]) != i: sys.exit("HTTP 404")
+    return number
 if args[:2] == ["pr", "view"]: show(json.loads((root / "pr.json").read_text()))
+elif args[:2] == ["pr", "diff"]: sys.exit(subprocess.run(["git", "-C", str(root / "../origin"), "diff", "--src-prefix=a/", "--dst-prefix=b/", "--inter-hunk-context=0", "main...refs/pull/7/head"]).returncode)
 elif args[:2] == ["repo", "view"]: show({"defaultBranchRef": {"name": "main"}})
 elif args[:2] == ["api", "user"]: show({"login": "me"})
 elif args[:2] == ["api", "graphql"]:
     if (root / "refuse").exists(): sys.exit("rate limit")
+    if "PENDING" in args[-1]:
+        pr, data = json.loads((root / "pr.json").read_text()), {}
+        for alias, number in re.findall(r"(p\d+): .*?number: (\d+)", args[-1]):
+            nodes = [drafts[number]] if number in drafts else []
+            more = json.loads((root / f"pr{number}.json").read_text()) if number != "7" else {}
+            given = more is not None and not (root / "hide").exists()
+            data[alias] = {"pullRequest": {**pr, **more, "reviews": {"nodes": nodes}} if given else None}
+        print(json.dumps({"data": data}))
+        sys.exit("gh: Could not resolve" if any(v["pullRequest"] is None for v in data.values()) else 0)
     show(json.loads((root / "comments.json").read_text()))
+elif args[0] == "api" and "DELETE" in args:
+    if (root / "keep").exists(): sys.exit("HTTP 502")
+    drafts.pop(find(args[1]))
+    change("deleted")
+elif args[0] == "api" and args[1].endswith("/events"):
+    draft, event = drafts.pop(find(args[1])), args[-1].partition("event=")[2]
+    change(f"sent {event}")
+    show({"id": draft["databaseId"], "body": draft["body"], "html_url": draft["url"],
+          "state": os.environ.get("GH_STATE") or {"APPROVE": "APPROVED", "COMMENT": "COMMENTED", "REQUEST_CHANGES": "CHANGES_REQUESTED"}[event]})
 elif args[0] == "api" and "--method" in args:
+    if "7" in drafts: sys.exit("HTTP 422: User can only have one pending review per pull request")
+    if (root / "down").exists(): sys.exit("HTTP 502")
     sent = json.loads(Path(args[args.index("--input") + 1]).read_text())
     (root / "posted.json").write_text(json.dumps(sent))
-    state = {None: os.environ.get("GH_STATE", "PENDING"), "APPROVE": "APPROVED"}[sent.get("event")]
-    show({"id": 5, "state": state, "html_url": "https://example.test/acme/shop/pull/7#pullrequestreview-5"})
+    # A draft has a new id each time: 5, then 6 and so on.
+    i = 5 + ((root / "calls.txt").read_text().count("posted") if (root / "calls.txt").exists() else 0)
+    state, url = {None: os.environ.get("GH_STATE", "PENDING"), "APPROVE": "APPROVED"}[sent.get("event")], f"https://example.test/acme/shop/pull/7#pullrequestreview-{i}"
+    if state == "PENDING":
+        drafts["7"] = {"databaseId": i, "url": url, "createdAt": "2026-01-01T00:00:00Z", "body": sent["body"], "commit": {"oid": sent["commit_id"]},
+                       "comments": {"totalCount": len(sent["comments"]), "nodes": [{"path": c["path"], "originalLine": c["line"], "body": c["body"]} for c in sent["comments"]]}}
+    change("posted")
+    show({"id": i, "state": state, "html_url": url})
 elif args[0] == "api" and args[-3].endswith("/reviews"): show(json.loads((root / "reviews.json").read_text()))
 elif args[0] in ("api", "pr"): show([])
 '''
@@ -79,6 +115,7 @@ class World:
                     "ANSWERS": str(root / "answers"), "GH": str(root / "gh"), "DUAL_REVIEW_RUNS": str(root / "runs"),
                     "DUAL_REVIEW_WORKTREES": str(root / "wt"), "DUAL_REVIEW_PEER": "sonnet"}
         self.env.pop("XDG_CONFIG_HOME", None)
+        self.first_env = dict(self.env)
         self.git("config", "--global", "user.email", "t@example.test")
         self.git("config", "--global", "user.name", "t")
         self.git("init", "-q", "-b", "main", str(root / "origin"))
@@ -87,6 +124,7 @@ class World:
         self.push("one\n" + "".join(f"{n}\n" for n in range(2, 40)) + "last\n")  # lines 1 to 4 and 37 to 40 of the diff
         self.git("clone", "-q", str(root / "origin"), str(root / "work"))
         self.reviews([])
+        self.write("gh/drafts.json", {})
         self.write("gh/comments.json", comment())
         self.answer("comments", assessments=[{"comment_id": "PC-1", "verdict": "NOT_A_CLAIM", "severity": "none", "overlaps_finding": "",
                                              "reasoning": "praise", "evidence": ""}], notes="")
@@ -153,6 +191,17 @@ class World:
         return json.loads(path.read_text()) if path.exists() else None
 
     @property
+    def drafts(self):
+        """The user's unsent drafts on GitHub, by PR number."""
+        return json.loads((self.root / "gh/drafts.json").read_text())
+
+    @property
+    def calls(self):
+        """What changed something on GitHub, in order."""
+        path = self.root / "gh/calls.txt"
+        return path.read_text().split("\n")[:-1] if path.exists() else []
+
+    @property
     def ledger(self):
         path = self.run / "final.md"
         return path.read_text() if path.exists() else None
@@ -180,7 +229,7 @@ def saved(tmp_path_factory):
 def back_to(world, state):
     shutil.rmtree(world.root)
     shutil.copytree(world.root.with_name(state), world.root, symlinks=True)
-    world.env = {**world.env, "DUAL_REVIEW_PEER": "sonnet"}
+    world.env = dict(world.first_env)  # a test may have changed it
     return world
 
 
@@ -236,7 +285,7 @@ def test_a_review_stops_only_where_a_judgment_is_needed(world):
     assert "- CC-4 · app.txt:40 · blocking · fix-before-merge · withdrawn · claude only, withdrawn — title CC-4. nobody holds on to it" in ledger
     assert "- OLD-1 is fixed" in ledger
     assert ledger[-1] == f"Posted: PENDING review {URL}#pullrequestreview-5 (id 5), 2 comment(s)"
-    assert "Recommend: Request changes" in out
+    assert "recommend: changes" in out
     assert not list((world.root / "wt").rglob("app.txt")), "the review worktree is removed"
 
     review = world.posted
@@ -260,7 +309,7 @@ def test_a_clean_review_is_one_step(world):
     assert "Neither reviewer found anything" in out and (world.run / "venn.md").exists()
     assert "one to three lines" in world.call("finish", world.run, rc=1)
     world.decide(body=["The first line is right (app.txt:1)."])
-    assert "Recommend: Approve" in world.call("finish", world.run)
+    assert "recommend: approve\n" in world.call("finish", world.run)
     assert world.posted["body"].startswith("LGTM. Dual review found no issues.\n\n- The first line is right (app.txt:1).\n\n> This review was drafted")
     assert world.posted["comments"] == []
     assert "checked against the code" not in world.posted["body"]
@@ -322,7 +371,7 @@ def test_the_comments_on_the_pr_are_judged_beside_round_2(world):
     assert "running round2 and comments_round" in out
     assert "### PC-1 · ann · https://example.test/c1" in out and "claude: VALID blocking, the same as CC-1. true" in out
     world.decide(**{"CC-1": blocking(thread="https://example.test/c1")}, body=["The rest is fine."])
-    assert "Recommend: Request changes" in world.call("finish", world.run)
+    assert "recommend: changes" in world.call("finish", world.run)
     assert world.posted["comments"] == []
     assert world.posted["body"].startswith("Nothing new, but not settled yet:\n\n- **Blocking**, already raised in https://example.test/c1: title CC-1\n- The rest is fine.\n")
     assert "Not posted: https://example.test/c1 says it already." in world.ledger
@@ -506,7 +555,6 @@ def test_a_pr_that_is_over_gets_nothing(decided, state):
 
 
 @pytest.mark.parametrize("review, reason", [
-    (("me", "PENDING", None), "an unsent draft on this PR already, https://example.test/r0"),
     (("me", "APPROVED", "2020-01-01T00:00:00Z"), "already approved this PR"),
     (("me", "COMMENTED", "2099-01-01T00:00:00Z"), "posted another review since this one started, https://example.test/r0"),
 ])
@@ -521,9 +569,11 @@ def test_the_user_may_want_a_second_review_but_never_a_second_draft(decided):
     decided.call("finish", decided.run, "--post")
     assert decided.posted
     (decided.root / "gh/posted.json").unlink()
-    decided.reviews([("me", "PENDING", None)])
+    drafts = decided.drafts
+    drafts["7"]["body"] += "\nMy own words."
+    decided.write("gh/drafts.json", drafts)
     assert "Nothing new is posted: the user has an unsent draft" in decided.call("finish", decided.run, "--post", rc=1)
-    assert decided.posted is None and "Posted: PENDING review" in decided.ledger
+    assert decided.posted is None and decided.drafts == drafts and "Posted: PENDING review" in decided.ledger
 
 
 @pytest.mark.parametrize("review", [("ann", "APPROVED", "2099-01-01T00:00:00Z"), ("me", "COMMENTED", "2020-01-01T00:00:00Z")])

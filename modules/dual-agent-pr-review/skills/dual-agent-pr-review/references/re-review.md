@@ -4,7 +4,8 @@
 is not a review.
 
 **ALREADY REVIEWED** (exit 3): this commit, or the same change before a rebase, has a finished review. Show the ledger it prints and
-say so. Its `Posted:` line says whether the draft was posted; if not, offer `dual-review finish <that run> --post`. If only one
+say so. Its `Posted:` line says whether a draft was left, and `Sent:` whether the user sent it. With no draft, offer `dual-review finish <that run> --post`;
+with an unsent one, offer its line from `dual-review drafts`. If only one
 reviewer ran, offer `start --force`. Review it again only when the user asks.
 
 **A new commit.** Read `prior.md` (the old ledger) and the author's answers in the full `comments.md`, settled threads included.
