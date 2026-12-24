@@ -31,9 +31,10 @@ with a review.
 | `dual-review runs [--open]` | lists the runs, or the unfinished ones of the last 14 days |
 
 The agent writes two small files into the run folder: `pairs.json` (which findings are the same)
-and `decisions.json` (what becomes of each). `finish` refuses a decision that lowers a blocker the
-reviewers did not settle, and posts nothing when the PR is closed, already approved by the user or
-already carries a draft of theirs. It never publishes a review.
+and `decisions.json` (what becomes of each). A blocker the reviewers did not settle can only become
+an open question, a "needs check" on an outside claim nobody confirmed, or one the author deferred:
+`finish` refuses the rest. It posts nothing when the PR is closed, already approved by the user or
+already carries a draft of theirs, and it never publishes a review.
 
 Requires the `claude`, `gh`, `jq` and `python3` CLIs on `PATH`, plus `codex` or `agy` when that is the second reviewer.
 

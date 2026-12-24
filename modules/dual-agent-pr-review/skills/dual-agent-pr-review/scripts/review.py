@@ -11,6 +11,7 @@ import argparse
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 from collections import Counter
@@ -41,6 +42,10 @@ def gh(*args):
     if done.returncode:
         stop(f"gh {' '.join(args[:3])}: {done.stderr.strip()} {done.stdout.strip()}")
     return done.stdout
+
+
+def me():
+    return gh("api", "user", "--jq", ".login").strip()
 
 
 def dump(value):
@@ -198,10 +203,11 @@ def question(row, finding, side, number):
     name = f"- {finding['id']}: "
     if side in row.doubt:
         return name + f"you rated it {row.last[side]}. Another model that answered in your place gave it up. Do you? Its argument is below."
+    text = f"\n{dump(finding)}" if row.carried else ""  # it is in nobody's own findings
     if number == 3:
-        return name + f"you rated it {row.last[side]}, the other reviewer {next(r for s, r in row.last.items() if s != side)}. Answer the argument below."
+        return name + f"you rated it {row.last[side]}, the other reviewer {next(r for s, r in row.last.items() if s != side)}. Answer the argument below." + text
     if row.carried:
-        return name + f"a blocking finding of the last review that neither of you reported this time. Is it still there?\n{dump(finding)}"
+        return name + "a blocking finding of the last review that neither of you reported this time. Is it still there?" + text
     if side in row.raised:
         return name + (f"the same defect as your {row.lead(side)['id']}. The other reviewer rated it {finding['severity']}, "
                        f"you rated yours {row.raised[side]}: settle the severity.")
@@ -224,7 +230,7 @@ def venn(rows):
 
 
 def describe(row):
-    """A row in full: every finding in it, what was answered, and what the judge may make of it."""
+    """A row in full: every finding in it and what was answered."""
     lines = [headline(row)]
     for f in row.findings:
         lines.append(f"{f['id']} · {place(f)} · {f.get('severity', 'blocking')}, {f.get('action', 'carried over')} · {f.get('category', '')}\n{f['title']}")
@@ -236,8 +242,11 @@ def describe(row):
             *([f"{verdict['verdict']} {verdict['severity']}. {verdict['reasoning']}", f"Evidence: {verdict['evidence']}"] if verdict else [])]))
     if row.doubt:
         lines.append("Sonnet gave this up in Codex's place; Codex itself never answered, so it stays open.")
-    lines.append(f"You may write: {', '.join(docket.allowed(row))}")
     return "\n".join(lines)
+
+
+def choices(row):
+    return f"You may write: {', '.join(docket.allowed(row))}"
 
 
 def headline(row):
@@ -279,6 +288,7 @@ one that nobody holds on to needs none, and `dual-review show {dir} <id>` prints
 {{"CC-1": {{"as": "blocking", "why": "what you checked, with file:line", "comment": "the text for the author"}},
  "notes": ["for the ledger: what became of old findings, what you saw yourself"], "body": ["lines for the top of the review"]}}
 "comment" is needed for what goes on the PR of someone else ({posted}); its label is added for you.
+"needs-check" is only for a claim about something outside this repository that nobody confirmed, never for an authorization gap.
 Optional in an entry: "title" (a clearer one), "at": "path:line" (another line to comment on), "thread": "<url>" (a
 comment on the PR says it already, so it is not posted again). "notes" may be left out, and "body" too unless nothing
 is posted on a line: then it holds one to three lines on what you verified.
@@ -294,6 +304,8 @@ def tell(run, step):
               "no_post": ", which posts nothing: the user said so" if (run.dir / "no-post").exists() else ""}
     print(f"\n{run.pr['url']} at {run.pr['headRefOid'][:9]}\nrun folder: {run.dir}\n{run.second_reviewer()}")
     print("\n".join(f"{name} {side}: {run.status(name, side)}" for name in SCHEMAS for side in run.sides if run.status(name, side)))
+    if run.pr["author"]["login"] == me():
+        print("The PR is the user's own: nothing is posted, and `finish` gives a fix list.")
     rows = run.rows()
     if step == "pair":
         print("\n" + "\n".join(f"- {f['id']} · {place(f)} · {f['severity']}, {f['action']}\n  {f['title']}\n  {f['claim']}"
@@ -301,11 +313,13 @@ def tell(run, step):
         print((PAIR + (CARRIED if run.prior else "")).format(**values))
     elif step == "decide":
         given_up = [row for row in rows if docket.ending(row)[1] == "none"]
-        print("\n" + "\n\n".join([describe(row) for row in rows if row not in given_up] + [f"{headline(row)}: {row.lead()['title']}" for row in given_up]))
+        print("\n" + "\n\n".join([f"{describe(row)}\n{choices(row)}" for row in rows if row not in given_up] + [f"{headline(row)}: {row.lead()['title']}" for row in given_up]))
         print(describe_comments(run))
         print((DECIDE if rows else CLEAN).format(**values))
     else:
-        print(f"\n## Your step: run `dual-review finish {run.dir}`")
+        print(describe_comments(run))
+        print(f"\n## Your step: run `dual-review finish {run.dir}`\n"
+              f"If a comment above says what a finding of yours says, first add its URL as \"thread\" to that entry of {run.dir}/decisions.json.")
 
 
 def advance(run):
@@ -333,6 +347,15 @@ def advance(run):
 # ── finish: the ledger and the draft ──
 def posted(decision):
     return decision["as"] in LABELS and not decision.get("thread") and not decision.get("left_out")
+
+
+def holds_up(decision):
+    """True for what should be settled before the merge, whether this review says it or a thread on the PR already does."""
+    return decision["as"] in ("blocking", "unresolved") and not decision.get("left_out")
+
+
+def title(row, decision):
+    return decision.get("title") or row.lead()["title"]
 
 
 def refuse(run, wrong):
@@ -419,11 +442,15 @@ def draft(run, decided, body, login):
             text += f"\n\nThe defect is at `{place(finding)}`."
         comments.append({"path": spot[0], "line": spot[1], "side": "RIGHT", "body": f"[AI-Review] **[{label}{kind}]** {text}"})
         labels.append(label)
-        index.append(f"- **{label}:** {decision.get('title') or finding['title']} (`{spot[0]}:{spot[1]}`)")
+        index.append(f"- **{label}:** {title(row, decision)} (`{spot[0]}:{spot[1]}`)")
     if lost:
         refuse(run, lost)
-    top = [", ".join(f"{n} {label.lower()}" for label, n in Counter(labels).items()) + ". Details are in the inline comments.", *body, "", *index] \
-        if index else ["LGTM. Dual review found no issues.", "", *(f"- {line}" for line in body)]
+    raised = [f"- **{LABELS[d['as']]}**, already raised in {d['thread']}: {title(row, d)}" for row, d in decided if holds_up(d) and d.get("thread")]
+    if index:
+        top = [", ".join(f"{n} {label.lower()}" for label, n in Counter(labels).items()) + ". Details are in the inline comments.", *body, "", *index, *raised]
+    else:
+        first = "Nothing new, but not settled yet:" if raised else "LGTM. Dual review found no issues."
+        top = [first, "", *raised, *(f"- {line}" for line in body)]
     return {"body": "\n".join([*top, "", disclosure(run, login, index)]), "comments": comments}
 
 
@@ -447,20 +474,22 @@ def held_back(run, state, login, asked):
 
 
 def commit_for(run, new, decided, checked):
-    """The commit the review is posted on. Stops when the PR moved and the judge has to look again first."""
+    """(the commit the review is posted on, why it can go on none). Stops when the PR moved and the judge has to look again first."""
     old = run.pr["headRefOid"]
     if new == old:
-        return old
+        return old, None
     git = ["git", "-C", run.repo, "-c", "core.quotePath=false"]
     subprocess.run([*git, "fetch", "-q", "origin", f"pull/{run.number}/head"], check=True)
     changed = subprocess.run([*git, "diff", "--name-only", "--no-renames", old, new], capture_output=True, text=True, check=True).stdout.splitlines()
     hit = sorted({f["file"] for row, d in decided if posted(d) for f in row.findings} & set(changed))
+    # A commit that a force-push took off the PR cannot carry a review, and its line numbers fit only files that stayed the same.
+    on_pr = subprocess.run([*git, "merge-base", "--is-ancestor", old, new], check=False).returncode == 0
+    if hit and not on_pr:
+        return None, f"a force-push replaced the reviewed commit and changed {', '.join(hit)}: review the new one with `dual-review start`"
     if hit and new != checked:
         stop(f"The PR moved to {new[:9]} and files with findings changed: look at `git -C {run.repo} diff {old[:9]} {new[:9]} -- {' '.join(hit)}`, "
              f"correct {run.dir}/decisions.json, add \"head\": \"{new}\" to it and run finish again.")
-    # A commit that a force-push took off the PR cannot carry a review.
-    on_pr = subprocess.run([*git, "merge-base", "--is-ancestor", old, new], check=False).returncode == 0
-    return old if on_pr else new
+    return old if on_pr else new, None
 
 
 def ledger(run, decided, notes):
@@ -475,7 +504,7 @@ def ledger(run, decided, notes):
         rated = " / ".join(f"{side} {rating}" for side, rating in row.raised.items()) if len(set(row.raised.values())) > 1 else f["severity"]
         by = "both" if len(row.raised) > 1 else f"{next(iter(row.raised), 'last review')} only, {docket.ending(row)[0]}"
         extra = f" Not posted: {d['thread']} says it already." if d.get("thread") else " Not posted: the user left it out." if d.get("left_out") else ""
-        lines.append(f"- {' = '.join(row.ids)} · {place(f)} · {rated} · {f['action']} · {d['as']} · {by} — {d.get('title') or f['title']}. {d['why']}{extra}")
+        lines.append(f"- {' = '.join(row.ids)} · {place(f)} · {rated} · {f['action']} · {d['as']} · {by} — {title(row, d)}. {d['why']}{extra}")
     return "\n".join([*lines, *(f"- {note}" for note in notes), ""])
 
 
@@ -488,12 +517,12 @@ def finish(run, post):
         stop(f"It is posted already, {answer['html_url']}. A late note goes into {final} by hand.")
     if post is False:
         (run.dir / "no-post").touch()
-    login = gh("api", "user", "--jq", ".login").strip()
+    login = me()
     own, decisions = run.pr["author"]["login"] == login, run.read("decisions.json") or {}
     decided = judged(run, decisions, own)
     for row, decision in decided:
         if post and not set(post) & set(row.ids):
-            decision["left_out"] = posted(decision)
+            decision["left_out"] = decision["as"] in LABELS
     unknown = set(post or []) - {i for row, decision in decided if posted(decision) for i in row.ids}
     if unknown:
         stop(f"not a finding that goes on the PR: {', '.join(sorted(unknown))}")
@@ -510,10 +539,11 @@ def finish(run, post):
             stop(f"GitHub did not give the PR's comments, so the draft may repeat one: run `dual-review next {run.dir}`, which asks again.")
         now = json.loads(gh("pr", "view", run.pr["url"], "--json", "state,headRefOid"))
         reason = held_back(run, now["state"], login, asked)
+        if not reason:
+            review["commit_id"], reason = commit_for(run, now["headRefOid"], decided, decisions.get("head"))
         if reason and answer:
             stop(f"Nothing new is posted: {reason}.")
         if not reason:
-            review["commit_id"] = commit_for(run, now["headRefOid"], decided, decisions.get("head"))
             (run.dir / "review.json").write_text(dump(review))
             answer = json.loads(gh("api", f"repos/{run.owner_repo}/pulls/{run.number}/reviews", "--method", "POST", "--input", str(run.dir / "review.json")))
             (run.dir / "posted.json").write_text(dump(answer))
@@ -522,13 +552,15 @@ def finish(run, post):
     script("cleanup", run.dir, stdout=subprocess.DEVNULL)
     print(final.read_text())
     if own:
-        print("Offer the user the fix list, blocking first; for each one, leaving it is an option.")
+        fixes = [f"- **{LABELS[d['as']]}** {place(row.lead())}: {title(row, d)}\n  {d.get('comment') or row.lead().get('suggested_fix') or d['why']}"
+                 for row, d in decided if posted(d)]
+        print("\n".join(["Offer the user this fix list; for each one, leaving it is an option.", *fixes]) if fixes else "Nothing to fix.")
     elif reason:
         print("The draft:\n" + "\n\n".join([review["body"], *(f"{c['path']}:{c['line']}\n{c['body']}" for c in review["comments"])]))
     elif answer["state"] != "PENDING":
         stop(f"ERROR: GitHub reports the review as {answer['state']}, not as a draft. Tell the user now.")
     else:
-        event = "Request changes" if any(posted(d) and d["as"] in ("blocking", "unresolved") for _, d in decided) else "Approve"
+        event = "Request changes" if any(holds_up(d) for _, d in decided) else "Approve"
         print(f"Only the user sees this draft: the PR's Files changed tab, under Finish your review. Recommend: {event}.")
 
 
@@ -554,13 +586,15 @@ def go_on(name, single):
 
 def show(name, finding):
     run = Run(name)
-    print("\n\n".join(describe(row) for row in run.rows() if finding in (None, *row.ids)) or "no such finding")
     step = run.step()
+    judging = step in ("decide", "finish", "done")
+    print("\n\n".join(describe(row) + (f"\n{choices(row)}" if judging else "") for row in run.rows() if finding in (None, *row.ids)) or "no such finding")
     print(f"\nopen step: {'run ' + ' and '.join(step) if isinstance(step, dict) else step}")
 
 
 def runs(only_open):
     """One line per run, newest first. A run is open when it has no ledger, its PR has no newer run, and it is recent."""
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # the list is long, and `| head` closes the pipe early
     oldest, seen = (datetime.now() - timedelta(days=14)).strftime("%Y%m%d-%H%M%S"), set()
     for folder in sorted((path.parent for path in RUNS.glob("*/config.env")), key=start_time, reverse=True):
         url = json.loads((folder / "pr.json").read_text())["url"]

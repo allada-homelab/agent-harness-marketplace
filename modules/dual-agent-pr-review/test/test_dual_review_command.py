@@ -200,6 +200,7 @@ def decided(saved):
 def test_a_review_stops_only_where_a_judgment_is_needed(world):
     world.found([finding("CC-1"), finding("CC-2", line=2), finding("CC-3", "non-blocking"), finding("CC-4", line=40)], [finding("SN-1", "non-blocking")])
     out = world.call("start", URL, "--task", "look at the first line")
+    assert "the user's own" not in out
     assert "which findings are the same?" in out and "claim CC-2" in out and "claim SN-1" in out
     assert "look at the first line" in (world.run / "round1/claude.prompt.md").read_text()
     assert "peer: sonnet" in out or "second reviewer: claude-sonnet-5-6/high — named by the user" in out
@@ -321,9 +322,10 @@ def test_the_comments_on_the_pr_are_judged_beside_round_2(world):
     out = world.call("start", URL)
     assert "running round2 and comments_round" in out
     assert "### PC-1 · ann · https://example.test/c1" in out and "claude: VALID blocking, the same as CC-1. true" in out
-    world.decide(**{"CC-1": blocking(thread="https://example.test/c1")}, body=["Nothing new."])
-    world.call("finish", world.run)
+    world.decide(**{"CC-1": blocking(thread="https://example.test/c1")}, body=["The rest is fine."])
+    assert "Recommend: Request changes" in world.call("finish", world.run)
     assert world.posted["comments"] == []
+    assert world.posted["body"].startswith("Nothing new, but not settled yet:\n\n- **Blocking**, already raised in https://example.test/c1: title CC-1\n- The rest is fine.\n")
     assert "Not posted: https://example.test/c1 says it already." in world.ledger
 
 
@@ -346,14 +348,18 @@ def test_a_re_review_asks_about_old_blockers_nobody_named(decided):
     out = decided.call("start", URL)
     assert "This is a re-review" in out and "which findings are the same?" in out
     decided.pairs(carried=[{"id": "OLD-1", "file": "app.txt", "line": 1, "title": "old", "claim": "it breaks"}])
-    for side in ("claude", "peer"):
-        decided.argue(2, side, verdict("OLD-1", "CONFIRM", "blocking"))
+    decided.argue(2, "claude", verdict("OLD-1", "CONFIRM", "blocking"))
+    decided.argue(2, "peer", verdict("OLD-1", "REJECT", "none", "the guard is back"))
+    decided.argue(3, "claude", verdict("OLD-1", "CONFIRM", "blocking"))
     out = decided.call("next", decided.run)
-    assert "neither of you reported this time. Is it still there?" in (decided.run / "round2/claude.prompt.md").read_text()
-    assert "### OLD-1 · blocking, confirmed" in out
-    decided.decide(**{"OLD-1": blocking()})
+    asked = (decided.run / "round2/claude.prompt.md").read_text()
+    assert "neither of you reported this time. Is it still there?" in asked and "it breaks" in asked
+    asked = (decided.run / "round3/claude.prompt.md").read_text()
+    assert "- OLD-1: you rated it blocking, the other reviewer none." in asked and "it breaks" in asked and "the guard is back" in asked
+    assert "### OLD-1 · blocking, disputed" in out
+    decided.decide(**{"OLD-1": blocking("unresolved")})
     decided.call("finish", decided.run)
-    assert "- OLD-1 · app.txt:1 · blocking · fix-before-merge · blocking · last review only, confirmed — old. read app.txt:1" in decided.ledger
+    assert "- OLD-1 · app.txt:1 · blocking · fix-before-merge · unresolved · last review only, disputed — old. read app.txt:1" in decided.ledger
     assert len(decided.posted["comments"]) == 1
 
 
@@ -414,6 +420,7 @@ def test_finish_refuses(decided, decisions, complaint):
 def test_pairs_must_name_findings_of_the_run(world):
     world.found([finding("CC-1")], [finding("SN-1")])
     world.call("start", URL)
+    assert "You may write" not in world.call("show", world.run), "nothing was argued yet"
     world.pairs(["CC-1", "SN-7"])
     assert "not a finding of this run, or named twice: SN-7" in world.call("next", world.run, rc=1)
     world.pairs(["CC-1", "SN-1"], carried=[{"id": "CC-1", "file": "app.txt", "line": 1, "title": "old", "claim": "c"}])
@@ -444,8 +451,10 @@ def test_a_review_that_is_not_a_draft_is_an_alarm(decided):
 def test_the_users_own_pr_gets_a_fix_list(decided):
     pr = json.loads((decided.run / "pr.json").read_text())
     (decided.run / "pr.json").write_text(json.dumps({**pr, "author": {"login": "me"}}))
+    assert "The PR is the user's own" in decided.call("next", decided.run)
     decided.decide(**{"CC-1": blocking(comment="")})
-    assert "Offer the user the fix list" in decided.call("finish", decided.run)
+    out = decided.call("finish", decided.run)
+    assert "Offer the user this fix list" in out and "- **Blocking** app.txt:1: title CC-1\n  undo it" in out
     assert decided.posted is None and "Posted: nothing: it is the user's own PR" in decided.ledger
 
 
@@ -537,7 +546,10 @@ def test_unread_comments_hold_the_draft_back(world):
     assert "GitHub did not give the PR's comments" in world.call("finish", world.run, rc=1)
     assert world.posted is None and world.ledger is None
     (world.root / "gh/refuse").unlink()
-    assert "comments_round claude: ok" in world.call("next", world.run)
+    world.answer("comments", assessments=[{"comment_id": "PC-1", "verdict": "VALID", "severity": "blocking", "overlaps_finding": "CC-1",
+                                           "reasoning": "true", "evidence": "app.txt:1"}], notes="")
+    out = world.call("next", world.run)
+    assert "comments_round claude: ok" in out and "claude: VALID blocking, the same as CC-1" in out, "the decisions were written without them"
     world.call("finish", world.run)
     assert world.posted
 
@@ -573,16 +585,26 @@ def test_after_a_force_push_the_review_goes_on_a_commit_of_the_pr(decided):
     assert decided.posted["commit_id"] == decided.git("-C", origin, "rev-parse", "HEAD")
 
 
+def test_after_a_force_push_that_changed_the_file_its_line_numbers_are_not_used(decided):
+    decided.git("-C", str(decided.root / "origin"), "commit", "-q", "--amend", "-m", "other words")
+    decided.push("zero\none\n" + "".join(f"{n}\n" for n in range(2, 41)))
+    decided.call("finish", decided.run)
+    assert decided.posted is None and "Posted: nothing: a force-push replaced the reviewed commit and changed app.txt" in decided.ledger
+
+
 # ── another session takes over ──
 def test_an_unfinished_run_is_found_and_taken_over(decided):
     listed = decided.call("runs", "--open")
     assert listed == f"open  {URL}  {decided.run.name}\n"
     assert "Your step: run `dual-review finish" in decided.call("next", decided.run.name)
     assert "open step: finish" in decided.call("show", decided.run)
-    assert "claim CC-1" in decided.call("show", decided.run, "CC-1")
+    out = decided.call("show", decided.run, "CC-1")
+    assert "claim CC-1" in out and "You may write: blocking" in out
     decided.call("finish", decided.run)
     assert decided.call("runs", "--open") == ""
     assert decided.call("runs").startswith("closed  ")
+    piped = subprocess.run(["bash", "-c", "dual-review runs | true"], env=decided.env, capture_output=True, text=True, check=True)
+    assert piped.stderr == ""
     assert "Posted: PENDING" in decided.call("next", decided.run)
 
 
