@@ -501,6 +501,23 @@ finished_runs() {
   done | sort
 }
 
+# Ends `prepare` with an old run's ledger in place of a new review; $2 says what was reviewed.
+already_reviewed() {
+  info "ALREADY REVIEWED: $2, so no new one was started. Its result, from $1/final.md:"
+  cat "$1/final.md" >&2
+  info "To review it again: --force"
+  exit 3
+}
+
+# True when <new head> is what git makes of <old head> on <new merge base> by itself: the PR was
+# rebased, or took in its base, and nothing else. A git before 2.38 cannot tell, nor can one that lacks
+# the old commit: then it is a new review.
+only_rebased() {
+  local src_repo="$1" old_head="$2" merge_base="$3" head="$4" tree
+  tree=$(git -C "$src_repo" merge-tree --write-tree "$merge_base" "$old_head" 2>/dev/null) \
+    && [[ "$tree" == "$(git -C "$src_repo" rev-parse "$head^{tree}")" ]]
+}
+
 # The failing checks of the PR's head, each with what its GitHub Actions log says about
 # the failure and how that log ends: a reviewer has no network to look for itself.
 # Prints the count.
@@ -644,12 +661,7 @@ cmd_prepare() {
   local runs same
   runs=$(finished_runs "$(jq -r .url <<<"$meta")" || true)
   same=$(awk -v h="$head_oid" -v b="$(jq -r .baseRefName <<<"$meta")" '$2 == h && $3 == b' <<<"$runs" | tail -1 | cut -d' ' -f4-)
-  if [[ -n "$same" && -z "$force" ]]; then
-    info "ALREADY REVIEWED: this commit has a finished review, so no new one was started. Its result, from $same/final.md:"
-    cat "$same/final.md" >&2
-    info "To review the same commit again: prepare --force"
-    exit 3
-  fi
+  [[ -z "$same" || -n "$force" ]] || already_reviewed "$same" "this commit has a finished review"
   [[ -n "$since" ]] || since=$(tail -1 <<<"$runs" | cut -d' ' -f4-)
 
   PEER_WHY="named by the user"
@@ -699,6 +711,12 @@ cmd_prepare() {
     merge_base=$(merge_base_with "$base_oid" || true)
   fi
   [[ -n "$merge_base" ]] || die "no merge base with the PR's base '$base_ref', so its scope is unknown: ${base_err:-the two share no commit here (a shallow clone?)}"
+
+  local last_head last
+  read -r _ last_head _ last <<<"$(awk -v b="$base_ref" '$3 == b' <<<"$runs" | tail -1)"
+  if [[ -z "$force" && -n "$last" ]] && only_rebased "$src_repo" "$last_head" "$merge_base" "$head_oid"; then
+    already_reviewed "$last" "the commit is new, but the change is the one that has a finished review (a rebase)"
+  fi
 
   # From git, not from gh: GitHub cuts its file list at 100 and refuses a very large diff.
   info "writing the diff…"
@@ -1189,7 +1207,7 @@ usage: dual_review.sh <command>
             codex: gpt-6.2-sol / medium · sonnet: claude-sonnet-5-6 / high · agy: gemini-4-neon-medium / none
           [--since <prior run_dir>]   (default: this PR's newest finished run)
           [--context-repo <path>]...
-          [--force]   review a commit that already has a finished review (without it: exit 3)
+          [--force]   review a commit that has a finished review, or is a mere rebase of one (without it: exit 3)
   run     [--only claude|<peer>] <run_dir> <round> <findings|verdicts|comment-verdicts>
   status  <run_dir> <round>
   render  <template> <run_dir> [KEY=VALUE]... [--from <values.json>]

@@ -1,0 +1,624 @@
+"""`dual-review` from the first command to the draft: real git, real dual_review.sh, and stubs for the
+reviewers and GitHub. It posts in the user's name, so every reason not to post has a case here."""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+MODULE = Path(__file__).resolve().parents[1]
+URL = "https://example.test/acme/shop/pull/7"
+
+# A reviewer: its answer to a round is a file named after the round and the side.
+CLAUDE = r'''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+prompt, model = sys.argv[2], sys.argv[sys.argv.index("--model") + 1]
+side = "peer" if "sonnet" in model else "claude"
+name = "round2" if "## Round 2 of 3" in prompt else "round3" if "## Round 3 of 3" in prompt else "comments" if "PC-1" in prompt else "round1"
+path = Path(os.environ["ANSWERS"]) / f"{name}-{side}.json"
+if not path.exists():
+    sys.exit(f"no {path.name}")
+print(json.dumps({"num_turns": 9, "permission_denials": [], "structured_output": json.loads(path.read_text())}))
+'''
+
+# GitHub, from the files in $GH: `reviews.json` holds the PR's reviews and `posted.json` what was sent.
+GH = r'''#!/usr/bin/env python3
+import json, os, subprocess, sys
+from pathlib import Path
+root, args = Path(os.environ["GH"]), sys.argv[1:]
+def show(value):
+    jq = next((args[i + 1] for i, a in enumerate(args) if a in ("--jq", "-q")), ".")
+    subprocess.run(["jq", "-rc", jq], input=json.dumps(value), text=True, check=True)
+if args[:2] == ["pr", "view"]: show(json.loads((root / "pr.json").read_text()))
+elif args[:2] == ["repo", "view"]: show({"defaultBranchRef": {"name": "main"}})
+elif args[:2] == ["api", "user"]: show({"login": "me"})
+elif args[:2] == ["api", "graphql"]:
+    if (root / "refuse").exists(): sys.exit("rate limit")
+    show(json.loads((root / "comments.json").read_text()))
+elif args[0] == "api" and "--method" in args:
+    sent = json.loads(Path(args[args.index("--input") + 1]).read_text())
+    (root / "posted.json").write_text(json.dumps(sent))
+    state = {None: os.environ.get("GH_STATE", "PENDING"), "APPROVE": "APPROVED"}[sent.get("event")]
+    show({"id": 5, "state": state, "html_url": "https://example.test/acme/shop/pull/7#pullrequestreview-5"})
+elif args[0] == "api" and args[-3].endswith("/reviews"): show(json.loads((root / "reviews.json").read_text()))
+elif args[0] in ("api", "pr"): show([])
+'''
+
+
+def finding(i, severity="blocking", line=1, action=None, **more):
+    return {"id": i, "title": f"title {i}", "severity": severity, "category": "correctness", "file": "app.txt", "line": line,
+            "action": action or ("fix-before-merge" if severity == "blocking" else "fix-later"), "posting_line": line, "claim": f"claim {i}",
+            "impact": "everyone", "failure_scenario": "always", "evidence": "app.txt:1", "suggested_fix": "undo it", **more}
+
+
+def verdict(i, word, severity, reasoning="because"):
+    return {"finding_id": i, "verdict": word, "severity": severity, "reasoning": reasoning, "evidence": "app.txt:1 says so"}
+
+
+def comment(body="this is wrong"):
+    nodes = [{"author": {"login": "ann", "__typename": "User"}, "body": body, "url": "https://example.test/c1", "createdAt": "2026-01-01"}]
+    return {"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": []}, "reviews": {"nodes": []}, "comments": {"nodes": nodes}}}}}
+
+
+class World:
+    """A repository with PR 7, two reviewers, GitHub, and the folder the runs go to."""
+
+    def __init__(self, root):
+        self.root = root
+        for name in ("bin", "answers", "gh", "home", "runs"):
+            (root / name).mkdir()
+        for name, text in (("claude", CLAUDE), ("gh", GH)):
+            (root / "bin" / name).write_text(text)
+            (root / "bin" / name).chmod(0o755)
+        self.env = {**os.environ, "PATH": f"{MODULE / 'bin'}:{root / 'bin'}:{os.environ['PATH']}", "HOME": str(root / "home"), "GIT_CONFIG_NOSYSTEM": "1",
+                    "ANSWERS": str(root / "answers"), "GH": str(root / "gh"), "DUAL_REVIEW_RUNS": str(root / "runs"),
+                    "DUAL_REVIEW_WORKTREES": str(root / "wt"), "DUAL_REVIEW_PEER": "sonnet"}
+        self.env.pop("XDG_CONFIG_HOME", None)
+        self.git("config", "--global", "user.email", "t@example.test")
+        self.git("config", "--global", "user.name", "t")
+        self.git("init", "-q", "-b", "main", str(root / "origin"))
+        self.commit("".join(f"{n}\n" for n in range(1, 41)))
+        self.git("-C", str(root / "origin"), "checkout", "-q", "-b", "feature")
+        self.push("one\n" + "".join(f"{n}\n" for n in range(2, 40)) + "last\n")  # lines 1 to 4 and 37 to 40 of the diff
+        self.git("clone", "-q", str(root / "origin"), str(root / "work"))
+        self.reviews([])
+        self.write("gh/comments.json", comment())
+        self.answer("comments", assessments=[{"comment_id": "PC-1", "verdict": "NOT_A_CLAIM", "severity": "none", "overlaps_finding": "",
+                                             "reasoning": "praise", "evidence": ""}], notes="")
+
+    def git(self, *args):
+        return subprocess.run(["git", *args], env=self.env, check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(self, text, name="app.txt"):
+        origin = str(self.root / "origin")
+        (self.root / "origin" / name).write_text(text)
+        self.git("-C", origin, "add", "-A")
+        self.git("-C", origin, "commit", "-qm", "x")
+        return self.git("-C", origin, "rev-parse", "HEAD")
+
+    def push(self, text, name="app.txt"):
+        """A commit on the PR."""
+        head = self.commit(text, name)
+        self.git("-C", str(self.root / "origin"), "update-ref", "refs/pull/7/head", head)
+        self.pull(headRefOid=head)
+
+    def pull(self, **more):
+        path = self.root / "gh/pr.json"
+        old = json.loads(path.read_text()) if path.exists() else {
+            "number": 7, "title": "t", "url": URL, "author": {"login": "ann"}, "baseRefName": "main", "baseRefOid": "", "headRefName": "feature",
+            "body": "", "additions": 1, "deletions": 1, "changedFiles": 1, "files": [{"path": "app.txt"}], "isCrossRepository": False, "state": "OPEN"}
+        self.write("gh/pr.json", {**old, **more})
+
+    def write(self, name, value):
+        (self.root / name).write_text(json.dumps(value))
+
+    def answer(self, name, sides=("claude", "peer"), **value):
+        for side in sides:
+            self.write(f"answers/{name}-{side}.json", value)
+
+    def found(self, claude=(), peer=()):
+        self.answer("round1", ["claude"], summary="s", findings=list(claude))
+        self.answer("round1", ["peer"], summary="s", findings=list(peer))
+
+    def argue(self, number, side, *verdicts, withdrawn=()):
+        self.answer(f"round{number}", [side], verdicts=list(verdicts), withdrawn=list(withdrawn), notes="")
+
+    def reviews(self, reviews):
+        self.write("gh/reviews.json", [{"state": s, "html_url": f"https://example.test/r{i}", "submitted_at": at, "user": {"login": who}}
+                                       for i, (who, s, at) in enumerate(reviews)])
+
+    def call(self, *args, rc=0, **env):
+        done = subprocess.run(["dual-review", *map(str, args)], env={**self.env, **env}, cwd=self.root / "work", capture_output=True, text=True, check=False)
+        assert done.returncode == rc, done.stdout + done.stderr
+        return done.stdout + done.stderr
+
+    @property
+    def run(self):
+        return max((self.root / "runs").iterdir())
+
+    def pairs(self, *same, **more):
+        (self.run / "pairs.json").write_text(json.dumps({"same": same, **more}))
+
+    def decide(self, **decisions):
+        (self.run / "decisions.json").write_text(json.dumps(decisions))
+
+    @property
+    def posted(self):
+        path = self.root / "gh/posted.json"
+        return json.loads(path.read_text()) if path.exists() else None
+
+    @property
+    def ledger(self):
+        path = self.run / "final.md"
+        return path.read_text() if path.exists() else None
+
+
+def blocking(word="blocking", **more):
+    return {"as": word, "why": "read app.txt:1", "comment": "This breaks.", **more}
+
+
+@pytest.fixture(scope="module")
+def saved(tmp_path_factory):
+    """Two states built once, for each test to copy back to the one path that is written into them."""
+    root = tmp_path_factory.mktemp("world")
+    (root / "w").mkdir()
+    world = World(root / "w")
+    shutil.copytree(world.root, root / "before", symlinks=True)
+    world.found([finding("CC-1")])
+    world.argue(2, "peer", verdict("CC-1", "CONFIRM", "blocking"))
+    world.call("start", URL)
+    world.decide(**{"CC-1": blocking()})
+    shutil.copytree(world.root, root / "decided", symlinks=True)
+    return world
+
+
+def back_to(world, state):
+    shutil.rmtree(world.root)
+    shutil.copytree(world.root.with_name(state), world.root, symlinks=True)
+    world.env = {**world.env, "DUAL_REVIEW_PEER": "sonnet"}
+    return world
+
+
+@pytest.fixture
+def world(saved):
+    """A PR nobody reviewed yet."""
+    return back_to(saved, "before")
+
+
+@pytest.fixture
+def decided(saved):
+    """One blocker of Claude's that the peer confirmed, and the judge's decision on it."""
+    return back_to(saved, "decided")
+
+
+# ── from the PR to the ledger ──
+def test_a_review_stops_only_where_a_judgment_is_needed(world):
+    world.found([finding("CC-1"), finding("CC-2", line=2), finding("CC-3", "non-blocking"), finding("CC-4", line=40)], [finding("SN-1", "non-blocking")])
+    out = world.call("start", URL, "--task", "look at the first line")
+    assert "the user's own" not in out
+    assert "which findings are the same?" in out and "claim CC-2" in out and "claim SN-1" in out
+    assert "look at the first line" in (world.run / "round1/claude.prompt.md").read_text()
+    assert "peer: sonnet" in out or "second reviewer: claude-sonnet-5-6/high — named by the user" in out
+
+    world.pairs(["CC-1", "SN-1"])
+    world.argue(2, "peer", verdict("CC-1", "REVISE", "non-blocking", "only on Mondays"), verdict("CC-2", "CONFIRM", "blocking"),
+                verdict("CC-4", "REJECT", "none"))
+    world.argue(3, "claude", verdict("CC-1", "CONFIRM", "blocking", "every day"), withdrawn=["CC-4"])
+    out = world.call("next", world.run.name)
+    asked = (world.run / "round2/sonnet.prompt.md").read_text()
+    assert "- CC-1: the same defect as your SN-1. The other reviewer rated it blocking, you rated yours non-blocking" in asked
+    assert "- CC-2: the other reviewer rated it blocking and would fix it before the merge. You did not report it." in asked
+    assert "CC-3" not in asked, "a minor finding is not argued"
+    assert "You are **Reviewer B**" in asked and "{{" not in asked
+    assert not (world.run / "round2/claude.prompt.md").exists()
+    answer = (world.run / "round3/claude.prompt.md").read_text()
+    assert "- CC-1: you rated it blocking, the other reviewer non-blocking." in answer and "only on Mondays" in answer
+    assert "CC-2" not in answer.split("### Docket")[1], "a settled one is not argued again"
+    assert "### CC-1 = SN-1 · blocking, disputed" in out and "every day" in out
+    assert "You may write: unresolved, needs-check, author-deferred" in out
+    assert "### CC-3 · non-blocking, not cross-checked" in out
+    assert "### CC-4 · none, withdrawn: title CC-4" in out and "claim CC-4" not in out
+    assert (world.run / "venn.md").read_text().startswith("## AGREED\n- CC-1 = SN-1 · app.txt:1 · claude blocking / sonnet non-blocking")
+
+    world.decide(**{"SN-1": blocking("unresolved"), "CC-2": blocking(at="app.txt:3", title="better title"), "CC-3": {"as": "nit", "why": "taste"},
+                    "notes": ["OLD-1 is fixed"], "body": ["Read all of it."]})
+    out = world.call("finish", world.run)
+    ledger = world.ledger.splitlines()
+    assert ledger[0].startswith("second reviewer: claude-sonnet-5-6/high")
+    assert "- CC-2 · app.txt:2 · blocking · fix-before-merge · blocking · claude only, confirmed — better title. read app.txt:1" in ledger
+    assert "- CC-1 = SN-1 · app.txt:1 · claude blocking / sonnet non-blocking · fix-before-merge · unresolved · both — title CC-1. read app.txt:1" in ledger
+    assert "- CC-3 · app.txt:1 · non-blocking · fix-later · nit · claude only, not cross-checked — title CC-3. taste" in ledger
+    assert "- CC-4 · app.txt:40 · blocking · fix-before-merge · withdrawn · claude only, withdrawn — title CC-4. nobody holds on to it" in ledger
+    assert "- OLD-1 is fixed" in ledger
+    assert ledger[-1] == f"Posted: PENDING review {URL}#pullrequestreview-5 (id 5), 2 comment(s)"
+    assert "Recommend: Request changes" in out
+    assert not list((world.root / "wt").rglob("app.txt")), "the review worktree is removed"
+
+    review = world.posted
+    assert review["commit_id"] == json.loads((world.root / "gh/pr.json").read_text())["headRefOid"]
+    assert [(c["path"], c["line"], c["side"]) for c in review["comments"]] == [("app.txt", 3, "RIGHT"), ("app.txt", 1, "RIGHT")]
+    assert review["comments"][0]["body"] == "[AI-Review] **[Blocking · correctness]** This breaks.\n\nThe defect is at `app.txt:2`."
+    assert review["comments"][1]["body"].startswith("[AI-Review] **[Open question · correctness]**")
+    assert review["body"] == """1 blocking, 1 open question. Details are in the inline comments.
+Read all of it.
+
+- **Blocking:** better title (`app.txt:3`)
+- **Open question:** title CC-1 (`app.txt:1`)
+
+> This review was drafted automatically by [@me](https://github.com/me)'s `/dual-agent-pr-review` — two Claude models; what should be fixed \
+before the merge was argued between them, and every finding was checked against the code.
+> Once each comment has been addressed, I'll do a once-over myself."""
+
+
+def test_a_clean_review_is_one_step(world):
+    world.found()
+    out = world.call("start", URL)
+    assert "Neither reviewer found anything" in out and (world.run / "venn.md").exists()
+    assert "one to three lines" in world.call("finish", world.run, rc=1)
+    world.decide(body=["The first line is right (app.txt:1)."])
+    assert "Recommend: Approve" in world.call("finish", world.run)
+    assert world.posted["body"].startswith("LGTM. Dual review found no issues.\n\n- The first line is right (app.txt:1).\n\n> This review was drafted")
+    assert world.posted["comments"] == []
+    assert "once-over" not in world.posted["body"]
+
+
+def test_a_reviewer_that_failed_is_run_again_alone(world):
+    world.found([finding("CC-1", "non-blocking")])
+    (world.root / "answers/round1-peer.json").unlink()
+    out = world.call("start", URL, rc=1)
+    assert "A reviewer has no result" in out and "--single-reviewer" in out
+    assert "The review is not that far" in world.call("finish", world.run, rc=1)
+    (world.run / "round1/sonnet.status").unlink()  # as a run does when it starts
+    (world.run / "round1/run.pid").write_text(str(os.getpid()))
+    out = world.call("next", world.run, rc=1)
+    assert "Another session is running this round" in out and "--single-reviewer" not in out
+    (world.run / "round1/run.pid").unlink()
+    world.answer("round1", ["peer"], summary="s", findings=[])
+    (world.root / "answers/round1-claude.json").unlink()
+    assert "decide" in world.call("next", world.run)
+    assert (world.run / "round1/claude.status").read_text().startswith("ok")
+
+
+def test_going_on_without_the_peer_is_the_users_choice_and_said(world):
+    world.found([finding("CC-1"), finding("CC-2", "non-blocking")])
+    (world.root / "answers/round1-peer.json").unlink()
+    world.call("start", URL, rc=1)
+    out = world.call("next", world.run, "--single-reviewer")
+    assert "### CC-1 · blocking, unanswered" in out
+    world.decide(**{"CC-1": blocking("unresolved"), "CC-2": blocking("non-blocking")})
+    world.call("finish", world.run)
+    assert "SINGLE-REVIEWER" in world.ledger
+    assert "— one AI reviewer, and every finding" in world.posted["body"]
+
+
+def test_what_the_peer_said_still_counts_when_the_user_goes_on_without_it(world):
+    world.found([finding("CC-1", "non-blocking")], [finding("SN-1"), finding("SN-2", line=2)])
+    world.call("start", URL)
+    world.pairs(["CC-1", "SN-1"])
+    out = world.call("next", world.run, rc=1)
+    assert "A reviewer has no result" in out and "--single-reviewer" not in out, "it is Claude that is missing"
+    world.argue(2, "claude", verdict("CC-1", "REVISE", "non-blocking"), verdict("SN-2", "REJECT", "none"))
+    assert "--single-reviewer" in world.call("next", world.run, rc=1)
+    out = world.call("next", world.run, "--single-reviewer")
+    assert "### CC-1 = SN-1 · blocking, disputed" in out and "### SN-2 · blocking, disputed" in out
+    world.decide()
+    assert "SN-2: no decision" in world.call("finish", world.run, rc=1)
+    world.decide(**{"SN-1": blocking("unresolved"), "SN-2": blocking("unresolved")})
+    world.call("finish", world.run)
+    assert "without sonnet, which answered round1" in world.ledger
+    assert "— two Claude models, and every finding" in world.posted["body"], "it was not argued to the end"
+
+
+def test_the_comments_on_the_pr_are_judged_beside_round_2(world):
+    world.found([finding("CC-1")])
+    world.argue(2, "peer", verdict("CC-1", "CONFIRM", "blocking"))
+    world.answer("comments", ["claude"], assessments=[{"comment_id": "PC-1", "verdict": "VALID", "severity": "blocking", "overlaps_finding": "CC-1",
+                                                       "reasoning": "true", "evidence": "app.txt:1"}], notes="")
+    out = world.call("start", URL)
+    assert "running round2 and comments_round" in out
+    assert "### PC-1 · ann · https://example.test/c1" in out and "claude: VALID blocking, the same as CC-1. true" in out
+    world.decide(**{"CC-1": blocking(thread="https://example.test/c1")}, body=["The rest is fine."])
+    assert "Recommend: Request changes" in world.call("finish", world.run)
+    assert world.posted["comments"] == []
+    assert world.posted["body"].startswith("Nothing new, but not settled yet:\n\n- **Blocking**, already raised in https://example.test/c1: title CC-1\n- The rest is fine.\n")
+    assert "Not posted: https://example.test/c1 says it already." in world.ledger
+
+
+def test_a_failed_comment_round_does_not_hold_up_the_review(world):
+    world.found()
+    (world.root / "answers/comments-claude.json").unlink()
+    (world.root / "answers/comments-peer.json").unlink()
+    out = world.call("start", URL)
+    assert "comments_round claude: failed" in out and "Neither reviewer judged it." in out
+    assert "## Your step: finish" in out
+
+
+def test_a_re_review_asks_about_old_blockers_nobody_named(decided):
+    decided.call("finish", decided.run)
+    (decided.root / "gh/posted.json").unlink()
+    old = decided.run
+    old.rename(old.with_name(re.sub(r"\d{8}-\d{6}", "20260101-000000", old.name)))
+    decided.push("one\n" + "".join(f"{n}\n" for n in range(2, 40)) + "forty\n")
+    decided.found()
+    out = decided.call("start", URL)
+    assert "This is a re-review" in out and "which findings are the same?" in out
+    decided.pairs(carried=[{"id": "OLD-1", "file": "app.txt", "line": 1, "title": "old", "claim": "it breaks"}])
+    decided.argue(2, "claude", verdict("OLD-1", "CONFIRM", "blocking"))
+    decided.argue(2, "peer", verdict("OLD-1", "REJECT", "none", "the guard is back"))
+    decided.argue(3, "claude", verdict("OLD-1", "CONFIRM", "blocking"))
+    out = decided.call("next", decided.run)
+    asked = (decided.run / "round2/claude.prompt.md").read_text()
+    assert "neither of you reported this time. Is it still there?" in asked and "it breaks" in asked
+    asked = (decided.run / "round3/claude.prompt.md").read_text()
+    assert "- OLD-1: you rated it blocking, the other reviewer none." in asked and "it breaks" in asked and "the guard is back" in asked
+    assert "### OLD-1 · blocking, disputed" in out
+    decided.decide(**{"OLD-1": blocking("unresolved")})
+    decided.call("finish", decided.run)
+    assert "- OLD-1 · app.txt:1 · blocking · fix-before-merge · unresolved · last review only, disputed — old. read app.txt:1" in decided.ledger
+    assert len(decided.posted["comments"]) == 1
+
+
+def test_a_commit_reviewed_before_shows_the_old_result(decided):
+    decided.call("finish", decided.run)
+    assert "ALREADY REVIEWED" in decided.call("start", URL, rc=3)
+
+
+def test_codex_is_not_spoken_for(world):
+    """On a codex run Sonnet answers round 2; what it gives up of Codex's goes to Codex."""
+    world.env["DUAL_REVIEW_PEER"] = "codex"
+    world.env["CODEX_BIN"] = str(world.root / "bin/codex")
+    (world.root / "bin/codex").write_text(r'''#!/usr/bin/env bash
+[[ "$1" != app-server ]] || exit 1
+[[ "$1" == exec ]] || exit 0
+while [[ $# -gt 0 ]]; do [[ "$1" == --output-last-message ]] && out="$2"; shift; done
+printf 'exec\n/bin/bash -lc "sed -n 1,9p app.txt" in /wt\n succeeded in 3ms:\n' >&2
+if [[ "$out" == */round1/* ]]; then cp "$ANSWERS/codex-1.json" "$out"; else cp "$ANSWERS/codex-3.json" "$out"; fi
+''')
+    (world.root / "bin/codex").chmod(0o755)
+    world.found([finding("CC-1")])
+    world.write("answers/codex-1.json", {"summary": "s", "findings": [finding("CX-1", line=2)]})
+    world.write("answers/codex-3.json", {"verdicts": [verdict("CX-1", "CONFIRM", "blocking", "I stand by it")], "withdrawn": [], "notes": ""})
+    world.argue(2, "claude", verdict("CX-1", "CONFIRM", "blocking"))
+    world.argue(2, "peer", verdict("CC-1", "CONFIRM", "blocking"), withdrawn=["CX-1"])
+    world.call("start", URL)
+    world.pairs()
+    out = world.call("next", world.run)
+    asked = (world.run / "round3/codex.prompt.md").read_text()
+    assert "- CX-1: you rated it blocking. Another model that answered in your place gave it up." in asked and "withdrawn without a reason" in asked
+    assert "Round 3, codex: CONFIRM blocking. I stand by it" in out
+    assert "### CX-1 · blocking, confirmed" in out
+    world.decide(**{"CC-1": blocking(), "CX-1": blocking()})
+    world.call("finish", world.run)
+    assert "two AI reviewers of different model families; what should be fixed before the merge was argued with a second Claude model" in world.posted["body"]
+    assert "round2: ok — peer: claude-sonnet-5-6/high (codex runs only round1 and round3)" in world.ledger
+
+
+# ── what the judge may write ──
+@pytest.mark.parametrize("decisions, complaint", [
+    ({}, "CC-1: no decision"),
+    ({"CC-1": blocking(), "CC-9": blocking()}, "CC-9: not a finding of this run"),
+    ({"CC-1": blocking("non-blocking")}, "\"as\" is 'non-blocking', but it ended confirmed and blocking"),
+    ({"CC-1": blocking(why="")}, "\"why\" is empty"),
+    ({"CC-1": blocking(comment="")}, "\"comment\" is empty"),
+    ({"CC-1": blocking("dropped-by-judge")}, "\"body\" needs one to three lines"),
+    ({"CC-1": blocking(at="app.txt:30")}, "CC-1: not a changed line"),
+    ({"CC-1": "blocking"}, "CC-1: an entry looks like"),
+    ({"CC-1": blocking(), "body": "Read it."}, "\"body\" is a list of lines"),
+    ({"CC-1": blocking(), "notes": None}, "\"notes\" is a list of lines"),
+])
+def test_finish_refuses(decided, decisions, complaint):
+    decided.decide(**decisions)
+    assert complaint in decided.call("finish", decided.run, rc=1)
+    assert decided.posted is None and decided.ledger is None
+
+
+def test_pairs_must_name_findings_of_the_run(world):
+    world.found([finding("CC-1")], [finding("SN-1")])
+    world.call("start", URL)
+    assert "You may write" not in world.call("show", world.run), "nothing was argued yet"
+    world.pairs(["CC-1", "SN-7"])
+    assert "not a finding of this run, or named twice: SN-7" in world.call("next", world.run, rc=1)
+    world.pairs(["CC-1", "SN-1"], carried=[{"id": "CC-1", "file": "app.txt", "line": 1, "title": "old", "claim": "c"}])
+    assert "a carried finding needs an id OLD-<n>" in world.call("next", world.run, rc=1)
+
+
+@pytest.mark.parametrize("line, file, spot", [(6, "app.txt", 4), (30, "app.txt", 37), (1, "other.txt", None)])
+def test_a_finding_off_the_diff_goes_on_the_nearest_changed_line_and_says_so(decided, line, file, spot):
+    (decided.run / "round1/claude.json").write_text(json.dumps({"summary": "s", "findings": [finding("CC-1", line=line, file=file, posting_line=0)]}))
+    if spot is None:
+        assert "add \"at\"" in decided.call("finish", decided.run, rc=1)
+        return
+    decided.call("finish", decided.run)
+    assert decided.posted["comments"][0]["line"] == spot
+    assert f"The defect is at `app.txt:{line}`." in decided.posted["comments"][0]["body"]
+
+
+# ── when nothing may be posted ──
+def test_nothing_is_ever_published(decided):
+    decided.call("finish", decided.run)
+    assert "event" not in decided.posted
+
+
+def test_a_review_that_is_not_a_draft_is_an_alarm(decided):
+    assert "ERROR: GitHub reports the review as COMMENTED" in decided.call("finish", decided.run, rc=1, GH_STATE="COMMENTED")
+
+
+def test_the_users_own_pr_gets_a_fix_list(decided):
+    pr = json.loads((decided.run / "pr.json").read_text())
+    (decided.run / "pr.json").write_text(json.dumps({**pr, "author": {"login": "me"}}))
+    assert "The PR is the user's own" in decided.call("next", decided.run)
+    decided.decide(**{"CC-1": blocking(comment="")})
+    out = decided.call("finish", decided.run)
+    assert "Offer the user this fix list" in out and "- **Blocking** app.txt:1: title CC-1\n  undo it" in out
+    assert decided.posted is None and "Posted: nothing: it is the user's own PR" in decided.ledger
+
+
+def test_no_post_shows_the_draft_until_the_user_asks_for_it(world):
+    world.found([finding("CC-1"), finding("CC-2", line=2)])
+    world.argue(2, "peer", verdict("CC-1", "CONFIRM", "blocking"), verdict("CC-2", "CONFIRM", "blocking"))
+    assert "posts nothing: the user said so" in world.call("start", URL, "--no-post")
+    world.decide(**{"CC-1": blocking(), "CC-2": blocking()})
+    out = world.call("finish", world.run)
+    assert "The draft:\n2 blocking." in out and "app.txt:2\n[AI-Review]" in out
+    assert world.posted is None and "Posted: nothing: the user asked for no post" in world.ledger
+    assert "not a finding that goes on the PR: CC-7" in world.call("finish", world.run, "--post", "CC-7", rc=1)
+    assert world.posted is None, "a typo must not post a clean bill"
+    world.call("finish", world.run, "--post", "CC-2")
+    assert [c["line"] for c in world.posted["comments"]] == [2]
+    assert "CC-1 · app.txt:1 · blocking · fix-before-merge · blocking · claude only, confirmed — title CC-1. read app.txt:1 Not posted: the user left it out." in world.ledger
+
+
+def test_finish_can_be_told_to_post_nothing_and_remembers_it(decided):
+    decided.call("finish", decided.run, "--no-post")
+    decided.call("finish", decided.run)
+    assert decided.posted is None
+    decided.call("finish", decided.run, "--post")
+    assert decided.posted
+
+
+def test_a_second_finish_does_not_post_twice(decided):
+    decided.call("finish", decided.run)
+    (decided.root / "gh/posted.json").unlink()
+    for flags in ([], ["--no-post"]):
+        assert "It is posted already, https://example.test/acme/shop/pull/7#pullrequestreview-5" in decided.call("finish", decided.run, *flags, rc=1)
+    assert decided.posted is None and "Posted: PENDING review" in decided.ledger
+    decided.call("finish", decided.run, "--post")
+    assert decided.posted, "the user deleted it and wants it back"
+
+
+def test_a_run_cut_off_after_the_post_gets_its_ledger(decided):
+    decided.call("finish", decided.run)
+    (decided.root / "gh/posted.json").unlink()
+    (decided.run / "final.md").unlink()
+    decided.call("finish", decided.run)
+    assert decided.posted is None and decided.ledger.endswith("#pullrequestreview-5 (id 5), 1 comment(s)\n")
+
+
+@pytest.mark.parametrize("state", ["MERGED", "CLOSED"])
+def test_a_pr_that_is_over_gets_nothing(decided, state):
+    decided.pull(state=state)
+    decided.call("finish", decided.run)
+    assert decided.posted is None and f"the PR is {state.lower()}" in decided.ledger
+
+
+@pytest.mark.parametrize("review, reason", [
+    (("me", "PENDING", None), "an unsent draft on this PR already, https://example.test/r0"),
+    (("me", "APPROVED", "2020-01-01T00:00:00Z"), "already approved this PR"),
+    (("me", "COMMENTED", "2099-01-01T00:00:00Z"), "posted another review since this one started, https://example.test/r0"),
+])
+def test_a_review_of_the_users_that_stands_in_the_way(decided, review, reason):
+    decided.reviews([review])
+    assert reason in decided.call("finish", decided.run)
+    assert decided.posted is None and reason in decided.ledger
+
+
+def test_the_user_may_want_a_second_review_but_never_a_second_draft(decided):
+    decided.reviews([("me", "COMMENTED", "2099-01-01T00:00:00Z")])
+    decided.call("finish", decided.run, "--post")
+    assert decided.posted
+    (decided.root / "gh/posted.json").unlink()
+    decided.reviews([("me", "PENDING", None)])
+    assert "Nothing new is posted: the user has an unsent draft" in decided.call("finish", decided.run, "--post", rc=1)
+    assert decided.posted is None and "Posted: PENDING review" in decided.ledger
+
+
+@pytest.mark.parametrize("review", [("ann", "APPROVED", "2099-01-01T00:00:00Z"), ("me", "COMMENTED", "2020-01-01T00:00:00Z")])
+def test_other_reviews_do_not(decided, review):
+    decided.reviews([review])
+    decided.call("finish", decided.run)
+    assert decided.posted
+
+
+def test_unread_comments_hold_the_draft_back(world):
+    world.found([finding("CC-1")])
+    world.argue(2, "peer", verdict("CC-1", "CONFIRM", "blocking"))
+    (world.root / "gh/refuse").touch()
+    fast = world.root / "bin/sleep"  # between two tries of the comments
+    fast.write_text("#!/bin/sh\n")
+    fast.chmod(0o755)
+    world.call("start", URL)
+    world.decide(**{"CC-1": blocking()})
+    assert "GitHub did not give the PR's comments" in world.call("finish", world.run, rc=1)
+    assert world.posted is None and world.ledger is None
+    (world.root / "gh/refuse").unlink()
+    world.answer("comments", assessments=[{"comment_id": "PC-1", "verdict": "VALID", "severity": "blocking", "overlaps_finding": "CC-1",
+                                           "reasoning": "true", "evidence": "app.txt:1"}], notes="")
+    out = world.call("next", world.run)
+    assert "comments_round claude: ok" in out and "claude: VALID blocking, the same as CC-1" in out, "the decisions were written without them"
+    world.call("finish", world.run)
+    assert world.posted
+
+
+def test_a_push_to_a_file_with_a_finding_is_looked_at_first(decided):
+    decided.push("one\ntwo\n" + "".join(f"{n}\n" for n in range(3, 41)))
+    out = decided.call("finish", decided.run, rc=1)
+    assert "files with findings changed" in out and decided.posted is None and decided.ledger is None
+    head = re.search(r'"head": "(\w+)"', out)[1]
+    decided.decide(**{"CC-1": blocking()}, head=head)
+    decided.call("finish", decided.run)
+    assert decided.posted["commit_id"] == decided.git("-C", str(decided.root / "origin"), "rev-parse", "HEAD~1")
+
+
+def test_a_push_that_renames_the_file_is_looked_at_too(decided):
+    decided.git("-C", str(decided.root / "origin"), "mv", "app.txt", "new.txt")
+    decided.push("x\n", "other.txt")
+    assert "files with findings changed" in decided.call("finish", decided.run, rc=1) and decided.posted is None
+
+
+def test_a_push_elsewhere_does_not_matter(decided):
+    reviewed = decided.git("-C", str(decided.root / "origin"), "rev-parse", "HEAD")
+    decided.push("x\n", "other.txt")
+    decided.call("finish", decided.run)
+    assert decided.posted["commit_id"] == reviewed
+
+
+def test_after_a_force_push_the_review_goes_on_a_commit_of_the_pr(decided):
+    origin = str(decided.root / "origin")
+    decided.git("-C", origin, "commit", "-q", "--amend", "-m", "other words")
+    decided.push("x\n", "other.txt")
+    decided.call("finish", decided.run)
+    assert decided.posted["commit_id"] == decided.git("-C", origin, "rev-parse", "HEAD")
+
+
+def test_after_a_force_push_that_changed_the_file_its_line_numbers_are_not_used(decided):
+    decided.git("-C", str(decided.root / "origin"), "commit", "-q", "--amend", "-m", "other words")
+    decided.push("zero\none\n" + "".join(f"{n}\n" for n in range(2, 41)))
+    decided.call("finish", decided.run)
+    assert decided.posted is None and "Posted: nothing: a force-push replaced the reviewed commit and changed app.txt" in decided.ledger
+
+
+# ── another session takes over ──
+def test_an_unfinished_run_is_found_and_taken_over(decided):
+    listed = decided.call("runs", "--open")
+    assert listed == f"open  {URL}  {decided.run.name}\n"
+    assert "Your step: run `dual-review finish" in decided.call("next", decided.run.name)
+    assert "open step: finish" in decided.call("show", decided.run)
+    out = decided.call("show", decided.run, "CC-1")
+    assert "claim CC-1" in out and "You may write: blocking" in out
+    decided.call("finish", decided.run)
+    assert decided.call("runs", "--open") == ""
+    assert decided.call("runs").startswith("closed  ")
+    piped = subprocess.run(["bash", "-c", "dual-review runs | true"], env=decided.env, capture_output=True, text=True, check=True)
+    assert piped.stderr == ""
+    assert "Posted: PENDING" in decided.call("next", decided.run)
+
+
+@pytest.mark.parametrize("age, newer", [("20200101-000000", False), (None, True)])
+def test_an_old_or_replaced_run_is_not_open(decided, age, newer):
+    if newer:
+        shutil.copytree(decided.run, decided.root / "runs/shop-pr7-20990101-000000")
+        assert decided.call("runs", "--open").count(URL) == 1
+    else:
+        decided.run.rename(decided.root / f"runs/shop-pr7-{age}")
+        assert decided.call("runs", "--open") == ""
+
+
+def test_the_pr_comes_before_the_flags(world):
+    assert "comes first" in world.call("start", "--task", "x y", URL, rc=1)
+    assert "comes first" in world.call("start", "--timeout", "900", URL, rc=1)
+    assert "is not a run folder" in world.call("next", "nothing", rc=1)

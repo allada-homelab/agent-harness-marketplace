@@ -257,7 +257,26 @@ rm -rf "$RD"
 pr_json changedFiles 103 baseRefName '"other"'; git -C "$ORIGIN" branch -q other "$FORK"
 again; [[ $rc -eq 0 ]] && pass "the same commit against another base is another diff" || fail "the same commit against another base is another diff" "rc=$rc: $ERR"
 rm -rf "$RD"
-echo more >> "$ORIGIN/app.txt"; HEAD_OID=$(commit push); git -C "$ORIGIN" update-ref refs/pull/7/head "$HEAD_OID"
+# The base gains a line between two hunks of the PR, and the PR is rebased onto it.
+git -C "$ORIGIN" checkout -q main; { seq 10; echo mid; seq 11 20; } > "$ORIGIN/app.txt"
+same() { printf 'same\n%.0s' $(seq "$1"); }; same 20 > "$ORIGIN/same.txt"; commit mid >/dev/null
+git -C "$ORIGIN" checkout -q -B rebased "$HEAD_OID"; git -C "$ORIGIN" rebase -q main || fail "the test's rebase" "it stopped"
+HEAD_OID=$(git -C "$ORIGIN" rev-parse HEAD); git -C "$ORIGIN" update-ref refs/pull/7/head "$HEAD_OID"
+pr_json changedFiles 103; again; [[ $rc -eq 3 && "$(ls "$SANDBOX/runs40")" == "${FIRST##*/}" ]] && pass "a pure rebase is not reviewed again" || fail "a pure rebase is not reviewed again" "rc=$rc: $ERR"
+check "and shows the old result, saying why" "the commit is new, but the change is the one that has a finished review" "$ERR"
+again --force; [[ $rc -eq 0 ]] && pass "--force reviews a rebase too" || fail "--force reviews a rebase too" "rc=$rc: $ERR"
+rm -rf "$RD"
+push() { HEAD_OID=$(commit push); git -C "$ORIGIN" update-ref refs/pull/7/head "$HEAD_OID"; }
+# Two pushes whose diffs differ from the one before only as a rebase's do: in a blob id, and in line numbers.
+printf '\0one' > "$ORIGIN/pic.bin"; { same 5; echo new; same 15; } > "$ORIGIN/same.txt"; push
+pr_json changedFiles 105; again --force; echo x > "$RD/final.md"; SEEN="$RD"
+printf '\0two' > "$ORIGIN/pic.bin"; push; pr_json changedFiles 105; again
+[[ $rc -eq 0 ]] && pass "a push that only changes a binary file is no rebase" || fail "a push that only changes a binary file is no rebase" "$ERR"
+{ same 12; echo new; same 8; } > "$ORIGIN/same.txt"; push; pr_json changedFiles 105; rm -rf "$RD"; again --force; rm -rf "$SEEN"; SEEN="$RD"; echo x > "$RD/final.md"
+{ same 5; echo new; same 15; } > "$ORIGIN/same.txt"; push; pr_json changedFiles 105; again
+[[ $rc -eq 0 ]] && pass "nor is one that only moves a line" || fail "nor is one that only moves a line" "$ERR"
+rm -rf "$RD" "$SEEN"
+echo more >> "$ORIGIN/app.txt"; push
 pr_json changedFiles 103 additions 400; CODEX_USED="0 0 true" again
 check "a new commit finds the earlier review by itself" "$FIRST" "$(grep '^PRIOR_RUN=' "$RD/config.env" 2>/dev/null)"
 check "and a re-review is read by Sonnet, whatever its size" "PEER=sonnet" "$(cat "$RD/config.env" 2>/dev/null)"
