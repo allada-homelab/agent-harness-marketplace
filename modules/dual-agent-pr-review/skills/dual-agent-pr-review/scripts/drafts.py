@@ -30,8 +30,8 @@ def api(draft):
 
 
 def ask(prs):
-    """The user's unsent draft on each of these PRs, given as URLs; a PR without one is left out."""
-    found, unread = [], []
+    """(the user's unsent draft on each of these PRs that has one, what GitHub did not give). The PRs are URLs."""
+    found, unread = [], ""
     for first in range(0, len(prs), 50):
         some = prs[first:first + 50]
         query = " ".join(f"p{n}: " + ASK % parts(pr) for n, pr in enumerate(some))
@@ -44,16 +44,22 @@ def ask(prs):
         for n, url in enumerate(some):
             pr = (data.get(f"p{n}") or {}).get("pullRequest")
             if not pr:
-                unread.append(url)
+                unread += f"GitHub did not give {url}: {done.stderr.strip()}\n"
                 continue
             for r in pr["reviews"]["nodes"]:
-                comments = [{"path": c["path"], "line": c["originalLine"], "body": c["body"]} for c in r["comments"]["nodes"]]
+                comments = [{"path": c["path"], "line": c["originalLine"] or 0, "body": c["body"]} for c in r["comments"]["nodes"]]
                 # One this tool cannot see whole never counts as unchanged.
                 comments += [{"path": "…", "line": 0, "body": "more comments than GitHub gives at once"}] * (r["comments"]["totalCount"] > len(comments))
                 found.append(Draft(url, pr["title"], pr["state"], pr["headRefOid"], r["databaseId"], r["url"], r["createdAt"], r["commit"]["oid"], r["body"], comments))
+    return found, unread
+
+
+def draft_on(pr):
+    """The user's unsent draft on one PR, or None."""
+    found, unread = ask([pr])
     if unread:
-        print(f"GitHub did not give {', '.join(unread)}")
-    return found
+        stop(unread)
+    return found[0] if found else None
 
 
 @lru_cache(None)
@@ -78,17 +84,25 @@ def untouched(draft):
     return any(words(review["body"], review["comments"]) == words(draft.body, draft.comments) for review in left)
 
 
+def ours(draft):
+    """True for a draft that this tool left, whatever the user did to it since. The oldest ones have no signature."""
+    return SIGNATURE in draft.body or untouched(draft)
+
+
 def in_the_way(pr):
     """(the user's unsent draft on a PR, why it has to stay): GitHub takes a new one only when it is gone."""
-    draft = next(iter(ask([pr])), None)
+    draft = draft_on(pr)
     if draft and not untouched(draft):
         return draft, f"the user has an unsent draft on this PR, {draft.url}, that they wrote or edited: ask them to send or delete it, then run finish again"
     return draft, None
 
 
 def remove(draft, folder):
-    """Takes a draft off GitHub. The caller has saved the text that replaces it."""
+    """Takes a draft off GitHub to make room for the one that this run is about to post and has saved."""
     (folder / "replaced.json").write_text(dump(draft._asdict()))
+    # It may be this run's own: cut off from here on, the run has posted nothing.
+    for name in ("posted.json", "final.md"):
+        (folder / name).unlink(missing_ok=True)
     print(f"Replacing the user's unsent, unchanged draft of {draft.created[:10]}. The old text is in {folder}/replaced.json and the new one in review.json: "
           "if GitHub refuses it, run the same command again.", flush=True)
     gh("api", api(draft), "--method", "DELETE")
@@ -112,7 +126,9 @@ def text(body, comments):
 
 def show():
     """Every unsent draft this tool left, the ones that can still be sent first, oldest first."""
-    left = [draft for draft in ask(sorted(runs())) if SIGNATURE in draft.body]
+    found, unread = ask(sorted(runs()))
+    print(unread, end="")
+    left = [draft for draft in found if ours(draft)]
     for draft in sorted(left, key=lambda d: (d.state != "OPEN", d.created)):
         age = (datetime.now(timezone.utc) - datetime.strptime(draft.created, "%Y-%m-%dT%H:%M:%S%z")).days
         notes = [draft.title, f"{age} day{'s' * (age != 1)} old"]
@@ -123,7 +139,7 @@ def show():
         print(offer(draft.url, draft.body, draft.comments, notes))
     over = sum(draft.state != "OPEN" for draft in left)
     print(f"{len(left) - over} unsent on open PRs, {over} on closed or merged ones. To send one, only on the user's own word for that PR: "
-          f"`dual-review submit <PR> {'|'.join(WORDS)}`")
+          f"`dual-review submit <link> {'|'.join(WORDS)}`")
 
 
 def reviewed(draft):
@@ -136,23 +152,27 @@ def reviewed(draft):
 
 
 def same_change(pr, folder):
-    """True when the PR's diff still is the reviewed one: the author rebased it or took in the base."""
+    """True when the PR's diff still is the reviewed one: the author rebased it or took in the base. A diff does not say how
+    a binary file changed, so with one of them it never is."""
     def lines(diff):
         return [line for line in diff.splitlines() if not line.startswith(("index ", "@@ "))]
     now = subprocess.run(["gh", "pr", "diff", pr], check=False, capture_output=True)  # GitHub refuses a very large one
-    return now.returncode == 0 and lines(now.stdout.decode(errors="replace")) == lines((folder / "diff.patch").read_text(errors="replace"))
+    new, old = lines(now.stdout.decode(errors="replace")), lines((folder / "diff.patch").read_text(errors="replace"))
+    return now.returncode == 0 and new == old and not any(line.startswith("Binary files ") for line in new)
 
 
-def submit(name, word):
-    """Sends one draft with the event the user named."""
-    url = re.match(r"https?://\S+?/pull/\d+", name)
-    known = [pr for pr in runs() if pr == (url and url[0]) or pr.rpartition("/")[2] == name]
-    if len(known) != 1:
-        stop(f"{name}: {'more than one repository has it, so give the URL: ' + ', '.join(known) if known else 'no review of it here'}")
-    draft = next(iter(ask(known)), None)
+def submit(link, word):
+    """Sends one draft with the event the user named. The link names the draft, not only the PR: another session may have
+    replaced the one the user answered."""
+    named = re.fullmatch(r"(https?://\S+/pull/\d+)#pullrequestreview-(\d+)", link)
+    if not named or named[1] not in runs():
+        stop(f"{link}: give the draft's link, as `dual-review drafts` prints it")
+    draft = draft_on(named[1])
     if not draft:
-        stop(f"There is no unsent draft on {known[0]}: it was sent or deleted.")
-    if SIGNATURE not in draft.body:
+        stop(f"There is no unsent draft on {named[1]}: it was sent or deleted.")
+    if str(draft.id) != named[2]:
+        stop(f"Nothing was sent: that draft is gone, and {draft.url} is there now. Show the user that one and ask again.")
+    if not ours(draft):
         stop(f"The draft {draft.url} is the user's own, not this tool's. They send it on GitHub.")
     by_hand = f"the user can still send or delete it on GitHub, {draft.url}"
     if draft.state != "OPEN":

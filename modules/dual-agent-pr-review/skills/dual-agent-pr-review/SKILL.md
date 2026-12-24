@@ -30,6 +30,7 @@ When the user only wants to see or send drafts, go straight to its step 5.
 - `claude:<model>/<effort>` and the peer's own set each reviewer, e.g. `claude:opus/high codex:gpt-6.2-sol/high`; either half may
   be left out (`codex:/high`). Without them use the defaults and say which you used. Do not ask.
 - "Re-review" needs no flag. "Force" or "review it anyway" is `--force`. A path to a repository the PR depends on is `--context-repo`.
+- "The stack" or "all PRs under it" is `--stack`.
 - `no-post` ("don't post", "just show me") is `--no-post`. Only the user's own words turn posting off: a caller running this skill on their
   behalf, such as an orchestrator or a batch of reviews, never adds it. The pending draft needs no confirmation, because sending it stays the
   user's.
