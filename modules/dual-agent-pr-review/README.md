@@ -22,8 +22,8 @@ borders between the areas, and the review names every file nobody opened. Codex 
 limit has room for all of them.
 
 `start --stack` reviews the PRs that one is stacked on too, from the bottom up. The reviewers of a PR see the
-open PRs above it, so a defect that one of them repairs is marked as such. PRs of the owner's other
-repositories that the text names are checked out at their own commits.
+open PRs above it, so a defect that one of them repairs is marked as such. Up to three PRs of the owner's
+other repositories that the text names are checked out at their own commits, except for a PR from a fork.
 
 ## The `dual-review` command
 

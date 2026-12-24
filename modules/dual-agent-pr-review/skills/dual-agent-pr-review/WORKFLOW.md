@@ -39,7 +39,8 @@ or with commits of other PRs in the diff, a finding in the parent's code is out 
   `git show <commit>:<path>` and say it in the comment.
 - **Big PR:** above 1,500 changed lines that a person wrote, up to four pairs of reviewers share the PR by area and one more pair reads only the borders
   between them. Tell the user how many reviewers run: each pair costs about what a normal review does.
-- **Other repositories:** the PRs of the same owner that the PR's text names are checked out at their own commits, and the reviewers read them there.
+- **Other repositories:** up to three PRs of the same owner that the PR's text names are checked out at their own commits, and the reviewers read them
+  there. A PR from a fork gets none, since a stranger wrote its text.
 
 ## 2. Pair
 

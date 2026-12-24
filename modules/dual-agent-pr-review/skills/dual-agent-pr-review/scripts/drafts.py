@@ -9,6 +9,7 @@ from collections import defaultdict, namedtuple
 from datetime import datetime, timezone
 from functools import lru_cache
 
+from areas import MISSED
 from base import RUNS, dump, gh, start_time, stop
 
 # The user's word: the event GitHub takes, and the state a review has after it.
@@ -109,8 +110,11 @@ def remove(draft, folder):
 
 
 def recommend(body, comments):
-    """The word to send a review with: something in it should be settled before the merge, or the author decides what to take."""
-    return "changes" if re.search(r"\*\*\[?(Blocking|Open question)\b", "\n".join([body, *(c["body"] for c in comments)])) else "approve"
+    """The word to send a review with: something in it should be settled before the merge, or the author decides what to take.
+    A review that did not open every file approves nothing."""
+    if re.search(r"\*\*\[?(Blocking|Open question)\b", "\n".join([body, *(c["body"] for c in comments)])):
+        return "changes"
+    return "comment" if MISSED in body else "approve"
 
 
 def offer(url, body, comments, notes=()):

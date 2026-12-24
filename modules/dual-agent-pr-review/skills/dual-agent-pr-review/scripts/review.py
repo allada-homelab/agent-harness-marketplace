@@ -10,6 +10,7 @@ Every step is found from the files of the run folder, so another session can go 
 import argparse
 import json
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -431,14 +432,15 @@ def draft(run, decided, body, login):
         index.append(f"- **{label}:** {title(row, decision)} (`{spot[0]}:{spot[1]}`)")
     if lost:
         refuse(run, lost)
+    reach = areas.coverage(run)
     raised = [f"- **{LABELS[d['as']]}**, already raised in {d['thread']}: {title(row, d)}" for row, d in decided
               if d["as"] in ("blocking", "unresolved") and d.get("thread") and not d.get("left_out")]
     if index:
         top = [", ".join(f"{n} {label.lower()}" for label, n in Counter(labels).items()) + ". Details are in the inline comments.", *body, "", *index, *raised]
     else:
-        first = "Nothing new, but not settled yet:" if raised else "LGTM. Dual review found no issues."
+        clean = "Dual review found no issues in the files that were opened." if areas.MISSED in (reach or "") else "LGTM. Dual review found no issues."
+        first = "Nothing new, but not settled yet:" if raised else clean
         top = [first, "", *raised, *(f"- {line}" for line in body)]
-    reach = areas.coverage(run)
     return {"body": "\n".join([*top, "", *([reach, ""] if reach else []), disclosure(run, login, index)]), "comments": comments}
 
 
@@ -558,17 +560,19 @@ def finish(run, post):
               + drafts.offer(answer["html_url"], sent["body"], sent["comments"], notes)
               + f"\n`dual-review submit {answer['html_url']} {'|'.join(drafts.WORDS)}`")
     if (run.dir / "stack").exists():
-        print(f"\nNext in the stack: `dual-review start {(run.dir / 'stack').read_text()} --stack{' --no-post' * (run.dir / 'no-post').exists()}`")
+        print(f"\nNext in the stack: `{(run.dir / 'stack').read_text()}`")
 
 
 # ── the commands ──
 def stack(pr):
     """The open PRs that a PR is stacked on and the PR itself, lowest first, as URLs."""
     pr, line = json.loads(gh("pr", "view", pr, "--json", "url,baseRefName")), []
+    repo = "/".join(drafts.parts(pr["url"])[:2])
+    default = gh("repo", "view", repo, "--json", "defaultBranchRef", "-q", ".defaultBranchRef.name").strip()
     while pr and pr["url"] not in line:
         line.insert(0, pr["url"])
-        repo = "/".join(drafts.parts(pr["url"])[:2])
-        below = json.loads(gh("pr", "list", "--repo", repo, "--head", pr["baseRefName"], "--state", "open", "--json", "url,baseRefName,isCrossRepository"))
+        below = [] if pr["baseRefName"] == default else json.loads(
+            gh("pr", "list", "--repo", repo, "--head", pr["baseRefName"], "--state", "open", "--json", "url,baseRefName,isCrossRepository"))
         pr = next((p for p in below if not p["isCrossRepository"]), None)
     return line
 
@@ -576,8 +580,8 @@ def stack(pr):
 def start(pr, flags, no_post, stacked):
     if sys.argv[2] != pr or not re.fullmatch(r"\d+|https?://\S+/pull/\d+\S*", pr):
         stop("`dual-review start <PR> [flags]`: the PR, a number or a URL, comes first")
-    if stacked and "--force" in flags:
-        stop("--stack takes the PRs that have no review yet, so --force goes with one PR of it")
+    if stacked and {"--force", "--since"} & set(flags):
+        stop("--stack takes the PRs that have no review yet, so --force and --since go with one PR of it")
     line = stack(pr) if stacked else [pr]
     for one in line:
         prepared = script("prepare", "--pr", one, *flags, stdout=subprocess.PIPE)
@@ -587,7 +591,7 @@ def start(pr, flags, no_post, stacked):
         sys.exit(prepared.returncode)
     run = Run(prepared.stdout.strip())
     if one != line[-1]:
-        (run.dir / "stack").write_text(line[-1])
+        (run.dir / "stack").write_text(shlex.join(["dual-review", "start", line[-1], "--stack", *["--no-post"] * no_post, *flags]))
     if no_post:
         (run.dir / "no-post").touch()
     advance(run)

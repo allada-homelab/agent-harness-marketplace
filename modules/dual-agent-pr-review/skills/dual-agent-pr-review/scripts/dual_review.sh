@@ -186,13 +186,13 @@ codex_room() {
 # An unreadable limit picks Codex: a run its account then refuses falls back to Sonnet.
 # A codex that cannot run here stops a review only when the user named it.
 choose_peer() {
-  local lines="$1" earlier="$2" limit why rc=0
+  local lines="$1" earlier="$2" meta="$3" limit why rc=0
   PEER=sonnet
   if [[ -n "$earlier" ]]; then PEER_WHY="Codex reads only the first review of a PR"; return; fi
   if (( lines < CODEX_MIN_LINES )); then PEER_WHY="$lines changed lines, and Codex reads PRs from $CODEX_MIN_LINES"; return; fi
   why=$( (PEER=codex; require_peer) 2>&1 ) || { PEER_WHY="Codex cannot run here: ${why#ERROR: }"; return; }
   # A big PR is read in parts, by a pair of reviewers each.
-  CODEX_RUN_PERCENT=$((CODEX_RUN_PERCENT * $(python3 "$SKILL_DIR/scripts/areas.py" "$lines")))
+  CODEX_RUN_PERCENT=$((CODEX_RUN_PERCENT * $(python3 "$SKILL_DIR/scripts/areas.py" <<<"$meta")))
   limit=$(codex_room) || rc=$?
   if [[ $rc -eq 1 ]]; then PEER_WHY="the Codex limit has no room: $limit"; return; fi
   PEER=codex PEER_WHY="first review of $lines changed lines; Codex limit: ${limit:-could not be read}"
@@ -495,11 +495,13 @@ find_related_prs() {
 }
 
 # The open PRs stacked on branch <ref>, nearest first, a line each. Their commits are
-# fetched, so a reviewer can look whether one of them repairs a defect.
+# fetched, so a reviewer can look whether one of them repairs a defect. It stops at the
+# default branch, on which nearly every PR stands.
 stacked_above() {
-  local owner_repo="$1" queue="$2"$'\n' src_repo="$3" ref num oid head title seen=" "
+  local owner_repo="$1" queue="$2"$'\n' src_repo="$3" default_branch="$4" ref num oid head title seen=" "
   while [[ -n "$queue" ]]; do
     ref="${queue%%$'\n'*}" queue="${queue#*$'\n'}"
+    [[ "$ref" != "$default_branch" ]] || continue
     while IFS=$'\t' read -r num oid head title; do
       [[ "$seen" != *" $num "* ]] && git -C "$src_repo" fetch -q origin "pull/$num/head" 2>/dev/null || continue
       echo "> - #$num at \`$oid\`: $title"
@@ -509,16 +511,17 @@ stacked_above() {
   done
 }
 
-# Checks out each pull request of the owner's other repositories that the PR's text names
-# into <dir>, at that pull request's own commit. Prints a line for each. Another owner's
-# repository is not fetched: anybody can name one.
+# Checks out up to three pull requests of the owner's other repositories that the PR's text
+# names into <dir>, each at its own commit, and prints a line for each. Another owner's is not
+# fetched, because anybody can name one. A PR from a fork gets none: a stranger wrote its text,
+# and the owner's other repositories may be private.
 checkout_linked() {
-  local owner_repo="$1" src_repo="$2" dir="$3" meta="$4" repo num to origin about
+  local owner_repo="$1" src_repo="$2" dir="$3" meta="$4" left=3 rest="" repo num to origin about
   origin=$(git -C "$src_repo" remote get-url origin)
-  jq -r --arg self "$owner_repo" '($self | split("/")[0]) as $owner
-      | [.body // "" | scan("(?<![\\w.-])" + $owner + "/([\\w.-]+)(?:#|/pull/)([0-9]+)") | "\($owner)/\(.[0]) \(.[1])"]
-      | unique[] | select(startswith($self + " ") | not)' <<<"$meta" | while read -r repo num; do
-    to="$dir/${repo##*/}-$num"
+  [[ $(jq .isCrossRepository <<<"$meta") == false ]] || left=0
+  while read -r repo num; do
+    if (( left == 0 )); then rest+=" $repo#$num"; continue; fi
+    left=$((left - 1)) to="$dir/${repo##*/}-$num"
     if [[ "$origin" == *"$owner_repo"* ]] \
         && about=$(gh pr view "$num" --repo "$repo" --json state,title -q '"\(.state | ascii_downcase): \(.title)"' 2>/dev/null) \
         && git init -q "$to" \
@@ -529,7 +532,10 @@ checkout_linked() {
       rm -rf "${to:?}"
       info "WARNING: the PR names $repo#$num, which could not be read"
     fi
-  done
+  done < <(jq -r --arg self "$owner_repo" '($self | split("/")[0]) as $owner
+      | [.body // "" | scan("(?<![\\w.-])" + $owner + "/([\\w.-]+)(?:#|/pull/)([0-9]+)") | "\($owner)/\(.[0]) \(.[1])"]
+      | unique[] | select(startswith($self + " ") | not)' <<<"$meta")
+  [[ -z "$rest" ]] || info "WARNING: not read, because at most three are and none for a PR from a fork:${rest:0:500}"
 }
 
 # The finished runs of a PR, oldest first, as `<start> <head> <base> <run dir>` lines; the
@@ -707,7 +713,7 @@ cmd_prepare() {
   [[ -n "$since" ]] || since=$(tail -1 <<<"$runs" | cut -d' ' -f4-)
 
   PEER_WHY="named by the user"
-  [[ -n "$PEER" ]] || choose_peer "$(jq '.additions + .deletions' <<<"$meta")" "$since"
+  [[ -n "$PEER" ]] || choose_peer "$(jq '.additions + .deletions' <<<"$meta")" "$since" "$meta"
   require_peer
   case "$PEER" in
     agy)   : "${peer_model:=$AGY_DEFAULT_MODEL}" ;;
@@ -812,8 +818,8 @@ cmd_prepare() {
 a follow-up, check whether one of them already does it."
   fi
   local above=""
-  if [[ $(jq .isCrossRepository <<<"$meta") == false && "$(jq -r .headRefName <<<"$meta")" != "$default_branch" ]]; then
-    above=$(stacked_above "$owner_repo" "$(jq -r .headRefName <<<"$meta")" "$src_repo")
+  if [[ $(jq .isCrossRepository <<<"$meta") == false ]]; then
+    above=$(stacked_above "$owner_repo" "$(jq -r .headRefName <<<"$meta")" "$src_repo" "$default_branch")
   fi
   if [[ -n "$above" ]]; then
     info "pull requests stacked on this one:"$'\n'"$above"

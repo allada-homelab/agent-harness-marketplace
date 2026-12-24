@@ -27,9 +27,10 @@ session, opened = str(uuid.uuid4()), json.loads((answers / "opened.json").read_t
 record = Path(os.environ["HOME"]) / ".claude/projects/wt" / f"{session}.jsonl"
 if side in opened:
     record.parent.mkdir(parents=True, exist_ok=True)
-    calls = [{"type": "tool_use", "name": "Read", "input": {"file_path": f"/wt/{name}"}} for name in opened[side]]
-    given = [{"type": "tool_result", "content": f"12\u2192+++ b/{name}"} for name in opened.get("shown", [])]
-    record.write_text("\n".join(json.dumps({"message": {"content": blocks}}) for blocks in ([{"type": "text", "text": prompt}], calls, given)))
+    calls = [{"type": "tool_use", "name": "Read", "input": {"file_path": f"{os.getcwd()}/{name}"}} for name in opened[side]]
+    calls.append({"type": "tool_use", "name": "StructuredOutput", "input": {"summary": "I did not open b/2.py or web/b/1.py."}})
+    given = [{"type": "tool_result", "content": f"12\u2192+++ b/{name}\n13\u2192more"} for name in opened.get("shown", [])]
+    record.write_text("\n".join(json.dumps({"message": {"content": content}}) for content in (prompt, calls, given)) + '\n{"type": "summary"}')
 print(json.dumps({"num_turns": 9, "session_id": session, "structured_output": answer}))
 '''
 
@@ -45,8 +46,22 @@ def big(world):  # noqa: F811
         (origin / name).parent.mkdir(exist_ok=True)
         (origin / name).write_text("".join(f"{name} {n}\n" for n in range(700)))
     world.push("one\n" + "".join(f"{n}\n" for n in range(2, 41)))
-    world.pull(changedFiles=6, files=[{"path": p} for p in ("a/1.py", "a/2.py", "app.txt", "b/1.py", "b/2.py", "uv.lock")])
+    listed(world, "a/1.py", "a/2.py", "app.txt", "b/1.py", "b/2.py", "uv.lock")
     return world
+
+
+def listed(world, *paths):  # noqa: F811
+    world.pull(changedFiles=len(paths), files=[{"path": path, "additions": 700, "deletions": 0} for path in paths])
+
+
+def finish(world):  # noqa: F811
+    (world.run / "decisions.json").write_text(json.dumps({"body": ["Fine."]}))
+    return world.call("finish", world.run)
+
+
+def answer_later(world, number, version=1):  # noqa: F811
+    """Puts the run away under an old name, so that the next one is a review after it."""
+    world.run.rename(world.run.with_name(f"shop-pr{number}-2026010{version}-000000"))
 
 
 def parts(world):  # noqa: F811
@@ -76,17 +91,26 @@ REACH = "Read in 2 areas, with one more pass over the borders between them."
 def test_what_nobody_opened_is_said_everywhere(big):
     big.write("answers/opened.json", {"claude": ["a/1.py"], "peer": ["b/1.py"], "shown": ["b/2.py"]})
     out = big.call("start", URL)
-    said = REACH + " Nobody opened 2 of its 5 files: `a/2.py`, `app.txt`. Left out as generated: `uv.lock`."
+    said = REACH + " Nobody opened 2 of its 5 files: `a/2.py`, `app.txt`. Left out, as generated or without changed lines: 1 files, `uv.lock`."
     assert said in out and "Neither reviewer found anything" in out
-    (big.run / "decisions.json").write_text(json.dumps({"body": ["The rest is fine."]}))
-    big.call("finish", big.run)
+    (big.run / "decisions.json").write_text(json.dumps({"body": ["Checked the names."]}))
+    out = big.call("finish", big.run)
     assert said in big.ledger and f"\n\n{said}\n\n> This review was drafted" in big.posted["body"]
+    assert "LGTM" not in big.posted["body"] and "found no issues in the files that were opened" in big.posted["body"]
+    assert "0 comments · recommend: comment" in out
+
+
+def test_all_opened_can_be_approved(big):
+    out = big.call("start", URL)
+    assert REACH + " Each of its 5 files was opened." in out
+    (big.run / "decisions.json").write_text(json.dumps({"body": ["Checked the names."]}))
+    assert "recommend: approve" in big.call("finish", big.run) and big.posted["body"].startswith("LGTM.")
 
 
 def test_a_reviewer_without_a_record_is_not_taken_for_one_that_read_all(big):
-    big.write("answers/opened.json", {"claude": ["a/1.py", "a/2.py", "app.txt", "b/1.py", "b/2.py"]})
+    big.write("answers/opened.json", {"claude": ["a/1.py", "a/2.py", "app.txt", "b/1.py"]})
     out = big.call("start", URL)
-    assert "Each of its 5 files was opened. There is no record of what 3 of the 6 reviewers opened." in out
+    assert "Nobody opened 1 of its 5 files, as far as the records of 3 of the 6 reviewers show: `b/2.py`." in out
 
 
 def test_a_part_that_failed_is_run_again_alone(big):
@@ -99,32 +123,46 @@ def test_a_part_that_failed_is_run_again_alone(big):
     assert before == {part: (big.run / part / "claude.raw.json").read_text() for part in parts(big)}
 
 
-def test_what_the_peer_read_counts_when_the_user_goes_on_without_it(big):
-    (big.root / "answers/fail-2-peer").touch()
-    big.write("answers/1-peer.json", {"summary": "s", "findings": [finding("SN-1", file="a/1.py")]})
+def test_a_part_with_one_reader_is_named(big):
+    for part in ("2", "borders"):
+        (big.root / f"answers/fail-{part}-peer").touch()
+    big.write("answers/1-peer.json", {"summary": "s", "findings": [finding("SN-1", file="a/1.py", severity="non-blocking", action="follow-up")]})
     big.call("start", URL, rc=1)
-    big.write("answers/round2.json", {})
-    assert [f["file"] for f in json.loads((big.run / "round1-1/sonnet.json").read_text())["findings"]] == ["a/1.py"]
-    big.call("next", big.run, "--single-reviewer", rc=1)
-    assert json.loads((big.run / "round1/sonnet.json").read_text())["findings"][0]["id"] == "SN-1"
+    out = big.call("next", big.run, "--single-reviewer")
+    assert REACH + " Only one reviewer read area 2 (2 files), the borders." in out
+    assert [f["file"] for f in json.loads((big.run / "round1/sonnet.json").read_text())["findings"]] == ["a/1.py"]
 
 
-def test_sonnet_in_the_place_of_codex_is_not_forgotten(big):
+# Codex answers area 1 and has no credits left for the others. Its log has the whole output, its session what the model got of it.
+CODEX = r'''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+if sys.argv[1] == "app-server": sys.exit(1)
+if sys.argv[1] != "exec": sys.exit(0)
+if not any("You read area 1" in arg for arg in sys.argv): sys.exit("ERROR: You are out of credits")
+Path(sys.argv[sys.argv.index("--output-last-message") + 1]).write_text('{"summary": "s", "findings": []}')
+asked, given, whole = "sed -n 1,9p a/2.py; cat diff.patch", "+++ b/app.txt\\n+x …9 tokens truncated…", "+++ b/app.txt\n+x\n+++ b/b/2.py\n+x"
+print(f"OpenAI Codex\nsession id: 01-ab\n--------\nexec\n/bin/bash -lc '{asked}' in /wt\n succeeded in 3ms:\n{whole}", file=sys.stderr)
+record = Path(os.environ["HOME"]) / ".codex/sessions/2026/01/02/rollout-2026-01-02T00-00-00-01-ab.jsonl"
+if os.environ.get("NO_RECORD"): sys.exit(0)
+record.parent.mkdir(parents=True, exist_ok=True)
+record.write_text("\n".join(json.dumps({"payload": payload}) for payload in (
+    {"id": "01-ab"}, {"type": "message", "content": [{"type": "input_text", "text": "+++ b/b/2.py"}]},
+    {"type": "function_call", "arguments": json.dumps({"cmd": asked})}, {"type": "function_call_output", "output": given})))
+'''
+
+
+@pytest.mark.parametrize("record", [True, False])
+def test_codex_opened_what_it_was_given_not_what_a_command_printed(big, record):
     big.env["DUAL_REVIEW_PEER"], big.env["CODEX_BIN"] = "codex", str(big.root / "bin/codex")
-    # Codex answers area 1 and has no credits left for the others.
-    (big.root / "bin/codex").write_text(r'''#!/usr/bin/env bash
-[[ "$1" != app-server ]] || exit 1
-[[ "$1" == exec ]] || exit 0
-[[ "$2" == *"You read area 1"* ]] || { echo "ERROR: You are out of credits" >&2; exit 1; }
-while [[ $# -gt 0 ]]; do [[ "$1" == --output-last-message ]] && out="$2"; shift; done
-printf 'exec\n/bin/bash -lc "sed -n 1,9p a/2.py" in /wt\n succeeded in 3ms:\ntext\nexec\n/bin/bash -lc "cat diff.patch app.py" in /wt\n succeeded in 3ms:\n+++ b/app.txt\n' >&2
-echo '{"summary": "s", "findings": []}' > "$out"
-''')
+    big.env.update({} if record else {"NO_RECORD": "1"})
+    (big.root / "bin/codex").write_text(CODEX)
     (big.root / "bin/codex").chmod(0o755)
     big.write("answers/opened.json", {"claude": ["a/1.py"], "peer": ["b/1.py"]})
     out = big.call("start", URL)
     assert "peer: claude-sonnet-5-6/high (fallback: codex out of credits)" in (big.run / "round1/codex.status").read_text()
-    assert "Nobody opened 1 of its 5 files: `b/2.py`." in out
+    assert ("Nobody opened 1 of its 5 files: `b/2.py`." if record
+            else "Nobody opened 3 of its 5 files, as far as the records of 5 of the 6 reviewers show: `a/2.py`, `app.txt`, `b/2.py`.") in out
 
 
 @pytest.mark.parametrize("lines, asked", [(300, 1), (1500, 1), (1501, 3), (4000, 4), (90000, 5)])
@@ -132,7 +170,8 @@ def test_how_many_pairs_a_pr_gets(lines, asked):
     assert areas.pairs(lines) == asked
 
 
-def test_codex_needs_room_for_every_part(big):
+@pytest.mark.parametrize("lock_lines, why, rc", [(0, "the Codex limit has no room: 5 hours 85% used", 0), (2000, "first review of 2802 changed lines", 1)])
+def test_codex_needs_room_for_every_part(big, lock_lines, why, rc):
     big.env.pop("DUAL_REVIEW_PEER")
     big.env["CODEX_BIN"] = str(big.root / "bin/codex")
     (big.root / "bin/codex").write_text(r'''#!/usr/bin/env bash
@@ -140,8 +179,8 @@ def test_codex_needs_room_for_every_part(big):
 read -r _; echo '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":85,"windowDurationMins":300}}}}'
 ''')
     (big.root / "bin/codex").chmod(0o755)
-    big.pull(additions=2800, deletions=2)
-    assert "the Codex limit has no room: 5 hours 85% used" in big.call("start", URL)
+    big.pull(additions=2800, deletions=2, files=[{"path": "uv.lock", "additions": lock_lines, "deletions": 0}, {"path": "app.txt", "additions": 1, "deletions": 1}])
+    assert why in big.call("start", URL, rc=rc)
 
 
 def test_a_small_pr_is_read_as_before(big):
@@ -152,20 +191,17 @@ def test_a_small_pr_is_read_as_before(big):
     assert not (big.run / "areas.json").exists() and parts(big) == [] and "Nobody opened" not in out
 
 
-def test_a_small_push_after_a_big_review_is_not_split_again(big):
+def test_only_a_big_push_after_a_big_review_is_split_again(big):
     big.call("start", URL)
-    (big.run / "decisions.json").write_text(json.dumps({"body": ["Fine."]}))
-    big.call("finish", big.run)
-    old = big.run
-    old.rename(old.with_name("shop-pr7-20260101-000000"))
+    finish(big)
+    answer_later(big, 7)
     big.push("one\ntwo\n" + "".join(f"{n}\n" for n in range(3, 41)))
-    out = big.call("start", URL)
-    assert parts(big) == [] and "Read in one go, because little changed since the last review. Each of its 5 files was opened." in out
+    big.call("start", URL)
+    assert parts(big) == [] and not (big.run / "areas.json").exists()
     big.pairs()
     big.call("next", big.run)
-    (big.run / "decisions.json").write_text(json.dumps({"body": ["Fine."]}))
-    big.call("finish", big.run)
-    big.run.rename(big.run.with_name("shop-pr7-20260102-000000"))
+    finish(big)
+    answer_later(big, 7, 2)
     for name in ("a/1.py", "b/2.py"):
         (big.root / "origin" / name).write_text("".join(f"new {n}\n" for n in range(1000)))
     big.push("one\nzwei\n" + "".join(f"{n}\n" for n in range(3, 41)))
@@ -173,9 +209,59 @@ def test_a_small_push_after_a_big_review_is_not_split_again(big):
     assert parts(big) == ["round1-1", "round1-2", "round1-3", "round1-borders"]
 
 
-def test_areas_are_cut_between_folders():
-    files = [("a/x/1.py", 900), ("a/x/2.py", 900), ("a/y/1.py", 300), ("b/1.py", 1000), ("b/2.py", 900)]
-    assert areas.split(files) == [["a/x/1.py", "a/x/2.py"], ["a/y/1.py"], ["b/1.py", "b/2.py"]] or areas.split(files)
+def test_the_same_commit_reviewed_again_by_force_is_split(big):
+    big.call("start", URL)
+    finish(big)
+    answer_later(big, 7)
+    big.call("start", URL, "--force")
+    assert parts(big) == ["round1-1", "round1-2", "round1-borders"]
+
+
+def test_a_file_that_became_a_link_does_not_shift_the_others(big):
+    path = big.root / "origin/app.txt"
+    path.unlink()
+    path.symlink_to("a/1.py")
+    big.git("-C", str(big.root / "origin"), "add", "-A")
+    big.push("x\n", "z.py")
+    listed(big, "a/1.py", "a/2.py", "app.txt", "b/1.py", "b/2.py", "uv.lock", "z.py")
+    big.call("start", URL)
+    for part, files in json.loads((big.run / "areas.json").read_text()).items():
+        diff = big.run / part / "diff.patch"
+        assert files == [] or sorted(set(re.findall(r"^diff --git a/(\S+)", diff.read_text(), re.M))) == sorted(files)
+
+
+def test_a_diff_that_does_not_fit_the_list_of_files_is_not_split(big):
+    big.call("start", URL)
+    run = areas.Path(big.run)
+    shutil.rmtree(run / "round1")
+    (run / "areas.json").unlink()
+    (run / "changed_files.txt").write_text("a/1.py\na/2.py\napp.txt\nb/1.py\nb/2.py\n")
+
+    class Same:
+        dir, worktree, sides, peer = run, "/wt/none", ["claude", "sonnet"], "sonnet"
+        status = staticmethod(lambda name, side: "")
+    areas.plan(Same)
+    assert not (run / "areas.json").exists()
+
+
+def test_what_only_moved_is_left_out_and_long_lists_are_cut(big):
+    origin = big.root / "origin"
+    for n in range(8):
+        (origin / f"empty{n}.py").touch()
+    big.git("-C", str(origin), "add", "-A")
+    big.push("one\nzwei\n" + "".join(f"{n}\n" for n in range(3, 41)))
+    listed(big, "a/1.py", "a/2.py", "app.txt", "b/1.py", "b/2.py", *(f"empty{n}.py" for n in range(8)), "uv.lock")
+    out = big.call("start", URL)
+    assert "Each of its 5 files was opened. Left out, as generated or without changed lines: 9 files, `empty0.py`, `empty1.py`, `empty2.py`, `empty3.py`, `empty4.py` and 4 more." in out
+
+
+@pytest.mark.parametrize("files, cut", [
+    ([("a/x/1", 700), ("a/x/2", 800), ("a/y/1", 600), ("a/y/2", 600), ("b/1", 900), ("b/2", 400)], [["a/x/1", "a/x/2"], ["a/y/1", "a/y/2"], ["b/1", "b/2"]]),
+    ([("a/1", 1200), ("b/1", 300), ("b/2", 1500)], [["a/1"], ["b/1", "b/2"]]),
+    ([("a/1", 2900), ("b/1", 50), ("b/2", 50)], [["a/1"], ["b/1", "b/2"]]),
+])
+def test_areas_are_cut_between_folders_where_one_ends_near(files, cut):
+    assert areas.split(files) == cut
 
 
 def test_one_huge_file_does_not_empty_an_area():
@@ -185,9 +271,11 @@ def test_one_huge_file_does_not_empty_an_area():
 
 
 @pytest.mark.parametrize("path, by_hand", [("app/main.py", True), ("package.json", True), ("web/pnpm-lock.yaml", False), ("go.sum", False), ("uv.lock", False),
-                                           ("proto/generated/x.py", False), ("x_pb2.py", False), ("x.pb.go", False), ("made.py", False)])
+                                           ("proto/generated/x.py", False), ("x_pb2.py", False), ("x.pb.go", False), ("made.py", False),
+                                           ("vendor/order.py", True), ("notes.py", True)])
 def test_generated_files_do_not_count(tmp_path, path, by_hand):
     (tmp_path / "made.py").write_text("# Code generated by a tool. DO NOT EDIT.\n")
+    (tmp_path / "notes.py").write_text("# The auto-generated ids are not used here.\n")
     assert areas.written(path, tmp_path) == by_hand
 
 
@@ -213,7 +301,10 @@ def stacked(world):  # noqa: F811
     first = json.loads((world.root / "gh/pr.json").read_text())
     above = [json.loads((world.root / f"gh/pr{number}.json").read_text()) for number in (8, 9)]
     fork = {**above[0], "number": 11, "url": URL.replace("/7", "/11"), "isCrossRepository": True}
-    world.write("gh/list.json", [fork, *({"isCrossRepository": False, **pr} for pr in (first, *above))])
+    release = {**above[0], "number": 50, "url": URL.replace("/7", "/50"), "title": "release", "headRefName": "main", "baseRefName": "production"}
+    other = {**above[0], "number": 12, "url": URL.replace("/7", "/12"), "title": "on main", "headRefName": "other", "baseRefName": "main"}
+    back = {**above[0], "number": 13, "url": URL.replace("/7", "/13"), "title": "main into feature", "headRefName": "main"}
+    world.write("gh/list.json", [fork, *({"isCrossRepository": False, **pr} for pr in (first, release, other, *above, back))])
     world.found()
     world.heads = heads
     return world
@@ -222,7 +313,7 @@ def stacked(world):  # noqa: F811
 def test_reviewers_look_whether_a_pr_above_repairs_it(stacked):
     out = stacked.call("start", URL)
     prompt = (stacked.run / "round1/claude.prompt.md").read_text()
-    assert f"> - #8 at `{stacked.heads[8]}`: PR 8\n> - #9 at `{stacked.heads[9]}`: PR 9\n" in prompt and "end its `claim` with: Fixed in #<number>, above." in prompt
+    assert f"> - #8 at `{stacked.heads[8]}`: PR 8\n> - #9 at `{stacked.heads[9]}`: PR 9\n>\n" in prompt and "end its `claim` with: Fixed in #<number>, above." in prompt
     assert "pull requests stacked on this one" in out
     assert stacked.git("-C", str(stacked.root / "work"), "show", f"{stacked.heads[8]}:app.txt").startswith("1\n")
 
@@ -235,14 +326,14 @@ def test_a_pr_on_the_top_has_nothing_above(stacked):
 def test_a_stack_is_reviewed_from_the_bottom_up(stacked):
     top = URL.replace("/7", "/9")
     for number in (7, 8, 9):
-        out = stacked.call("start", top, "--stack", "--no-post")
+        out = stacked.call("start", top, "--stack", "--no-post", "--task", "only the names")
         assert json.loads((stacked.run / "pr.json").read_text())["number"] == number
         (stacked.run / "decisions.json").write_text(json.dumps({"body": ["Fine."]}))
         out = stacked.call("finish", stacked.run)
-        assert (f"Next in the stack: `dual-review start {top} --stack --no-post`" in out) == (number != 9)
+        assert (f"Next in the stack: `dual-review start {top} --stack --no-post --task 'only the names'`" in out) == (number != 9)
         shutil.move(stacked.run, stacked.run.with_name(f"shop-pr{number}-20260101-00000{number}"))
     assert "ALREADY REVIEWED" in stacked.call("start", top, "--stack", rc=3)
-    assert "--force goes with one PR" in stacked.call("start", top, "--stack", "--force", rc=1)
+    assert "--force and --since go with one PR" in stacked.call("start", top, "--stack", "--force", rc=1)
 
 
 # ── tied to another repository ──
@@ -281,6 +372,20 @@ def test_a_linked_pr_is_read_at_its_own_commit(linked):
     (linked.run / "decisions.json").write_text(json.dumps({"body": ["Fine."]}))
     linked.call("finish", linked.run)
     assert not folder.parent.exists()
+
+
+def test_three_linked_prs_are_read_and_the_rest_is_named(linked):
+    linked.pull(body=" ".join(f"acme/till#{n}" for n in range(3, 9)))
+    out = linked.call("start", URL)
+    assert "not read, because at most three are and none for a PR from a fork: acme/till#6 acme/till#7 acme/till#8" in out
+    assert "acme/till#5, which could not be read" in out and "acme/till#6, which" not in out
+
+
+def test_a_stranger_cannot_have_another_repository_read(linked):
+    linked.pull(isCrossRepository=True)
+    out = linked.call("start", URL)
+    assert "none for a PR from a fork: acme/till#3 acme/till#4" in out
+    assert "acme/till#3 at" not in (linked.run / "round1/claude.prompt.md").read_text() and not (linked.root / "wt/shop/pr-7-review-linked").exists()
 
 
 def test_a_named_checkout_stands_beside_a_linked_pr(linked):

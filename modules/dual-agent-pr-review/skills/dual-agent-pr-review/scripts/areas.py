@@ -19,9 +19,9 @@ BIG = 1500
 MOST = 4  # areas; with the borders that is ten reviewers at once
 BORDERS = "round1-borders"
 NOT_WRITTEN = re.compile(r"(^|/)([\w.-]+\.lockb?|go\.sum|package-lock\.json|pnpm-lock\.yaml|npm-shrinkwrap\.json)$"
-                         r"|(^|/)(generated|__generated__|__snapshots__|node_modules|vendor|dist)/|\.(snap|map|min\.js|min\.css)$|_pb2?(_grpc)?\.pyi?$|\.pb\.\w+$")
-HEADER = re.compile(r"@generated|do not edit|auto-?generated", re.I)
-CLAUDE = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+                         r"|(^|/)(generated|__generated__|__snapshots__|node_modules|dist)/|\.(snap|map|min\.js|min\.css)$|_pb2?(_grpc)?\.pyi?$|\.pb\.\w+$")
+HEADER = re.compile(r"@generated\b|DO NOT EDIT")
+MISSED = "Nobody opened"
 
 AREA = """> **This pull request is too big for one reading, so {count} pairs of reviewers share it.** You read area {number}. Its part of the diff is
 > `{folder}/diff.patch`: read that one to the end, not the complete diff. Open the other files of the pull request when you need them to
@@ -41,7 +41,12 @@ def pairs(lines):
 
 def sections(patch):
     """[(path, changed lines, text)] of each file in a diff."""
-    texts = re.split(r"^(?=diff --git )", patch.read_text(errors="replace"), flags=re.M)[1:]
+    texts = []
+    for text in re.split(r"^(?=diff --git )", patch.read_text(errors="replace"), flags=re.M)[1:]:
+        if texts and texts[-1].partition("\n")[0] == text.partition("\n")[0]:  # a file that became a link has two
+            texts[-1] += text
+        else:
+            texts.append(text)
     return [(text.partition("\n")[0].rpartition(" b/")[2], len(re.findall(r"^[+-]", text.partition("\n@@")[2], re.M)), text) for text in texts]
 
 
@@ -74,23 +79,28 @@ def listed(files):
     return "\n".join(f"- `{path}`" for path in files)
 
 
+def some(files, most):
+    return ", ".join(f"`{path}`" for path in files[:most]) + (f" and {len(files) - most} more" if len(files) > most else "")
+
+
 def plan(run):
     """Before round 1: names its parts when the PR is big, and writes their prompts and diffs. After a review of the
     PR, only a big change since is split again."""
     if (run.dir / "areas.json").exists() or run.status("round1", "claude") or run.status("round1", run.peer):
         return
     # The same files in the same order as the diff, whose own header quotes a name that is not ASCII.
-    names = (run.dir / "changed_files.txt").read_text().splitlines()
-    diff = [(path, lines, text) for path, (_, lines, text) in zip(names, sections(run.dir / "diff.patch"))]
-    files = [(path, lines) for path, lines, _ in diff if written(path, run.worktree)]
-    total = sum(lines for _, lines in files)
-    if total <= BIG:
+    names, texts = (run.dir / "changed_files.txt").read_text().splitlines(), sections(run.dir / "diff.patch")
+    diff = [(path, lines, text) for path, (_, lines, text) in zip(names, texts)]
+    files = [(path, lines) for path, lines, _ in diff if lines and written(path, run.worktree)]
+    total, delta = sum(lines for _, lines in files), run.dir / "delta.patch"
+    since = sum(lines for path, lines, _ in sections(delta) if written(path, run.worktree)) if delta.exists() else 0
+    if min(total, since or total) <= BIG:
         return
-    delta, mine = run.dir / "delta.patch", {path for path, _ in files}
-    since = sum(lines for path, lines, _ in sections(delta) if path in mine) if delta.exists() else total
-    areas = split(files) if since > BIG else []
+    if len(names) != len(texts):
+        print(f"WARNING: the diff has {len(texts)} files and git names {len(names)}, so this big PR is not split. Say that it was read in one go.")
+        return
+    areas = split(files)
     if len(areas) < 2:
-        (run.dir / "areas.json").write_text(dump({"round1": sorted(mine)}))
         return
     parts = {f"round1-{n}": area for n, area in enumerate(areas, 1)}
     for part, area in [*parts.items(), (BORDERS, [])]:
@@ -110,7 +120,7 @@ def plan(run):
 
 def gather(run):
     """Makes one round 1 of its parts, once each reviewer that still takes part has answered them all; of another one, what there is."""
-    parts = [part for part in run.read("areas.json") or [] if part != "round1"]
+    parts = run.read("areas.json") or {}
     if not parts or any(run.answer(part, side) is None for part in parts for side in run.able):
         return
     for side in run.sides:
@@ -127,43 +137,57 @@ def gather(run):
 
 
 def calls(folder, side):
-    """(the calls a reviewer made, all that its record holds), as text, or None when there is no record."""
-    raw = folder / f"{side}.raw.json"
+    """(what a reviewer asked for, what it was given), as text, from the record that its CLI keeps, or None without one.
+    codex.log is no such record: it has all that a command printed, and the model gets only the two ends of a long output."""
+    raw, log, home = folder / f"{side}.raw.json", folder / f"{side}.log", Path.home()
     session = json.loads(raw.read_text()).get("session_id") if raw.exists() else None
     if session:
-        record = next(CLAUDE.glob(f"projects/*/{session}.jsonl"), None)
-        if not record:
-            return None
-        text = record.read_text(errors="replace")
-        blocks = [block for line in text.splitlines() if '"tool_use"' in line for block in json.loads(line)["message"]["content"]]
-        return "\n".join(json.dumps(block["input"], ensure_ascii=False) for block in blocks if block["type"] == "tool_use"), text
-    log = folder / f"{side}.log"
-    if side != "codex" or not log.exists():
+        records = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude").glob(f"projects/*/{session}.jsonl")
+    else:
+        found = re.search(r"^session id: (\S+)", log.read_text(errors="replace"), re.M) if side == "codex" and log.exists() else None
+        records = Path(os.environ.get("CODEX_HOME") or home / ".codex").glob(f"sessions/*/*/*/*{found[1]}.jsonl") if found else iter(())
+    record = next(records, None)
+    if not record:
         return None
-    text = log.read_text(errors="replace")
-    return "\n".join(re.findall(r"^exec\n(.*?)(?=^ (?:succeeded|exited|failed|declined))", text, re.S | re.M)), text
+    asked, given = [], []
+    for entry in map(json.loads, record.read_text(errors="replace").splitlines()):
+        content = (entry.get("message") or {}).get("content")
+        for block in content if isinstance(content, list) else [entry.get("payload") or {}]:
+            kind = block.get("type") or ""
+            if kind == "tool_result" or kind.endswith("_call_output"):
+                given.append(block.get("content") or block.get("output"))
+            elif kind.endswith("_call") or kind == "tool_use" and block["name"] != "StructuredOutput":  # which is its answer
+                asked.append(block.get("input") or block.get("arguments"))
+    return [json.dumps(found, ensure_ascii=False).replace("\\n", " ") for found in (asked, given)]
 
 
 def coverage(run):
-    """What a big PR's review says about its reach: how it was read, and every file nobody opened. None for other PRs.
+    """What the review of a PR read in parts says about its reach: who read what, and the files nobody opened. None for another PR.
     A file counts as opened when a call named it or gave back its part of the diff."""
     parts = run.read("areas.json")
     if not parts:
         return None
-    every = (run.dir / "changed_files.txt").read_text().splitlines()
-    given = {path for area in parts.values() for path in area}
+    text = f"Read in {len(parts) - 1} areas, with one more pass over the borders between them."
+    alone = [f"area {part[-1]} ({len(files)} files)" if files else "the borders" for part, files in parts.items()
+             if any(run.answer(part, side) is None for side in run.sides)]
+    if alone:
+        text += f" Only one reviewer read {', '.join(alone)}."
+    mine = [path for files in parts.values() for path in files]
     records = [calls(run.dir / part, side) for part in parts for side in run.sides if run.answer(part, side)]
     known = [record for record in records if record]
-    missed = [path for path in every if path in given
-              and not any(path in asked or f"+++ b/{path}" in got or f"--- a/{path}" in got for asked, got in known)]
-    text = "Read " + (f"in {len(parts) - 1} areas, with one more pass over the borders between them." if BORDERS in parts
-                      else "in one go, because little changed since the last review.")
-    text += f" Nobody opened {len(missed)} of its {len(given)} files: {', '.join(f'`{path}`' for path in missed)}." if missed else f" Each of its {len(given)} files was opened."
-    if len(known) < len(records):
-        text += f" There is no record of what {len(records) - len(known)} of the {len(records)} reviewers opened."
-    rest = [path for path in every if path not in given]
-    return text + (f" Left out as generated: {', '.join(f'`{path}`' for path in rest)}." if rest else "")
+    asked, given = (" ".join(record[i] for record in known) for i in (0, 1))
+    checkout = re.escape(Path(run.worktree).name)
+    missed = [path for path in mine if not re.search(rf"(?:(?<![\w./@-])(?:\./)?|{checkout}/){re.escape(path)}(?![\w/-])", asked)
+              and not re.search(rf"(?:\+\+\+ b|--- a)/{re.escape(path)}(?![\w/-])", given)]
+    if missed:
+        unsure = f", as far as the records of {len(known)} of the {len(records)} reviewers show" if len(known) < len(records) else ""
+        text += f" {MISSED} {len(missed)} of its {len(mine)} files{unsure}: {some(missed, 100)}."
+    else:
+        text += f" Each of its {len(mine)} files was opened."
+    rest = [path for path in (run.dir / "changed_files.txt").read_text().splitlines() if path not in mine]
+    return text + (f" Left out, as generated or without changed lines: {len(rest)} files, {some(rest, 5)}." if rest else "")
 
 
-if __name__ == "__main__":
-    print(pairs(int(sys.argv[1])))
+if __name__ == "__main__":  # a PR as `gh pr view` gives it: the pairs it will get. GitHub names 100 files at most.
+    pr = json.load(sys.stdin)
+    print(pairs(pr["additions"] + pr["deletions"] - sum(f["additions"] + f["deletions"] for f in pr["files"] if NOT_WRITTEN.search(f["path"]))))
