@@ -89,7 +89,7 @@ REACH = "Read in 2 areas, with one more pass over the borders between them."
 
 
 def test_what_nobody_opened_is_said_everywhere(big):
-    big.write("answers/opened.json", {"claude": ["a/1.py"], "peer": ["b/1.py"], "shown": ["b/2.py"]})
+    big.write("answers/opened.json", {"claude": ["a/1.py", "old/app.txt"], "peer": ["b/1.py"], "shown": ["b/2.py"]})
     out = big.call("start", URL)
     said = REACH + " Nobody opened 2 of its 5 files: `a/2.py`, `app.txt`. Left out, as generated or without changed lines: 1 files, `uv.lock`."
     assert said in out and "Neither reviewer found anything" in out
@@ -304,6 +304,7 @@ def stacked(world):  # noqa: F811
         world.git("-C", origin, "update-ref", f"refs/pull/{number}/head", heads[8])
     fork = {**above[0], "number": 11, "url": URL.replace("/7", "/11"), "isCrossRepository": True}
     release = {**above[0], "number": 50, "url": URL.replace("/7", "/50"), "title": "release", "headRefName": "main", "baseRefName": "production"}
+    world.write("gh/pr50.json", release)
     other = {**above[0], "number": 12, "url": URL.replace("/7", "/12"), "title": "on main", "headRefName": "other", "baseRefName": "main"}
     back = {**above[0], "number": 13, "url": URL.replace("/7", "/13"), "title": "main into feature", "headRefName": "main"}
     world.write("gh/list.json", [fork, *({"isCrossRepository": False, **pr} for pr in (first, release, other, *above, back))])
