@@ -98,12 +98,15 @@ def comments(url, author):
     return list(first.values())
 
 
-def read(days, owner_repo=""):
-    """[(comment, run)] of what the runs of the last `days` days posted, [(comment, run)] of what they missed, and the runs;
-    all of one repository when it is given."""
+def reviews(days):
+    """The finished runs of the last `days` days, the oldest first."""
     oldest = (datetime.now() - timedelta(days=days)).strftime("%Y%m%d-%H%M%S")
     folders = sorted((p.parent for p in review.RUNS.glob("*/final.md") if review.start_time(p.parent) > oldest), key=review.start_time)
-    runs = [run for run in map(Review, folders) if f"/{owner_repo}/pull/" in run.pr["url"] or not owner_repo]
+    return [Review(folder) for folder in folders]
+
+
+def read(runs):
+    """[(comment, run)] of what these runs posted, and [(comment, run)] of what they missed."""
     by_pr = defaultdict(list)
     for run in runs:
         by_pr[run.pr["url"]].append(run)
@@ -124,7 +127,7 @@ def read(days, owner_repo=""):
                 late = [run for run in its_runs if datetime.strptime(review.start_time(run.dir), "%Y%m%d-%H%M%S").timestamp() < answered and run.saw(comment)]
                 if late and not any(near(f, comment) for run in late for findings in run.findings.values() for f in findings):
                     missed.append((comment, late[-1]))
-    return posted, missed, runs
+    return posted, missed
 
 
 def label(comment):
@@ -143,7 +146,8 @@ def line(comment, run):
 
 
 def score(days):
-    posted, missed, runs = read(days)
+    runs = reviews(days)
+    posted, missed = read(runs)
     table = defaultdict(Counter)
 
     def seen(run):
@@ -179,7 +183,8 @@ reviewer had. A comment that both reviewers found counts for both models.
 
 
 def misses(days):
-    _, missed, runs = read(days)
+    runs = reviews(days)
+    missed = read(runs)[1]
     print(f"""
 {len(missed)} comments of others beside the {len(runs)} reviews of {days} days. An answer confirmed each one, its line was in the diff we read, and
 neither reviewer had a finding near it. This is a list to look at, not a number: some are a matter of taste.

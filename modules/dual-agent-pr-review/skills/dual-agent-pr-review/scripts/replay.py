@@ -19,8 +19,9 @@ SNAPSHOT = ("pr.json", "diff.patch", "changed_files.txt", "comments.json", "comm
 KINDS = {"fixed": "right", "agreed": "right", "declined": "declined"}
 
 
-def known(runs, posted, missed):
+def known(runs):
     """{run: {"right", "declined", "missed": comments}} for the runs with an answer."""
+    posted, missed = score.read(runs)
     answers = {run: {"right": [], "declined": [], "missed": []} for run in runs}
     for comment, run in posted:
         if score.outcome(comment) in KINDS:
@@ -44,7 +45,7 @@ def price(side, model, effort, runs, count):
             else:
                 used += filter(None, [run.read(f"round1/{old}.raw.json").get("total_cost_usd")])
     if not used:
-        return f"not known, since no old review of this repository was done by {model} at {effort} effort"
+        return f"not known, since no old review was done by {model} at {effort} effort"
     each = statistics.median(used)
     return f"about {f'{each * count:,.0f} tokens of the Codex limit' if side == 'codex' else f'${each * count:.2f}'}, going by {len(used)} old reviews"
 
@@ -103,14 +104,14 @@ def replay(side, model, effort, brief, days, last, go):
     if not repo or (brief and not Path(brief).is_file()):
         review.stop("run this in a checkout of the PRs' repository" if not repo else f"no such brief: {brief}")
     owner_repo = review.gh("repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner").strip()
-    posted, missed, runs = score.read(days, owner_repo)
-    answers = known(runs, posted, missed)
+    every = score.reviews(days)
+    answers = known([run for run in every if f"/{owner_repo}/pull/" in run.pr["url"]])
     # The newest first. A brief can be filled again only where `prepare` kept its values.
     chosen = [run for run in reversed(list(answers)) if (run.dir / "round1" / ("values.json" if brief else "claude.prompt.md")).exists()][:last]
     if not chosen:
         review.stop(f"no review of {owner_repo} from the last {days} days has an answer on GitHub and can be run again")
     print(f"\n{len(chosen)} old reviews of {owner_repo}, once more by {model}/{effort}{f' with the brief {brief}' if brief else ''}. "
-          f"Price: {price(side, model, effort, runs, len(chosen))}.")
+          f"Price: {price(side, model, effort, every, len(chosen))}.")
     if not go:
         print("Nothing was started. Add --go once the user agreed to the price.")
         return

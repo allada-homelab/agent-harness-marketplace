@@ -182,7 +182,7 @@ def copy_of(run, name, **pr):
 def test_a_replay_says_its_price_and_starts_nothing(answered):
     copy_of(answered.run, "other-pr7", url=URL.replace("/shop/", "/other/"))
     out = answered.call("replay", "claude", "--model", "big-1")
-    assert "1 old reviews of acme/shop, once more by big-1/medium. Price: about $0.75, going by 1 old reviews." in out and "Nothing was started" in out
+    assert "1 old reviews of acme/shop, once more by big-1/medium. Price: about $0.75, going by 2 old reviews." in out and "Nothing was started" in out
     assert "Price: not known" in answered.call("replay", "claude", "--model", "new-2")
     assert "Price: not known" in answered.call("replay", "claude", "--model", "big-1", "--effort", "max")
     raw = answered.run / "round1/sonnet.raw.json"  # the second reviewer was that model
