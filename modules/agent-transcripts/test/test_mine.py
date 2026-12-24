@@ -1,4 +1,5 @@
-"""transcript-mine's scripted reader, end to end, with stand-ins for `claude` and `uv` on PATH."""
+"""transcript-mine's scripted reader, end to end, with stand-ins for `claude` and `uv` on PATH.
+What follows the reading, the judge and its report, is test_mine_report.py's."""
 
 import json
 import os
@@ -97,6 +98,12 @@ class World:
                                     " ORDER BY id").fetchall()
 
 
+@pytest.fixture(autouse=True)
+def no_report(monkeypatch):
+    monkeypatch.setattr(mn.mine_report, "write", lambda *args, **kwargs: 0)
+    monkeypatch.setattr(mn.mine_report, "JUDGE_DOLLARS", 0)
+
+
 @pytest.fixture
 def world(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
@@ -186,7 +193,8 @@ def test_only_the_users_own_finished_sessions_are_read(world, index, capsys):
     index.user(index.session("no-answer", ended_at="2026-06-02T00:00:00Z"), "hi")
     index.close()
 
-    assert "not read yet: 1 sessions" in run(world, capsys, "--dry-run")
+    out = run(world, capsys, "--dry-run")
+    assert "not read yet: 1 sessions" in out and "then one call that judges them" in out
     assert world.calls() == [] and world.rows() == []
 
 
@@ -352,7 +360,7 @@ def test_a_session_indexed_again_during_the_call_keeps_its_findings(world, index
     world.answers(answer(entry([found(2, "skipping the lint error")]), entry(s="S2")))
     ask = mn.ask
 
-    def ingest_then_ask(text):  # an ingest gives a changed session a new id, and may drop one
+    def ingest_then_ask(*question):  # an ingest gives a changed session a new id, and may drop one
         index.conn.execute("PRAGMA foreign_keys = OFF")
         index.conn.execute("INSERT INTO messages (session_id, ord, native_id, on_main_path, role,"
                            " text) VALUES (999, 1, 'new-first', 1, 'system', 'now kept')")
@@ -361,10 +369,10 @@ def test_a_session_indexed_again_during_the_call_keeps_its_findings(world, index
         index.conn.execute("UPDATE sessions SET id = 999 WHERE id = ?", (s,))
         index.conn.execute("DELETE FROM sessions WHERE native_id = 'gone'")
         index.conn.commit()
-        return ask(text)
+        return ask(*question)
     monkeypatch.setattr(mn, "ask", ingest_then_ask)
 
-    out = run(world, capsys)
+    out = run(world, capsys, rc=1)
 
     index.close()
     assert "dropped" not in out and "1 sessions got no usable answer" in out
@@ -389,7 +397,7 @@ def test_two_runs_at_once_count_a_finding_once(world, index, capsys, change):
     both = [mn.unread(conn, world.store(), None) for _ in range(2)]  # planned before either read
     world.answers(*[answer(entry([found(4, "the test is flaky")]))] * 2)
     for pieces in both:
-        mn.read(conn, world.store(), pieces, args)
+        mn.read(conn, world.store(), pieces, args, 10)
 
     whole = rv.latest_analysis(world.store(), "claude", "one", None)[2]
     assert [f["ord"] for f in whole["went_badly"]] == [2, 4]
@@ -506,7 +514,7 @@ def test_a_run_that_costs_more_than_estimated_still_ends_at_the_limit(world, ind
     index.close()
     world.answers(answer(entry(), cost=5), answer(entry()))
 
-    assert "the next call would pass the $5 limit" in run(world, capsys, "--limit", "5")
+    assert "the next call would pass the limit" in run(world, capsys, "--limit", "5")
     assert len(world.calls()) == 1
 
 
