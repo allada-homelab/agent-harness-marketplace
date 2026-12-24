@@ -2204,6 +2204,8 @@ def full_build(dest_root: Path) -> IngestResult:
         for suffix in ("-wal", "-shm"):
             (dest_root / f"transcripts.db{suffix}").unlink(missing_ok=True)
     # After the swap, so review never waits for it; searches refuse until it is done.
+    print("parsed; building the full-text index, which prints nothing until it is done",
+          file=sys.stderr, flush=True)
     build_fts(dest_root)
     return result
 
@@ -2214,8 +2216,9 @@ def ingest(dest_root: Path, rebuild: bool) -> IngestResult:
     Raises LockBusy when another run holds the lock."""
     with ingest_lock(dest_root):
         if rebuild or needs_full_build(dest_root):
-            print("full build: parsing every file in the cache, not only the changed ones",
-                  file=sys.stderr)
+            print("full build: parsing every file in the cache, not only the changed ones, then"
+                  " building the full-text index; several minutes on a large cache",
+                  file=sys.stderr, flush=True)
             return full_build(dest_root)
         conn = open_db(dest_root)
         result = _ingest_files(conn, dest_root, files_per_commit=1)

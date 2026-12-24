@@ -1,18 +1,57 @@
 ---
 name: transcript-mine
-description: Resumable fan-out analysis of recent agent sessions, newest first (default the last 7 days, or all) — one reader agent per session running transcript-analyze, up to 10 at once, skipping sessions already analyzed — then roll the run up into recurring problems and fixes. Use when the user asks to "mine", "find learnings in" or "review" their sessions, resumes a mining run, or runs /transcript-mine.
+description: Reads every agent session that was not read before, once, and records what went wrong in it, newest first, with one resumable command that prints its cost before it spends anything; then rolls the run up into recurring problems and fixes. Use when the user asks to "mine", "find learnings in" or "review" their sessions, wants the weekly learning run, resumes a mining run, or runs /transcript-mine.
 user-invocable: true
-argument-hint: "[days|all] [--fanout N] [--sub-fanout M] [--run NAME] [--min-human-turns K] [--re-analyze]"
+argument-hint: "[days|all] [--limit DOLLARS] [--allow-paid] [--dry-run]"
 tags: [observability]
 ---
 
 # transcript-mine
 
-Runs the `transcript-analyze` method once per session, in parallel, over a window of
-recent history, and can be stopped and resumed. Every analysis is recorded in `findings.db`
-under one run. Arguments: $ARGUMENTS
+Reads the user's sessions of a window of recent history and records one analysis of each in
+`findings.db`, all under one run, then reports what comes back in several of them. Where the
+`claude` command exists, a script does the reading. Arguments: $ARGUMENTS
 
-| Argument | Default | Meaning |
+## Read the sessions
+
+```bash
+uv run --script ./mine.py [--days DAYS|all] [--limit DOLLARS] [--allow-paid] [--dry-run]
+```
+
+A bare number or `all` in the arguments is `--days` (default 30). Run it in the background: a
+call takes about a minute and a half, and a run that uses the default limit up to 50 minutes.
+It does everything up to the report:
+
+- It refreshes the index first. After an update that changes the parser, that parses every
+  file again and takes several minutes; it says so.
+- It then prints what no analysis covers yet, what this run will read, the cost at list price
+  and which account pays. `--dry-run` stops there. Relay those lines to the user.
+- It reads the newest sessions first, in one `claude -p` call after another, until the next
+  call would pass `--limit` (default 10 dollars). The rest waits for the next run.
+- A session that went on after it was read gives only its new messages.
+- Each call is recorded when it returns, so a stop loses at most the call that was running,
+  and the same command goes on from there. A call that gives nothing usable is skipped and its
+  sessions stay unread; a usage limit stops the run, and so do two such calls in a row. Do not
+  run it again before the reason it printed is gone.
+- It uses the user's claude.ai plan. It stops before it spends anything when an API key, a
+  token or a cloud provider would pay, and after the first call that used paid usage credits,
+  so that one call may be charged. Pass `--allow-paid` only when the user says so.
+
+The reading model gets no tools, MCP servers, plugins or settings, and leaves no session
+behind. Hooks and plugins that an administrator forces on the machine still load. A finding
+whose quote is not in what was read is dropped and counted. The script does not read workers'
+own transcripts, only what their session shows of them; for one such session in depth use the
+`transcript-analyze` skill.
+
+Then go to "Report", with the run id it printed. Exit 1 is a run that stopped early or
+skipped a call; report what it read and the reason. When it says there is no `claude`, read the sessions as follows.
+
+## Without `claude`: dispatch readers
+
+This runs the `transcript-analyze` method once per session, one reader agent each, in
+parallel, and can be stopped and resumed. It takes other settings:
+
+| Setting | Default | Meaning |
 |---|---|---|
 | days (a bare number), or `all` | 7 | sessions whose last activity falls in the last N days; `all` for the whole history |
 | `--fanout N` | 10 | readers running at once; start the next as one returns |
@@ -24,18 +63,13 @@ under one run. Arguments: $ARGUMENTS
 Without `--re-analyze`, a session already analyzed in any run is skipped, unless it was
 active again after that analysis, in which case it is queued again as stale.
 
-Model: readers run on Opus on Claude Code; a reader picks Opus or Sonnet for its children.
-
-**Not Claude? Use `large-default` for every agent you dispatch.** If you are not Claude
-Code (pi, dsh, a local model), readers, children and the synthesizer run on
-`large-default`. Dispatch each with the bare name as `model` (never the route string
+**Use `large-default` for every agent you dispatch**, readers, children and the synthesizer.
+Dispatch each with the bare name as `model` (never the route string
 `list_subagent_models` prints — the harness prepends its provider and a doubled prefix is
 refused).
 
 **Concurrency.** `--fanout` × (1 + `--sub-fanout`) can exceed the harness's limit on
-concurrent agents, and that is expected. Claude Code caps a session at 20 running subagents
-by default, nested children included, so 10 readers with 5 children each can ask for more
-than it allows; other harnesses have their own limit (4 on dsh). A dispatch past the limit is
+concurrent agents (4 on dsh, for example), and that is expected. A dispatch past the limit is
 refused, never queued. Do not retry a refused dispatch: start the next reader only when one
 returns and frees a slot. Readers do refused child work themselves, and wait for every child
 before they return, so a returned reader has freed its children's slots too.
@@ -48,7 +82,7 @@ Echo the settings you resolved before step 1. `corpus.py` is
 `uv run --script ../transcript-analyze/corpus.py` and `review.py` is
 `uv run --script ../transcript-review/review.py`.
 
-## 1. Refresh the index
+### 1. Refresh the index
 
 ```bash
 uv run --script ../transcript-ingest/transcripts.py refresh
@@ -57,7 +91,7 @@ uv run --script ../transcript-ingest/transcripts.py refresh
 It exports every harness, then ingests. An exit of 75 means another ingest is running:
 wait for it, then go on. When resuming, skip this step: the queue is fixed at plan time.
 
-## 2. Plan or resume
+### 2. Plan or resume
 
 - **New run:** `corpus.py mine-plan --run RUN --days DAYS --model <the readers' model>
   --agent <the readers' harness: claude, codex, hermes, agy, pi or dsh>
@@ -78,7 +112,7 @@ The orchestrator never queries sqlite or reads transcripts itself: `mine-plan`,
 `mine-next` and `mine-status` are its only way in. The queue lives in `findings.db`; the
 work dir `<cache>/work/run-<run id>/` holds readers' files, one subdirectory per session.
 
-## 3. Dispatch readers
+### 3. Dispatch readers
 
 ```bash
 corpus.py mine-next --run RUN --n N --brief
@@ -104,7 +138,7 @@ reader before you dispatch any others. Check its work: `mine-status` counts its 
 and `review.py render <native_id> --run-id <run id>` shows specific findings with quotes, not
 filler. If it fails either check, fix the brief or the settings, then dispatch the rest.
 
-## 4. Keep the queue moving
+### 4. Keep the queue moving
 
 A reader replies with one line, `<native_id> rc=<code> <high>/<medium>/<low> <top finding>`;
 `rc` is its `analyzed … --run-id` check, and anything but 0 means it is not done. Whenever a
@@ -118,16 +152,18 @@ line: `mine-status`'s counts and the last reader's top finding. `mine-status --r
 N` lists the N analyzed sessions with the most severe issues, one line each, when you or the
 user want more.
 
-## 5. Report
+## Report
 
-When the queue is empty or the user stops:
+When the reading is done or the user stops it (`review.py` is
+`uv run --script ../transcript-review/review.py`):
 
 1. `review.py themes --run-id <run id>`: report its outcomes, problem groups and top
    recommendations.
 2. Dispatch one synthesizer (Opus on Claude Code, `large-default` elsewhere) with
    `./references/synthesis-brief.md`, filling in the run id, `review.py`'s absolute path,
-   the run's session ids (`mine-status --run RUN --ids`, pasted as printed) and the
-   standing instructions paths. Check the best evidence of
+   the run's session ids and the standing instructions paths. The ids come from
+   `mine-status --run RUN --ids`, or after `mine.py` from `review.py learn-queue --run-id
+   <run id> --limit 100`, which lists the sessions with a high or medium issue, worst first. Check the best evidence of
    every cluster you report with `review.py expand` before reporting it, and report the
    ranked clusters and the run's critique bullets.
 3. `review.py render <native_id> --run-id <run id>` shows any one session's report when the

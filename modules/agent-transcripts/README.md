@@ -9,8 +9,8 @@ and builds the derived sqlite index over them (`transcripts.py refresh` does bot
 questions about tool use, sessions and activity across harnesses, `transcript-sweep`
 scans it for sessions worth a closer look, `transcript-review` judges those sessions one
 at a time, `transcript-analyze` reads one whole session and writes an analysis of it,
-`transcript-mine` runs that analysis over every recent session, newest first, one reader
-per session,
+`transcript-mine` reads every session that was not read before, once, newest first, and
+records what went wrong in it,
 `transcript-learn` turns what sessions taught into changes to each repo's agent knowledge,
 and the optional `transcript-decide` labels turns and sessions with a decision model.
 The raw files are
@@ -99,10 +99,17 @@ context.
 
 ## The mining run
 
-`transcript-mine` runs the analysis over a window of history: the last seven days by
-default (`/transcript-mine 14`, or `all`), one reader agent per main session, newest last
-activity first, up to `--fanout` (default 10) at once, each with up to `--sub-fanout`
-(default 5) children. `corpus.py mine-plan` queues the run once in `findings.db` (sessions
+`transcript-mine` reads every main session of a window of history (the last 30 days by
+default; `/transcript-mine 14`, or `all`) that no recorded analysis covers yet. Its `mine.py`
+is one command: it refreshes the index, prints the amount, the cost and who pays, then has
+Sonnet read the sessions through `claude -p`, one call after another, up to a dollar limit.
+Each analysis stores the ids of the messages it covers (`session_analyses.read_after` and
+`read_to`), so a stopped run goes on where it stopped, and a session that went on later gives
+only its new messages; reports join the parts. The skill has the options and the stop rules.
+
+Where there is no `claude` command, the skill dispatches one reader agent per session instead,
+over the last seven days, up to `--fanout` (default 10) at once, each with up to
+`--sub-fanout` (default 5) children. `corpus.py mine-plan` queues the run once in `findings.db` (sessions
 with at least two human turns and one assistant message, none active in the last hour, and
 none already analyzed in any run unless it was active again after its analysis or
 `--re-analyze` is given; sessions the sweep or review flagged go first),

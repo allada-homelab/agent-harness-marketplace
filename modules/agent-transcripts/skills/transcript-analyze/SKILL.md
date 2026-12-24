@@ -13,8 +13,7 @@ analysis whose quotes are not in the session or whose pages were not all read, r
 recorded analysis as a report, and rolls analyses up. Every command below is
 `uv run --script ../transcript-review/review.py`, shortened to `review.py`.
 
-To analyze many sessions, use the `transcript-mine` skill: it runs this method once per
-session, in parallel.
+To go through many sessions, use the `transcript-mine` skill.
 
 | Argument | Default | Meaning |
 |---|---|---|
