@@ -2,8 +2,8 @@
 
 ## Attack it first
 
-Write the plan to `plan.md` in the run folder. Then argue against it, once, before the user
-sees it:
+With more than about five items, write the plan to `plan.md` in the run folder.
+Then argue against it, once, before the user sees it:
 
 - What makes this useless or annoying the second time it runs?
 - Which item fixes a problem that happened once? Which one adds a step to every

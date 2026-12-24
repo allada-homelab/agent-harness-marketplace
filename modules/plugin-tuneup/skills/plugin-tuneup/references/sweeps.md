@@ -32,8 +32,9 @@ Passes 1 and 4 of `analysis.md`: whether shipped features are used, and the
 journeys. From pass 3, only the user stepping in, workarounds, waits, and times
 when the plugin should have been used and was not. Then:
 
-1. **What did the user do by hand,** right before or after the plugin? The best
-   feature is often the step next to it.
+1. **What did the user do by hand,** right before or after the plugin, or in
+   its place (`evidence --instead`)? The best feature is often the step next to
+   it.
 2. **What is new underneath?** Read what the harness, the programs and the
    services it uses added since the last run, in their current documentation
    and release notes. Something the plugin does itself may now be built in.
@@ -47,8 +48,8 @@ marked so. Order the plan by how often it helps, not by how clever it is.
 
 ## Several plugins
 
-The user names them, or says `all`: every plugin that `plugin-tuneup status`
-lists. Say how many that is and how many agents it takes, and ask first when it
+The user names them, or says `all`: every plugin that had a run, as
+`plugin-tuneup status` lists first. Say how many that is and how many agents it takes, and ask first when it
 is more than six agents.
 
 1. `begin` each with the same `--only`, and do step 2 and 3 for each. They do

@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
 """plugin-tuneup: the facts and the memory behind the plugin-tuneup skill.
 
-A target is a plugin's name, `<plugin>/<skill>` for one skill of a plugin that holds several tools,
+A target is a plugin's name, `<plugin>/<skill>` or `<plugin>:<skill>` for one skill of a plugin that holds several tools,
 `<plugin>@<marketplace>` when two marketplaces have it, or the path of a plugin folder.
 
   plugin-tuneup show <target>        what it is made of, whether its versions agree, what ties it to one person or machine
-  plugin-tuneup evidence <target>    how it did in real sessions: uses and failures per version, failures grouped
+  plugin-tuneup evidence <target>    how it did in real sessions: uses and failures per version, failures grouped, what came
+                                     after a hook's block; --instead "<regex>" finds commands that did its job without it
   plugin-tuneup around <file> <time>  read a session around a moment that evidence printed
   plugin-tuneup begin <target>       start a run, or go on with an open one: what earlier runs shipped, left open, settled
   plugin-tuneup add <target> <kind> "<title>" [--evidence E]      record a finding; refuses one that is known already
-  plugin-tuneup set <target> <id>... <status> [--why W] [--evidence E] [--version V] [--pr URL]
+  plugin-tuneup set <target> <id>... <status> [--why W] [--evidence E] [--version V] [--pr URL] [--title T]
   plugin-tuneup measure <target> "<name>" <value> --how "<how it was counted>"
   plugin-tuneup finish <target>      close the run
-  plugin-tuneup status [<target>]    every plugin that had a run, or everything recorded about one
+  plugin-tuneup status [<target>]    every plugin that had a run and, by use, those that had none; or all recorded about one
 
 Evidence reads Claude Code's transcripts. The ledger is one JSON file per target under $PLUGIN_TUNEUP_HOME, else $XDG_STATE_HOME/plugin-tuneup."""
 import argparse
@@ -32,9 +33,16 @@ KINDS = ("bug", "improvement", "feature", "journey", "sharing")
 # status: what `set` must be told with it
 STATUSES = {"found": None, "confirmed": "evidence", "refuted": "why", "approved": "why", "dropped": "why", "later": "why",
             "shipped": "version", "works": "evidence", "failed": "evidence"}
+SAID = {"why": "the user's words or the reason; added to what is there", "evidence": "where it was seen; added to what is there",
+        "version": "the version that has it", "pr": "its pull request; with one, an open item counts as built", "title": "a better title"}
 SETTLED = ("dropped", "refuted")
 SWEEPS = ("bugs", "features")   # a run that looks for one thing
-FIRST_WINDOW = 14   # days of sessions a first run looks at
+WINDOW = 30   # days of sessions a first run looks at
+
+
+# Variables that the harness or the shell sets for everyone.
+GIVEN = {"ARGUMENTS", "CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_ROOT", "CLAUDE_PROJECT_DIR", "CLAUDE_SKILL_DIR", "HOME", "PATH", "RANDOM", "SECONDS",
+         "TMPDIR"}
 
 
 class Fail(Exception):
@@ -50,8 +58,13 @@ def state_dir():
                 or Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "plugin-tuneup")
 
 
-def now():
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+def now(days_ago=0):
+    return (datetime.now(timezone.utc) - timedelta(days=days_ago)).isoformat(timespec="seconds")
+
+
+def day(when):
+    """The user's own date of a recorded time, which is in UTC."""
+    return str(datetime.fromisoformat(when).astimezone().date())
 
 
 def read_json(path):
@@ -72,7 +85,7 @@ class Target:
             self.root, self.part = Path(text).expanduser().resolve(), None
             self.name = self.key = read_json(self.root / ".claude-plugin/plugin.json").get("name") or self.root.name
             return
-        whole, _, self.part = text.partition("/")
+        whole, _, self.part = text.replace(":", "/", 1).partition("/")
         self.name, _, market = whole.partition("@")
         installed = {k: v for k, v in installed_plugins().items() if k.partition("@")[0] == self.name}
         if market:
@@ -126,7 +139,7 @@ TEXT = {".md", ".py", ".sh", ".js", ".mjs", ".ts", ".tsx", ".json", ".yaml", ".y
 
 
 def is_test(rel):
-    return bool({"test", "tests", "__tests__"} & set(rel.parts[:-1])) or re.search(r"(^test_|_test\.|\.test\.)", rel.name)
+    return bool({"test", "tests", "__tests__"} & set(rel.parts[:-1])) or re.search(r"(^test[_.]|_test\.|\.test\.)", rel.name)
 
 
 def tied_to(target):
@@ -141,9 +154,11 @@ def tied_to(target):
     others.pop(target.root.name, None)
     commands = {c.name: name for name, root in others.items() for c in (root / "bin").glob("*")
                 if c.name not in target.commands()}
+    read = r"(?:environ(?:\.get)?[\[(]\s*[\"']|process\.env\.)"
     looks = [("this person", re.compile("|".join(map(re.escape, sorted(me))) or r"(?!)", re.I)),
              ("a private path or address", re.compile(
                  r"/(?:Users|home)/[a-z][\w.-]+|(?<![\w/])~/[\w.][\w./-]*|\b(?:10|192\.168|172\.(?:1[6-9]|2\d|3[01]))(?:\.\d{1,3}){2,3}\b")),
+             ("a Slack channel or person", re.compile(r"\b[CDGUW]0[A-Z0-9]{7,10}\b")),
              ("another plugin", re.compile(
                  r"(?<![\w/-])(?:" + "|".join(map(re.escape, sorted(others, key=len, reverse=True))) + r"):[a-z][\w-]+"
                  if others else r"(?!)")),
@@ -151,16 +166,33 @@ def tied_to(target):
                  r"(?<![\w/.-])(?:" + "|".join(map(re.escape, sorted(commands, key=len, reverse=True))) + r")(?= [a-z<-])"
                  if commands else r"(?!)")),
              ("a program", re.compile(r"(?:(?<=^)|(?<=[`\"'(|;&]))\s*(" + "|".join(TOOLS) + r")(?=[ \"'`]\S*)", re.M)),
-             ("an environment variable", re.compile(r"(?:environ(?:\.get)?[\[(]\s*[\"']|process\.env\.|\$\{?)([A-Z][A-Z0-9_]{3,})"))]
-    out = defaultdict(lambda: defaultdict(list))
+             ("an environment variable", re.compile(rf"(?:{read}|\$\{{?)([A-Z][A-Z0-9_]{{3,}})"))]
+    # A name that a script or a page sets is its own, unless it is read or asked for before that: `X="${X:-5}"`, `[ -z "$X" ]`.
+    sets = re.compile(r"(?:^|[\s;&(`])([A-Z][A-Z0-9_]{3,})=|\b(?:for|read(?: -\w+)*) ([A-Z][A-Z0-9_]{3,})\b"
+                      r"|^\s*\w+ ([A-Z][A-Z0-9_]{3,}) [\"']?\$(?!\{?\3\b)")   # the last: `put NAME "$value"`, a script that prints its variables
+    asks = re.compile(rf"\b([A-Z][A-Z0-9_]{{3,}})=[\"']?\$\{{?\1\b|\$\{{([A-Z][A-Z0-9_]{{3,}}):?[-=?+]|-[zn] [\"']?\$\{{?([A-Z][A-Z0-9_]{{3,}})|{read}([A-Z][A-Z0-9_]{{3,}})")
+    own, taken = set(), set()   # own: what scripts set. A page's own names count only in that page.
+    pages, out = {}, defaultdict(lambda: defaultdict(list))
     for path in target.files():
         rel = path.relative_to(target.root)
         if path.suffix not in TEXT or is_test(rel) or path.name in ("LICENSE", "plugin.json", "package.json"):
             continue
+        here, page = set(), path.suffix in (".md", ".txt")
         for n, line in enumerate(path.read_text(errors="replace").splitlines(), 1):
+            taken |= {m[m.lastindex] for m in asks.finditer(line)} - here
+            here |= set() if page and "export " in line else {m[m.lastindex] for m in sets.finditer(line)}
             for what, pattern in looks:
                 for m in pattern.finditer(line):
                     out[what][m[m.lastindex or 0].strip()].append(f"{rel}:{n}")
+        if page:
+            pages[str(rel)] = here
+        else:
+            own |= here
+    variables = out.pop("an environment variable", {})
+    for name, places in variables.items():
+        places = [p for p in places if name in taken or name not in own | pages.get(p.rpartition(":")[0], set())]
+        if places and name not in GIVEN:
+            out["an environment variable"][name] = places
     return out
 
 
@@ -211,22 +243,133 @@ def show(target):
 
 # ---- evidence
 
-NOT_TYPED = re.compile(r"\s*(<|Caveat:|Another Claude session|\[Request interrupted|\[SYSTEM NOTIF|Base directory for this|This session is being)")
+NOT_TYPED = re.compile(r"\s*(<(?!command-)|Caveat:|Another Claude session|\[Request interrupted|\[SYSTEM NOTIF|Base directory for this|This session is being)")
 
 
-def patterns(target):
-    """(regex of a shell command that runs the target, regex of a path that names its version)"""
-    name, part = re.escape(target.name), target.part
-    starts = r"(?:^|[;&|(]|\b(?:then|do|else|time|timeout \S+)\s)\s*(?:\w+=\S*\s+)*"
-    script = rf"(?:python3?|sh|bash|node|uv run(?: --script)?)\s+[\"']?\S*/{name}/\d[^/\s]*/" + (rf"skills/{re.escape(part)}/" if part else "")
-    commands = [] if part else target.commands()
-    ran = "|".join([*(re.escape(c) + r"(?=\s|$)" for c in commands), script])
-    return re.compile(f"{starts}(?P<ran>{ran})", re.M), re.compile(rf"/{name}/(\d[\w.+-]*)/")
+SHELL = r"(?:.*/)?(?:ba|z|da)?sh"
+# How a shell command starts a program: words that only lead to it, those of their options that take a value, and those that start nothing.
+STARTER = re.compile(rf"if|while|until|then|do|else|elif|!|\{{|\.|eval|exec|command|source|{SHELL}|(?:.*/)?(?:time|env|nohup|xargs|g?timeout|sudo|nice"
+                     r"|caffeinate|direnv|uv|node|python[\d.]*)")
+VALUED = re.compile(r"uv --(?:with|with-requirements|project|directory|from|python|extra|group|env-file)|\w*sh -\w*o|xargs -[ILPdns]|env -u"
+                    r"|python[\d.]* -[WX]|g?timeout -[ks]|nice -n|sudo -u|direnv exec")
+STARTS_NOTHING = re.compile(r"\w*sh -n|node (?:--check|-[cep])|python[\d.]* -[cm]|\S+ -|command -[vV]")
+# What a shell command is made of, outside double quotes and inside them.
+OUTSIDE = re.compile(r"""(?P<space>(?:\\\n|[^\S\n])+|\#[^\n]*)|(?<!<)<<-?[ ]*(?P<quote>["']?)\\?(?P<until>[A-Za-z_][\w.-]*)(?P=quote)"""
+                     r"""|(?P<sign>[;&|()`"\n])|(?P<text>(?:\\.|'[^']*'|[<>]&|&>|<<<|(?!<<-?[ ]*["'\\A-Za-z_])[^\s;&|()`"'\\])+)""", re.S)
+INSIDE = re.compile(r"""(?P<space>(?!))|(?P<until>(?!))|(?P<sign>["`]|\$\()|(?P<text>(?:\\.|[^"`\\$]|\$(?!\())+)""", re.S)
+IMPORTED = re.compile(r"""\b(?:from|import|require\()\s*["']([^"'\s]+)["']""")   # a script that builds on one of the plugin's
+SETS = re.compile(r"""(?:^|[;&\s])(\w+)=(?:"([^"$\\]*)"|'([^']*)'|([^\s;&"'$]+))""")
+
+
+def spelled_out(command):
+    """The command with the variables that it sets itself filled in, so that `S=/path; $S/run.sh` says what it runs."""
+    command = re.sub(r"\$(?:HOME\b|\{HOME\})", "~", command)
+    done = set()
+    while found := next((m for m in SETS.finditer(command) if m[1] not in done), None):   # one can be made from another
+        name, value = found[1], found[found.lastindex]
+        done.add(name)
+        used = rf"\$(?:{name}\b|\{{{name}\}})"
+        command = value.join(re.split(rf'"{used}"|{used}', command))
+    return command
+
+
+def programs(command):
+    """The programs that a shell command starts, each as a list with its arguments. Quoted text and what goes into a file are none."""
+    words, open_, quoted = [], False, False   # of the command being read; whether its last word goes on; inside double quotes
+    outer, documents, at = [], [], 0          # what goes on after a `)`; here-documents that begin on the next line
+
+    def add(text):
+        words[-1 if open_ else len(words):] = [(words[-1] if open_ else "") + text]
+
+    while at < len(command):
+        m = (INSIDE if quoted else OUTSIDE).match(command, at)
+        at = m.end() if m else at + 1
+        if not m or m["space"]:   # a quote that nothing closes is skipped
+            open_ = open_ and not m
+        elif m["until"]:
+            documents.append((m["until"], any(re.fullmatch(SHELL, w) for w in words)))
+            open_ = False
+        elif m["text"]:
+            add(re.sub(r"""\\(["$`\\])""" if quoted else r"\\(.)|'([^']*)'", lambda x: "".join(filter(None, x.groups())), m["text"], flags=re.S))
+            open_ = True
+        elif m["sign"] == '"':
+            add("")
+            open_, quoted = True, not quoted
+        elif m["sign"] in ("$(", "(", "`") and not (m["sign"] == "`" and outer and outer[-1][0] == "`"):
+            before = words[-1][-1:] if open_ else ""
+            kind = m["sign"] if m["sign"] != "(" else "=" if before == "=" else "$(" if before in ("$", "<", ">") and before else "("
+            if kind == "(":   # a group, or the name of a function
+                yield from started(words)
+                words, open_ = [], False
+            outer.append((kind, words, open_, quoted))
+            words, open_, quoted = [], False, False
+        elif m["sign"] in (")", "`"):
+            if not outer:   # a pattern of `case`
+                words, open_ = [], False
+                continue
+            kind, *rest = outer.pop()
+            if kind != "=":   # a list of values
+                yield from started(words)
+            words, open_, quoted = rest
+            if kind != "(":
+                add("$()")
+                open_ = True
+        elif not (outer and outer[-1][0] == "="):
+            yield from started(words)
+            words, open_ = [], False
+            while m["sign"] == "\n" and documents:
+                until, runs = documents.pop(0)   # commands only when a shell reads it
+                end = re.compile(rf"^\t*{re.escape(until)}$", re.M).search(command, at)
+                if runs:
+                    yield from programs(command[at:end.start() if end else None])
+                at = end.end() if end else len(command)
+    for rest in (words, *(o[1] for o in outer)):
+        yield from started(rest)
+
+
+def started(words):
+    """The program that the words of one simple command come to, behind `timeout 60`, `X=1`, `bash` and the like."""
+    by, value = "", False   # what leads to it, and whether the next word is the value of an option
+    for n, word in enumerate(words):
+        if value:
+            value = False
+        elif by and VALUED.fullmatch(f"{by} {word}"):
+            value = True
+        elif by.endswith("sh") and re.fullmatch(r"-\w*c", word):
+            yield from programs(" ".join(words[n + 1:n + 2]))
+            return
+        elif by and STARTS_NOTHING.fullmatch(f"{by} {word}"):   # a check, code, a module, or a question where it is
+            return
+        elif STARTER.fullmatch(word):
+            by = word.rsplit("/", 1)[-1]
+        elif not re.match(r"\w+=", word) and not (by and re.fullmatch(r"-.*|[\d.]+[smhd]?|run", word)):
+            yield [word, *words[n + 1:]]
+            return
+
+
+def scripts_of(names):
+    """The path of a file in an installed copy of one of these plugins."""
+    either = "|".join(map(re.escape, names))
+    return re.compile(rf"(?:.*/(?P<a>{either})/\d[^/]*|.*/plugins/marketplaces/(?:.*?/)?(?P<b>{either}))/(?:skills/(?P<skill>[^/]+)/)?.+")
+
+
+def ran(command, scripts, commands):
+    """[(plugin, skill or None, what it ran)]: what a shell command starts of the plugins with these scripts and {command: plugin}."""
+    found = []
+    for words in [*programs(command), *([path] for path in IMPORTED.findall(command))]:
+        if m := scripts.fullmatch(words[0]):
+            found.append((m["a"] or m["b"], m["skill"], " ".join(words)))
+        elif words[0] in commands:
+            found.append((commands[words[0]], None, " ".join(words)))
+    return found
 
 
 def installs(target):
-    """[(time, version)] of the versions in the plugin cache, oldest first"""
-    return sorted((datetime.fromtimestamp(p.stat().st_mtime, timezone.utc).isoformat(timespec="seconds"), p.name)
+    """[(time, version)] of the versions in the plugin cache, oldest first. The time is a file's: the folder's own changes
+    when the version is replaced, because Claude Code then leaves a mark in it."""
+    def came(folder):
+        return next(f for f in (folder / ".claude-plugin/plugin.json", folder / "package.json", folder) if f.exists()).stat().st_mtime
+    return sorted((datetime.fromtimestamp(came(p), timezone.utc).isoformat(timespec="seconds"), p.name)
                   for p in (target.root.parent if target.repo is not None else target.root).glob("[0-9]*") if p.is_dir())
 
 
@@ -250,7 +393,7 @@ def text_of(content):
     return "\n".join(b.get("text") or "" for b in content or [] if isinstance(b, dict))
 
 
-HOOK_ERROR = re.compile(r"(\w+(?::\w+)?) hook error: \[[^\]]*\]:?\s*")
+HOOK_ERROR = re.compile(r"(\w+(?::\w+)?) hook error: (?:\[[^\]]*\]:?\s*)?")   # a block names the hook's number, a denial does not
 
 
 def unwrap(said):
@@ -265,21 +408,80 @@ def unwrap(said):
     return " ".join(said) if isinstance(said, list) else str(said)
 
 
+TYPED = re.compile(rb'"type":\s*"(?:user|queued_command)"')
+SLASH = re.compile(r"\s*(?:<command-message>[^<]*</command-message>\s*)?<command-name>/?([^<\s]+)</command-name>")
+
+
+def message_of(row):
+    """(who, words) of a message to the agent: `user` typed it, a `script`, a `schedule` or the `harness` sent it. ("", "") for other rows."""
+    content, queued = (row.get("message") or {}).get("content"), row.get("attachment") or {}
+    source, turn = row.get("promptSource"), row.get("turnOrigin")
+    if queued.get("type") == "queued_command":   # it came while the agent worked
+        origin = queued.get("origin")
+        content, source = queued.get("prompt"), "queued" if (origin.get("kind") if isinstance(origin, dict) else origin) == "human" else "system"
+    elif row.get("type") != "user":
+        return "", ""
+    said = text_of(content).strip()
+    if not said or row.get("isSidechain"):
+        return "", ""
+    if row.get("wakeupSource") or turn == "scheduled":
+        return "schedule", said
+    if turn == "sdk" or source == "sdk" and turn != "human":
+        return "script", said
+    typed = source in ("typed", "queued", "sdk") or not source and turn in (None, "human") and not NOT_TYPED.match(said)
+    return "user" if typed and not row.get("isMeta") else "harness", said
+
+
+def came_next(lines, n, ident):
+    """The tool the agent used after its call `ident` was blocked, which line `n` of the transcript says."""
+    def calls(line):
+        if b'"tool_use"' in line:
+            with contextlib.suppress(ValueError):
+                message = json.loads(line).get("message") or {}
+                for block in message.get("content") or []:
+                    if isinstance(block, dict) and block.get("type") == "tool_use":
+                        yield message.get("id"), block["id"], (block.get("name"), block.get("input") or {})
+
+    # The call itself can stand after the line that says it was blocked.
+    blocked = next((c for line in lines if ident.encode() in line for c in calls(line) if c[1] == ident), (None,) * 3)
+    for line in lines[n + 1:]:
+        for message, call, asked in calls(line):
+            if call == ident or message and message == blocked[0]:   # asked for in the same breath, before it knew
+                continue
+            return "the same call again" if asked == blocked[2] else asked[0]
+        if TYPED.search(line):
+            with contextlib.suppress(ValueError):
+                who, said = message_of(json.loads(line))
+                if who not in ("", "harness") or said.startswith("[Request interrupted"):
+                    break
+    return "nothing more in that turn"
+
+
 def scan(job):
-    """What one transcript file says about the target: (calls {id: call}, prompts {id: (time, text)},
-    hooks {id: (time, version, what it did, text)}, tuning it now?)"""
-    path, since, name, part, ran, versioned, commands, installed, marks = job
+    """What one transcript file says about the target."""
+    path, since, name, part, versioned, commands, installed, (scripts, texts), instead = job
     needles = [w.encode() for w in {name, *commands}]
     data = Path(path).read_bytes()
-    scripts, texts = marks
-    calls, prompts, hooks, tuning, version = {}, {}, {}, False, None
-    if not any(w in data for w in needles) and not (texts and b"hook" in data):
-        return path, calls, prompts, hooks, tuning
-    wanted = f"{name}:{part}" if part else f"{name}:"
+    calls, prompts, replies, hooks, by_hand = {}, {}, {}, {}, {}
+    seen = {"path": path, "calls": calls, "prompts": prompts, "replies": replies, "hooks": hooks, "by hand": by_hand,
+            "tuning": False, "scripted": False}
+    if not instead and not any(w in data for w in needles) and not (texts and b"hook" in data):
+        return seen
+    version = "?"
     if began := re.search(rb'"timestamp":\s*"([^"]+)', data):   # a session keeps the version it started with
-        version = next((v + "?" for at, v in reversed(installed) if at < began[1].decode()), "?")
-    for line in data.splitlines():
-        if b"tool_result" not in line and b'"hook_' not in line and not any(w in line for w in needles):
+        version = next((v + "?" for at, v in reversed(installed) if at < began[1].decode()),
+                       f"before {installed[0][1]}" if installed else "?")
+    if entry := re.search(rb'"entrypoint":\s*"([\w-]+)"', data):
+        seen["scripted"] = entry[1].startswith(b"sdk")
+
+    def ours(skill):
+        return skill in (part or name, f"{name}:{part}") or not part and skill.startswith(f"{name}:")
+
+    installed_at, theirs = scripts_of([name]), {} if part else dict.fromkeys(commands, name)
+    lines, used, stopped = data.splitlines(), False, False   # used: since the user's last message
+    for n, line in enumerate(lines):
+        if (b"tool_result" not in line and b'"hook_' not in line and not any(w in line for w in needles)
+                and not (instead and b'"tool_use"' in line) and not (used and TYPED.search(line))):
             continue
         try:
             row = json.loads(line)
@@ -288,55 +490,75 @@ def scan(job):
         kind, when = row.get("type"), row.get("timestamp") or ""
         if kind not in ("user", "assistant", "attachment"):
             continue
-        if b"plugins/cache" in line and (seen := versioned.search(line.decode(errors="replace"))):
-            version = seen[1]
+        if b"plugins/cache" in line and (found := versioned.search(line.decode(errors="replace"))):
+            version = found[1]
         if when < since:
             continue
-        if kind == "attachment":
+        content = (row.get("message") or {}).get("content")
+        who, words = message_of(row)
+        if kind == "attachment" and not who:
             hook = row.get("attachment") or {}
             said = hook.get("blockingError") or hook.get("content") or hook.get("stdout") or hook.get("stderr")
             if not said or not str(hook.get("type")).startswith("hook_"):
                 continue
-            said = unwrap(said)
+            said, ident = unwrap(said), hook.get("toolUseID") or row.get("uuid")
             if any(x in str(hook.get("command")) for x in scripts) or any(x in said for x in texts):
                 did = "blocked" if "blocking" in hook["type"] else "failed" if hook.get("exitCode") else "said"
-                hooks[hook.get("toolUseID") or row.get("uuid")] = (when, version, f"{hook.get('hookName') or hook.get('hookEvent')} {did}", said)
+                hooks[ident] = {"when": when, "version": version, "did": f"{hook.get('hookName') or hook.get('hookEvent')} {did}", "text": said,
+                                "ms": hook.get("durationMs"), "next": came_next(lines, n, ident) if did == "blocked" else None}
             continue
-        content = (row.get("message") or {}).get("content")
-        if kind == "user" and not row.get("isMeta") and not row.get("isSidechain"):
-            said = text_of(content)
-            if said and any(w.decode() in said for w in needles) and not NOT_TYPED.match(said):
-                prompts[row.get("uuid")] = (when, " ".join(said.split()))
+        typed = SLASH.match(words)
+        if typed and ours(typed[1]):   # no tool call is written for it
+            calls[row.get("uuid")] = {"when": when, "what": typed[1], "version": version, "error": None, "scheduled": who == "schedule"}
+            args = re.search(r"<command-args>(.*?)</command-args>", words, re.S)
+            words = f"/{typed[1]} {args[1] if args else ''}"
+        elif typed:   # a command of something else, such as /clear, says nothing about this one
+            who = ""
+        stopped |= used and words.startswith("[Request interrupted")
+        if who == "user" and not seen["scripted"]:
+            said = ("(stopped it) " if stopped else "") + " ".join(words.split())
+            if any(w.decode() in words for w in needles):
+                prompts[row.get("uuid")] = (when, said)
+            elif used:
+                replies[row.get("uuid")] = (when, said)
+            used = stopped = False
+        used |= bool(typed and ours(typed[1]))
         for block in content if isinstance(content, list) else []:
             if block.get("type") == "tool_use":
                 given = block.get("input") or {}
-                command = str(given.get("command") or "")
+                command = spelled_out(str(given.get("command") or ""))
                 skill = str(given.get("skill") or given.get("subagent_type") or "")
-                tuning |= skill.startswith("plugin-tuneup") or bool(re.search(r"plugin-tuneup (begin|finish)\b", command))
-                if skill.startswith(wanted) or skill == (part or name):
+                seen["tuning"] |= "tuneup" in command and bool(re.search(rf"\b(?:begin|add|set|finish) [\"']?{re.escape(name)}(?![\w-])", command))
+                if ours(skill):
                     what = skill
-                elif m := ran.search(command):
-                    what = " ".join(command[m.start("ran"):].split("\n")[0].split())
+                elif mine := next((what for _, of, what in ran(command, installed_at, theirs) if not part or of == part), None):
+                    what = mine
                 elif block.get("name", "").startswith(f"mcp__plugin_{name}_"):
                     what = block["name"]
                 else:
+                    if instead and (m := instead.search(command or block.get("name", ""))):
+                        by_hand[block["id"]] = (when, m[0])
                     continue
                 calls[block["id"]] = {"when": when, "what": what, "version": version, "error": None}
+                used = True
             elif block.get("type") == "tool_result" and block.get("is_error"):
-                error = text_of(block.get("content")) or "error"
-                if block.get("tool_use_id") in calls:
-                    calls[block["tool_use_id"]]["error"] = error
+                error, ident = text_of(block.get("content")) or "error", block.get("tool_use_id")
+                if ident in calls:
+                    calls[ident]["error"] = error
                 if (m := HOOK_ERROR.match(error)) and any(x in error for x in texts):
-                    hooks[block.get("tool_use_id")] = (when, version, f"{m[1]} blocked", error[m.end():])
-    return path, calls, prompts, hooks, tuning
+                    hooks[ident] = {"when": when, "version": version, "did": f"{m[1]} blocked", "text": error[m.end():],
+                                    "ms": None, "next": came_next(lines, n, ident)}
+    return seen
 
 
 def short(what):
-    """The command without its paths and values, so that equal uses count as one."""
-    words = [w.rsplit("/", 1)[-1] if "/" in w else w for w in what.split()]
+    """The command without its paths and values, so that equal uses count as one. A script carries the name of its skill."""
+    words = what.split()
     if words[1:2] == ["-C"]:
         del words[1:3]
-    return " ".join(words[:2])
+    skill = re.search(r"/skills/([\w-]+)/", words[0])
+    first = (skill[1] + "/" if skill else "") + words[0].rsplit("/", 1)[-1]
+    return " ".join([first, *(w for w in words[1:2] if re.fullmatch(r"[a-z][\w-]*", w))])
 
 
 def alike(text):
@@ -353,64 +575,107 @@ def reason(error, command):
     return code + alike((own or bad or lines[-1:] or [""])[0])[:140]
 
 
-def groups(rows, most):
-    """Print {what: [(time, place)]}, the ones seen in most sessions first, each with its newest place."""
+def session_of(path):
+    """The session that a transcript file belongs to: its own, or that of the subagent's parent."""
+    return str(path).split("/subagents/")[0].removesuffix(".jsonl")
+
+
+def transcripts(projects, since):
+    """The files written to since then, each as the place it has under `projects`."""
+    stamp = datetime.fromisoformat(since).timestamp()
+    # Folder names begin with a dash, like an option, so a place begins with a dot.
+    return [f"./{p.relative_to(projects)}" for p in projects.rglob("*.jsonl") if p.stat().st_mtime >= stamp]
+
+
+def groups(rows, most, notes=None):
+    """Print {what: [(time, place)]}, the ones seen in most sessions first, each with its newest place and its note."""
     def sessions(found):
-        return len({place.split("/subagents/")[0].removesuffix(".jsonl") for _, place in found})
+        return len({session_of(place) for _, place in found})
     for what, found in sorted(rows.items(), key=lambda r: (-sessions(r[1]), -len(r[1])))[:most]:
-        print(f"  {len(found)}x in {sessions(found)} session(s) {what}\n      {max(found)[1]} {max(found)[0]}")
+        print(f"  {len(found)}x in {sessions(found)} session(s) {what}\n      {max(found)[1]} {max(found)[0]}"
+              + (f"\n      {notes[what]}" if notes and what in notes else ""))
     if len(rows) > most:
         print(f"  {len(rows) - most} more kinds")
 
 
-def evidence(target, since, excluded, projects):
-    stamp = datetime.fromisoformat(since).timestamp()
-    every = [p for p in projects.rglob("*.jsonl") if p.stat().st_mtime >= stamp]
-    same = (since, target.name, target.part, *patterns(target), [] if target.part else target.commands(), installs(target), hook_marks(target))
-    calls, prompts, hooks, left_out = {}, {}, {}, set()
+TEMPORARY = re.compile(r"\./(?:-private)?-(?:tmp|var-folders)[-/]")   # the folder of a session is named after where it ran
+
+
+def evidence(target, since, excluded, projects, instead=None):
+    every = transcripts(projects, since)
+    same = (since, target.name, target.part, re.compile(rf"/{re.escape(target.name)}/(\d[\w.+-]*)/"), target.commands(), installs(target), hook_marks(target), instead)
+    rows, worked_on, tests, scripted = {"calls": {}, "prompts": {}, "replies": {}, "hooks": {}, "by hand": {}}, set(), set(), set()
     with ProcessPoolExecutor() as pool:
-        for path, found, said, acted, tuning in pool.map(scan, [(str(p), *same) for p in every], chunksize=8):
-            place = f"./{Path(path).relative_to(projects)}"   # folder names begin with a dash, like an option
-            session = place.split("/subagents/")[0].rsplit("/", 1)[-1].removesuffix(".jsonl")
-            if tuning or session in excluded:
-                left_out.add(session)
-            for all_of_them, here in ((calls, found), (prompts, said), (hooks, acted)):
-                for ident, what in here.items():   # a continued session repeats the end of the one before it
-                    all_of_them.setdefault(ident, (session, place, what))
-    calls, prompts, hooks = ([x for x in d.values() if x[0] not in left_out] for d in (calls, prompts, hooks))
+        for seen in pool.map(scan, [(str(projects / place), *same) for place in every], chunksize=8):
+            place = f"./{Path(seen['path']).relative_to(projects)}"
+            session = session_of(place).rsplit("/", 1)[-1]
+            if seen["tuning"] or session in excluded:
+                worked_on.add(session)
+            if any(seen[kind] for kind in rows):
+                (tests if TEMPORARY.match(place) else scripted if seen["scripted"] else set()).add(session)
+            for kind, found in rows.items():
+                for ident, what in seen[kind].items():   # a continued session repeats the end of the one before it
+                    found.setdefault(ident, (session, place, what))
+    calls, prompts, replies, hooks, by_hand = ([x for x in found.values() if x[0] not in worked_on | tests] for found in rows.values())
     print(f"transcripts: {projects}, {len(every)} files; a subagent counts as its session")
-    print(f"{target.key} since {since}: {len(calls)} uses in {len({c[0] for c in calls})} sessions, "
-          f"and its hooks acted {len(hooks)} times in {len({h[0] for h in hooks})}")
-    if left_out:
-        print(f"left out, as they worked on it or were excluded: {', '.join(sorted(left_out))}")
+    used = {c[0] for c in calls}
+    print(f"{target.key} since {since}: {len(calls)} uses in {len(used)} sessions, " + (
+        f"hooks not counted, as they belong to the whole plugin: `evidence {target.name}`" if target.part else
+        f"and its hooks acted {len(hooks)} times in {len({h[0] for h in hooks})}"))
+    if worked_on:
+        print(f"left out, as they worked on it or were excluded: {', '.join(sorted(worked_on))}")
+    if wakes := sum(c.get("scheduled", False) for _, _, c in calls):
+        print(f"started by a schedule, not by a person: {wakes} of these uses")
+    if tests:
+        print(f"left out, as they ran in a temporary folder and so were tests: {len(tests)} sessions")
+    if scripted := scripted & {x[0] for x in [*calls, *hooks, *by_hand]}:
+        print(f"started by a script (`claude -p` or the SDK), so judge whether they are real use: {len(scripted)} sessions, "
+              + ", ".join(sorted(scripted)[:5]) + (" and more" if len(scripted) > 5 else ""))
     per = defaultdict(lambda: [0, 0, 0, set()])
     for session, _, c in calls:
         per[c["version"]][0] += 1
         per[c["version"]][1] += bool(c["error"])
         per[c["version"]][3].add(session)
     for session, _, h in hooks:
-        per[h[1]][2] += 1
-        per[h[1]][3].add(session)
-    print("\nversion loaded: uses, failures, hook actions, sessions   (1.2? = taken from what was installed when the session began)")
-    for version, (uses, failures, acts, sessions) in sorted(per.items(), key=lambda v: [int(x) for x in re.findall(r"\d+", v[0])]):
+        per[h["version"]][2] += 1
+        per[h["version"]][3].add(session)
+    print("\nversion loaded: uses, failures, hook actions, sessions   (1.2? = taken from what was installed when the session began;"
+          " before 1.2 = older than every version still on this machine)")
+    for version, (uses, failures, acts, sessions) in sorted(
+            per.items(), key=lambda v: ([int(x) for x in re.findall(r"\d+", v[0])], not v[0].startswith("before"))):
         print(f"  {version}: {uses}, {failures}, {acts}, {len(sessions)}")
     if calls:
-        print("\nuses: " + ", ".join(f"{what} {n}" for what, n in Counter(short(c["what"]) for _, _, c in calls).most_common(15)))
-    failed, acted = defaultdict(list), defaultdict(list)
+        print("\nuses: " + ", ".join(f"{what} {n}" for what, n in Counter(short(c["what"]) for _, _, c in calls).most_common(20)))
+    failed, acted, then = defaultdict(list), defaultdict(list), defaultdict(list)
     for _, place, c in calls:
         if c["error"]:
-            failed[f"{short(c['what'])}: {reason(c['error'], c['what'].split()[0])}"].append((c["when"], place))
-    for _, place, (when, _, did, text) in hooks:
-        acted[f"{did}: {alike(text)[:140]}"].append((when, place))
+            what = short(c["what"])
+            failed[f"{what}: {reason(c['error'], what.split()[0].rsplit('/', 1)[-1])}"].append((c["when"], place))
+    for _, place, h in hooks:
+        what = f"{h['did']}: {alike(h['text'])[:140]}"
+        acted[what].append((h["when"], place))
+        if h["next"]:
+            then[what].append(h["next"])
     if failed:
         print("\nfailures (a non-zero exit can be a normal answer), with the newest one:")
         groups(failed, 25)
     if acted:
-        print("\nwhat its hooks did (one that stayed silent leaves no trace), with the newest one:")
-        groups(acted, 20)
-    print(f"\nwhat the user typed that names it ({len(prompts)}, newest 20):")
-    for (when, text), place in sorted((p, place) for _, place, p in prompts)[-20:]:
-        print(f"  {when} {place}: {text[:220]}")
+        print("\nwhat its hooks did (one that stayed silent leaves no trace), with the newest one, and what the agent did right after a block:")
+        groups(acted, 20, {what: "then: " + ", ".join(f"{did} {n}" for did, n in Counter(after).most_common()) for what, after in then.items()})
+        if took := sorted(h["ms"] for _, _, h in hooks if h["ms"] is not None):
+            print(f"  time taken, known for {len(took)}: {took[len(took) // 2]} ms in the middle, {took[int(len(took) * .95)]} ms for the slowest twentieth")
+    if instead:
+        found = defaultdict(list)
+        for _, place, (when, command) in by_hand:
+            found[" ".join(command.split())[:80]].append((when, place))
+        sessions = {x[0] for x in by_hand}
+        print(f"\ncommands and tools that match, without the plugin: {len(by_hand)} in {len(sessions)} sessions, "
+              f"{len(sessions - used)} of which never used it (read some: a match need not be its job)")
+        groups(found, 20)
+    for what, typed in (("that names it", prompts), ("next, after a turn that used it", replies)):
+        print(f"\nwhat the user typed {what} ({len(typed)}, newest 20):")
+        for (when, text), place in sorted((p, place) for _, place, p in typed)[-20:]:
+            print(f"  {when} {place}: {text[:220]}")
 
 
 def around(path, when, rows):
@@ -490,27 +755,40 @@ def begin(target, depth, since, only=None):
                 raise Fail(f"run {run['n']}, {kind_of(run)}, is still open since {run['start']}; finish it first")
             print(f"run {run['n']}, {kind_of(run)}, is still open since {run['start']}; going on with it")
         else:
-            start = since or (last["start"] if last else (datetime.now(timezone.utc) - timedelta(days=FIRST_WINDOW)).isoformat(timespec="seconds"))
+            start = since or (last["start"] if last else now(days_ago=WINDOW))
             run = {"n": len(runs) + 1, "start": now(), "version": target.version(), "since": start, "measures": {},
                    "depth": depth or ("quick" if last else "full"), "only": only}
             runs.append(run)
             print(f"run {run['n']} of {target.key} at version {run['version']}, {kind_of(run)}")
         if last:
-            print(f"last run: {last['start'][:10]}, version {last['version']} -> {last['end_version']}")
+            print(f"last run: {day(last['start'])}, version {last['version']} -> {last['end_version']}")
         print(f"sessions to look at: since {run['since']}")
     notes = folder(target.key) / f"run-{run['n']}"
     notes.mkdir(exist_ok=True)
     print(f"keep this run's notes and plan in {notes}")
     section("SHIPPED, NOT YET SEEN IN USE. Judge these first: works or failed?", [i for i in items if i["status"] == "shipped"])
-    section("OPEN from before", [i for i in items if i["status"] in ("found", "confirmed", "approved", "later", "failed")])
+    section(BUILT, [i for i in items if built(i)])
+    section("OPEN from before", [i for i in items if i["status"] in ("found", "confirmed", "approved", "later", "failed") and not built(i)])
     section("SETTLED. Do not bring these back without new evidence", [i for i in items if i["status"] in SETTLED])
     if last:
         print("\nLAST MEASURES. Count them the same way again:" + "".join(
             f"\n  {k}: {m['value']}  ({m['how']})" for k, m in last["measures"].items()) if last["measures"] else "\nThe last run measured nothing.")
 
 
+BUILT = "BUILT, NOT YET IN USE. Is its pull request merged and installed? Then `set` it shipped"
+
+
+def built(item):
+    return bool(item.get("pr")) and item["status"] in ("confirmed", "approved", "later", "failed")
+
+
+COMMON = set("all also and any are but can did does for from had has have into its not one only than that the them then there they this was when "
+             "which who with".split())
+
+
 def words(title):
-    return {w for w in re.findall(r"[a-z0-9]+", title.lower()) if len(w) > 2}
+    """What a title is about: its words without the common ones and without a plural s."""
+    return {w[:-1] if len(w) > 3 and w.endswith("s") else w for w in re.findall(r"[a-z0-9]+", title.lower()) if len(w) > 2} - COMMON
 
 
 def add(target, kind, title, proof, new):
@@ -519,7 +797,7 @@ def add(target, kind, title, proof, new):
         mine = words(title)
         for item in data["items"]:
             theirs = words(item["title"])
-            if not new and mine and len(mine & theirs) >= 0.6 * min(len(mine), len(theirs) or 1):
+            if not new and mine and 2 * len(mine & theirs) >= len(mine | theirs):
                 raise Fail(f"this looks like one that is recorded already:\n{line(item)}\n"
                            f"Same thing, with something new to say: `set` it. Not the same: add it with --new")
         item = {"id": f"T{len(data['items']) + 1}", "run": run["n"], "kind": kind, "title": title, "status": "found"}
@@ -532,16 +810,24 @@ def add(target, kind, title, proof, new):
 def set_status(target, ids, status, given):
     with ledger(target.key) as data:   # also between runs: a decision or a merge can come later
         items = {i["id"]: i for i in data["items"]}
+        if given.get("title") and len(ids) > 1:
+            raise Fail("a title belongs to one item")
         if missing := [i for i in ids if i not in items]:
             raise Fail(f"no such item: {', '.join(missing)}")
         for item in (items[i] for i in ids):
             need = STATUSES[status]
-            # What is said about a decision or a result belongs to that one, so an older text does not do.
-            if need and not given.get(need) and not (status == "confirmed" and item.get(need)):
+            # What is said about a decision or a result belongs to that one, so the text of an older one does not do.
+            if need and not given.get(need) and not (item.get(need) and status in ("confirmed", item["status"])):
                 raise Fail(f"{status} needs --{need}: " + {
                     "evidence": "where you saw it, a file:line, a command's output or a session",
                     "why": "the user's own words, or the reason", "version": "the version that has it"}[need])
-            item.update({k: v for k, v in given.items() if v}, status=status, at=now())
+            fresh = {k: v for k, v in given.items() if v}
+            if status == "failed" and item["status"] != "failed" and "pr" in item:   # it is open again, and that pull request did not solve it
+                fresh["evidence"] += f" (after {item.pop('pr')})"
+            for k in ("why", "evidence"):   # the earlier proof and words stay, the newest last
+                if fresh.get(k) and item.get(k):
+                    fresh[k] = item[k] if f" | {item[k]}".endswith(f" | {fresh[k]}") else f"{item[k]} | {fresh[k]}"
+            item.update(fresh, status=status, at=now())
             print(line(item))
 
 
@@ -565,7 +851,8 @@ def finish(target):
         mine = Counter(i["status"] for i in data["items"] if i["run"] == run["n"])
         print(f"run {run['n']} closed at version {run['end_version']}; new in this run: "
               + (", ".join(f"{n} {s}" for s, n in mine.items()) or "nothing"))
-        if undecided := [i for i in data["items"] if i["status"] == "confirmed"]:
+        section(BUILT, [i for i in data["items"] if built(i)])
+        if undecided := [i for i in data["items"] if i["status"] == "confirmed" and not built(i)]:
             section("Still waiting for the user's decision:", undecided)
         if not run["measures"]:
             print("\nNothing was measured, so the next run cannot say whether it got better.")
@@ -578,29 +865,91 @@ def status(target):
                 raise Fail(f"{target.key} never had a run")
             for r in data["runs"]:
                 measures = "".join(f"\n    {k}: {m['value']}  ({m['how']})" for k, m in r["measures"].items())
-                print(f"run {r['n']} {kind_of(r)} {r['start'][:10]} {r['version']} -> {r.get('end_version', 'still open')}{measures}")
+                print(f"run {r['n']} {kind_of(r)} {day(r['start'])} {r['version']} -> {r.get('end_version', 'still open')}{measures}")
             for name in STATUSES:
                 section(name.upper(), [i for i in data["items"] if i["status"] == name])
         return
-    found = sorted(state_dir().glob("*/ledger.json"))
-    for path in found:
+    had = set()
+    for path in sorted(state_dir().glob("*/ledger.json")):
         data = read_json(path)
+        had.add(data["target"])
         count = Counter(i["status"] for i in data["items"])
         run = data["runs"][-1]
         try:
             installed = Target(data["target"]).version()
         except Fail:
             installed = "not installed"
-        print(f"{data['target']}: run {run['n']} {'closed' if run.get('end') else 'OPEN'} {run['start'][:10]} at "
+        print(f"{data['target']}: run {run['n']} {'closed' if run.get('end') else 'OPEN'} {day(run['start'])} at "
               f"{run.get('end_version', run['version'])}, now {installed}; " + ", ".join(f"{n} {s}" for s, n in count.items()))
-    if not found:
+    if not had:
         print("no plugin had a run yet")
+    never_tuned(had)
+
+
+def used_by(job):
+    """The plugins that one transcript file used since then, and their skills as `plugin:skill`."""
+    path, since, names, commands = job
+    scripts, found = scripts_of(names), set()
+    known = re.compile("|".join(map(re.escape, [*names, *commands])).encode())
+    for line in Path(path).read_bytes().splitlines():
+        if b'"tool_use"' not in line and b"<command-name>" not in line or not known.search(line):
+            continue
+        with contextlib.suppress(ValueError):
+            row = json.loads(line)
+            if (row.get("timestamp") or "") < since:
+                continue
+            if typed := SLASH.match(message_of(row)[1]):
+                found.add(typed[1])
+            content = (row.get("message") or {}).get("content")
+            for block in content if isinstance(content, list) else []:
+                if block.get("type") == "tool_use":
+                    given = block.get("input") or {}
+                    found |= {str(given.get("skill") or ""), str(given.get("subagent_type") or "")}
+                    if m := re.match(r"mcp__plugin_(.+?)_", block.get("name", "")):
+                        found.add(m[1])
+                    for plugin, skill, _ in ran(spelled_out(str(given.get("command") or "")), scripts, commands):
+                        found.add(f"{plugin}:{skill}" if skill else plugin)
+    return path, {use for f in found for use in (f, f.partition(":")[0]) if use.partition(":")[0] in names}
+
+
+def never_tuned(had):
+    """Print the plugins that are on and had no run, most used first; of a plugin tuned skill by skill, the skills left."""
+    on = read_json(config_dir() / "settings.json").get("enabledPlugins", {})
+    plugins = {k.partition("@")[0]: k for k in installed_plugins() if on.get(k)}
+    targets = {name: Target(whole) for name, whole in plugins.items()}
+    commands = {c: name for name, t in targets.items() for c in t.commands()}
+    begun = {h.partition("/")[0] for h in had}
+    left = [name for name in targets if name not in begun]
+    left += [f"{name}/{skill}" for name in targets if name in begun - had for skill in targets[name].skills() if f"{name}/{skill}" not in had]
+    if not left:
+        return
+    projects = config_dir() / "projects"
+    since = now(days_ago=WINDOW)
+    jobs = [(str(projects / place), since, set(targets), commands) for place in transcripts(projects, since) if not TEMPORARY.match(place)]
+    sessions = defaultdict(set)
+    with ProcessPoolExecutor() as pool:
+        for path, uses in pool.map(used_by, jobs, chunksize=16):
+            for use in uses:
+                sessions[use].add(session_of(path))
+    print(f"\nON, AND NO RUN YET, by sessions that used it in {WINDOW} days (what only its hooks did is not counted):")
+    for target in sorted(left, key=lambda t: -len(sessions[t.replace("/", ":")])):
+        name = target.replace("/", ":")   # as Claude Code writes it
+        plugin = targets[name.partition(":")[0]]
+        only = "" if plugin.skills() or plugin.commands() or list(plugin.root.glob("agents/*.md")) else "  only hooks or servers"
+        print(f"  {len(sessions[name])}  {target} {plugin.version()}  {plugins[plugin.name].partition('@')[2]}{only}")
 
 
 def when(text):
     """A date or time as the UTC time it names, in the form the transcripts use."""
     moment = datetime.fromisoformat(text)
     return moment.astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
+def regex(text):
+    try:
+        return re.compile(text)
+    except re.error as why:
+        raise argparse.ArgumentTypeError(f"no regular expression: {why}") from None
 
 
 def main():
@@ -617,9 +966,11 @@ def main():
             continue
         c.add_argument("target", nargs="?" if name == "status" else None)
         if name in ("evidence", "begin"):
-            c.add_argument("--since", type=when, help="a date or time; default: the start of the last run, else 14 days ago")
+            c.add_argument("--since", type=when, help=f"a date or time; default: the start of the last run, else {WINDOW} days ago")
         if name == "evidence":
             c.add_argument("--exclude", action="append", default=[], metavar="SESSION")
+            c.add_argument("--instead", type=regex, metavar="REGEX",
+                           help="shell commands or tools that do its job without it, such as 'gh pr create'")
         elif name == "begin":
             c.add_argument("--depth", choices=("quick", "full"), help="default: full for a first run, else quick")
             c.add_argument("--only", choices=SWEEPS, help="a sweep for one thing")
@@ -631,8 +982,8 @@ def main():
         elif name == "set":
             c.add_argument("ids", nargs="+", metavar="id")
             c.add_argument("status", choices=STATUSES)
-            for option in ("why", "evidence", "version", "pr"):
-                c.add_argument(f"--{option}")
+            for option, about in SAID.items():
+                c.add_argument(f"--{option}", help=about)
         elif name == "measure":
             c.add_argument("name")
             c.add_argument("value")
@@ -646,15 +997,14 @@ def main():
         show(target)
     elif a.cmd == "evidence":
         with ledger(target.key, write=False) as data:
-            since = a.since or (data["runs"][-1]["since"] if data.get("runs") else
-                                (datetime.now(timezone.utc) - timedelta(days=FIRST_WINDOW)).isoformat(timespec="seconds"))
-        evidence(target, since, set(a.exclude), a.projects)
+            since = a.since or (data["runs"][-1]["since"] if data.get("runs") else now(days_ago=WINDOW))
+        evidence(target, since, set(a.exclude), a.projects, a.instead)
     elif a.cmd == "begin":
         begin(target, a.depth, a.since, a.only)
     elif a.cmd == "add":
         add(target, a.kind, a.title, a.evidence, a.new)
     elif a.cmd == "set":
-        set_status(target, a.ids, a.status, {k: getattr(a, k) for k in ("why", "evidence", "version", "pr")})
+        set_status(target, a.ids, a.status, {k: getattr(a, k) for k in SAID})
     elif a.cmd == "measure":
         measure(target, a.name, a.value, a.how)
     elif a.cmd == "finish":

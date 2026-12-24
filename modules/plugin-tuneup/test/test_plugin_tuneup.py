@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -35,9 +36,9 @@ class Machine:
         self.write(self.demo / "hooks/guard.py", 'print("this command would remove the whole build, so say which part")\n')
         self.write(self.cache / "helper/2.0.0/bin/helper-cli", "#!/bin/sh\n")
         old = self.cache / "demo" / "1.0.0"
-        old.mkdir()
-        os.utime(old, ((NOW - timedelta(days=9)).timestamp(),) * 2)
-        os.utime(self.demo, ((NOW - timedelta(days=4)).timestamp(),) * 2)
+        self.write(old / ".claude-plugin/plugin.json", json.dumps({"name": "demo", "version": "1.0.0"}))
+        for folder, days in ((old, 9), (self.demo, 4)):   # Claude Code writes into a folder when it replaces that version
+            os.utime(folder / ".claude-plugin/plugin.json", ((NOW - timedelta(days=days)).timestamp(),) * 2)
         self.install({"demo@market": self.demo, "helper@market": self.cache / "helper/2.0.0"})
         (self.config / "projects/p").mkdir(parents=True)
 
@@ -49,8 +50,8 @@ class Machine:
         self.write(self.config / "plugins/installed_plugins.json", json.dumps(
             {"plugins": {k: [{"installPath": str(v), "lastUpdated": "2026"}] for k, v in plugins.items()}}))
 
-    def session(self, name, *rows):
-        self.write(self.config / "projects/p" / f"{name}.jsonl", "".join(json.dumps(r) + "\n" for r in rows))
+    def session(self, name, *rows, ran_in="p", **every):
+        self.write(self.config / "projects" / ran_in / f"{name}.jsonl", "".join(json.dumps(r | every) + "\n" for r in rows))
 
     def __call__(self, *args, ok=True):
         p = subprocess.run([sys.executable, str(CLI), *map(str, args)], check=False, env=self.env, text=True, capture_output=True)
@@ -104,6 +105,33 @@ def test_a_plugin_in_two_marketplaces_means_the_one_that_is_on(machine):
     assert "demo 1.1.0" in machine("show", "demo")
 
 
+def test_show_leaves_out_the_variables_a_skill_sets_itself(machine):
+    machine.write(machine.demo / "skills/demo/run.sh", 'WHERE=/x\necho "$WHERE" "$HOME" "$TOKEN_FILE"\nLIMIT="${LIMIT:-5}"\nfor PART in a b; do echo "$PART"; done\n')
+    out = machine("show", "demo")
+    assert "environment variable: TOKEN_FILE" in out and "environment variable: LIMIT" in out, out
+    assert "WHERE" not in out and "PART" not in out and "variable: HOME" not in out, out
+
+
+def test_show_keeps_a_variable_that_is_asked_for_before_it_is_set(machine):
+    machine.write(machine.demo / "skills/demo/run.sh", 'if [ -z "$GITHUB_TOKEN" ]; then GITHUB_TOKEN=x; fi\n[ -n "$REPORT_DIR" ] || REPORT_DIR=/tmp\necho "${WORK_FOLDER:-}"\nOWN_NAME=1\nput PUT_NAME "$x"\n')
+    machine.write(machine.demo / "skills/demo/notes.md", "export LINEAR_KEY=<your key>\nWORK_FOLDER=/x run\nPAGE_NAME=/x\necho $PAGE_NAME $OWN_NAME $PUT_NAME $LINEAR_KEY\n")
+    out = machine("show", "demo")
+    for name in ("GITHUB_TOKEN", "REPORT_DIR", "WORK_FOLDER", "LINEAR_KEY"):
+        assert f"environment variable: {name}" in out, out
+    assert not any(name in out for name in ("OWN_NAME", "PAGE_NAME", "PUT_NAME")), out
+
+
+def test_show_finds_a_slack_channel_and_leaves_out_every_test(machine):
+    machine.write(machine.demo / "skills/demo/notes.md", "Read the channel C0B9ACQ0XYZ first.\n")
+    machine.write(machine.demo / "skills/demo/test.sh", "jq . x\n")
+    out = machine("show", "demo")
+    assert "a Slack channel or person: C0B9ACQ0XYZ" in out and "test.sh" not in out, out
+
+
+def test_a_skill_can_be_named_as_claude_code_names_it(machine):
+    assert "skill other" in machine("show", "demo:other")
+
+
 # ---- evidence
 
 def test_evidence_counts_uses_and_failures_per_version(machine):
@@ -120,6 +148,79 @@ def test_evidence_counts_uses_and_failures_per_version(machine):
 def test_evidence_takes_the_version_a_session_names(machine):
     machine.session("s", call("1", ago(days=1), command=f"python3 {machine.cache}/demo/1.0.0/bin/demo go"))
     assert "  1.0.0: 1, 0, 0, 1" in machine("evidence", "demo")
+
+
+def test_evidence_says_when_a_session_is_older_than_every_kept_version(machine):
+    machine.session("s", call("1", ago(days=12), command="demo go"))
+    assert "  before 1.0.0: 1, 0, 0, 1" in machine("evidence", "demo")
+
+
+@pytest.mark.parametrize("command", [
+    "{root}/skills/demo/scripts/go.sh now", "cd /x && timeout 60 {root}/skills/demo/scripts/go.sh now", "bash -x '{root}/skills/demo/scripts/go.sh' now",
+    'S={root}/skills/demo; "$S"/scripts/go.sh now', 'S={root}; PATH="$S/bin:$PATH" {root}/skills/demo/scripts/go.sh now', "A={root}/skills; B=$A/demo/scripts/go.sh; ${{B}} now", 'P="bash {root}/skills/demo/scripts/go.sh"; $P now',
+    "R=$HOME/.claude/plugins/cache/m/demo/1.1.0; python3 $R/skills/demo/scripts/go.sh now", "python3.12 {root}/skills/demo/scripts/go.sh now",
+    "uv run --with pyyaml --python 3.12 {root}/skills/demo/scripts/go.sh now", "/usr/bin/env A=1 {root}/skills/demo/scripts/go.sh now",
+    "if ! {root}/skills/demo/scripts/go.sh now; then echo no; fi", "sleep 1\ntimeout -k 5 60 {root}/skills/demo/scripts/go.sh now",
+    "bash -euo pipefail -c '{root}/skills/demo/scripts/go.sh now'", 'out="$({root}/skills/demo/scripts/go.sh now)"', "ls | xargs {root}/skills/demo/scripts/go.sh now",
+    "bash <<'EOF'\n{root}/skills/demo/scripts/go.sh now\nEOF", "echo it\\'s; {root}/skills/demo/scripts/go.sh now", "direnv exec . {root}/skills/demo/scripts/go.sh now",
+    "{market}/x/demo/skills/demo/scripts/go.sh now", "eval \"$({root}/skills/demo/scripts/go.sh now)\"",
+    "python3 -I {root}/skills/demo/scripts/go.sh now", ". {root}/skills/demo/scripts/go.sh now", 'echo "a `{root}/skills/demo/scripts/go.sh now` b"', "(cd /x && {root}/skills/demo/scripts/go.sh now)",
+    "f(){{ echo; }}; {root}/skills/demo/scripts/go.sh now", "f()echo; {root}/skills/demo/scripts/go.sh now", "cat <<\\EOF-1\nit's\nEOF-1\n{root}/skills/demo/scripts/go.sh now", 'cat <<< "x"; {root}/skills/demo/scripts/go.sh now',
+    "echo $((1<<2)); {root}/skills/demo/scripts/go.sh now", 'U="a \\"b\\""; echo "$U"; {root}/skills/demo/scripts/go.sh now', "case $1 in x) {root}/skills/demo/scripts/go.sh now;; esac"])
+def test_evidence_counts_a_script_however_it_is_started(machine, command):
+    machine.session("s", call("1", ago(days=1), command=command.format(root=machine.demo, market=machine.config / "plugins/marketplaces/m")))
+    for target in ("demo", "demo/demo"):
+        assert "uses: demo/go.sh now 1" in machine("evidence", target)
+
+
+@pytest.mark.parametrize("command", ["cat {root}/skills/demo/SKILL.md", "S={root}/skills/demo; ls $S", "cd {root}/skills/demo", "grep -n x {root}/bin/demo",
+                                     "cat \\\n{root}/skills/demo/SKILL.md", "python3 -c 'print(open(\"{root}/skills/demo/SKILL.md\").read())'",
+                                     "bash -n {root}/skills/demo/scripts/go.sh", "git commit -m 'say if demo is there\ndemo go'", "command -v demo", "which demo",
+                                     "cat > x.md <<'EOF'\ndemo go\nEOF", "python3 - {root}/skills/demo/scripts/go.sh", "ls   # demo go; demo go",
+                                     "cat $(echo a) {root}/skills/demo/SKILL.md", "grep -l x $(git ls-files) demo go", 'echo "$(git rev-parse HEAD) demo is slow"', 'git commit -m "$(date) demo fails; demo go"',
+                                     "A=(demo helper)", "A=(\ndemo\nhelper\n)", "case $1 in x) y;; demo) z;; esac", "cat > run.sh <<'E'\ndemo go\nE = x\ndemo go\nE", "tee x.sh <<EOF-1\ndemo go\nEOF-1", "node --check {root}/skills/demo/scripts/go.sh",
+                                     "git commit -m \"$(cat <<'EOF'\ndemo go\nEOF\n)\""])
+def test_evidence_does_not_count_reading_the_plugin(machine, command):
+    machine.session("s", call("1", ago(days=1), command=command.format(root=machine.demo)))
+    assert "0 uses in 0 sessions" in machine("evidence", "demo")
+
+
+def test_evidence_counts_a_script_that_imports_one_of_the_plugins(machine):
+    machine.session("s", call("1", ago(days=1), command=f"cat > x.mjs <<'EOF'\nimport {{ a }} from '{machine.demo}/skills/demo/scripts/lib.mjs'\nEOF"))
+    assert "uses: demo/lib.mjs 1" in machine("evidence", "demo")
+
+
+def test_evidence_tells_a_schedule_from_the_user(machine):
+    machine.session("s", typed("<command-name>/demo:other</command-name>", ago(days=1), "a") | {"wakeupSource": "schedule_wakeup", "turnOrigin": "scheduled"},
+                    typed("<command-name>/demo:other</command-name>", ago(days=1), "b") | {"turnOrigin": "human"})
+    out = machine("evidence", "demo")
+    assert "2 uses" in out and "not by a person: 1 of these" in out and "names it (1," in out, out
+
+
+def test_evidence_counts_a_command_the_user_typed(machine):
+    said = "<command-message>demo:other</command-message>\n<command-name>/demo:other</command-name>\n<command-args>all of it</command-args>"
+    machine.session("s", typed(said, ago(days=1), "a"))
+    out = machine("evidence", "demo/other")
+    assert "1 uses in 1 sessions" in out and "uses: demo:other 1" in out and "./p/s.jsonl: /demo:other all of it" in out, out
+    assert "0 uses" in machine("evidence", "demo/demo")
+
+
+def test_evidence_does_not_take_a_longer_name_for_the_skill(machine):
+    machine.session("s", call("1", ago(days=1), name="Agent", subagent_type="demo:other-reader"))
+    assert "0 uses" in machine("evidence", "demo/other") and "1 uses" in machine("evidence", "demo")
+
+
+def test_evidence_tells_tests_and_scripts_from_the_user(machine):
+    row = call("1", ago(days=1), command="demo go")
+    machine.session("test", row, ran_in="-private-tmp-x", entrypoint="sdk-cli")
+    machine.session("test2", call("9", ago(days=1), command="demo go"), ran_in="-private-tmp")
+    machine.session("scripted", call("2", ago(days=1), command="demo go"), typed("use demo, says a script", ago(days=1), "a"), entrypoint="sdk-cli")
+    machine.session("real", call("3", ago(days=1), command="demo go"), typed("use demo, says the user", ago(days=1), "b"), entrypoint="cli", promptSource="typed")
+    machine.session("told", typed("demo is done, says the harness", ago(days=1), "c"), entrypoint="cli", promptSource="system")
+    out = machine("evidence", "demo")
+    assert "2 uses in 2 sessions" in out and "were tests: 2 sessions" in out, out
+    assert "judge whether they are real use: 1 sessions, scripted" in out
+    assert "says the user" in out and "says a script" not in out and "says the harness" not in out
 
 
 def test_evidence_counts_a_repeated_row_once_and_a_mention_never(machine):
@@ -145,8 +246,118 @@ def test_evidence_shows_what_the_plugins_hooks_did_and_not_what_others_did(machi
     assert "not today" not in out
 
 
+def test_evidence_knows_a_hook_by_its_script_and_gives_its_time(machine):
+    def spoke(ident, script):
+        return {"type": "attachment", "uuid": ident, "timestamp": ago(days=1), "attachment": {
+            "type": "hook_success", "hookName": "PostToolUse:Edit", "command": f"python3 /x/hooks/{script}", "content": "looked at it", "durationMs": 40}}
+    machine.session("s", spoke("a", "guard.py"), spoke("b", "someone_elses.py"))
+    out = machine("evidence", "demo")
+    assert "1x in 1 session(s) PostToolUse:Edit said: looked at it" in out and "known for 1: 40 ms" in out, out
+
+
+def test_evidence_shows_a_denial_and_what_the_agent_did_next(machine):
+    said = "PreToolUse:Bash hook error: this command would remove the whole build, so say which part"
+    def blocked(name, *after, when=1):
+        machine.session(name, call(name, ago(days=when), command="rm -r out"), result(name, ago(days=when), said), *after)
+    blocked("s1", call("a", ago(days=1), command="rm -r out"))
+    blocked("s2", call("b", ago(days=1), command="rm -r out/tmp"))
+    blocked("s3", call("c", ago(days=1), name="Write", file_path="x"))
+    blocked("s4", typed("never mind", ago(days=1), "t"), call("d", ago(days=1), command="ls"))
+    out = machine("evidence", "demo")
+    assert "4x in 4 session(s) PreToolUse:Bash blocked: this command would remove" in out, out
+    then, = re.findall("then: (.*)", out)
+    assert sorted(then.split(", ")) == ["Bash 1", "Write 1", "nothing more in that turn 1", "the same call again 1"]
+
+
+def test_evidence_does_not_take_the_blocked_call_for_what_came_next(machine):
+    said = "PreToolUse:Bash hook error: this command would remove the whole build, so say which part"
+    machine.session("s", result("1", ago(days=1), said), call("1", ago(days=1), command="rm -r out"), call("2", ago(days=1), name="Read", file_path="x"))
+    assert "then: Read 1" in machine("evidence", "demo")
+
+
+def test_evidence_does_not_take_a_call_made_at_the_same_time_for_what_came_next(machine):
+    both = [call("1", ago(days=1), command="rm -r out"), call("2", ago(days=1), command="ls")]
+    for row in both:
+        row["message"]["id"] = "m1"
+    machine.session("s", both[0], result("1", ago(days=1), "PreToolUse:Bash hook error: this command would remove the whole build, so say which part"),
+                    both[1], call("3", ago(days=1), name="Read", file_path="x"))
+    assert "then: Read 1" in machine("evidence", "demo")
+
+
+def test_evidence_goes_past_a_message_of_the_harness_to_what_came_next(machine):
+    said = "PreToolUse:Bash hook error: this command would remove the whole build, so say which part"
+    machine.session("s", call("1", ago(days=1), command="rm -r out"), result("1", ago(days=1), said),
+                    typed("<task-notification>done</task-notification>", ago(days=1), "a") | {"promptSource": "system"}, call("2", ago(days=1), name="Read", file_path="x"))
+    assert "then: Read 1" in machine("evidence", "demo")
+
+
+def test_evidence_says_what_is_wrong_with_a_pattern(machine):
+    assert "no regular expression" in machine("evidence", "demo", "--instead", "(", ok=False)
+
+
+def test_evidence_for_one_skill_says_where_the_hooks_are(machine):
+    out = machine("evidence", "demo/other")
+    assert "`evidence demo`" in out and "hooks acted" not in out
+
+
+def test_evidence_finds_the_job_done_without_the_plugin(machine):
+    machine.session("s1", call("1", ago(days=1), command="make it --by hand"))
+    machine.session("s2", call("2", ago(days=1), command="cd x; make it"), call("3", ago(days=1), command="demo go"))
+    out = machine("evidence", "demo", "--instead", r"\bmake it\b")
+    assert "without the plugin: 2 in 2 sessions, 1 of which never used it" in out, out
+    assert "without the plugin" not in machine("evidence", "demo")
+
+
+def test_evidence_finds_the_job_done_with_another_tool(machine):
+    machine.session("s", call("1", ago(days=1), name="mcp__chat__read_channel", channel="x"), call("2", ago(days=1), name="Write", content="read_channel"))
+    assert "without the plugin: 1 in 1 sessions" in machine("evidence", "demo", "--instead", "__read_channel")
+
+
+def test_evidence_shows_what_the_user_typed_next(machine):
+    def midturn(words, when, ident, kind="human"):
+        return {"type": "attachment", "uuid": ident, "timestamp": when,
+                "attachment": {"type": "queued_command", "prompt": words, "origin": {"kind": kind}}}
+    machine.session("s",
+        typed("build it", ago(days=2), "a"), call("1", ago(days=2), command="demo go"), typed("[Request interrupted by user for tool use]", ago(days=2), "b"),
+        typed("only the last two", ago(days=2), "c"), typed("thanks", ago(days=2), "d"),
+        call("2", ago(days=1), command="demo go"), midturn("an agent is done", ago(days=1), "e", "peer"),
+        midturn([{"type": "text", "text": "faster please"}], ago(days=1), "f"), midturn("and use demo again", ago(days=1), "g"))
+    named, after = machine("evidence", "demo").split("what the user typed that names it (1, newest 20):")[1].split("what the user typed next")
+    assert "and use demo again" in named
+    assert "that used it (2, newest 20)" in after and "(stopped it) only the last two" in after and "faster please" in after, after
+    assert not any(x in after for x in ("build it", "thanks", "an agent is done"))
+
+
+def test_evidence_takes_a_paste_and_a_message_from_another_client_for_the_users(machine):
+    pasted = typed("<pasted_content id=1>demo is slow</pasted_content>", ago(days=1), "a") | {"promptSource": "typed", "turnOrigin": "human"}
+    remote = typed("demo from my phone", ago(days=1), "b") | {"promptSource": "sdk", "turnOrigin": "human"}
+    machine.session("s", pasted, remote, typed("<system-reminder>demo</system-reminder>", ago(days=1), "c"), entrypoint="cli")
+    assert "that names it (2, newest 20)" in machine("evidence", "demo")
+
+
+def test_a_very_long_command_is_read_quickly(machine):
+    machine.session("s", call("1", ago(days=1), command=f"echo {'a b' * 30_000}; demo go"))
+    started = time.monotonic()
+    assert "1 uses in 1 sessions" in machine("evidence", "demo")
+    assert time.monotonic() - started < 10
+
+
+def test_evidence_does_not_take_the_next_command_for_a_part_of_the_first(machine):
+    machine.session("s", call("1", ago(days=1), command=f"{machine.demo}/skills/demo/run.sh; echo done"), call("2", ago(days=1), command=f"{machine.demo}/skills/demo/run.sh | grep x"))
+    assert "uses: demo/run.sh 2" in machine("evidence", "demo")
+
+
+def test_evidence_about_itself_leaves_out_only_the_work_on_itself(machine):
+    own = machine.cache / "plugin-tuneup/0.1.0"
+    machine.write(own / "bin/plugin-tuneup", "#!/bin/sh\n")
+    machine.install({"demo@market": machine.demo, "plugin-tuneup@market": own})
+    machine.session("s", call("1", ago(days=1), command="plugin-tuneup begin demo"))
+    machine.session("self", call("2", ago(days=1), command="plugin-tuneup begin plugin-tuneup"))
+    assert "1 uses in 1 sessions" in machine("evidence", "plugin-tuneup")
+
+
 def test_evidence_leaves_out_its_own_runs_and_excluded_sessions(machine):
-    machine.session("tuning", call("1", ago(days=1), command="plugin-tuneup begin demo"), call("2", ago(days=1), command="demo go"))
+    machine.session("tuning", call("1", ago(days=1), command="T=/x/plugin-tuneup; $T begin demo"), call("2", ago(days=1), command="demo go"))
     machine.session("s3", call("3", ago(days=1), command="demo go"))
     assert "1 uses in 1 sessions" in machine("evidence", "demo")
     out = machine("evidence", "demo", "--exclude", "s3")
@@ -249,6 +460,86 @@ def test_a_status_needs_its_proof(machine, status, need):
     machine("add", "demo", "bug", "go fails")
     assert f"needs --{need}" in machine("set", "demo", "T1", status, ok=False)
     assert "T1 found" in machine("status", "demo")
+
+
+def test_add_takes_a_different_finding_about_the_same_part(machine):
+    machine("begin", "demo")
+    machine("add", "demo", "bug", "The known-failure hint never fires on a failed command")
+    assert "T2 found" in machine("add", "demo", "bug", "The known-failure hint repeats and fires on reading the skill's own docs")
+
+
+def test_set_keeps_the_earlier_proof_and_words(machine):
+    machine("begin", "demo")
+    machine("add", "demo", "bug", "go fals", "--evidence", "x.py:1")
+    machine("set", "demo", "T1", "confirmed", "--evidence", "seen in s1", "--title", "go fails")
+    machine("set", "demo", "T1", "later", "--why", "not now")
+    machine("set", "demo", "T1", "approved", "--why", "yes")
+    out = machine("set", "demo", "T1", "approved", "--pr", "https://x/1")          # the words are there already
+    assert "T1 approved [bug] go fails" in out and "why: not now | yes" in out and "evidence: x.py:1 | seen in s1" in out, out
+
+
+@pytest.mark.parametrize("first, second", [("not now, no time", "no"), ("x.py:12", "x.py:1"), ("yes | no, too much", "yes")])
+def test_set_never_drops_what_is_said(machine, first, second):
+    machine("begin", "demo")
+    machine("add", "demo", "bug", "go fails", "--evidence", "x.py:7")
+    machine("set", "demo", "T1", "later", "--why", first)
+    assert f"why: {first} | {second}\n" in machine("set", "demo", "T1", "dropped", "--why", second)
+
+
+def test_a_fix_that_failed_is_open_again(machine):
+    machine("begin", "demo")
+    machine("add", "demo", "bug", "go fails", "--evidence", "x.py:7")
+    machine("set", "demo", "T1", "confirmed")
+    machine("set", "demo", "T1", "shipped", "--version", "1.1.0", "--pr", "https://x/1")
+    assert "seen again (after https://x/1)" in machine("set", "demo", "T1", "failed", "--evidence", "seen again")
+    machine("set", "demo", "T1", "confirmed")
+    out = machine("finish", "demo")
+    assert "BUILT" not in out and "waiting for the user" in out, out
+
+
+def test_a_new_pull_request_for_a_fix_that_failed_is_shown_as_built(machine):
+    machine("begin", "demo")
+    machine("add", "demo", "bug", "go fails", "--evidence", "x.py:7")
+    machine("set", "demo", "T1", "failed", "--evidence", "seen again")
+    machine("set", "demo", "T1", "failed", "--pr", "https://x/2")
+    machine("set", "demo", "T1", "failed", "--title", "go fails again")
+    out = machine("finish", "demo")
+    assert "BUILT" in out and "go fails again" in out and "https://x/2" in out, out
+
+
+def test_a_title_belongs_to_one_item(machine):
+    machine("begin", "demo")
+    machine("add", "demo", "bug", "go fails", "--evidence", "x.py:7")
+    machine("add", "demo", "bug", "stop hangs", "--evidence", "x.py:8")
+    assert "one item" in machine("set", "demo", "T1", "T2", "confirmed", "--title", "x", ok=False)
+
+
+def test_an_open_item_with_a_pull_request_is_shown_as_built(machine):
+    machine("begin", "demo")
+    machine("add", "demo", "bug", "go fails", "--evidence", "x.py:1")
+    machine("set", "demo", "T1", "confirmed", "--pr", "https://x/1")
+    for out in (machine("finish", "demo"), machine("begin", "demo")):
+        assert "BUILT, NOT YET IN USE" in out and "waiting for the user" not in out and "OPEN from before" not in out, out
+    machine("set", "demo", "T1", "shipped", "--version", "1.2.0")
+    assert "BUILT" not in machine("begin", "demo")
+
+
+def test_status_lists_what_had_no_run_by_use(machine):
+    machine.write(machine.config / "settings.json", json.dumps({"enabledPlugins": {"demo@market": True, "helper@market": True}}))
+    machine.session("s1", call("1", ago(days=1), command="helper-cli go"))
+    machine.session("s2", call("2", ago(days=1), name="Skill", skill="demo:other"))
+    machine.session("s3", typed("<command-name>/demo:other</command-name>", ago(days=1), "a"))
+    machine.session("s4", call("4", ago(days=1), command=f"sleep 1; bash '{machine.demo}/skills/other/x.sh'"))
+    machine.session("no1", call("5", ago(days=1), command=f"cat {machine.demo}/skills/other/SKILL.md; echo 'demo go'"), result("5", ago(days=1), "<command-name>/demo:other<"))
+    machine.session("no2", call("6", ago(days=60), command="demo go"))
+    machine.session("no3", call("7", ago(days=1), command="demo go"), ran_in="-private-tmp-x")
+    def rows():
+        return [" ".join(x.split()[:2]) for x in machine("status").split("NO RUN YET")[1].splitlines()[1:]]
+    assert rows() == ["3 demo", "1 helper"]
+    machine("begin", "demo/demo")
+    assert rows() == ["3 demo/other", "1 helper"]
+    machine("begin", "demo")
+    assert rows() == ["1 helper"]
 
 
 def test_a_refused_change_leaves_every_item_as_it_was(machine):
