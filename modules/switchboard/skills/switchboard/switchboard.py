@@ -565,6 +565,14 @@ def upsert_session(db, sid: str, cwd: str | None, pid: int | None) -> sqlite3.Ro
     return db.execute("SELECT * FROM sessions WHERE id = ?", (sid,)).fetchone()
 
 
+def users_row(db) -> sqlite3.Row:
+    """The user, as the holder of a lease a session takes for them. That lists no session, unless they use a terminal now."""
+    row = db.execute("SELECT * FROM sessions WHERE id = ?", (user_id(),)).fetchone()
+    if row and not is_live(row):
+        db.execute("UPDATE sessions SET cwd = NULL, repo = NULL, branch = NULL WHERE id = ?", (row["id"],))
+    return upsert_session(db, user_id(), None, None)
+
+
 def me(db) -> sqlite3.Row:
     sid = my_session_id()
     row = db.execute("SELECT * FROM sessions WHERE id = ?", (sid,)).fetchone()
@@ -906,7 +914,7 @@ def try_acquire(db, resource: str, row: sqlite3.Row, purpose: str | None, ttl_mi
             key = lease and (lease["holder"], lease["since"], lease["expires"])
             probe_first = not passes and key != probed and may_be_in_use(db, lease)
             queue = prune_queue(db, resource)
-            mine = next((q for q in queue if q["session"] == row["id"]), None)
+            mine = next((q for q in queue if q["session"] in (row["id"], taker["id"])), None)
             ahead = queue[:queue.index(mine)] if mine else queue
             turn = turn_starts(db, resource, lease, ahead)
             if ahead and turn > now() and not (passes or own and (probe_first or reclaim)):
@@ -915,7 +923,7 @@ def try_acquire(db, resource: str, row: sqlite3.Row, purpose: str | None, ttl_mi
                 return False, (f"no current lease, but {queue[0]['name']} is first in the queue ({where}; yours at {hhmm(turn)} "
                                "if nobody takes it)")
             if not probe_first:
-                planned = mine if mine and not user else None  # what this session queued for is not what the user does
+                planned = mine if mine and mine["session"] == taker["id"] else None  # a session's plan is not the user's
                 purpose = purpose or (planned["purpose"] if planned else None)
                 minutes = ttl_min or max(planned["est_min"] if planned else 0, least)
                 prev = lease
@@ -925,7 +933,9 @@ def try_acquire(db, resource: str, row: sqlite3.Row, purpose: str | None, ttl_mi
                     "INSERT INTO leases (resource, holder, holder_name, purpose, since, expires) VALUES (?,?,?,?,?,?)",
                     (resource, taker["id"], taker_name, purpose, t, t + minutes * 60),
                 )
-                db.execute("DELETE FROM queue WHERE resource = ? AND session = ?", (resource, row["id"]))
+                # A session that gives its lease away keeps a place it took for after the user.
+                db.execute("DELETE FROM queue WHERE resource = ? AND session IN (?, ?)",
+                           (resource, taker["id"], taker["id"] if passes else row["id"]))
             db.execute("COMMIT")
         except BaseException:
             db.execute("ROLLBACK")
@@ -1153,6 +1163,12 @@ def lease_lines(db, resource: str, me_id: str | None = None) -> list[str]:
     return lines
 
 
+def user_lease_lines(db) -> list[str]:
+    """What the user holds that no adapter reports: no session's line would show it."""
+    return [lease_lines(db, r["resource"])[0] for r in db.execute("SELECT * FROM leases ORDER BY resource").fetchall()
+            if is_user(r["holder"]) and holder_live(db, r) and not adapter_for(r["resource"])]
+
+
 def live_holders(db) -> dict[str, str]:
     """session id -> comma-separated resource(s) whose live lease it, or a subagent of it, holds."""
     out: dict[str, list[str]] = {}
@@ -1200,6 +1216,7 @@ def digest_text(db, row: sqlite3.Row, probe: bool) -> str:
     for adapter in load_adapters():
         if probe and _adapter_applies(adapter, row["cwd"] or os.getcwd()):
             lines += lease_report(db, adapter.RESOURCE, row["id"])
+    lines += user_lease_lines(db)
     recent = db.execute("SELECT * FROM posts WHERE to_session IS NULL ORDER BY id DESC LIMIT 50").fetchall()
     recent = concerned(db, row, recent)[:4]
     if recent:
@@ -1278,11 +1295,20 @@ def _command_dirs(cmd: str, cwd: str) -> list[str]:
 
 
 def takes_lease_first(cmd: str, resource: str) -> bool:
-    """Whether `cmd` takes the lease and does the rest only if that worked: `… acquire … && …`. One that
-    takes it for the user (`--for-user`, or a prefix of it) leaves this session without it."""
+    """Whether `cmd` takes the lease and does the rest only if that worked: `… acquire … && …`."""
     plain = re.sub(r"""'[^']*'|"[^"\\$`]*\"""", "''", cmd.strip())
     return bool(re.match(rf"(?:python3\s+)?(?:\S*/)?switchboard\s+(?:stack|lease\s+{re.escape(resource)})\s+(?:acquire|wait)\b"
-                         r"(?!.*\s(?:-h|--help)\b)(?![^&]*\s--f)[^;&|\n$`<>()]*&&(?:(?!\|\|)[^;&\n]|&&|>&\d)+$", plain))
+                         r"(?!.*\s(?:-h|--help)\b)[^;&|\n$`<>()]*&&(?:(?!\|\|)[^;&\n]|&&|>&\d)+$", plain))
+
+
+def after_giving(cmd: str, resource: str) -> str:
+    """What `cmd` runs after it gave the lease to the user (`acquire --for-user`, or a prefix of the flag), or ""."""
+    for m in re.finditer(rf"switchboard\s+(?:stack|lease\s+{re.escape(resource)})\s+acquire\b"
+                         r"""((?:\\[\s\S]|'[^']*'|"(?:\\.|[^"\\])*"|>&\d|[^;&|\n'"\\])*)""", cmd):
+        words = re.sub(r"""'[^']*\s[^']*'|"[^"]*\s[^"]*"|['"\\]""", "", m[1])  # a quoted text can name the flag
+        if re.search(r"\s--f", words):
+            return cmd[m.end():].lstrip(" \t\n;&|")
+    return ""
 
 
 def end_agent(db, child: sqlite3.Row, parent: sqlite3.Row) -> None:
@@ -1384,12 +1410,17 @@ def gate(db, row: sqlite3.Row, tool: str, tool_input: dict, cwd: str, me_id: str
         if not what or not any(_adapter_applies(adapter, d) for d in dirs):
             continue
         lease = lease_row(db, adapter.RESOURCE)
-        if holder_live(db, lease) and lease["holder"] in (me_id, row["id"]) or takes_lease_first(cmd, adapter.RESOURCE):
+        given = after_giving(cmd, adapter.RESOURCE)
+        gives = bool(given) and bool(_adapter_classify(adapter, given))
+        if not gives and (holder_live(db, lease) and lease["holder"] in (me_id, row["id"]) or takes_lease_first(cmd, adapter.RESOURCE)):
             continue
         state = lease_lines(db, adapter.RESOURCE)[0].partition(": ")[2]
         # Recorded so misfires can be found and turned into adapter tests.
         ledger(db, row, "deny", f"{what}: {' '.join(cmd.split())[:300]}", adapter.RESOURCE)
         cmd_prefix = "switchboard stack" if len(adapters) == 1 else f"switchboard lease {adapter.RESOURCE}"
+        if gives:
+            return (f"switchboard: that command {what} the shared {adapter.RESOURCE} after it gives the lease to the user. Make the "
+                    "change first, and give it to them when it is ready to try.")
         if holder_live(db, lease) and is_user(lease["holder"]):
             return (
                 f"switchboard: that command {what} the shared {adapter.RESOURCE}, and the user is using it (now: {state}). Ask the user "
@@ -1572,6 +1603,8 @@ def cmd_who(args) -> None:
         print(f"(+{quiet} quiet for over {IDLE_HIDE_SECS // 3600}h: `switchboard who --all`)")
     for adapter in load_adapters():
         print("\n".join(lease_report(db, adapter.RESOURCE, me_row["id"])))
+    for line in user_lease_lines(db):
+        print(line)
 
 
 def cmd_show(args) -> None:
@@ -1833,9 +1866,9 @@ def cmd_lease(args) -> None:
     if act == "acquire":
         user, left = None, []
         if args.for_user:
-            user = upsert_session(db, user_id(), None, None)
+            user = users_row(db)
             lease = lease_row(db, resource)
-            if holder_live(db, lease) and kin(lease["holder"], row["id"]):  # this ends its lease, as a release does
+            if holder_live(db, lease) and kin(lease["holder"], row["id"]) and lease["holder"] != user["id"]:  # this ends its lease, as a release does
                 left = leftovers(db, row, resource, lease, observe(resource))
         ok, msg = try_acquire(db, resource, row, args.purpose, args.ttl, step_in=True, user=user)
         print(msg)
@@ -1875,7 +1908,7 @@ def cmd_lease(args) -> None:
     if act == "renew":
         if args.ttl is not None and args.ttl <= 0:
             die("--ttl must be greater than 0")
-        mins = args.ttl or MIN_LEASE_MIN
+        mins = args.ttl or (USER_LEASE_MIN if is_user(row["id"]) else MIN_LEASE_MIN)
         t = now()
         new_expires = t + mins * 60
         db.execute("BEGIN IMMEDIATE")

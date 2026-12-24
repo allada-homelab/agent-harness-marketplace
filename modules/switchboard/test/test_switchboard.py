@@ -508,7 +508,7 @@ class Switchboard(unittest.TestCase):
     def test_the_user_holds_a_lease_that_a_session_took_for_them(self):
         probed = self.home / "probed.json"
         (self.home / "state" / "adapters" / "demo.py").write_text(
-            DEMO_ADAPTER + f"def probe():\n    import json\n    return json.load(open({str(probed)!r}))\n")
+            DEMO_ADAPTER.replace(".get(command.strip())", '.get("make up" if "make up" in command else "")') + f"def probe():\n    import json\n    return json.load(open({str(probed)!r}))\n")
         probed.write_text(json.dumps({"running": True, "summary": "runs from /w", "served_from": ["/w"], "facts": {}}))
         (self.cwd / ".demo-root").touch()
         for s in "ABC":
@@ -534,10 +534,17 @@ class Switchboard(unittest.TestCase):
         self.assertEqual(left()[0], "sid-A", "another session's lease is not theirs to give")
         self.assertIn("it gives it to the user itself", self.agent("A", "a1", "stack", *for_user, ok=False))
         stack("B", "join", "--est", "30", "--purpose", "waits")
+        stack("A", "join", "--est", "30", "--purpose", "after them")
+        for command, why in (("switchboard stack acquire --for-user --purpose 'a; b' && make up", "after it gives the lease"),
+                             ('switchboard stack acquire --purpose x 2>&1 \\\n "--for-user"; make up', "after it gives the lease"),
+                             ("make up && switchboard stack acquire --for-user", ""),
+                             ("switchboard stack acquire --purpose 'not --for-user' && make up", "")):
+            self.assertIn(why, gate("A", command)) if why else self.assertEqual(gate("A", command), "", command)
         out = stack("A", *for_user)
         self.assertIn("acquired demo-stack for 120m for the user: tries PR 5", out)
         self.assertIn("not marked as undone: #", out, "the session hears what it leaves, as at a release")
-        self.assertEqual((left(), queue()), (users, ["sid-B"]), "ahead of the queue")
+        self.assertEqual((left(), queue()), (users, ["sid-B", "sid-A"]), "ahead of the queue, and A keeps its later turn")
+        stack("A", "leave")
 
         for who in "AB":  # also the session that gave it to them
             self.assertIn("the user is using it", gate(who))
@@ -608,7 +615,24 @@ class Switchboard(unittest.TestCase):
         self.assertIn("for 120m", terminal("lease", "box", "acquire"))  # they took it in a terminal themselves
         self.assertIn("held by the user until", self.cli("A", "lease", "box", "acquire", ok=False).stdout)
         self.assertIn("-terminal", self.cli("A", "who").stdout, "a terminal is listed")
+        self.assertIn("box: held by the user since", self.cli("A", "who").stdout, "no adapter reports it")
+        self.assertIn("box: held by the user since", self.hook("B", "session-start"))
+        terminal("lease", "box", "renew")
+        with self.db() as db:
+            self.assertAlmostEqual(db.execute("SELECT expires FROM leases WHERE resource = 'box'").fetchone()[0] - time.time(), 7200, delta=30)
         self.assertIn("released box", terminal("lease", "box", "release", "--result", "done"))
+        self.cli("A", "lease", "box", "acquire")
+        terminal("lease", "box", "join", "--est", "3h", "--purpose", "mine next")
+        self.cli("B", "lease", "box", "join", "--est", "30", "--purpose", "b")
+        self.cli("A", "lease", "box", "release", "--result", "x")
+        self.assertIn("for 180m for the user: mine next", self.cli("A", "lease", "box", "acquire", "--for-user").stdout, "their own turn")
+        self.assertIn("next: ", self.cli("A", "lease", "box", "release", "--for-user", "--result", "done").stdout)
+        self.cli("B", "lease", "box", "acquire")
+        with self.db() as db:
+            db.execute("UPDATE sessions SET last_seen = last_seen - 13 * 3600 WHERE id LIKE 'human:%'")
+        self.cli("A", "who")
+        self.cli("A", "lease", "box", "acquire", "--for-user", ok=False)
+        self.assertNotIn("-terminal", self.cli("A", "who").stdout, "a closed terminal does not come back")
 
     def test_a_change_stays_listed_until_it_is_undone(self):
         for s in "AB":
@@ -1082,7 +1106,7 @@ class Switchboard(unittest.TestCase):
             (f"{take}; make up", "deny"),  # runs without the lease when the acquire fails, like the next five
             (f"{take} && true || make up", "deny"),
             (f"{take} && make up --force", "allow"),
-            (f"{take} --for-user && make up", "deny"),  # it leaves this session without the lease
+            (f"{take} --for-user && make up", "deny"),  # then the user holds it
             (f"{take} --for && make up", "deny"),
             (f"{take} | tail -1 && make up", "deny"),
             (f"{take} && true\nmake up", "deny"),
