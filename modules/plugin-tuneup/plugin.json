@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "plugin-tuneup",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Finds what to fix, improve or add in an installed plugin or skill from its code, its real use in session transcripts and its user journeys, asks the user to decide, delivers what they approve, and remembers it all so the next run builds on it.",
   "author": {
     "name": "David Allada",

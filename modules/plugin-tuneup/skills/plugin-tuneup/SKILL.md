@@ -33,7 +33,8 @@ one, or as one item with what it would drop.
 work beforehand: what your brief quotes them as approving is `approved`, with
 those words as the reason, and you deliver it without stopping in step 4. The
 rest stays `confirmed`: hand back the plan with its questions. If nothing was
-approved, that is the end of your work.
+approved, `finish` the run and end there: its open items stay in the ledger for
+the user's answer. A run that is left open turns the next sweep away.
 
 **There is an audit already:** `add` its findings with the place in it as
 evidence, then go on at step 3. They need the same proof as your own. Do only

@@ -145,6 +145,29 @@ def test_evidence_counts_uses_and_failures_per_version(machine):
     assert "run demo for me" in out
 
 
+def test_evidence_counts_every_command_of_a_call(machine):
+    machine.session("s", call("1", ago(days=1), command=f"demo go && demo stop; {machine.demo}/skills/other/x.sh; demo go"),
+                    result("1", ago(days=1), "Exit code 1\nwent\nx.sh: no such part"))
+    out = machine("evidence", "demo")
+    assert "1 uses in 1 sessions" in out and "uses: demo go 2, demo stop 1, other/x.sh 1" in out, out
+    assert "demo go + demo stop + other/x.sh: Exit code 1: x.sh: no such part" in out, out
+    assert "uses: other/x.sh 1 " in machine("evidence", "demo/other")
+
+
+def test_evidence_does_not_take_a_call_that_never_ran_for_a_failure(machine):
+    said = ["PreToolUse:Bash hook error: [command hook 2]: other-guard: no sleep here", "The user doesn't want to proceed with this tool use.",
+            "Permission for this action was denied", 'Working directory "/x" no longer exists, so this command was not run.']
+    machine.session("s", *(row for n, text in enumerate(said) for row in (call(n, ago(days=1), command="demo go"), result(n, ago(days=1), text))),
+                    call("a", ago(days=1), command="demo go"), result("a", ago(days=1), "Exit code 1\ndemo: Permission for x is missing"),
+                    call("b", ago(days=1), name="Skill", skill="demo:other"), result("b", ago(days=1), "<tool_use_error>This call has not run"),
+                    call("c", ago(days=1), name="Skill", skill="demo:other"), result("c", ago(days=1), "no such file"))
+    out = machine("evidence", "demo")
+    assert "1.1.0?: 7, 2, 0, 1" in out, out
+    failed, stopped = out.split("failures (a non-zero")[1].split("stopped by a hook")
+    assert "Permission for x is missing" in failed and "no such file" in failed and "other-guard" not in failed, out
+    assert "(5)" in stopped and "demo go: PreToolUse:Bash hook error: [command hook N]: other-guard: no sleep here" in stopped, out
+
+
 def test_evidence_takes_the_version_a_session_names(machine):
     machine.session("s", call("1", ago(days=1), command=f"python3 {machine.cache}/demo/1.0.0/bin/demo go"))
     assert "  1.0.0: 1, 0, 0, 1" in machine("evidence", "demo")
@@ -153,6 +176,36 @@ def test_evidence_takes_the_version_a_session_names(machine):
 def test_evidence_says_when_a_session_is_older_than_every_kept_version(machine):
     machine.session("s", call("1", ago(days=12), command="demo go"))
     assert "  before 1.0.0: 1, 0, 0, 1" in machine("evidence", "demo")
+
+
+def versions(out):
+    """{version: how many uses} of the table that evidence prints"""
+    return {v: int(n) for v, n in re.findall(r"^  (\S+): (\d+), \d+, \d+, \d+$", out, re.M)}
+
+
+def test_evidence_gives_a_subagent_the_version_of_its_session(machine):
+    machine.session("s", typed("go", ago(days=6), "a"),                         # 1.0.0 was installed then, 1.1.0 came two days later
+                    result("0", ago(days=3), "x.md: type <command-name>/reload-plugins</command-name>", bad=False))   # read, not typed
+    machine.session("agent-1", call("1", ago(days=1), command="demo go"), ran_in="p/s/subagents")
+    machine.session("agent-2", call("2", ago(days=1), command="demo go"), ran_in="p/s/subagents")
+    machine.session("agent-3", call("3", ago(days=1), command="demo go"), ran_in="p/lost/subagents")
+    assert versions(machine("evidence", "demo")) == {"1.0.0?": 2, "1.1.0?": 1}   # the last one's session is not there any more
+
+
+@pytest.mark.parametrize("row", [typed("<command-name>/reload-plugins</command-name>\n<command-args></command-args>", ago(days=3), "r"),
+                                 {"type": "attachment", "uuid": "r", "timestamp": ago(days=3), "attachment": {
+                                     "type": "hook_success", "hookName": "SessionStart:resume", "command": "x", "stdout": "hi"}}])
+def test_evidence_follows_a_session_that_loads_its_plugins_again(machine, row):
+    said = typed(f"Base directory for this skill: {machine.cache}/demo/1.0.0/skills/demo\n\nRun it.", ago(days=6), "b") | {"isMeta": True}
+    machine.session("s", said, call("1", ago(days=5), command="demo go"), row, call("2", ago(days=2), command="demo go"))
+    machine.session("agent-1", call("3", ago(days=5), command="demo go"), call("4", ago(days=2), command="demo go"), ran_in="p/s/subagents")
+    assert versions(machine("evidence", "demo")) == {"1.0.0": 1, "1.0.0?": 1, "1.1.0?": 2}
+
+
+def test_evidence_does_not_take_a_version_that_is_only_read_or_run_once_for_the_sessions(machine):
+    machine.session("s", call("1", ago(days=1), command=f"ls {machine.cache}/demo/1.0.0/; demo go"),
+                    call("2", ago(days=1), command=f"{machine.cache}/demo/1.0.0/bin/demo go"), call("3", ago(days=1), command="demo go"))
+    assert versions(machine("evidence", "demo")) == {"1.0.0": 1, "1.1.0?": 2}
 
 
 @pytest.mark.parametrize("command", [
@@ -165,6 +218,7 @@ def test_evidence_says_when_a_session_is_older_than_every_kept_version(machine):
     "bash <<'EOF'\n{root}/skills/demo/scripts/go.sh now\nEOF", "echo it\\'s; {root}/skills/demo/scripts/go.sh now", "direnv exec . {root}/skills/demo/scripts/go.sh now",
     "{market}/x/demo/skills/demo/scripts/go.sh now", "eval \"$({root}/skills/demo/scripts/go.sh now)\"",
     "python3 -I {root}/skills/demo/scripts/go.sh now", ". {root}/skills/demo/scripts/go.sh now", 'echo "a `{root}/skills/demo/scripts/go.sh now` b"', "(cd /x && {root}/skills/demo/scripts/go.sh now)",
+    "cd {root}/skills/demo && uv run --script scripts/go.sh now", "cd {root}; cd skills/demo/scripts; ./go.sh now", "cd {root}/skills/other && ../demo/scripts/go.sh now",
     "f(){{ echo; }}; {root}/skills/demo/scripts/go.sh now", "f()echo; {root}/skills/demo/scripts/go.sh now", "cat <<\\EOF-1\nit's\nEOF-1\n{root}/skills/demo/scripts/go.sh now", 'cat <<< "x"; {root}/skills/demo/scripts/go.sh now',
     "echo $((1<<2)); {root}/skills/demo/scripts/go.sh now", 'U="a \\"b\\""; echo "$U"; {root}/skills/demo/scripts/go.sh now', "case $1 in x) {root}/skills/demo/scripts/go.sh now;; esac"])
 def test_evidence_counts_a_script_however_it_is_started(machine, command):
@@ -173,7 +227,7 @@ def test_evidence_counts_a_script_however_it_is_started(machine, command):
         assert "uses: demo/go.sh now 1" in machine("evidence", target)
 
 
-@pytest.mark.parametrize("command", ["cat {root}/skills/demo/SKILL.md", "S={root}/skills/demo; ls $S", "cd {root}/skills/demo", "grep -n x {root}/bin/demo",
+@pytest.mark.parametrize("command", ["cat {root}/skills/demo/SKILL.md", "S={root}/skills/demo; ls $S", "cd {root}/skills/demo", "cd {root}/skills/demo && ls scripts/go.sh && grep -n x SKILL.md", "cd {root} && /x/go.sh; ~/go.sh; cd /x && ./go.sh", "grep -n x {root}/bin/demo",
                                      "cat \\\n{root}/skills/demo/SKILL.md", "python3 -c 'print(open(\"{root}/skills/demo/SKILL.md\").read())'",
                                      "bash -n {root}/skills/demo/scripts/go.sh", "git commit -m 'say if demo is there\ndemo go'", "command -v demo", "which demo",
                                      "cat > x.md <<'EOF'\ndemo go\nEOF", "python3 - {root}/skills/demo/scripts/go.sh", "ls   # demo go; demo go",
@@ -253,6 +307,26 @@ def test_evidence_knows_a_hook_by_its_script_and_gives_its_time(machine):
     machine.session("s", spoke("a", "guard.py"), spoke("b", "someone_elses.py"))
     out = machine("evidence", "demo")
     assert "1x in 1 session(s) PostToolUse:Edit said: looked at it" in out and "known for 1: 40 ms" in out, out
+
+
+def test_evidence_knows_a_hook_by_words_with_something_filled_in(machine):
+    machine.write(machine.demo / "hooks/hooks.json", json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/hooks/stale.sh"}]}]}}))
+    machine.write(machine.demo / "hooks/stale.sh", 'echo "demo $newest is installed; this session loaded $(basename "$root")"\n')
+    machine.session("s", {"type": "attachment", "uuid": "a", "timestamp": ago(days=1), "attachment": {
+        "type": "hook_additional_context", "hookName": "Stop", "content": ["demo 1.1.0 is installed; this session loaded 1.0.0"]}})
+    assert "Stop said: demo N.N.N is installed; this session loaded N.N.N" in machine("evidence", "demo")
+
+
+def test_evidence_does_not_take_what_others_say_about_the_plugin_for_its_own(machine):
+    def said(ident, kind="hook_additional_context", **what):
+        return {"type": "attachment", "uuid": ident, "timestamp": ago(days=1), "attachment": {"type": kind, "hookName": "SessionStart", "toolUseID": ident} | what}
+    edit = "print('this command would remove the whole build, so say which part')"
+    machine.session("s", said("a", content=["board: two sessions are open. demo: a session about it"]),
+                    said("b", content=["board: hello. demo: busy", "demo: 3 parts are old"]),
+                    said("c", "hook_success", stdout=json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": {"command": edit}}})),
+                    call("1", ago(days=1), command="ls"), result("1", ago(days=1), "PreToolUse:Bash hook error: [command hook 4]: other: no. Ask demo: it knows"))
+    out = machine("evidence", "demo")
+    assert "its hooks acted 1 times in 1" in out and "SessionStart said: demo: N parts are old" in out, out
 
 
 def test_evidence_shows_a_denial_and_what_the_agent_did_next(machine):
@@ -364,6 +438,24 @@ def test_evidence_leaves_out_its_own_runs_and_excluded_sessions(machine):
     assert "0 uses in 0 sessions" in out and "s3, tuning" in out
 
 
+def test_evidence_keeps_a_session_that_only_records_what_was_decided(machine):
+    machine.session("s", call("1", ago(days=1), command="plugin-tuneup set demo T1 shipped --version 1.2.0; plugin-tuneup finish demo"),
+                    call("2", ago(days=1), command="demo go"), call("3", ago(days=1), command="notes add 'plugin-tuneup is next; begin demo later'"))
+    assert "1 uses in 1 sessions" in machine("evidence", "demo")
+
+
+def test_evidence_leaves_out_a_subagent_that_ran_this_skill_and_not_the_ones_beside_it(machine):
+    machine.session("s", call("1", ago(days=1), command="demo go"))
+    machine.session("agent-1", call("2", ago(days=1), command="plugin-tuneup begin demo --only bugs"), call("3", ago(days=1), command="demo go"), ran_in="p/s/subagents")
+    machine.session("agent-2", call("4", ago(days=1), command="demo go"), ran_in="p/s/subagents")
+    out = machine("evidence", "demo")
+    assert "2 uses in 1 sessions" in out and "excluded: agent-1\n" in out, out
+    assert "1 uses in 1 sessions" in machine("evidence", "demo", "--exclude", "agent-2")
+    assert "0 uses" in machine("evidence", "demo", "--exclude", "s")
+    machine.session("s", call("1", ago(days=1), command="demo go"), call("5", ago(days=1), command="plugin-tuneup begin demo/other"))
+    assert "0 uses" in machine("evidence", "demo")
+
+
 def test_around_shows_the_conversation_at_a_moment(machine):
     when = ago(days=2)
     machine.session("s", *[typed(f"early {n}", ago(days=3), f"e{n}") for n in range(9)], call("1", when, command="demo go"),
@@ -410,6 +502,17 @@ def test_the_second_run_starts_from_the_first(machine):
     assert "T2 dropped" in settled and "no, too much" in settled and "failures: 4  (per 100 uses)" in settled
     assert "before: 4" in machine("measure", "demo", "failures", 1, "--how", "per 100 uses")
     assert "not comparable" in machine("measure", "demo", "failures", 1, "--how", "per day")
+
+
+def test_the_only_skill_of_a_plugin_has_the_ledger_of_the_plugin(machine):
+    machine.write(machine.cache / "helper/2.0.0/skills/help/SKILL.md", "---\nname: help\ndescription: helps\n---\n\nHi.\n")
+    machine("begin", "helper")
+    machine("add", "helper", "feature", "a table of all parts")
+    machine("set", "helper", "T1", "dropped", "--why", "no, too much")
+    (machine.state / "helper--help").mkdir()                            # a refused change leaves such a folder
+    assert "no, too much" in machine("begin", "helper:help")
+    (machine.state / "helper").rename(machine.state / "helper--help")   # one from an earlier version is still found
+    assert "no, too much" in machine("begin", "helper:help")
 
 
 def test_begin_goes_on_with_an_open_run(machine):
@@ -540,6 +643,18 @@ def test_status_lists_what_had_no_run_by_use(machine):
     assert rows() == ["3 demo/other", "1 helper"]
     machine("begin", "demo")
     assert rows() == ["1 helper"]
+
+
+def test_status_tells_what_is_recorded_about_a_plugin_or_skill_that_is_gone(machine):
+    for target in ("demo", "demo:other"):
+        machine("begin", target)
+        machine("add", target, "bug", "go fails")
+    (machine.demo / "skills/other/SKILL.md").unlink()
+    assert "T1 found [bug] go fails" in machine("status", "demo:other")
+    machine.install({"helper@market": machine.cache / "helper/2.0.0"})
+    assert "now not installed" in machine("status")
+    assert "T1 found [bug] go fails" in machine("status", "demo") and "T1 found" in machine("status", "demo@market")
+    assert "not an installed plugin" in machine("status", "nothing", ok=False)
 
 
 def test_a_refused_change_leaves_every_item_as_it_was(machine):

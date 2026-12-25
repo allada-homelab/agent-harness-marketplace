@@ -25,8 +25,9 @@ Results come back as a list: what goes wrong, for whom, how often, the quote or
 ## 1. Earlier fixes in real use
 
 For each shipped item, look at sessions that loaded its version or a later one.
-A session keeps the version it started with, so a failure on an older version
-says nothing about the fix. `evidence` lists uses and failures per version.
+A session and its subagents keep the version that was installed when it began,
+was resumed or last ran `/reload-plugins`, so a failure on an older version says
+nothing about the fix. `evidence` lists uses and failures per version.
 
 - The failure is gone and the plugin was used where it would have come up: `works`.
 - It is back: `failed`, and it goes to the top of the plan.
@@ -72,8 +73,9 @@ or three whole uses that did not fail (`--rows 40`): what was slow, long or done
 by hand there shows in no count. If the agent-transcripts plugin is installed, its
 `transcript-query` counts across sessions and its `transcript-analyze` reads a
 whole one. A session in which someone worked on this plugin is not real use:
-`evidence` leaves out the runs of this skill on it and what ran in a temporary
-folder, and names the sessions that a script started; `--exclude <session>`
+`evidence` leaves out what ran in a temporary folder and the runs of this skill
+on it (a session with all its subagents; a subagent that began one, alone), and
+names the sessions that a script started; `--exclude <session or subagent>`
 drops others.
 
 **Count where it was not used, too.** Often the main fault is that a session did

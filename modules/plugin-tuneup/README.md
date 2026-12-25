@@ -72,6 +72,7 @@ A target is an installed plugin's name, `<plugin>/<skill>` or
   silent, a skill that worked only through text that was already loaded, or a
   script that another script starts.
 - A version with a `?` is taken from the install times, not from the session.
+  That a session was resumed is seen only when a hook runs at its start.
 - Sessions in a temporary folder count as tests and are left out. Sessions that
   a script started (`claude -p`, the SDK) and uses that a schedule started count,
   and are named.

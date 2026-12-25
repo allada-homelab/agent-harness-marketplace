@@ -103,9 +103,12 @@ class Target:
         self.repo = " ".join(filter(None, [source.get("repo") or source.get("url") or source.get("path"),
                                            (entry.get("entryDeclarations") or {}).get("relativeSource")]))
         if self.part:
-            self.key = f"{self.name}/{self.part}"
             if self.part not in self.skills():
                 raise Fail(f"{whole} has no skill {self.part}; it has {', '.join(self.skills()) or 'none'}")
+            if len(self.skills()) == 1 and not (folder(f"{self.name}/{self.part}") / "ledger.json").exists():   # its only skill, as Claude Code names it
+                self.part = None
+            else:
+                self.key = f"{self.name}/{self.part}"
 
     def skills(self):
         """{name: its SKILL.md}; a folder that is one skill has it at the top"""
@@ -355,13 +358,24 @@ def scripts_of(names):
 
 def ran(command, scripts, commands):
     """[(plugin, skill or None, what it ran)]: what a shell command starts of the plugins with these scripts and {command: plugin}."""
-    found = []
+    found, inside = [], ""
     for words in [*programs(command), *([path] for path in IMPORTED.findall(command))]:
-        if m := scripts.fullmatch(words[0]):
-            found.append((m["a"] or m["b"], m["skill"], " ".join(words)))
+        if words[0] == "cd":
+            inside = os.path.join(inside, *words[1:2])
+        # A script beside the skill is run by its bare name, so `cd <the skill's folder>` tells whose it is.
+        path = os.path.normpath(os.path.join(inside, words[0])) if re.search(r"/|\.\w+$", words[0]) and not words[0].startswith("~") else words[0]
+        if m := scripts.fullmatch(path):
+            found.append((m["a"] or m["b"], m["skill"], " ".join([path, *words[1:]])))
         elif words[0] in commands:
             found.append((commands[words[0]], None, " ".join(words)))
     return found
+
+
+def begins(command, name):
+    """Whether a shell command starts a run of this skill on the plugin. `set` and `finish` do not tell: the user's session records
+    decisions and merges with them in the middle of other work."""
+    return any(re.search(r"(?:^|/)(?:plugin-tuneup|tuneup\.py)$", words[0]) and words[1:2] == ["begin"]
+               and any(re.fullmatch(rf"{re.escape(name)}(?:[@:/].*)?", w) for w in words[2:]) for words in programs(command))
 
 
 def installs(target):
@@ -374,17 +388,18 @@ def installs(target):
 
 
 def hook_marks(target):
-    """(names of the scripts its hooks run, fixed texts those print). A transcript numbers the hook that blocked a call
-    but does not name it, so the text is what tells whose it was."""
+    """(names of the scripts its hooks run, how their words can begin, fixed texts in them). A transcript numbers the hook that
+    blocked a call but does not name it, so the text is what tells whose it was."""
     declared = json.dumps(read_json(target.root / "hooks/hooks.json"))
     named = {w for w in re.findall(r"[\w.-]+", declared.replace("CLAUDE_PLUGIN_ROOT", "")) if len(w) > 3}
     scripts = {} if target.part else {p.name: p for p in target.files() if p.name in named and p.suffix in (".py", ".sh", ".js", ".mjs", "")}
     if scripts and set(scripts) <= set(target.commands()):   # a bare shim: the code behind it is what speaks
         scripts |= {p.name: p for p in target.files() if p.suffix in (".py", ".js", ".mjs") and not is_test(p.relative_to(target.root))}
-    texts = {f"{target.name}: "} if scripts else set()
+    texts = set()
     for path in scripts.values():
-        texts |= {m.strip() for m in re.findall(r"[^\"'`{}\\\n]{30,}", path.read_text(errors="replace")) if " " in m.strip()}
-    return sorted(scripts), sorted(texts)
+        # What a script fills in when it speaks cuts its text: `{name}` and `%s`, `$name` and `$(command` in a shell.
+        texts |= {m.strip() for m in re.split(r"[\"'`{}\\\n]|\$\(?\w*|%[sd]", path.read_text(errors="replace")) if len(m) >= 30 and " " in m.strip()}
+    return sorted(scripts), (f"{target.name}: ",) if scripts else (), sorted(texts)
 
 
 def text_of(content):
@@ -393,6 +408,9 @@ def text_of(content):
     return "\n".join(b.get("text") or "" for b in content or [] if isinstance(b, dict))
 
 
+# How the answer to a call begins that a hook, a permission, the user or Claude Code stopped before it ran.
+STOPPED = re.compile(r"(?:<tool_use_error>)?(?:\w+:\S+ hook error:|This call has not run|The user doesn't want|Permission (?:for|to use) |The server-side auto"
+                     r"|This is not a judgement|Concurrent subagent limit|\[Tool call )")
 HOOK_ERROR = re.compile(r"(\w+(?::\w+)?) hook error: (?:\[[^\]]*\]:?\s*)?")   # a block names the hook's number, a denial does not
 
 
@@ -404,7 +422,8 @@ def unwrap(said):
     if isinstance(said, dict):
         said = said.get("blockingError") or said.get("reason") or said.get("systemMessage") or said.get("hookSpecificOutput") or said
     if isinstance(said, dict):
-        said = said.get("additionalContext") or said.get("permissionDecisionReason") or json.dumps(said)
+        said = said.get("additionalContext") or said.get("permissionDecisionReason") or json.dumps(
+            {k: v for k, v in said.items() if not k.startswith("updated")})   # a command that it changed is the agent's text
     return " ".join(said) if isinstance(said, list) else str(said)
 
 
@@ -430,6 +449,24 @@ def message_of(row):
         return "script", said
     typed = source in ("typed", "queued", "sdk") or not source and turn in (None, "human") and not NOT_TYPED.match(said)
     return "user" if typed and not row.get("isMeta") else "harness", said
+
+
+LOADS = re.compile(rb'<command-name>/reload-plugins<|"hookName":\s*"SessionStart:(?:startup|resume)"')
+BASE = re.compile(r"Base directory for this skill: \S*?/plugins/cache/\S+")   # what Claude Code writes when it loads a skill
+
+
+def loads(path):
+    """[time] at which a session took the plugins that were installed then: its start, and each time it was resumed or told to
+    reload them. (It is seen to be resumed only where a hook runs at the start of a session.)"""
+    found = []
+    with contextlib.suppress(OSError), open(path, "rb") as lines:
+        for line in lines:
+            if (not found or LOADS.search(line)) and (at := re.search(rb'"timestamp":\s*"([^"]+)', line)):
+                with contextlib.suppress(ValueError):
+                    typed = SLASH.match(message_of(json.loads(line))[1])
+                    if not found or b"/reload-plugins<" not in line or typed and typed[1] == "reload-plugins":   # not one that is only quoted
+                        found.append(at[1].decode())
+    return sorted(found)
 
 
 def came_next(lines, n, ident):
@@ -459,23 +496,27 @@ def came_next(lines, n, ident):
 
 def scan(job):
     """What one transcript file says about the target."""
-    path, since, name, part, versioned, commands, installed, (scripts, texts), instead = job
+    path, loaded, since, name, part, versioned, commands, installed, (scripts, begins_with, texts), instead = job
     needles = [w.encode() for w in {name, *commands}]
     data = Path(path).read_bytes()
     calls, prompts, replies, hooks, by_hand = {}, {}, {}, {}, {}
     seen = {"path": path, "calls": calls, "prompts": prompts, "replies": replies, "hooks": hooks, "by hand": by_hand,
             "tuning": False, "scripted": False}
-    if not instead and not any(w in data for w in needles) and not (texts and b"hook" in data):
+    if not instead and not any(w in data for w in needles) and not (scripts and b"hook" in data):
         return seen
-    version = "?"
-    if began := re.search(rb'"timestamp":\s*"([^"]+)', data):   # a session keeps the version it started with
-        version = next((v + "?" for at, v in reversed(installed) if at < began[1].decode()),
-                       f"before {installed[0][1]}" if installed else "?")
+    def installed_by(at):
+        return next((v + "?" for came, v in reversed(installed) if came < at), f"before {installed[0][1]}" if installed else "?")
+
+    loaded = list(loaded) or loads(path)   # a subagent has what its session loaded, not what was installed when it began
+    version = installed_by(loaded.pop(0)) if loaded else "?"
     if entry := re.search(rb'"entrypoint":\s*"([\w-]+)"', data):
         seen["scripted"] = entry[1].startswith(b"sdk")
 
     def ours(skill):
         return skill in (part or name, f"{name}:{part}") or not part and skill.startswith(f"{name}:")
+
+    def spoke(said):   # the plugin's name further on is somebody else's word about it
+        return said.startswith(begins_with) or any(x in said for x in texts)
 
     installed_at, theirs = scripts_of([name]), {} if part else dict.fromkeys(commands, name)
     lines, used, stopped = data.splitlines(), False, False   # used: since the user's last message
@@ -490,7 +531,9 @@ def scan(job):
         kind, when = row.get("type"), row.get("timestamp") or ""
         if kind not in ("user", "assistant", "attachment"):
             continue
-        if b"plugins/cache" in line and (found := versioned.search(line.decode(errors="replace"))):
+        while loaded and when >= loaded[0]:
+            version = installed_by(loaded.pop(0))
+        if (base := BASE.search(text_of((row.get("message") or {}).get("content")))) and (found := versioned.search(base[0])):
             version = found[1]
         if when < since:
             continue
@@ -501,15 +544,16 @@ def scan(job):
             said = hook.get("blockingError") or hook.get("content") or hook.get("stdout") or hook.get("stderr")
             if not said or not str(hook.get("type")).startswith("hook_"):
                 continue
-            said, ident = unwrap(said), hook.get("toolUseID") or row.get("uuid")
-            if any(x in str(hook.get("command")) for x in scripts) or any(x in said for x in texts):
+            by_name, ident = any(x in str(hook.get("command")) for x in scripts), hook.get("toolUseID") or row.get("uuid")
+            # A list holds what several hooks said, one text each.
+            if said := " ".join(x for x in map(unwrap, said if isinstance(said, list) else [said]) if by_name or spoke(x)):
                 did = "blocked" if "blocking" in hook["type"] else "failed" if hook.get("exitCode") else "said"
                 hooks[ident] = {"when": when, "version": version, "did": f"{hook.get('hookName') or hook.get('hookEvent')} {did}", "text": said,
                                 "ms": hook.get("durationMs"), "next": came_next(lines, n, ident) if did == "blocked" else None}
             continue
         typed = SLASH.match(words)
         if typed and ours(typed[1]):   # no tool call is written for it
-            calls[row.get("uuid")] = {"when": when, "what": typed[1], "version": version, "error": None, "scheduled": who == "schedule"}
+            calls[row.get("uuid")] = {"when": when, "what": [typed[1]], "version": version, "error": None, "scheduled": who == "schedule"}
             args = re.search(r"<command-args>(.*?)</command-args>", words, re.S)
             words = f"/{typed[1]} {args[1] if args else ''}"
         elif typed:   # a command of something else, such as /clear, says nothing about this one
@@ -528,24 +572,27 @@ def scan(job):
                 given = block.get("input") or {}
                 command = spelled_out(str(given.get("command") or ""))
                 skill = str(given.get("skill") or given.get("subagent_type") or "")
-                seen["tuning"] |= "tuneup" in command and bool(re.search(rf"\b(?:begin|add|set|finish) [\"']?{re.escape(name)}(?![\w-])", command))
+                seen["tuning"] |= "tuneup" in command and begins(command, name)
                 if ours(skill):
-                    what = skill
-                elif mine := next((what for _, of, what in ran(command, installed_at, theirs) if not part or of == part), None):
-                    what = mine
+                    what = [skill]
+                elif mine := [what for _, of, what in ran(command, installed_at, theirs) if not part or of == part]:
+                    what = mine   # one call can run several
                 elif block.get("name", "").startswith(f"mcp__plugin_{name}_"):
-                    what = block["name"]
+                    what = [block["name"]]
                 else:
                     if instead and (m := instead.search(command or block.get("name", ""))):
                         by_hand[block["id"]] = (when, m[0])
                     continue
-                calls[block["id"]] = {"when": when, "what": what, "version": version, "error": None}
+                named = versioned.search(what[0].split()[0])   # one that is run by its path can be another version than the session's
+                calls[block["id"]] = {"when": when, "what": what, "version": named[1] if named else version, "error": None,
+                                      "shell": bool(command)}
                 used = True
             elif block.get("type") == "tool_result" and block.get("is_error"):
                 error, ident = text_of(block.get("content")) or "error", block.get("tool_use_id")
-                if ident in calls:
-                    calls[ident]["error"] = error
-                if (m := HOOK_ERROR.match(error)) and any(x in error for x in texts):
+                if ident in calls:   # what a shell command itself did wrong begins with its exit code
+                    ran_it = error.startswith("Exit code") if calls[ident]["shell"] else not STOPPED.match(error)
+                    calls[ident]["error" if ran_it else "stopped"] = error
+                if (m := HOOK_ERROR.match(error)) and spoke(error[m.end():]):
                     hooks[ident] = {"when": when, "version": version, "did": f"{m[1]} blocked", "text": error[m.end():],
                                     "ms": None, "next": came_next(lines, n, ident)}
     return seen
@@ -566,11 +613,11 @@ def alike(text):
     return re.sub(r"\d+", "N", re.sub(r"(?<!\w)~?/[\w.~-]\S*|[\w.@-]+/[\w.@-]+/\S*", "<path>", " ".join(text.split())))
 
 
-def reason(error, command):
-    """The line of a failure that says what went wrong: the command's own, else the first that sounds like it."""
+def reason(error, commands):
+    """The line of a failure that says what went wrong: one of the commands' own, else the first that sounds like it."""
     lines = [x.strip() for x in error.splitlines() if x.strip()]
     code = lines.pop(0) + ": " if lines and lines[0].startswith("Exit code") else ""
-    own = [x for x in lines if x.startswith(f"{command}:")]
+    own = [x for x in lines if x.startswith(tuple(f"{c}:" for c in commands))]
     bad = [x for x in lines if re.search(r"(?i)error|fail|refus|denied|blocked|not |cannot|invalid|usage:", x)]
     return code + alike((own or bad or lines[-1:] or [""])[0])[:140]
 
@@ -605,12 +652,17 @@ def evidence(target, since, excluded, projects, instead=None):
     every = transcripts(projects, since)
     same = (since, target.name, target.part, re.compile(rf"/{re.escape(target.name)}/(\d[\w.+-]*)/"), target.commands(), installs(target), hook_marks(target), instead)
     rows, worked_on, tests, scripted = {"calls": {}, "prompts": {}, "replies": {}, "hooks": {}, "by hand": {}}, set(), set(), set()
+    sessions = list(dict.fromkeys(map(session_of, every)))
     with ProcessPoolExecutor() as pool:
-        for seen in pool.map(scan, [(str(projects / place), *same) for place in every], chunksize=8):
+        loaded = dict(zip(sessions, pool.map(loads, [projects / f"{s}.jsonl" for s in sessions], chunksize=8)))
+        for seen in pool.map(scan, [(str(projects / place), loaded[session_of(place)], *same) for place in every], chunksize=8):
             place = f"./{Path(seen['path']).relative_to(projects)}"
-            session = session_of(place).rsplit("/", 1)[-1]
-            if seen["tuning"] or session in excluded:
+            session, own = session_of(place).rsplit("/", 1)[-1], Path(place).stem
+            if session in excluded:
                 worked_on.add(session)
+            elif seen["tuning"] or own in excluded:   # a session goes with all its subagents, a subagent alone: the others may have done the user's work
+                worked_on.add(own)
+                continue
             if any(seen[kind] for kind in rows):
                 (tests if TEMPORARY.match(place) else scripted if seen["scripted"] else set()).add(session)
             for kind, found in rows.items():
@@ -639,18 +691,19 @@ def evidence(target, since, excluded, projects, instead=None):
     for session, _, h in hooks:
         per[h["version"]][2] += 1
         per[h["version"]][3].add(session)
-    print("\nversion loaded: uses, failures, hook actions, sessions   (1.2? = taken from what was installed when the session began;"
+    print("\nversion loaded: uses, failures, hook actions, sessions   (1.2? = taken from what was installed when the session last loaded its plugins;"
           " before 1.2 = older than every version still on this machine)")
     for version, (uses, failures, acts, sessions) in sorted(
             per.items(), key=lambda v: ([int(x) for x in re.findall(r"\d+", v[0])], not v[0].startswith("before"))):
         print(f"  {version}: {uses}, {failures}, {acts}, {len(sessions)}")
     if calls:
-        print("\nuses: " + ", ".join(f"{what} {n}" for what, n in Counter(short(c["what"]) for _, _, c in calls).most_common(20)))
-    failed, acted, then = defaultdict(list), defaultdict(list), defaultdict(list)
+        print("\nuses: " + ", ".join(f"{what} {n}" for what, n in Counter(short(what) for _, _, c in calls for what in c["what"]).most_common(20))
+              + "   (one call that runs several counts for each)")
+    failed, stopped, acted, then = defaultdict(list), defaultdict(list), defaultdict(list), defaultdict(list)
     for _, place, c in calls:
-        if c["error"]:
-            what = short(c["what"])
-            failed[f"{what}: {reason(c['error'], what.split()[0].rsplit('/', 1)[-1])}"].append((c["when"], place))
+        if error := c["error"] or c.get("stopped"):
+            what = list(dict.fromkeys(map(short, c["what"])))
+            (failed if c["error"] else stopped)[f"{' + '.join(what)}: {reason(error, [w.split()[0].rsplit('/', 1)[-1] for w in what])}"].append((c["when"], place))
     for _, place, h in hooks:
         what = f"{h['did']}: {alike(h['text'])[:140]}"
         acted[what].append((h["when"], place))
@@ -659,6 +712,9 @@ def evidence(target, since, excluded, projects, instead=None):
     if failed:
         print("\nfailures (a non-zero exit can be a normal answer), with the newest one:")
         groups(failed, 25)
+    if stopped:
+        print(f"\nstopped by a hook, a permission, the user or the end of the task, so counted as uses and not as failures ({sum(map(len, stopped.values()))}):")
+        groups(stopped, 10)
     if acted:
         print("\nwhat its hooks did (one that stayed silent leaves no trace), with the newest one, and what the agent did right after a block:")
         groups(acted, 20, {what: "then: " + ", ".join(f"{did} {n}" for did, n in Counter(after).most_common()) for what, after in then.items()})
@@ -858,11 +914,22 @@ def finish(target):
             print("\nNothing was measured, so the next run cannot say whether it got better.")
 
 
-def status(target):
-    if target:
-        with ledger(target.key, write=False) as data:
+def key_of(text):
+    """The name of a target's ledger, which stays when the plugin or the skill is gone."""
+    try:
+        return Target(text).key
+    except Fail:
+        key = re.sub("@[^/:]*", "", text).replace(":", "/", 1)
+        if (folder(key) / "ledger.json").exists():
+            return key
+        raise
+
+
+def status(key):
+    if key:
+        with ledger(key, write=False) as data:
             if not data:
-                raise Fail(f"{target.key} never had a run")
+                raise Fail(f"{key} never had a run")
             for r in data["runs"]:
                 measures = "".join(f"\n    {k}: {m['value']}  ({m['how']})" for k, m in r["measures"].items())
                 print(f"run {r['n']} {kind_of(r)} {day(r['start'])} {r['version']} -> {r.get('end_version', 'still open')}{measures}")
@@ -968,7 +1035,7 @@ def main():
         if name in ("evidence", "begin"):
             c.add_argument("--since", type=when, help=f"a date or time; default: the start of the last run, else {WINDOW} days ago")
         if name == "evidence":
-            c.add_argument("--exclude", action="append", default=[], metavar="SESSION")
+            c.add_argument("--exclude", action="append", default=[], metavar="SESSION", help="the name of its file, or of one subagent's")
             c.add_argument("--instead", type=regex, metavar="REGEX",
                            help="shell commands or tools that do its job without it, such as 'gh pr create'")
         elif name == "begin":
@@ -992,7 +1059,10 @@ def main():
     if a.cmd == "around":
         around(a.projects / a.file, a.time, a.rows)
         return
-    target = Target(a.target) if a.target else None
+    if a.cmd == "status":
+        status(a.target and key_of(a.target))
+        return
+    target = Target(a.target)
     if a.cmd == "show":
         show(target)
     elif a.cmd == "evidence":
@@ -1009,8 +1079,6 @@ def main():
         measure(target, a.name, a.value, a.how)
     elif a.cmd == "finish":
         finish(target)
-    else:
-        status(target)
 
 
 if __name__ == "__main__":
