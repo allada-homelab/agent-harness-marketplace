@@ -608,7 +608,7 @@ modules:
     command: true
     summary: Tunes up an installed plugin or skill, again and again.
 - name: pr-flow
-  version: 0.7.0
+  version: 0.7.1
   kinds:
   - skills
   - dsh-plugin
@@ -729,6 +729,36 @@ modules:
   description: Block a foreground Bash call that waits by guessing (a sleep of 10s or more before another
     command, or a polling loop without a limit) and name the better way to wait.
   skills: []
+- name: software-factory
+  version: 0.2.0
+  kinds:
+  - skills
+  - dsh-plugin
+  - hooks
+  harness:
+  - claude
+  description: Every open pull request of yours in one list, with what each one lacks, and one answer
+    lands the ones you pick. What is special about a repo, an account or a computer is a settings file,
+    and you change it by saying what you want.
+  skills:
+  - name: prs
+    path: modules/software-factory/skills/prs/SKILL.md
+    harness:
+    - claude
+    tags: []
+    command: true
+    summary: Shows all of the user's open pull requests in one numbered list with what each one lacks,
+      and lands the ones they pick with one answer.
+  - name: settings
+    path: modules/software-factory/skills/settings/SKILL.md
+    harness:
+    - claude
+    tags: []
+    command: true
+    summary: Adds, changes, removes, explains and undoes any setting of the software factory from a plain
+      sentence, such as "stop showing the bot's PRs", "merging the blog repo deploys it", "at work nothing
+      merges without the ownership label", "what have I set for hello?", "undo that" or "set this up for
+      me".
 - name: ste-writing
   version: 0.1.1
   kinds:

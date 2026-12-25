@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/bin/software-factory\" nudge 2>/dev/null || true",
+            "async": true
+          }
+        ]
+      }
+    ]
+  }
+}

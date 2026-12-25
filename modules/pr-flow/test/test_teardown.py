@@ -1319,6 +1319,19 @@ def test_a_yes_holds_after_a_rebase_off_a_squash_merged_pr_whose_file_it_edits(r
     assert last(r).startswith("pr-flow: watch merged") and "left out" not in r.stdout, r.stderr + r.stdout
 
 
+def test_a_clone_of_a_part_of_the_repo_fetches_no_merged_pr_it_lacks(repo):
+    """Such a clone asks its origin for each commit it is asked about and lacks: a hundred merged PRs, a hundred fetches."""
+    wt, view = stacked_pr(repo)
+    git("config", "remote.origin.promisor", "true", cwd=wt)
+    git("config", "remote.origin.partialclonefilter", "blob:none", cwd=wt)
+    trace = wt.parent / "trace"
+    r = run("watch", "--merge", "--head", view["headRefOid"], cwd=wt, env={"GIT_TRACE": str(trace)},
+            replay={"pr_view": [dict(view, baseRefName="main", headRefOid=onto_main(wt, "rebase"))],
+                    "targeted": {"feat/a": []}, "merged_heads": ["a7" * 20, "b8" * 20]})
+    assert last(r).startswith("pr-flow: watch merged"), r.stderr + r.stdout
+    assert "fetch origin --no-tags" not in trace.read_text()   # how git fetches what it finds missing
+
+
 @pytest.mark.parametrize("branch, rc", [("feat/a", 0), ("feat/gone", 2)])
 def test_a_yes_for_a_pr_on_a_branch_that_had_no_pr_needs_that_branch(repo, branch, rc):
     wt, view = stacked_pr(repo)
