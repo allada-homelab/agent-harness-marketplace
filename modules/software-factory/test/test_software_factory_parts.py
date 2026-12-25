@@ -201,6 +201,11 @@ def test_a_need_that_can_not_be_read_still_holds_its_item_up(desk, needs, read):
     assert desk.one("needs", needs)["needs"] == read
 
 
+def test_a_need_that_is_a_sub_item_says_so(desk):
+    sub = {"key": "EX-9", "state": "open", "sub": True}
+    assert desk.one("needs", [sub])["needs"] == [sub]
+
+
 @pytest.mark.parametrize("field, value, why", [
     ("key", "EX 1", 'its `key` is "EX 1"'), ("title", " ", 'its `title` is " "'), ("url", "tracker/EX-1", "its `url`"),
     ("state", "paused", 'its `state` is "paused"'), ("word", 3, "its `word` is 3"),

@@ -134,6 +134,15 @@ def test_what_an_item_asks_stands_above_its_pull_request(board, node):
     assert cells(lines, "EX-1")[5:] == ["conflicts with main", "you", "your input"]
 
 
+def test_open_sub_items_hold_back_the_start_of_an_item_but_not_its_pull_request(board, node):
+    sub = [{"key": "EX-9", "state": "open", "sub": True}]
+    open_sub = {"needs": board.module.parts.needs(sub), "blocked_by": ["EX-9"]}   # as a reader gives them
+    lines = board.draw({"EX-1": item("started", "Doing") | open_sub, "EX-2": item(picked=True) | open_sub},
+                       draft(node, 7, key="EX-1"))
+    assert cells(lines, "EX-1")[5:] == ["a finished draft", "you", ""]
+    assert cells(lines, "EX-2")[5:] == ["blocked by EX-9 (open)", "others", "EX-9 (open)"]
+
+
 def test_the_tracker_is_behind_when_an_item_has_a_pull_request_and_was_never_started(board, node):
     lines = board.draw({"EX-1": item(), "EX-2": item("started", "Doing")},
                        draft(node, 7, key="EX-1"), draft(node, 8, key="EX-2"))

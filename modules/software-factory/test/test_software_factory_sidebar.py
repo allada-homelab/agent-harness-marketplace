@@ -39,7 +39,8 @@ def pr(n, its=(), say=RED, since=0, repo="octocat/hello", **more):
 def item(**more):
     """A record of items.json: open, theirs, not groomed."""
     return {"title": "t", "url": None, "part": "my-list", "repo": None, "due": None, "priority": 0, "groomed": False, "picked": False,
-            "needs_input": False, "needs": [], "blocked_by": [], "cycle": "now", "mine": True, "trusted": True, "state": "open",
+            "needs_input": False, "needs": [{"key": key, "state": "open"} for key in more.get("blocked_by", ())],
+            "blocked_by": [], "cycle": "now", "mine": True, "trusted": True, "state": "open",
             "status": "Todo", "done": False, "landed": False, "prs": [], **more}
 
 
@@ -875,7 +876,8 @@ def test_a_claim_that_ran_out_a_day_ago_is_history(board):
 
 
 def test_open_sub_items_hold_back_the_start_of_an_item_but_not_its_draft(board):
-    open_sub = {"needs": [{"key": "EX-9", "state": "open", "sub": True}], "blocked_by": ["EX-9"]}
+    sub = [{"key": "EX-9", "state": "open", "sub": True}]
+    open_sub = {"needs": board.sidebar.parts.needs(sub), "blocked_by": ["EX-9"]}   # as a reader gives them
     board.items(EX_1=picked(**open_sub), EX_2=picked(**open_sub))
     board.prs(hello_7=pr(7, "EX-1", DRAFT))
     board.user("## Focus order\n\n- EX-1 the ramp\n- EX-2 the export\n")

@@ -109,6 +109,13 @@ def tags(ticket, hold=False, you=False):
     return ["ready"] if ticket["picked"] else ["not groomed"]
 
 
+def still_needs(ticket, has_pr):
+    """The keys of what is open and has to be done first. Its sub-items hold back the start of an item, but not a pull
+    request that it has."""
+    return [need["key"] for need in ticket["needs"]
+            if need["key"] in ticket["blocked_by"] and not (has_pr and need.get("sub"))]
+
+
 def record(item, part, groomed, setup):
     """An item as items.json has it, but for `blocked_by`, which takes all items. `groomed`: the keys recorded as such;
     `setup`: the user's settings."""

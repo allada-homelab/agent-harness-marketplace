@@ -215,7 +215,8 @@ def needs(v):
         return None
     if not isinstance(v, list) or not all(isinstance(one, dict) and text(one.get("key")) for one in v):
         return [{"key": "its blockers could not be read", "state": "unknown"}]
-    return [{"key": text(one["key"]), "state": one_of(*STATES)(one.get("state")) or "unknown"} for one in v]
+    return [{"key": text(one["key"]), "state": one_of(*STATES)(one.get("state")) or "unknown",
+             **({"sub": True} if one.get("sub") is True else {})} for one in v]
 
 
 # {list: (the fields that an entry needs, those that it may have)}. The first field is what the entry is called.

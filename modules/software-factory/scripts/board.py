@@ -99,10 +99,10 @@ def step(ticket, linked, needs):
     return ("you", "groomed: pick an approach") if ticket["groomed"] else ("", "not started")
 
 
-def blockers(ticket, tickets):
-    """What still has to land first, each with its state where that is known."""
+def blockers(ticket, tickets, linked):
+    """What still has to land first, each with its state where that is known. `linked`: its PRs."""
     states = {need["key"]: need["state"] for need in ticket["needs"] if need["state"] != "unknown"}
-    for key in ticket["blocked_by"]:
+    for key in items.still_needs(ticket, bool(linked)):
         state = tickets[key]["status"] if key in tickets else states.get(key)
         yield f"{key} ({state})" if state else key
 
@@ -154,7 +154,7 @@ def text(now):
     shown = {key: t for key, t in tickets.items() if key in of_item or t["mine"] is not False}
     for key, t in sorted(shown.items(), key=lambda item: by_rank(*item)):
         linked = of_item.get(key, [])
-        needs = [*blockers(t, tickets)]
+        needs = [*blockers(t, tickets, linked)]
         who, action = step(t, linked, needs)
         stops = [*needs, *(["your input"] if t["needs_input"] else [])]
         if t["needs_input"]:

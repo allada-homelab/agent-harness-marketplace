@@ -575,11 +575,10 @@ def current(now, state=None):
         return x if x and (x in covered if is_pull(x) else x not in finished) else ""
 
     def blockers(name, refs):
-        """What is open and blocks a row (as `called`) or a name: what user.md says, then what the items `refs` need.
-        Sub-items hold back the start of an item, so they don't count with one of its PRs among `refs`."""
-        its = [tickets[ref] for ref in sorted(refs) if ref in tickets]
-        subs = {need["key"] for t in its for need in t["needs"] if need.get("sub")} if any(map(is_pull, refs)) else ()
-        by = [*blocked_by.get(name, []), *(need for t in its for need in t["blocked_by"] if need not in subs)]
+        """What is open and blocks a row (as `called`) or a name: what user.md says, then what the items `refs` need."""
+        has_pr = any(map(is_pull, refs))
+        by = [*blocked_by.get(name, []), *(need for ref in sorted(refs) if ref in tickets
+                                          for need in items.still_needs(tickets[ref], has_pr))]
         return [x for x in dict.fromkeys(by) if x not in refs and not (x in tickets and tickets[x]["done"])]
 
     def item_key(one):
