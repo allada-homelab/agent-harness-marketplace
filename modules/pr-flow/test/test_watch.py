@@ -505,35 +505,79 @@ def test_merge_uses_a_method_the_repo_allows(repo, allowed, flag):
     assert len(merges) == 1 and flag in merges[0]
 
 
+@pytest.mark.parametrize("args", [[], ["--merge"]])
+def test_a_failed_read_of_the_merge_methods_does_not_end_the_watch(repo, args):
+    root, wt = opened(repo)
+    r = run("-C", str(wt), "watch", *args, cwd=root,
+            replay={"pr_view": [pr(checks=[check("SUCCESS")])], "merge_methods_fail": 2})
+    assert r.returncode == 0 and r.stderr.count("could not read whether this PR can land") == 2, r.stdout + r.stderr
+
+
 def test_merge_refuses_when_repo_merge_methods_are_unreadable(repo):
     root, wt = opened(repo)
     log = root / ".gh-log"
-    r = run("watch", "--merge", cwd=wt, env={"FAKE_GH_LOG": str(log)},
-            replay={"pr_view": [pr(checks=[check("SUCCESS")])], "merge_methods_fail": True})
-    assert r.returncode == 2
+    r = run("watch", "--merge", "--timeout", "0", cwd=wt, env={"FAKE_GH_LOG": str(log)},
+            replay={"pr_view": [pr(checks=[check("SUCCESS")])], "merge_methods_fail": 1})
+    assert r.returncode == 14
     assert not any(c[:2] == ["pr", "merge"] for c in map(json.loads, log.read_text().splitlines()))
 
 
-@pytest.mark.parametrize("view, code", [
-    (pr(checks=[check("SUCCESS")], mergeable="CONFLICTING"), 11),
-    (pr(checks=[check("SUCCESS")], mergeStateStatus="BEHIND"), 0),
-])
-def test_sync_hint_rebases_when_the_repo_merges_by_rebase(repo, view, code):
-    # A rebase merge cannot replay a merge commit, so syncing a rebase-merged PR by merging the
-    # base in makes it unmergeable; the hint must rebase and force-push with lease instead.
+def test_sync_hint_of_a_conflict_needs_the_go_where_only_a_rebase_lands(repo):
+    # GitHub does not rebase a branch with a conflict that was solved in a merge commit, and nothing else lands here.
     _, wt = opened(repo)
-    r = run("watch", cwd=wt, replay={"pr_view": [view], "merge_methods": ["squash", "rebase"]})
-    assert r.returncode == code, r.stderr
+    r = run("watch", cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS")], mergeable="CONFLICTING")],
+                                     "merge_methods": ["rebase"]})
+    assert r.returncode == 11
     assert "sync feat/w --rebase" in r.stdout and "once the user says go" in r.stdout
 
 
-@pytest.mark.parametrize("allowed", [["merge", "squash", "rebase"], ["squash"]])
-def test_sync_hint_merges_the_base_in_when_the_merge_method_tolerates_it(repo, allowed):
+@pytest.mark.parametrize("allowed", [["merge", "squash", "rebase"], ["squash"], ["squash", "rebase"]])
+def test_sync_hint_of_a_conflict_merges_the_base_in_where_that_can_land(repo, allowed):
     _, wt = opened(repo)
     r = run("watch", cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS")], mergeable="CONFLICTING")],
                                      "merge_methods": allowed})
     assert r.returncode == 11
     assert "sync feat/w (merges origin/main in" in r.stdout and "--rebase" not in r.stdout
+
+
+def test_sync_hint_of_a_branch_that_is_only_behind_merges_the_base_in_where_only_a_rebase_lands(repo):
+    _, wt = opened(repo)
+    r = run("watch", cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS")], mergeStateStatus="BEHIND")],
+                                     "merge_methods": ["rebase"]})
+    assert r.returncode == 0
+    assert "sync feat/w (merges origin/main in" in r.stdout and "--rebase" not in r.stdout
+
+
+def merged_by(wt):
+    return [c[3] for c in gh_calls(wt) if c[:2] == ["pr", "merge"]]
+
+
+@pytest.mark.parametrize("args, state", [
+    ([], {}), (["--merge"], {}),
+    (["--merge", "--await-approval", "--timeout", "0"], {"review": "REVIEW_REQUIRED", "mergeStateStatus": "BLOCKED"})])
+def test_a_branch_that_github_cannot_rebase_is_a_conflict_where_only_a_rebase_lands(repo, args, state):
+    _, wt = opened(repo)
+    r = run("watch", *args, cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS")], **state)],
+                                            "merge_methods": ["rebase"], "rebaseable": [False]})
+    assert r.returncode == 11 and merged_by(wt) == [], r.stdout + r.stderr
+    assert "GitHub refuses to rebase this branch" in r.stdout and "conflicts with base" not in r.stdout
+
+
+@pytest.mark.parametrize("can, flag", [(True, "--rebase"), (False, "--squash")])
+def test_a_branch_that_github_cannot_rebase_lands_squashed_where_the_repo_allows_it(repo, can, flag):
+    root, wt = opened(repo)
+    r = run("-C", str(wt), "watch", "--merge", cwd=root, env={"FAKE_GH_LOG": str(root / ".gh-log")}, replay={
+        "pr_view": [pr(checks=[check("SUCCESS")])], "merge_methods": ["rebase", "squash"], "rebaseable": [can]})
+    assert last(r).startswith("pr-flow: watch merged"), r.stdout + r.stderr
+    assert merged_by(root) == [flag] and ("one squashed commit" in r.stdout) == (not can)
+
+
+@pytest.mark.parametrize("answers, timeout, code", [([None, None, True], "60", 0), ([None], "0", 14)])
+def test_a_branch_is_not_green_before_github_knows_whether_it_can_rebase_it(repo, answers, timeout, code):
+    _, wt = opened(repo)
+    r = run("watch", "--timeout", timeout, cwd=wt, replay={
+        "pr_view": [pr(checks=[check("SUCCESS")])], "merge_methods": ["rebase"], "rebaseable": answers})
+    assert r.returncode == code and r.stderr.count("GitHub has not said yet") == answers.count(None), r.stdout + r.stderr
 
 
 def test_sync_hint_rebases_a_branch_other_prs_are_stacked_on(repo):

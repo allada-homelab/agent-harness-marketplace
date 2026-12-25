@@ -2,7 +2,7 @@ import shutil
 import subprocess
 
 import pytest
-from pr_flow_testlib import git, run
+from pr_flow_testlib import gh_calls, git, run
 
 URL = "https://github.com/o/r/pull/"
 
@@ -34,6 +34,14 @@ def on_main(root, name, text):
 def row(n, head, base="main", author="me", fork=False):
     return {"number": n, "url": f"{URL}{n}", "headRefName": head, "baseRefName": base, "isCrossRepository": fork,
             "author": {"login": author}}
+
+
+def view(origin, slug):
+    """PR 1 as GitHub shows it: feat/<slug> at its newest commit, checks green."""
+    ci = {"__typename": "CheckRun", "name": "ci", "status": "COMPLETED", "conclusion": "SUCCESS"}
+    return {"state": "OPEN", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "reviewDecision": "", "number": 1,
+            "url": f"{URL}1", "headRefOid": tip(origin, f"feat/{slug}"), "headRefName": f"feat/{slug}",
+            "baseRefName": "main", "statusCheckRollup": [ci]}
 
 
 def tip(origin, branch):
@@ -70,18 +78,209 @@ def stack(repo):
     return root, origin, wts, [row(1, "feat/a"), row(2, "feat/b", "feat/a"), row(3, "feat/c", "feat/b")]
 
 
-def test_sync_merges_the_base_in_and_pushes_without_a_rewrite(repo):
+@pytest.mark.parametrize("methods", [["merge", "squash", "rebase"], ["squash", "rebase"], ["rebase"]])
+def test_sync_merges_the_base_in_and_pushes_without_a_rewrite(repo, methods):
     root, origin = repo
     wt = layer(root, "w", w="w\n")
     old = tip(origin, "feat/w")
     on_main(root, "news", "news\n")
-    r = sync(root, "w", open_prs=[row(1, "feat/w")])
+    r = sync(root, "w", open_prs=[row(1, "feat/w")], merge_methods=methods)
     assert r.returncode == 0, r.stderr
     new = tip(origin, "feat/w")
     assert git("rev-parse", f"{new}^1", f"{new}^2", cwd=root).split() == [old, tip(origin, "main")]
     assert git("rev-parse", "HEAD", cwd=wt) == new and (wt / "news").exists() and not git("status", "--porcelain", cwd=wt)
     assert backups(root) == []
     assert "already up to date" in sync(root, "w", open_prs=[row(1, "feat/w")]).stdout
+
+
+def solved_in_a_merge(root):
+    """feat/w, up to date with main; its merge commit holds the solution of a conflict in the file `same`."""
+    wt = layer(root, "w", same="mine\n", w="w\n")
+    on_main(root, "same", "theirs\n")
+    subprocess.run(["git", "merge", "-q", "main"], cwd=wt, capture_output=True)
+    commit(wt, "same", "both\n", "merge main")
+    git("push", "-q", "origin", "feat/w", cwd=wt)
+    return wt
+
+
+def conflicts(root):
+    layer(root, "w", same="mine\n")
+    on_main(root, "same", "theirs\n")
+
+
+def solved_before(root):
+    solved_in_a_merge(root)
+    on_main(root, "news", "news\n")
+
+
+def edited_in_a_merge(root):
+    wt = layer(root, "w", w="w\n")
+    on_main(root, "more", "more\n")
+    merge_with_an_edit(wt)
+    on_main(root, "news", "news\n")
+
+
+def conflicts_in_one_commit(root):
+    """The branch took back what conflicts with main, so that a merge is clean, but not a rebase of each commit."""
+    on_main(root, "same", "old\n")
+    wt = layer(root, "w", same="mine\n", w="w\n")
+    commit(wt, "same", "old\n")
+    git("push", "-q", "origin", "feat/w", cwd=wt)
+    on_main(root, "same", "theirs\n")
+
+
+@pytest.mark.parametrize("branch", [conflicts, solved_before, edited_in_a_merge, conflicts_in_one_commit])
+def test_sync_asks_for_a_rebase_where_only_that_lands_and_github_would_refuse_it_after_a_merge(repo, branch):
+    root, origin = repo
+    branch(root)
+    old = tip(origin, "feat/w")
+    r = sync(root, "w", open_prs=[row(1, "feat/w")], merge_methods=["rebase"])
+    assert r.returncode == 11 and tip(origin, "feat/w") == old, r.stdout + r.stderr
+    assert "merges by rebase only" in r.stdout and "once the user says go" in r.stdout and "git rebase --onto" in r.stdout
+
+
+@pytest.mark.parametrize("branch", [solved_before, conflicts_in_one_commit])
+def test_sync_merges_the_base_in_where_the_branch_can_land_squashed(repo, branch):
+    root, origin = repo
+    branch(root)
+    old = tip(origin, "feat/w")
+    r = sync(root, "w", open_prs=[row(1, "feat/w")], merge_methods=["rebase", "squash"])
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert git("rev-parse", "feat/w^1", "feat/w^2", cwd=origin).split() == [old, tip(origin, "main")]
+
+
+def test_sync_asks_when_a_commit_of_a_merged_pr_would_land_by_rebase_again(stack):
+    # main has the change of feat/a as another commit. Whether GitHub then lands an empty copy of it is not known.
+    root, origin, _, prs = stack
+    git("cherry-pick", "origin/feat/a", cwd=root)
+    git("push", "-q", "origin", "main", cwd=root)
+    old = tip(origin, "feat/b")
+    alone = [row(2, "feat/b")]
+    r = sync(root, "b", open_prs=alone, merge_methods=["rebase"])
+    assert r.returncode == 2 and "sync feat/b --rebase" in r.stderr and tip(origin, "feat/b") == old, r.stdout + r.stderr
+    assert sync(root, "b", "--rebase", open_prs=alone, merge_methods=["rebase"]).returncode == 0
+    assert subjects(origin, "main..feat/b") == ["b: b"]
+
+
+def test_sync_merges_the_base_into_a_branch_with_an_empty_commit(repo):
+    # Such as one that only starts CI again: GitHub leaves it out of a rebase merge.
+    root, origin = repo
+    wt = layer(root, "w", w="w\n")
+    git("commit", "-q", "--allow-empty", "-m", "again", cwd=wt)
+    on_main(root, "news", "news\n")
+    assert sync(root, "w", open_prs=[row(1, "feat/w")], merge_methods=["rebase"]).returncode == 0
+    assert git("merge-base", "--is-ancestor", "main", "feat/w", cwd=origin) == ""
+
+
+def test_sync_with_rebase_takes_out_a_merge_commit_that_keeps_the_branch_from_landing(repo):
+    root, origin = repo
+    wt = solved_in_a_merge(root)
+    ask = {"open_prs": [row(1, "feat/w")], "merge_methods": ["rebase"]}
+    r = sync(root, "w", "--rebase", **ask)
+    assert r.returncode == 11 and "same" in r.stdout, r.stdout + r.stderr
+    resolve(wt, r.stdout, "same")
+    assert sync(root, "w", "--rebase", **ask).returncode == 0
+    assert subjects(origin, "main..feat/w") == ["same: mine", "w: w"] and git("show", "feat/w:same", cwd=origin) == "both"
+
+
+def test_a_yes_for_a_commit_holds_after_sync_where_only_a_rebase_lands(repo):
+    root, origin = repo
+    layer(root, "w", w="w\n")
+    agreed = tip(origin, "feat/w")
+    on_main(root, "news", "news\n")
+    assert sync(root, "w", open_prs=[row(1, "feat/w")], merge_methods=["rebase"]).returncode == 0
+    head = tip(origin, "feat/w")
+    r = run("watch", "1", "--merge", "--head", agreed, cwd=root,
+            replay={"pr_view": [view(origin, "w")], "merge_methods": ["rebase"]})
+    assert "pr-flow: watch merged" in r.stdout, r.stdout + r.stderr
+    merge = next(c for c in gh_calls(root) if c[:2] == ["pr", "merge"])
+    assert head != agreed and merge[3:] == ["--rebase", "--match-head-commit", head]
+
+
+def land(root, slug):
+    """As a rebase merge does: main gets a copy of the branch's one commit."""
+    git("cherry-pick", f"origin/feat/{slug}", cwd=root)
+    git("push", "-q", "origin", "main", cwd=root)
+
+
+def land_and_revert(root, slug):
+    land(root, slug)
+    git("revert", "--no-edit", "HEAD", cwd=root)
+    git("push", "-q", "origin", "main", cwd=root)
+
+
+@pytest.mark.parametrize("methods", [["rebase"], ["rebase", "squash"]])
+@pytest.mark.parametrize("before, code, says", [
+    (land, 2, "it holds commits of a merged PR"), (land_and_revert, 11, "as after a revert")])
+def test_sync_asks_before_the_commits_of_a_merged_pr_could_land_again_by_rebase(stack, methods, before, code, says):
+    root, origin, _, _ = stack
+    before(root, "a")
+    old = tip(origin, "feat/b")
+    r = sync(root, "b", open_prs=[row(2, "feat/b")], merge_methods=methods, merged_heads=[tip(origin, "feat/a")])
+    assert r.returncode == code and says in r.stdout + r.stderr and tip(origin, "feat/b") == old, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("methods", [["merge", "squash", "rebase"], ["squash"]])
+def test_sync_merges_the_base_in_over_the_commits_of_a_merged_pr_where_none_can_land_alone(stack, methods):
+    root, origin, _, _ = stack
+    land(root, "a")
+    r = sync(root, "b", open_prs=[row(2, "feat/b")], merge_methods=methods, merged_heads=[tip(origin, "feat/a")])
+    assert r.returncode == 0 and subjects(origin, "main..feat/b")[:2] == ["a: a", "b: b"], r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("merges, code", [(98, 0), (99, 2)])   # and one commit of its own, and sync's merge
+def test_sync_asks_when_its_merge_commit_would_make_a_branch_too_long_for_a_rebase_merge(repo, merges, code):
+    root, origin = repo
+    wt = layer(root, "w", w="w\n")
+    subprocess.run(["sh", "-ec", f"for n in $(seq {merges}); do git reset -q --soft "
+                    "$(git commit-tree HEAD^{tree} -p HEAD -p main -m merge); done"], cwd=wt, check=True)
+    git("push", "-q", "origin", "feat/w", cwd=wt)
+    on_main(root, "news", "news\n")
+    r = sync(root, "w", open_prs=[row(1, "feat/w")], merge_methods=["rebase"])
+    assert r.returncode == code, r.stdout + r.stderr
+
+
+def test_sync_merges_the_base_in_where_a_rebase_would_leave_too_many_commits_as_well(repo):
+    root, origin = repo
+    wt = layer(root, "w", w="w\n")
+    subprocess.run(["sh", "-ec", "for n in $(seq 100); do echo $n > w; git commit -qam $n; done"], cwd=wt, check=True)
+    git("push", "-q", "origin", "feat/w", cwd=wt)
+    on_main(root, "news", "news\n")
+    assert sync(root, "w", open_prs=[row(1, "feat/w")], merge_methods=["rebase"]).returncode == 0
+    assert git("merge-base", "--is-ancestor", "main", "feat/w", cwd=origin) == ""
+
+
+def test_sync_does_not_name_a_rebase_for_a_branch_with_nothing_of_its_own(repo):
+    root, _ = repo
+    layer(root, "w", w="w\n")
+    on_main(root, "news", "news\n")
+    land(root, "w")
+    r = sync(root, "w", open_prs=[row(1, "feat/w")], merge_methods=["rebase"])
+    assert r.returncode == 11 and "nothing of its own is left" in r.stdout and "rebase" not in r.stdout, r.stdout
+
+
+@pytest.mark.parametrize("branch, helps", [(solved_in_a_merge, True), (lambda root: layer(root, "w", w="w\n"), False)])
+def test_watch_names_a_rebase_only_where_it_makes_the_branch_land(repo, branch, helps):
+    # The second branch is one plain commit, so that only a rule of the base branch can be what GitHub refuses it for.
+    root, origin = repo
+    branch(root)
+    r = run("watch", "1", cwd=root,
+            replay={"pr_view": [view(origin, "w")], "merge_methods": ["rebase"], "rebaseable": [False]})
+    assert r.returncode == 11 and "GitHub" in r.stdout, r.stdout + r.stderr
+    assert ("sync feat/w --rebase" in r.stdout) == helps and ("report it and stop" in r.stdout) == (not helps)
+
+
+def test_sync_signs_what_it_pushes_and_nothing_that_it_only_tries(repo, tmp_path):
+    root, _ = repo
+    layer(root, "w", w="w\n", x="x\n")
+    on_main(root, "news", "news\n")
+    signer, log = tmp_path / "gpg", tmp_path / "signed"
+    signer.write_text(f'#!/bin/sh\ncat >/dev/null\necho x >> {log}\necho "[GNUPG:] SIG_CREATED " >&2\necho signature\n')
+    signer.chmod(0o755)
+    git("config", "gpg.program", str(signer), cwd=root)
+    git("config", "commit.gpgsign", "true", cwd=root)
+    r = sync(root, "w", open_prs=[row(1, "feat/w")], merge_methods=["rebase"])
+    assert r.returncode == 0 and log.read_text().splitlines() == ["x"], r.stderr
 
 
 @pytest.mark.parametrize("args", [[], ["--rebase"]])
