@@ -235,6 +235,14 @@ def test_what_the_user_put_aside_lands_when_named_and_its_own_pause_ends(desk, a
     assert aside() == ["EX-1"]
 
 
+def test_a_line_of_user_md_with_a_mistake_holds_its_pull_request_and_is_the_reason(desk, load):
+    three(desk)
+    desk.state.mkdir(exist_ok=True)
+    load("store").USER().write_text("## Focus order\n\n- hello#8 the export [due Friday]\n")
+    assert lands(desk.say("green")) == ["hello#7", "notes#3"]
+    assert "Left out of \"the green ones\": hello#8 (its line in user.md can't be read)" in desk.text
+
+
 def test_a_pause_stays_while_its_pull_request_asks_something_first(desk, aside):
     desk.github[url(7)]["marker"] = "the public blog"
     assert lands(desk.say("1")) == [] and "pause" not in desk.text

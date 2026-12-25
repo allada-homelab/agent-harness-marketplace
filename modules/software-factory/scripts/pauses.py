@@ -59,14 +59,16 @@ def set_aside(prs, now):
     known, repos = items.known(), {pr["repo"] for pr in prs}
     paused = load(known, repos, [pr["url"] for pr in prs])
     until = {name: f"paused until {ends(paused[name]['until'])}" for name in active(paused, now)}
-    on_hold = {ref for one in sidebar.focus_order(store.user(), known, repos) if one["hold"] for ref in one["refs"]}
+    unread = "its line in user.md can't be read"
+    held = {ref: (unread, unread) if one["wrong"] else ("on hold", "it was on hold")
+            for one in sidebar.focus_order(store.user(), known, repos) if one["hold"] for ref in one["refs"]}
     found = {}
     for pr in prs:
         ref, its = names.ref(pr["url"], repos), names.tied(pr, known)
         found[pr["url"]] = [
             *([(until[ref], "its pause ends")] if ref in until else []),
             *((f"{key} is {until[key]}", f"{key} stays paused") for key in its if key in until),
-            *([("on hold", "it was on hold")] if on_hold.intersection((ref, *its)) else [])]
+            *dict.fromkeys(held[name] for name in (ref, *its) if name in held)]
     return found
 
 
