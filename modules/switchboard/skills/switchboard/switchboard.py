@@ -451,6 +451,19 @@ def my_agent(sid: str) -> tuple[str, str] | None:
     return (agent_id, kind) if agent_id and of == sid else None  # not ours: inherited by a nested session
 
 
+def calls_cli(cmd: str) -> bool:
+    """Whether `cmd` may run this CLI: its name with a subcommand or a variable after it, looked up, or put
+    into a variable. A path or a search that only names it does not count: in auto mode Claude Code refuses a
+    command that a hook changed, once."""
+    if "switchboard" not in cmd:
+        return False
+    verbs = "|".join(parser()[1].choices)
+    return bool(re.search(rf"""switchboard[\s'",\\]+(?:{verbs})\b"""
+                          r"""|(?:bin/|(?<![\w./-]))switchboard['"]?\s+['"]?\$"""
+                          r"""|\b(?:command\s+-v|which|type\s+-[pP])\s+switchboard\b"""
+                          r"""|(?:=|:-)(?:['"](?:[^'"\n]*\s)?)?(?:\S*bin/)?switchboard['"]?(?=[\s;&|)}]|$)""", cmd))
+
+
 def kin(a: str, b: str) -> bool:
     """Whether two session ids are the same, or one is a subagent (`<session>/<agent>`) of the other.
     Two subagents of one session are not."""
@@ -650,11 +663,25 @@ def note_refs(db, sid: str, text: str) -> list[str]:
     return [u for u in dict.fromkeys(PR_URL.findall(text)) if note(db, sid, "pr", u, once=True)]
 
 
-def note_place(db, sid: str, repo: str | None, branch: str | None) -> None:
-    """Note the worktree and branch (from `git_info`) a session is working in."""
+def note_place(db, sid: str, repo: str | None, branch: str | None, agent: bool = False) -> None:
+    """Note the worktree and branch (from `git_info`) a session, or with `agent` a subagent of it, is working in."""
     if repo:
         note(db, sid, "worktree", repo)
-        note(db, sid, "branch", f"{Path(repo).name}@{branch}" if branch else None)
+        note(db, sid, place_kind(agent), f"{Path(repo).name}@{branch}" if branch else None)
+
+
+def place_kind(agent: bool) -> str:
+    return "subagent branch" if agent else "branch"
+
+
+def note_cwd(db, row: sqlite3.Row, was: sqlite3.Row | None) -> None:
+    """Note where the folder of session `row` is, if that changed since `was`, no branch of its own is noted yet
+    or the last worktree is gone: a session that edits in a worktree while it sits in the main checkout did not
+    go back there."""
+    last = latest(db, row["id"], "worktree")
+    if (not was or (was["repo"], was["branch"]) != (row["repo"], row["branch"]) or not latest(db, row["id"], "branch")
+            or last and not os.path.isdir(last["value"])):
+        note_place(db, row["id"], row["repo"], row["branch"])
 
 
 def set_doing(db, sid: str, text: str | None) -> None:
@@ -670,15 +697,15 @@ def latest(db, sid: str, kind: str) -> sqlite3.Row | None:
 def track_tool(db, row: sqlite3.Row, data: dict) -> list[tuple[str, str | None]]:
     """Update what a session is working on from one tool call; returns (feed line, checkout) to post."""
     tool, inp = data.get("tool_name") or "", data.get("tool_input") or {}
-    sid, posts = row["id"], []
+    sid, posts, agent = row["id"], [], bool(data.get("agent_id"))
     path = inp.get("file_path") or inp.get("notebook_path")
     if path and tool in ("Edit", "Write", "NotebookEdit"):  # edits into another worktree
         base_cwd = data.get("cwd") or row["cwd"] or os.getcwd()
         resolved = os.path.realpath(os.path.join(base_cwd, path))
-        where = latest(db, sid, "worktree")
-        where_real = os.path.realpath(where["value"]) if where else None
-        if not where_real or not _under(resolved, where_real):
-            note_place(db, sid, *git_info(os.path.dirname(resolved)))
+        where, place = latest(db, sid, "worktree"), latest(db, sid, place_kind(agent))
+        noted = where and place and place["value"].startswith(Path(where["value"]).name + "@")  # not only by the other one
+        if not noted or not _under(resolved, os.path.realpath(where["value"])):
+            note_place(db, sid, *git_info(os.path.dirname(resolved)), agent)
     if tool != "Bash":
         return posts
     cmd = inp.get("command") or ""
@@ -691,13 +718,15 @@ def track_tool(db, row: sqlite3.Row, data: dict) -> list[tuple[str, str | None]]
         out = ""
     if MOVES.search(cmd):
         started = re.search(r"pr-flow: start ok (\S+)", out)
-        note_place(db, sid, *git_info(started.group(1) if started else data.get("cwd")))
+        note_place(db, sid, *git_info(started.group(1) if started else data.get("cwd")), agent)
     if opens_pr(cmd):
-        at = re.search(r"\bpr-flow\s+-C\s+(\S+)", cmd)
-        where = latest(db, sid, "worktree")
-        repo = where["value"] if where else row["repo"]
-        if at:
-            repo = os.path.normpath(os.path.join(data.get("cwd") or "", os.path.expanduser(at[1].strip("'\""))))
+        said = HEREDOC.sub("", cmd)
+        opens = re.search(r"\bpr-flow(?:\s+-C\s+(\S+))?[^\n;&|]*\sopen\b|\bpr\s+create\b", said)
+        entered = re.findall(r"\bcd\s+([^\s;&|)]+)", said[:opens.start()]) if opens else []
+        at = opens and opens[1] or (entered or ["."])[-1]
+        path = os.path.join(data.get("cwd") or "", os.path.expanduser(at.strip("'\"")))
+        where = latest(db, sid, "worktree")  # for a path it can't read, such as `cd "$W"`
+        repo = "$" not in at and checkout_of(path) or (where["value"] if where else row["repo"])
         posts += [(f"opened {u}", repo) for u in note_refs(db, sid, out)]
     return posts
 
@@ -1189,7 +1218,7 @@ def is_quiet(s: sqlite3.Row, holders: dict) -> bool:
 
 def place_of(db, s: sqlite3.Row) -> str:
     """worktree@branch a session last worked in."""
-    place = latest(db, s["id"], "branch")
+    place = latest(db, s["id"], "branch") or latest(db, s["id"], "subagent branch")
     return place["value"] if place else f"{Path(s['repo'] or s['cwd'] or '?').name}@{s['branch'] or '?'}"
 
 
@@ -1248,8 +1277,10 @@ def hook_out(event: str, context: str) -> None:
 def deliver(db, row: sqlite3.Row) -> str:
     posts = unread(db, row)
     lines = unseen_lines(db, row)
+    if posts and not db.execute("UPDATE sessions SET feed_cursor = ? WHERE id = ? AND feed_cursor = ?",
+                                (posts[-1]["id"], row["id"], row["feed_cursor"])).rowcount:
+        posts = []  # a parallel hook of this session delivers them
     if posts:
-        db.execute("UPDATE sessions SET feed_cursor = ? WHERE id = ?", (posts[-1]["id"], row["id"]))
         posts = concerned(db, row, posts)
     if posts:
         direct = [p for p in posts if p["to_session"] == row["id"]]
@@ -1262,7 +1293,7 @@ def deliver(db, row: sqlite3.Row) -> str:
             lines.append(f"(… {len(posts) - len(shown)} older: `switchboard feed`)")
         lines += [fmt_post(p, me_id=row["id"]) for p in shown]
         if any(p["to_session"] == row["id"] for p in shown):
-            lines.append("(answer one addressed to you with `switchboard reply <#id> \"…\"`)")
+            lines.append("(answer one addressed to you with `switchboard reply <id> \"…\"`, without the #)")
     for q in db.execute("SELECT * FROM queue WHERE session = ?", (row["id"],)).fetchall():
         queue = prune_queue(db, q["resource"])
         if queue and queue[0]["session"] == row["id"] and not holder_live(db, lease_row(db, q["resource"])):
@@ -1351,6 +1382,8 @@ def overlaps(db, row: sqlite3.Row, since: int) -> list[str]:
     new = [n for n in new if n["kind"] != "worktree" or repo_root(n["value"]) != n["value"]]  # many sessions sit in a main checkout
     if not new:
         return []
+    import shlex
+
     out, recent = [], now() - IDLE_HIDE_SECS
     opened = {(r["author"].partition("/")[0], r["body"]) for r in db.execute(
         f"SELECT author, body FROM posts WHERE topic = 'pr' AND body IN ({','.join('?' * len(new))})", [f"opened {n['value']}" for n in new])}
@@ -1366,7 +1399,8 @@ def overlaps(db, row: sqlite3.Row, since: int) -> list[str]:
         for kind, value in new:
             if kind == "worktree":  # it is noted when it changes, so a session's latest one is current
                 last = latest(db, s["id"], "worktree")
-                hit = last and last["value"] == value or (touched(kind, value) or 0) > recent
+                sits = s["repo"] == value and not is_user(s["id"])  # a terminal's row only says where it was used
+                hit = sits or last and last["value"] == value or (touched(kind, value) or 0) > recent
             elif kind == "ticket":
                 hit = re.search(rf"(?<!\w){re.escape(value)}(?!\w)", said)
             else:  # `#7` says little without its repo
@@ -1378,7 +1412,7 @@ def overlaps(db, row: sqlite3.Row, since: int) -> list[str]:
                 shared.append(f"the worktree {Path(value).name}" if kind == "worktree" else value)
         if shared:
             out.append(f"switchboard: {s['name']} is at work on {', '.join(shared[:4])} too ({status_of(db, s)}; seen {ago(s['last_seen'])}). "
-                       f"Before you change it, agree who does what: `switchboard post \"…\" --to {s['name']}`.")
+                       f"Before you change it, agree who does what: `switchboard post \"…\" --to {shlex.quote(s['name'])}`.")
     return out[:3]
 
 
@@ -1444,14 +1478,14 @@ def gate(db, row: sqlite3.Row, tool: str, tool_input: dict, cwd: str, me_id: str
 
 
 def status_nudge(db, row: sqlite3.Row) -> str:
-    """A reminder to set `doing` when the session moved to another branch after it was set, or without
+    """A reminder to set `doing` when the session moved to a branch new to it after it was set, or without
     setting it; only once the session has run a while, and at most hourly. One that stays on its first
-    branch gets none: `who` shows its last ask, PR and ticket."""
+    branch, or goes back and forth between known ones, gets none: `who` shows its last ask, PR and ticket."""
     t = now()
     if t - row["started_at"] < STATUS_NUDGE_AFTER_SECS or t - (row["nudged_at"] or 0) < STATUS_NUDGE_EVERY_SECS:
         return ""
-    branches, moved = db.execute("SELECT count(*), max(ts) FROM activity WHERE session = ? AND kind = 'branch'",
-                                 (row["id"],)).fetchone()
+    branches, moved = db.execute("SELECT count(*), max(ts) FROM (SELECT min(ts) AS ts FROM activity"
+                                 " WHERE session = ? AND kind = 'branch' GROUP BY value)", (row["id"],)).fetchone()
     set_at = latest(db, row["id"], "doing")
     if branches < 2 or (row["doing"] and set_at and moved <= set_at["ts"]):
         return ""
@@ -1487,10 +1521,11 @@ def cmd_hook(event: str) -> None:
                 ledger(db, old, "release", msg, lease["resource"])
                 post(db, old, msg, topic="lease", resource=lease["resource"])
             db.execute("DELETE FROM queue WHERE session = ?", (old["id"],))
+        was = db.execute("SELECT * FROM sessions WHERE id = ?", (sid,)).fetchone()
         row = upsert_session(db, sid, cwd, pid)
         db.execute("UPDATE sessions SET transcript = coalesce(?, transcript) WHERE id = ?", (data.get("transcript_path"), sid))
         before = db.execute("SELECT coalesce(max(id), 0) FROM activity").fetchone()[0]
-        note_place(db, sid, row["repo"], row["branch"])
+        note_cwd(db, row, was)
         env_file = os.environ.get("CLAUDE_ENV_FILE")
         if env_file:
             import shlex
@@ -1499,7 +1534,7 @@ def cmd_hook(event: str) -> None:
                 fh.write(f"export SWITCHBOARD_SESSION_ID={shlex.quote(sid)}\n")
         hook_out("SessionStart", "\n".join(filter(None, [digest_text(db, row, probe=True), *overlaps(db, row, before)])))
         return
-    row = db.execute("SELECT * FROM sessions WHERE id = ?", (sid,)).fetchone()
+    row = was = db.execute("SELECT * FROM sessions WHERE id = ?", (sid,)).fetchone()
     if not row or row["ended_at"]:
         row = upsert_session(db, sid, cwd, session_pid(sid))
     elif event == "prompt":
@@ -1520,8 +1555,10 @@ def cmd_hook(event: str) -> None:
         # Inside a turn this hook already continued, replies alone wait for the next prompt, so two
         # sessions acknowledging each other's replies can't keep each other running.
         if direct and not (data.get("stop_hook_active") and all(p["reply_to"] for p in direct)):
-            reason = deliver(db, row) + "\nAct on these before you stop; reply only where an answer is needed."
-            print(json.dumps({"decision": "block", "reason": reason}))
+            delivered = deliver(db, row)
+            if delivered:
+                reason = delivered + "\nAct on these before you stop; reply only where an answer is needed."
+                print(json.dumps({"decision": "block", "reason": reason}))
         return
     extra = []
     before = db.execute("SELECT coalesce(max(id), 0) FROM activity").fetchone()[0]
@@ -1529,7 +1566,7 @@ def cmd_hook(event: str) -> None:
         row = db.execute("SELECT * FROM sessions WHERE id = ?", (sid,)).fetchone()  # repo/branch just refreshed
         prompt = data.get("prompt") or ""
         note_refs(db, sid, prompt)
-        note_place(db, sid, row["repo"], row["branch"])
+        note_cwd(db, row, was)
         extra.append(adapter_warning())
         finished_agents(db, row, data)
         if not HARNESS_PROMPT.match(prompt):
@@ -1546,7 +1583,7 @@ def cmd_hook(event: str) -> None:
             # Advisory PreToolUse additionalContext is honored by Claude Code (ignored on pi/dsh).
             notes = [w for a in load_adapters() if _adapter_applies(a, cwd) for w in [_adapter_warn(a, command, cwd)] if w]
             out = {"additionalContext": "\n".join(f"switchboard: {n}" for n in notes)} if notes else {}
-            if me_id != sid and "switchboard" in command and harness_of(sid) == "claude":
+            if me_id != sid and harness_of(sid) == "claude" and calls_cli(command):
                 tag = re.sub(r"[^\w.:-]", "-", f"{sid}:{data['agent_id']}:{data.get('agent_type') or ''}")
                 out["updatedInput"] = {**data["tool_input"], "command": f"export SWITCHBOARD_AGENT={tag}; {command}"}
             if out:
@@ -1630,7 +1667,7 @@ def cmd_show(args) -> None:
     worked = [r[0] for r in db.execute("SELECT value FROM activity WHERE session = ? AND kind = 'worktree' GROUP BY value"
                                        " ORDER BY max(id) DESC", (s["id"],)) if repo_root(r[0]) != r[0] and os.path.isdir(r[0])]
     for path in worked[:3]:
-        print(f"    worktree: {path} ({git_info(path)[1].replace('HEAD', 'no branch')})")
+        print(f"    worktree: {path} ({(git_info(path)[1] or 'branch unknown').replace('HEAD', 'no branch')})")
     for r in db.execute("SELECT DISTINCT body FROM posts WHERE author = ? AND topic = 'pr' ORDER BY id DESC LIMIT 5", (s["id"],)):
         print(f"    {r['body']}")
     for line in in_place_lines(changes_of(db, s["id"])[-5:]):
@@ -1800,7 +1837,8 @@ def cmd_feed(args) -> None:
     ).fetchall()
     for p in posts:
         print(fmt_post(p, 1000, me_id=row["id"], names=names))
-    if posts:
+    # A post to this session that `-n` cut off stays unread, so that a hook delivers it.
+    if posts and not any(p["to_session"] and p["id"] < posts[0]["id"] for p in unread(db, row)):
         db.execute("UPDATE sessions SET feed_cursor = max(feed_cursor, ?) WHERE id = ?", (posts[-1]["id"], row["id"]))
 
 
@@ -1891,13 +1929,15 @@ def cmd_lease(args) -> None:
                   "that showed it> | NOT checked\"`.")
         raise SystemExit(0 if ok else 1)
     if act == "wait":
-        if not db.execute("SELECT 1 FROM queue WHERE resource = ? AND session = ?", (resource, row["id"])).fetchone():
-            cur_lease = lease_row(db, resource)
-            if not (cur_lease and cur_lease["holder"] in (row["id"], row["parent"]) and holder_live(db, cur_lease)):
-                die(f"join the {resource} queue first: `switchboard lease {resource} join --est <min> --purpose ...`")
         deadline = now() + args.timeout * 60
         last = ""
         while True:
+            # Looked at each time: after `leave`, `/clear` or the end of its session nobody would use what this took.
+            if not any(q["session"] == row["id"] for q in prune_queue(db, resource)):
+                cur_lease = lease_row(db, resource)
+                if not (cur_lease and cur_lease["holder"] in (row["id"], row["parent"]) and holder_live(db, cur_lease)):
+                    die(f"stopped waiting: you are not in the {resource} queue any more" if last else
+                        f"join the {resource} queue first: `switchboard lease {resource} join --est <min> --purpose ...`")
             ok, msg = try_acquire(db, resource, row, None, None)
             if ok:
                 print(msg)
@@ -1916,6 +1956,8 @@ def cmd_lease(args) -> None:
         mins = args.ttl or (USER_LEASE_MIN if is_user(row["id"]) else MIN_LEASE_MIN)
         t = now()
         new_expires = t + mins * 60
+        if lease and args.ttl is None:  # only a length somebody names may shorten it
+            new_expires = max(new_expires, lease["expires"])
         db.execute("BEGIN IMMEDIATE")
         try:
             cur = db.execute(
@@ -2005,6 +2047,12 @@ def main(argv: list[str] | None = None) -> None:
         if len(argv) != 2 or argv[1] not in HOOK_EVENTS:
             die(f"usage: switchboard hook {'|'.join(HOOK_EVENTS)}")
         return cmd_hook(argv[1])
+    args = parser()[0].parse_args(argv)
+    args.fn(args)
+
+
+def parser() -> tuple:
+    """The CLI's parser, and its subcommands."""
     import argparse
 
     p = argparse.ArgumentParser(prog="switchboard", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -2098,7 +2146,5 @@ def main(argv: list[str] | None = None) -> None:
         s.set_defaults(fn=cmd_lease, resource=None)
 
     sub.add_parser("digest", help="the summary a new session sees").set_defaults(fn=cmd_digest)
-
-    args = p.parse_args(argv)
-    args.fn(args)
+    return p, sub
 

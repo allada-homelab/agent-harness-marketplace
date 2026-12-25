@@ -5,6 +5,7 @@ import json
 from importlib.machinery import SourceFileLoader
 import os
 import re
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -112,6 +113,7 @@ class Switchboard(unittest.TestCase):
         stopped = self.hook("B", "stop")  # the turn ends with a direct post unread: it continues
         self.assertIn(f"→ you #{pid}: can you rebase onto dev?", stopped)
         self.assertIn("dev is green again", stopped)
+        self.assertIn("`switchboard reply <id> \"…\"`, without the #", stopped)  # the shell takes `#12` for a comment
         self.assertEqual(self.hook("B", "stop"), "", "a continued turn's stop does not block again")
         self.cli("A", "post", "broadcast only")
         self.assertEqual(self.hook("B", "stop"), "", "broadcasts wait for the next prompt")
@@ -331,6 +333,28 @@ class Switchboard(unittest.TestCase):
         self.assertEqual(self.sub_tool("A", both, **sub)["updatedInput"]["command"], both)
         self.assertNotIn("updatedInput", self.sub_tool("A", "switchboard whoami"))
         self.assertNotIn("updatedInput", self.sub_tool("A", "ls", **sub))
+        for command, calls in (
+            ("python3 '/p/bin/switchboard' who", True),
+            ("cd x && switchboard \\\n  lease box status", True),
+            ('bash -c "switchboard doing x"', True),
+            ("for v in who feed; do switchboard $v; done", True),
+            ("S=/p/bin/switchboard; $S who", True),
+            ('S="/usr/bin/python3 -B /p/bin/switchboard"\n$S lease box acquire', True),
+            ('S="env X=1 /p/bin/switchboard"; $S lease box acquire', True),
+            ("S=$(command -v switchboard); $S lease box acquire", True),
+            ('"$(which switchboard)" lease box acquire', True),
+            ('S="${S:-switchboard}"; $S who', True),
+            ('f() { /p/bin/switchboard "$@"; }; f who', True),
+            ("python3 -c 'import subprocess; subprocess.run([\"switchboard\", \"who\"])'", True),
+            ("git diff modules/switchboard $W/docs", False),  # auto mode would refuse these for nothing
+            ("O=/tmp/switchboard; ls $O", False),
+            ("grep -rn switchboard docs | head", False),
+            ("sed -n 1,9p skills/switchboard/switchboard.py", False),
+            ('S=skills/switchboard/switchboard.py; grep -n "def who" $S', False),  # it does nothing when run
+            ("python3 skills/switchboard/switchboard.py who", False),
+            ("pr-flow -C /r start fix/switchboard", False),
+        ):
+            self.assertEqual("updatedInput" in self.sub_tool("A", command, **sub), calls, command)
 
     def test_a_subagent_has_its_own_status_under_its_session(self):
         for s in "AB":
@@ -469,6 +493,11 @@ class Switchboard(unittest.TestCase):
         self.assertIn(f"{a_name} is at work on AI-70, {pr} too (doing: AI-70: fixing #12", next(x for x in lines if a_name + " is" in x))
         self.assertIn(f"{c_name} is at work on AI-99 too", got)
         self.assertEqual(self.hook("B", "prompt", cwd=str(main), prompt="see AI-7012 https://github.com/o/r/pull/1"), "")
+        self.cli("C", "name", "factory AI-98")
+        self.cli("C", "doing", "AI-98")
+        hint = self.hook("B", "prompt", cwd=str(main), prompt="AI-98").split("`")[1]
+        self.assertIn("to factory AI-98", self.cli("B", *shlex.split(hint)[1:]).stdout, "the command works as it is printed")
+        self.cli("C", "name", c_name)
         edit = {"cwd": str(main), "tool_name": "Edit", "tool_input": {"file_path": str(wt / "x.py")}}
         back = {**edit, "tool_input": {"file_path": str(main / "x.py")}}
         self.assertNotIn("at work on", self.hook("B", "prompt", cwd=str(main), prompt=f"go on with AI-70 and {pr}"))  # once
@@ -703,6 +732,51 @@ class Switchboard(unittest.TestCase):
         got = self.cli("B", "show", "sid-A").stdout.partition("history:")[0]
         self.assertIn(f"worktree: {os.path.realpath(wt)} (fix/x)", got)
         self.assertIn("opened https://github.com/o/r/pull/5", got)
+        main.rename(self.home / "moved")  # git answers nothing in the worktree now, as when it takes too long
+        self.assertIn(f"worktree: {os.path.realpath(wt)} (branch unknown)", self.cli("B", "show", "sid-A").stdout)
+
+    def test_who_keeps_the_worktree_of_a_session_that_sits_in_the_main_checkout(self):
+        main = self.repo("main", "dev")
+        wt = self.home / "wt"
+        subprocess.run(["git", "-C", str(main), "worktree", "add", "-q", "-b", "fix/x", str(wt)], check=True)
+        def place():
+            return next(x for x in self.cli("B", "who").stdout.splitlines() if "  seen " in x and "(you)" not in x).split()[1]
+        self.hook("A", "session-start", cwd=str(main))
+        self.assertEqual(place(), "main@dev")
+        self.hook("A", "post-tool", cwd=str(main), tool_name="Write", tool_input={"file_path": str(wt / "x.py")})
+        self.hook("A", "prompt", cwd=str(main), prompt="go on")
+        self.assertEqual(place(), "wt@fix/x")
+        self.hook("A", "session-start", cwd=str(main), source="compact")
+        self.assertEqual(place(), "wt@fix/x")
+        subprocess.run(["git", "-C", str(main), "worktree", "remove", str(wt)], check=True)
+        self.hook("A", "prompt", cwd=str(main), prompt="go on")
+        self.assertEqual(place(), "main@dev", "its worktree is gone")
+        subprocess.run(["git", "-C", str(main), "worktree", "add", "-q", str(wt), "fix/x"], check=True)
+        subprocess.run(["git", "-C", str(main), "checkout", "-q", "-b", "other"], check=True)  # in a terminal
+        self.hook("A", "prompt", cwd=str(main), prompt="go on")
+        self.assertEqual(place(), "main@other")
+        self.hook("C", "session-start", cwd=str(wt))  # sits in it, and then edits elsewhere
+        self.hook("C", "post-tool", cwd=str(wt), tool_name="Write", tool_input={"file_path": str(self.repo("docs", "dev") / "x.md")})
+        with self.db() as db:
+            db.execute("UPDATE activity SET ts = ts - 8 * 3600")
+        self.assertIn("is at work on the worktree wt too", self.hook("B", "prompt", cwd=str(wt), prompt="?"))
+
+    def test_a_session_first_seen_in_a_tool_call_is_placed_at_its_next_prompt(self):
+        main, wt = self.repo("main", "dev"), self.home / "wt"
+        subprocess.run(["git", "-C", str(main), "worktree", "add", "-q", "-b", "fix/x", str(wt)], check=True)
+        for s in "AB":  # the state file is new, or was deleted, while they ran
+            self.hook(s, "pre-tool", cwd=str(wt), tool_name="Bash", tool_input={"command": "ls"})
+        self.assertIn("is at work on the worktree wt too", self.hook("B", "prompt", cwd=str(wt), prompt="?"))
+        self.assertNotIn("at work on", self.hook("B", "prompt", cwd=str(wt), prompt="?"), "once")
+        self.assertIn("wt@fix/x", self.cli("A", "show", "sid-B").stdout)
+
+    def test_a_terminal_used_in_a_worktree_is_not_at_work_there(self):
+        main, wt = self.repo("main", "dev"), self.home / "wt"
+        subprocess.run(["git", "-C", str(main), "worktree", "add", "-q", "-b", "fix/x", str(wt)], check=True)
+        self.cwd = wt
+        self.assertIn("-terminal", self.cli(None, "whoami").stdout)
+        self.assertNotIn("at work on", self.hook("A", "session-start"))
+        self.assertIn("is at work on the worktree wt too", self.hook("B", "session-start"), "a session is")
 
     def test_a_first_user_is_told_how_to_guard_a_stack(self):
         out = self.cli("A", "stack", "status", ok=False).stderr
@@ -830,6 +904,12 @@ class Switchboard(unittest.TestCase):
         self.assertEqual(left(), (240, "two"))
         self.cli("A", "lease", "box", "acquire", "--ttl", "5m")
         self.assertEqual(left(), (240, "two"))
+        self.cli("A", "lease", "box", "renew")
+        self.assertEqual(left(), (240, "two"), "a renew without a length is no 60 minutes from now")
+        self.cli("A", "lease", "box", "renew", "--ttl", "30m")
+        self.assertEqual(left(), (30, "two"))
+        self.cli("A", "lease", "box", "renew")
+        self.assertEqual(left(), (60, "two"))
 
     def test_the_example_adapter_works(self):
         (self.home / "state" / "adapters" / "demo.py").write_text((MODULE.parent / "references" / "example-adapter.py").read_text())
@@ -944,6 +1024,23 @@ class Switchboard(unittest.TestCase):
                   tool_response={"stdout": "https://github.com/o/r/pull/9\n", "stderr": ""})
         self.assertIn("opened https://github.com/o/r/pull/9", self.hook("B", "prompt", cwd=str(main), prompt="?"))
         self.assertEqual(self.hook("C", "prompt", cwd=str(other), prompt="?"), "")
+        # Without `-C` it is the repo the command runs in, not the one the session edited last.
+        for n, (cwd, command) in enumerate((
+            (main, "gh pr create --fill"),
+            (other, f"cd '{main}' && gh pr create --fill"),
+            (main, "cd mod && gh pr create --fill"),  # the hook's cwd may already be in there
+            (main, f"gh pr create --fill; cd {other} && git status"),
+            (main, f"gh pr create --body 'To test: cd {other} && make'"),
+            (main, f"pr-flow open --title 'cd {other}'"),
+            (other, f"cd {other} && git pull; pr-flow -C {main} open --body 'then pr-flow -C {other} watch'"),
+        ), 20):
+            self.hook("A", "session-start", cwd=str(cwd))
+            self.hook("A", "post-tool", cwd=str(cwd), tool_name="Write", tool_input={"file_path": str(other / "x.md")})
+            self.hook("A", "prompt", cwd=str(cwd), prompt="open the PR")
+            self.hook("A", "post-tool", cwd=str(cwd), tool_name="Bash", tool_input={"command": command},
+                      tool_response={"stdout": f"https://github.com/o/r/pull/{n}"})
+            self.assertIn(f"pull/{n}", self.hook("B", "prompt", cwd=str(main), prompt="?"), command)
+            self.assertEqual(self.hook("C", "prompt", cwd=str(other), prompt="?"), "", command)
         with self.db() as db:  # a post by a session that runs an older version says no repo
             db.execute("UPDATE posts SET repo = NULL")
             db.execute("UPDATE sessions SET feed_cursor = 0 WHERE id = 'sid-C'")
@@ -1040,6 +1137,37 @@ class Switchboard(unittest.TestCase):
         out = self.cli("B", "who").stdout
         self.assertIn("+1 quiet for over 6h", out)
         self.assertIn("AI-1: thing", self.cli("B", "who", "--all").stdout)
+
+    def test_a_status_is_outdated_only_by_a_branch_that_is_new_to_the_session(self):
+        one, two, sub = (self.repo(name, f"feat/{name}") for name in ("one", "two", "sub"))
+        def edit(repo, **payload):
+            self.hook("A", "post-tool", tool_name="Write", tool_input={"file_path": str(repo / "x.py")}, **payload)
+        def nudge():
+            with self.db() as db:
+                db.execute("UPDATE sessions SET nudged_at = NULL, started_at = started_at - 1200")
+            got = self.hook("A", "prompt", prompt="go on")
+            with self.db() as db:
+                db.execute("UPDATE activity SET ts = ts - 60")
+            return got
+        self.hook("A", "session-start")
+        edit(sub, agent_id="a1")
+        self.assertIn("sub@feat/sub", self.cli("B", "who").stdout, "a session outside git shows where its subagent works")
+        edit(one)
+        self.assertEqual(nudge(), "", "one branch of its own, one of its subagent")
+        edit(two)
+        self.cli("A", "doing", "one and two")
+        nudge()
+        for repo, who in ((one, {}), (two, {}), (self.repo("sub2", "feat/sub2"), {"agent_id": "a1"})):
+            edit(repo, **who)
+            self.assertEqual(nudge(), "", repo)
+        self.assertIn("two@feat/two", self.cli("B", "who").stdout)
+        self.assertIn("work-sid-", self.cli("B", "find", "feat/sub2").stdout, "its subagents' branches are still found")
+        three = self.repo("three", "feat/three")
+        edit(three, agent_id="a1")
+        self.assertEqual(nudge(), "")
+        edit(three)  # the session follows its subagent there
+        self.assertIn("still says 'one and two'", nudge())
+        self.assertIn("three@feat/three", self.cli("B", "who").stdout)
 
     def test_dead_or_expired_holder_is_taken_over(self):
         self.pids["C"] = dead_pid()
@@ -1273,6 +1401,18 @@ class Switchboard(unittest.TestCase):
         self.assertIn("3 older", got)
         self.assertLess(got.index("direct ping for B"), got.index("broadcast 9"))
 
+    def test_a_short_feed_does_not_mark_a_direct_post_it_left_out_as_read(self):
+        for s in "AB":
+            self.hook(s, "session-start")
+        self.cli("A", "post", "stop your server", "--to", self.cli("B", "whoami").stdout.split()[0])
+        for i in range(3):
+            self.cli("A", "post", f"broadcast {i}")
+        self.assertNotIn("stop your server", self.cli("B", "feed", "-n", "2").stdout)
+        self.assertIn("stop your server", self.hook("B", "prompt", prompt="?"))
+        self.cli("A", "post", "seen in the feed")
+        self.cli("B", "feed", "-n", "1")
+        self.assertEqual(self.hook("B", "prompt", prompt="?"), "", "what the feed showed is read")
+
     def test_expired_lease_warning_throttled_and_multiple_leases_shown(self):
         self.hook("A", "session-start")
         self.cli("A", "lease", "box1", "acquire")
@@ -1451,6 +1591,29 @@ class InProcess(unittest.TestCase):
         self.assertIn(f"adopting what {self.a['name']} left running", note)
         direct = self.db.execute("SELECT body FROM posts WHERE to_session = 'sid-A'").fetchone()
         self.assertIn("which you left running", direct["body"])
+
+    def test_a_wait_ends_when_its_session_left_the_queue(self):
+        def lease(action):
+            self.sb.cmd_lease(type("Args", (), {"resource": "box", "action": action, "est": 5, "purpose": "x", "timeout": 1})())
+        def meanwhile(_seconds):
+            lease("leave")
+            self.db.execute("DELETE FROM leases")  # and B is done with it
+        self.sb.try_acquire(self.db, "box", self.b, "b", None)
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "sid-A"}), mock.patch.object(time, "sleep", meanwhile):
+            lease("join")
+            with self.assertRaises(SystemExit) as end:
+                lease("wait")
+        self.assertEqual(end.exception.code, 2)
+        self.assertIsNone(self.sb.lease_row(self.db, "box"))
+
+    def test_a_post_reaches_only_one_of_two_hooks_that_run_at_once(self):
+        for text in ("one", "two"):
+            self.sb.post(self.db, self.b, text, to="sid-A")
+        first, second = (self.db.execute("SELECT * FROM sessions WHERE id = 'sid-A'").fetchone() for _ in range(2))
+        self.assertIn("2 new post", self.sb.deliver(self.db, first))
+        self.sb.post(self.db, self.b, "three", to="sid-A")
+        self.assertEqual(self.sb.deliver(self.db, second), "", "the other hook delivered them")
+        self.assertIn("1 new post", self.sb.deliver(self.db, self.db.execute("SELECT * FROM sessions WHERE id = 'sid-A'").fetchone()), "three waits")
 
     def test_repo_root_of_checkouts_worktrees_and_removed_worktrees(self):
         root = self.sb.repo_root

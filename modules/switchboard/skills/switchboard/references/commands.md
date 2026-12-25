@@ -21,12 +21,12 @@ it acts as `<user>-terminal`, which can hold leases and post like any session.
 | `stack <verb>` | `lease <resource> <verb>` for the one installed adapter's resource. |
 | `lease <resource> status` | Holder, queue with estimated start times, what the adapter observes running, mismatches, last ledger entries. |
 | `lease <resource> join --est <dur> --purpose "<p>"` | Queue (FIFO). Re-joining updates your estimate and purpose. |
-| `lease <resource> leave` | Leave the queue. |
+| `lease <resource> leave` | Leave the queue. A `wait` that still runs stops, exit 2. |
 | `lease <resource> wait [--timeout <dur>]` | Block until you hold it (polls every 15 s); exit 3 at the timeout (default 240m). Run it in the background. |
 | `lease <resource> acquire [--purpose P] [--ttl <dur>]` | Take it now if it is free and it is your turn (nobody is queued before you, or each of them let 12 minutes pass). Exit 1 otherwise, with the reason. |
 | `lease <resource> acquire --for-user [--purpose P] [--ttl <dur>]` | The user holds it, not you: for 2h unless `--ttl` says otherwise. From your own lease it goes to them at once, ahead of the queue; that ends your lease and records no result, so `post` yours. When they already hold it, this extends it and never shortens it. |
 | `lease <resource> release --for-user --result "<their words>" --state "<s>"` | End the user's lease, from any session, when they say they are done. |
-| `lease <resource> renew [--ttl <dur>]` | Extend your lease (default 60m; 2h for the user, in a terminal). `acquire --ttl` on a lease you hold extends it too. |
+| `lease <resource> renew [--ttl <dur>]` | Extend your lease (default 60m; 2h for the user, in a terminal; without `--ttl` it never shortens it). `acquire --ttl` on a lease you hold extends it too. |
 | `lease <resource> release --result "<r>" --state "<s>"` | Give it up; records the result, the shared-state statement and an observed snapshot, posts them, and tells the next in queue. `--note` and `--summary` are aliases of `--result`. `--state` is what is left running or was reset, with the command that showed it, or the literal `NOT checked`. A release of an adapter's resource without it is refused. |
 | `lease <resource> kick --note "<why>"` | Remove someone else's lease and tell them directly to stop what they started for it. The next turn is yours, ahead of the queue: `acquire` it, or `leave`. It also works on a free resource with a queue. Ask them or the user first; it does not stop their processes. `--reason` and `--result` are aliases. |
 | `digest` | What a new session is shown at start. |
@@ -118,8 +118,9 @@ inside a dev container don't see it.
   subagent with its own session id (dsh) is not registered.
 - **Each prompt:** what the user typed (first 1,000 characters; not the reports of background tasks
   and other sessions, which arrive the same way), ticket ids (`AI-3217`) and PR URLs in it,
-  the worktree and branch of the cwd. After a session's first 10 minutes, a reminder (at most
-  hourly) when it moved to another branch and `doing` is unset or older than that.
+  the worktree and branch of the cwd when they changed. After a session's first 10 minutes, a reminder (at most
+  hourly) when it moved to a branch it had not worked on and `doing` is unset or older than that. Its
+  subagents' branches don't count: they are recorded apart, as `subagent branch`.
 - **Each Bash call:** the checkouts it runs in or names, the first time.
 - **Each tool call:** an Edit or Write into another git worktree notes that worktree and
   branch; `git checkout|switch|worktree add`, `pr-flow start` and `gh pr checkout` re-read the
