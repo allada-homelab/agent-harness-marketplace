@@ -2640,7 +2640,7 @@ def watch(a, events):
         elif verdict == "conflict":
             why = ONLY_REBASE if known_methods(cwd, base, pr) == ["rebase"] else ""
             print(f"{why_not or 'conflicts with base'}; in the worktree: "
-                  f"{sync_hint(ctx, cwd, branch_base(ctx.main_root, ctx.branch), why)}, watch again")
+                  f"{sync_hint(ctx, cwd, base, why)}, watch again")
         if st["attempts"] > MAX_ATTEMPTS:
             print(f"{st['attempts'] - 1} fix rounds used on this PR and this {_ordinal(st['attempts'])} verdict is still {verdict}")
             verdict = "attempts-exhausted"
@@ -2661,9 +2661,8 @@ def watch(a, events):
         st["attempts"] = 0
         save_state(ctx, ctx.branch, st)
         if verdict == "green" and pr.get("mergeStateStatus") == "BEHIND":
-            recorded = branch_base(ctx.main_root, ctx.branch)
-            print(f"head is behind origin/{recorded}; a repo that requires up-to-date branches will refuse the merge "
-                  f"— in the worktree: {sync_hint(ctx, cwd, recorded)}, watch again")
+            print(f"head is behind origin/{base}; a repo that requires up-to-date branches will refuse the merge "
+                  f"— in the worktree: {sync_hint(ctx, cwd, base)}, watch again")
         if verdict == "green" and why_not:
             print(f"{why_not}. So it lands as one squashed commit")
     if verdict == "green" and (a.merge or a.merge_if_only):
