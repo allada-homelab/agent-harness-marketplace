@@ -364,6 +364,13 @@ def ran(command, scripts, commands):
     return found
 
 
+def begins(command, name):
+    """Whether a shell command starts a run of this skill on the plugin. `set` and `finish` do not tell: the user's session records
+    decisions and merges with them in the middle of other work."""
+    return any(re.search(r"(?:^|/)(?:plugin-tuneup|tuneup\.py)$", words[0]) and words[1:2] == ["begin"]
+               and any(re.fullmatch(rf"{re.escape(name)}(?:[@:/].*)?", w) for w in words[2:]) for words in programs(command))
+
+
 def installs(target):
     """[(time, version)] of the versions in the plugin cache, oldest first. The time is a file's: the folder's own changes
     when the version is replaced, because Claude Code then leaves a mark in it."""
@@ -552,7 +559,7 @@ def scan(job):
                 given = block.get("input") or {}
                 command = spelled_out(str(given.get("command") or ""))
                 skill = str(given.get("skill") or given.get("subagent_type") or "")
-                seen["tuning"] |= "tuneup" in command and bool(re.search(rf"\b(?:begin|add|set|finish) [\"']?{re.escape(name)}(?![\w-])", command))
+                seen["tuning"] |= "tuneup" in command and begins(command, name)
                 if ours(skill):
                     what = [skill]
                 elif mine := [what for _, of, what in ran(command, installed_at, theirs) if not part or of == part]:
@@ -637,9 +644,12 @@ def evidence(target, since, excluded, projects, instead=None):
         loaded = dict(zip(sessions, pool.map(loads, [projects / f"{s}.jsonl" for s in sessions], chunksize=8)))
         for seen in pool.map(scan, [(str(projects / place), loaded[session_of(place)], *same) for place in every], chunksize=8):
             place = f"./{Path(seen['path']).relative_to(projects)}"
-            session = session_of(place).rsplit("/", 1)[-1]
-            if seen["tuning"] or session in excluded:
+            session, own = session_of(place).rsplit("/", 1)[-1], Path(place).stem
+            if session in excluded:
                 worked_on.add(session)
+            elif seen["tuning"] or own in excluded:   # a session goes with all its subagents, a subagent alone: the others may have done the user's work
+                worked_on.add(own)
+                continue
             if any(seen[kind] for kind in rows):
                 (tests if TEMPORARY.match(place) else scripted if seen["scripted"] else set()).add(session)
             for kind, found in rows.items():
@@ -1001,7 +1011,7 @@ def main():
         if name in ("evidence", "begin"):
             c.add_argument("--since", type=when, help=f"a date or time; default: the start of the last run, else {WINDOW} days ago")
         if name == "evidence":
-            c.add_argument("--exclude", action="append", default=[], metavar="SESSION")
+            c.add_argument("--exclude", action="append", default=[], metavar="SESSION", help="the name of its file, or of one subagent's")
             c.add_argument("--instead", type=regex, metavar="REGEX",
                            help="shell commands or tools that do its job without it, such as 'gh pr create'")
         elif name == "begin":

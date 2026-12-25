@@ -417,6 +417,24 @@ def test_evidence_leaves_out_its_own_runs_and_excluded_sessions(machine):
     assert "0 uses in 0 sessions" in out and "s3, tuning" in out
 
 
+def test_evidence_keeps_a_session_that_only_records_what_was_decided(machine):
+    machine.session("s", call("1", ago(days=1), command="plugin-tuneup set demo T1 shipped --version 1.2.0; plugin-tuneup finish demo"),
+                    call("2", ago(days=1), command="demo go"), call("3", ago(days=1), command="notes add 'plugin-tuneup is next; begin demo later'"))
+    assert "1 uses in 1 sessions" in machine("evidence", "demo")
+
+
+def test_evidence_leaves_out_a_subagent_that_ran_this_skill_and_not_the_ones_beside_it(machine):
+    machine.session("s", call("1", ago(days=1), command="demo go"))
+    machine.session("agent-1", call("2", ago(days=1), command="plugin-tuneup begin demo --only bugs"), call("3", ago(days=1), command="demo go"), ran_in="p/s/subagents")
+    machine.session("agent-2", call("4", ago(days=1), command="demo go"), ran_in="p/s/subagents")
+    out = machine("evidence", "demo")
+    assert "2 uses in 1 sessions" in out and "excluded: agent-1\n" in out, out
+    assert "1 uses in 1 sessions" in machine("evidence", "demo", "--exclude", "agent-2")
+    assert "0 uses" in machine("evidence", "demo", "--exclude", "s")
+    machine.session("s", call("1", ago(days=1), command="demo go"), call("5", ago(days=1), command="plugin-tuneup begin demo/other"))
+    assert "0 uses" in machine("evidence", "demo")
+
+
 def test_around_shows_the_conversation_at_a_moment(machine):
     when = ago(days=2)
     machine.session("s", *[typed(f"early {n}", ago(days=3), f"e{n}") for n in range(9)], call("1", when, command="demo go"),

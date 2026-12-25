@@ -73,8 +73,9 @@ or three whole uses that did not fail (`--rows 40`): what was slow, long or done
 by hand there shows in no count. If the agent-transcripts plugin is installed, its
 `transcript-query` counts across sessions and its `transcript-analyze` reads a
 whole one. A session in which someone worked on this plugin is not real use:
-`evidence` leaves out the runs of this skill on it and what ran in a temporary
-folder, and names the sessions that a script started; `--exclude <session>`
+`evidence` leaves out what ran in a temporary folder and the runs of this skill
+on it (a session with all its subagents; a subagent that began one, alone), and
+names the sessions that a script started; `--exclude <session or subagent>`
 drops others.
 
 **Count where it was not used, too.** Often the main fault is that a session did
