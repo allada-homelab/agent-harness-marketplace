@@ -1,0 +1,17 @@
+# In your settings, a line for each repo, with the folders or files that hold its tickets:
+#   [part.ticket-files]
+#   "octocat/hello" = ["docs/tickets"]              each .md file is a ticket; "docs/round-*/T*.md" takes some of them
+#   "octocat/notes" = ["docs/plan.md"]              each box is one: - [ ] **EX-2** (needs EX-1) say hello
+# A ticket's own file says how it stands: `status: todo` between two lines `---` at its top, or `Status: todo` under
+# its title. The words are todo, in-progress, in-review, done, blocked and deferred. `depends_on: [EX-1]`,
+# `Depends on: EX-1` or a section `## Dependencies` says what comes first.
+# Name only lists that are yours to work through: every ticket there counts as yours, and as written by your team, since
+# only who may push to the repo can put a file on its default branch or let one in. So never name a file that a program
+# fills with what others wrote.
+contract = 1
+about    = "Tickets that are Markdown files in your repos, read on GitHub, on each repo's default branch"
+
+[read]
+run   = ["python3", "read.py"]
+gives = ["items"]
+key   = '(?:[\w.-]+/)?[\w.-]+#[A-Z]+\d*-?\d+[a-z]?'   # hello#EX-12, hello#R0-008, hello#T20
