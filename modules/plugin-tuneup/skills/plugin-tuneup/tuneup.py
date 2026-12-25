@@ -390,7 +390,8 @@ def hook_marks(target):
         scripts |= {p.name: p for p in target.files() if p.suffix in (".py", ".js", ".mjs") and not is_test(p.relative_to(target.root))}
     texts = set()
     for path in scripts.values():
-        texts |= {m.strip() for m in re.findall(r"[^\"'`{}\\\n]{30,}", path.read_text(errors="replace")) if " " in m.strip()}
+        # What a script fills in when it speaks cuts its text: `{name}` and `%s`, `$name` and `$(command` in a shell.
+        texts |= {m.strip() for m in re.split(r"[\"'`{}\\\n]|\$\(?\w*|%[sd]", path.read_text(errors="replace")) if len(m) >= 30 and " " in m.strip()}
     return sorted(scripts), (f"{target.name}: ",) if scripts else (), sorted(texts)
 
 

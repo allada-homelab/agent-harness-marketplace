@@ -308,6 +308,14 @@ def test_evidence_knows_a_hook_by_its_script_and_gives_its_time(machine):
     assert "1x in 1 session(s) PostToolUse:Edit said: looked at it" in out and "known for 1: 40 ms" in out, out
 
 
+def test_evidence_knows_a_hook_by_words_with_something_filled_in(machine):
+    machine.write(machine.demo / "hooks/hooks.json", json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/hooks/stale.sh"}]}]}}))
+    machine.write(machine.demo / "hooks/stale.sh", 'echo "demo $newest is installed; this session loaded $(basename "$root")"\n')
+    machine.session("s", {"type": "attachment", "uuid": "a", "timestamp": ago(days=1), "attachment": {
+        "type": "hook_additional_context", "hookName": "Stop", "content": ["demo 1.1.0 is installed; this session loaded 1.0.0"]}})
+    assert "Stop said: demo N.N.N is installed; this session loaded N.N.N" in machine("evidence", "demo")
+
+
 def test_evidence_does_not_take_what_others_say_about_the_plugin_for_its_own(machine):
     def said(ident, kind="hook_additional_context", **what):
         return {"type": "attachment", "uuid": ident, "timestamp": ago(days=1), "attachment": {"type": kind, "hookName": "SessionStart", "toolUseID": ident} | what}
