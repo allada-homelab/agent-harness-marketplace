@@ -30,13 +30,13 @@ def rows(load, world, settings, monkeypatch):
 
     neighbours = {
         "my_prs": SimpleNamespace(next_action=lambda pr, facts: pr.get("_action", MERGE)),
-        "facts": SimpleNamespace(of=facts_of, mistakes=lambda mine: mine.wrong_facts),
+        "facts": SimpleNamespace(of=facts_of),
         "tools": SimpleNamespace(no_review=lambda pr, facts: pr.get("_no_review", False)),
-        "parts": SimpleNamespace(wrong=lambda mine: mine.wrong_parts),
+        "parts": SimpleNamespace(mistakes=lambda mine: [*mine.mistakes, *mine.wrong_facts, *mine.wrong_parts]),
         "pauses": SimpleNamespace(everything=lambda: "", set_aside=lambda prs, now: {
             pr["url"]: [(pr["_aside"], "")] for pr in prs if "_aside" in pr}),
         "sets": SimpleNamespace(brings=lambda pr, prs: pr.get("_brings", []),
-                                at_work=lambda pr, prs, open_sessions, now: pr.get("_at_work", ""),
+                                busy=lambda prs, open_sessions, now: {pr["url"]: pr.get("_at_work", "") for pr in prs},
                                 left_alone=lambda pr, mine: pr.get("_left", False),
                                 hidden=lambda pr, mine: pr.get("_hidden", False)),
     }
@@ -289,6 +289,9 @@ Mistakes in your settings:
 - user.toml: [repo."octocat/app"] review can't be "bgi"
 
 7 open PRs · 2 wait only for your yes · read 15:43
+
+A number that stands at several PRs means all of them, which come from one session. One alone goes by its name, \
+such as notes#5.
 
 ## Merge on your yes: 3, 1 still being worked on
 

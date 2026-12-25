@@ -7,6 +7,7 @@ green ones"."""
 import json
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import NamedTuple
 
@@ -95,9 +96,9 @@ def marks(pr):
     return found
 
 
-def look(pr, prs, settings, open_sessions, aside, now):
+def look(pr, prs, settings, at_work, aside):
     """A copy of the PR with its section and all the list says about it but `ok`, which depends on the other rows.
-    `aside`: what pauses.set_aside says of it."""
+    `at_work` and `aside`: what sets.busy and pauses.set_aside say of it."""
     its = facts.of(pr["repo"], settings, pr["marker"])
     action = my_prs.next_action(pr, its)
     would = section_of(action)
@@ -107,7 +108,7 @@ def look(pr, prs, settings, open_sessions, aside, now):
           "finished": would == "drafts",
           "wrong": bool(its["wrong"]) or any(m.repos and fits(pr["repo"], m.repos) for m in settings.mistakes),
           "sha": pr["headRefOid"], "base": pr["baseRefName"], "draft": pr["isDraft"], "deploys": deploys(pr, its["deploys"]),
-          "brings": sets.brings(pr, prs), "at_work": sets.at_work(pr, prs, open_sessions, now),
+          "brings": sets.brings(pr, prs), "at_work": at_work,
           "aside": "; ".join(why for why, _ in aside), "no_review": tools.no_review(pr, its)}
     return {**pr, "marks": marks(pr)}
 
@@ -131,12 +132,13 @@ def in_order(shared):
 def build(prs, settings, open_sessions, now, old=False, owed=()):
     """The rows of `prs`, numbered through all sections. `old`: also those not pushed for a week. `owed`: the merged
     ones with a step to do (owed.py), a row for each step."""
-    rows, found, aside = Rows(), {section: [] for section in SECTIONS}, pauses.set_aside(prs, now)
-    for pr in prs:
-        if sets.hidden(pr, settings):
-            rows.hidden += 1
-            continue
-        pr = look(pr, prs, settings, open_sessions, aside.get(pr["url"], ()), now)
+    rows, found = Rows(), {section: [] for section in SECTIONS}
+    busy, aside = sets.busy(prs, open_sessions, now), pauses.set_aside(prs, now)
+    shown = [pr for pr in prs if not sets.hidden(pr, settings)]
+    rows.hidden = len(prs) - len(shown)
+    with ThreadPoolExecutor() as pool:   # GitHub is asked for the diff of each one that was reviewed
+        looked = pool.map(lambda pr: look(pr, prs, settings, busy[pr["url"]], aside.get(pr["url"], ())), shown)
+    for pr in looked:
         if pr["section"] != "merge" and not old and now - datetime.fromisoformat(pr["pushed"]).timestamp() > WEEK:
             rows.old += 1
         else:
@@ -195,7 +197,7 @@ def lines(row):
 
 def text(rows, settings, now):
     """The whole list as Markdown."""
-    mistakes = [*settings.mistakes, *parts.wrong(settings), *facts.mistakes(settings)]
+    mistakes = parts.mistakes(settings)
     blocks = [said] if (said := pauses.everything()) else []
     blocks += ["\n".join(["Mistakes in your settings:", *(
         f"- {m.text}{'' if m.repos or m.lands else '. Nothing lands until it is mended'}" for m in mistakes)])
@@ -205,6 +207,9 @@ def text(rows, settings, now):
              f"{rows.hidden} hidden by your settings" if rows.hidden else "",
              time.strftime("read %H:%M", time.localtime(now))]
     blocks.append(" · ".join(filter(None, first)))
+    if several := next((row.prs for row in rows if row.prs[1:]), None):
+        blocks.append("A number that stands at several PRs means all of them, which come from one session. One alone "
+                      f"goes by its name, such as {several[0]['ref']}.")
     for section, heading in SECTIONS.items():
         if mine := [row for row in rows if row.section == section]:
             listed = [pr for row in mine for pr in row.prs]
@@ -223,7 +228,8 @@ def place():
 
 
 def save(rows):
-    """Saves the list for `yes`, in place of the session's last one."""
+    """Saves the list for `yes`, in place of the session's last one. A row of `needs` that asks for no merge has no PRs,
+    and what it asks as its section."""
     place().parent.mkdir(parents=True, exist_ok=True)
     place().write_text(json.dumps([{"n": row.n, "section": row.section, "prs": [
         {key: pr[key] for key in (SAVED_OWED if row.section == "owed" else SAVED)} for pr in row.prs]} for row in rows],

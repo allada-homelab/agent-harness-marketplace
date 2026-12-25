@@ -76,7 +76,6 @@ from datetime import date, datetime, timedelta
 from glob import glob
 
 import asked
-import facts
 import items
 import live
 import names
@@ -109,7 +108,6 @@ LAPSED_WITHIN = 24 * 3600   # a claim that ran out longer ago is history, no sta
 READY = "ready to start"    # what a row says when nothing stops it; dropped beside a blocker
 UNPLACED = "no rule of the sidebar placed it: report this"
 WHEN = re.compile(r"(\d{4}-\d\d-\d\d)(?:T(\d\d:\d\d)Z|\.\.((?:(?:\d{4}-)?\d\d-)?\d\d))?")
-LINKS = re.compile(r":?(?: ?\[\d+\]\(\S+?\))+")              # the links in a next action, which are for the chat
 TAG = re.compile(r"\s*\[([^\[\]]*)\](?!\()")                  # but not the words of a Markdown link
 TARGET = re.compile(r"(?:- )?Target (build|groom) agents:\s*(\d+)\b.*")
 SINCE = re.compile(r"\s*\(since ([\d-]+)\)")
@@ -196,7 +194,7 @@ def pr_order(key):
     return repo, int(number)
 
 
-def pr_detail(pr, claim=None):
+def pr_detail(pr, claim):
     """Draft or ready, approved or else GitHub's review decision, its items, and who claims it."""
     decision = "approved" if pr["approved"] else "" if pr["decision"] == "APPROVED" else pr["decision"] or ""
     return joined("draft" if pr["draft"] else "ready", decision.lower().replace("_", " "), " ".join(pr["tickets"]),
@@ -399,7 +397,7 @@ def showing(start, end, now):
     return start <= now < max(start + PASSED_FOR, end)
 
 
-def coming_up(text, order, now, known, repos=()):
+def coming_up(text, order, now, known, repos):
     """The rows of `coming`, all of them. A timer's row has no `what`."""
     found = {}
     for line in section(text, "Timers"):
@@ -434,11 +432,16 @@ def tail(one, rec, read):
         return items.closing(rec)
     if rec["state"] != "open":
         return rec["status"].lower()
+    return only_on_a_go(rec) or ("needs grooming" if items.tags(rec) == ["not groomed"] else READY)
+
+
+def only_on_a_go(rec):
+    """Why an open item does not start by itself, or ""."""
     if rec["mine"] is False:
         return "say go: it is assigned to someone else"
     if not rec["trusted"]:
         return "say go: someone outside your team wrote it"
-    return "needs grooming" if items.tags(rec) == ["not groomed"] else READY
+    return "say go: one of its pull requests has merged" if rec.get("rests") else ""
 
 
 def enough(now, prs):
@@ -471,11 +474,6 @@ def pulse(looked, text, held, clones, hushed, full):
         yield {"text": f"quiet since {datetime.fromtimestamp(hushed):%H:%M}"}
 
 
-def giving(setup, what):
-    """The names of the parts that are on and give `items` or `reviews`."""
-    return [part.name for part in parts.active(setup) if what in part.toml.get("read", {}).get("gives", ())]
-
-
 def reviews(prs, now, repos):
     """The rows of what review_queue.py has `listed`."""
     order = {"open": 0, "again": 0, "unchecked": 1, "reviewed": 2}
@@ -500,14 +498,17 @@ def reviews(prs, now, repos):
 
 def current(now, state=None, also=(), missed=None):
     """What `software-factory sidebar` prints. `state`: one of items.py that is not saved yet. `also`: sets that the
-    user has not started yet, to see what would happen. `missed`: whether the look of the watcher did not find a PR,
-    though nobody says that it ended; None: as its files say."""
+    user has not started yet, to see what would happen. `missed`: whether the last look did not find a PR, though nobody
+    says that it ended; None: as the watcher's files say."""
     text, every, mine = store.user(), items.known(state), settings.load()
     state = state or items.load(now)
     tickets, finished = (state["tickets"], state["done"]) if state else ({}, [])
     watched, prs = store.WATCH().exists(), store.load(store.WATCH())
     known, repos = {**every, **prs}, {names.PULL.match(pr["url"])[1] for pr in prs.values()}
     held, on_branch, sessions = claims(now, known, repos), tools.branches(now), tools.doing_sessions(now)
+    # A claim on an ask without an item is about its PR, as one on an item is.
+    prs = {key: {**pr, "tickets": [*dict.fromkeys([*pr["tickets"], *held.keys() & names.asks(pr["branch"])])]}
+           for key, pr in prs.items()}
     queue = review_queue.listed(mine) if store.REVIEWS().exists() else None
     # The repos that a PR without an owner in its name can be in.
     links = names.PULL.findall("\n".join([text, *(said for _, said, _ in sessions), *(queue or ())]))
@@ -530,7 +531,7 @@ def current(now, state=None, also=(), missed=None):
     words_of = {}                        # order index: [what its line in `next` says]
     placed = set()                       # order indices shown in a part other than `next`
     blocked_by = {}                      # row key: names that user.md says block it
-    deferred, parked = {}, []            # blocked asks' PRs: order index: [(key, row, detail)]; rows of their own
+    deferred, parked = {}, []            # PRs whose next step has to wait: order index: their rows; rows of their own
 
     def branch_of(pr):
         """Where a PR's branch is, as tools.py writes it."""
@@ -575,6 +576,11 @@ def current(now, state=None, also=(), missed=None):
         rows.append(line)
         placed.add(i)
 
+    def put_off(i, line, step):
+        """For a PR whose next step has to wait: it is no row of the part where that step would be."""
+        waits = parked if i is None else deferred.setdefault(i, [])
+        waits.append({**line, "what": "", "detail": joined(line["detail"], f"then: {step}")})
+
     def agent(claim, session, line, keys):
         """A row of `agents`: the claim's holder and what it does, or the session on the PR's branch."""
         if at_limit := [limited[key] for key in (line["key"], *keys) if key in limited]:
@@ -595,32 +601,35 @@ def current(now, state=None, also=(), missed=None):
             first=True)
     if wrong := mistakes(text, order):
         ask(row(key="user.md", what="; ".join(wrong)), None, 0, first=True)
-    if unread := [*mine.mistakes, *facts.mistakes(mine), *parts.wrong(mine)]:
+    if unread := parts.mistakes(mine):
         some = "" if any(m.repos is None for m in unread) else " in some repos"
         ask(row(key="settings", what=f"nothing starts by itself{some} until this is mended: "
                                      f"{'; '.join(m.text for m in unread)}"), None, 0, first=True)
-    ended = {}
-    for name, pause in sorted(paused_all.items()):
-        if name not in active:
-            ended.setdefault((pause["note"], pause["status"], pause["until"]), []).append(name)
-    for (why_paused, status, until), its in ended.items():
+    for (why_paused, until), its in pauses.ended(paused_all, now).items():
         ask(row(key=its[0] if len(its) == 1 else f"{its[0]} +{len(its) - 1}", title=why_paused,
-                what=f"{status} ended {pauses.ends(until)}: resume, extend or clear", age=age(now - until),
+                what=f"paused ended {pauses.ends(until)}: resume, extend or clear", age=age(now - until),
                 detail=" ".join(its)), None, now - until)
     for name in sorted(active, key=lambda name: (paused_all[name]["until"], name)):
         pause = paused_all[name]
-        folds["paused"].append(row(key=name, title=pause["note"],
-                                   what=f"{pause['status']} until {pauses.ends(pause['until'])}"))
+        folds["paused"].append(row(key=name, title=pause["note"], what=f"paused until {pauses.ends(pause['until'])}"))
 
     def still_open(refs):
         """Whether each PR among these names is an open one of the user's, as far as the watcher knows. A line about one
         that is not is dropped."""
         return not watched or all(ref in covered for ref in refs if is_pull(ref))
 
-    # An ask is also about each PR it names or links. A wait on others is not: what its text names blocks it, and its
-    # link may lead to a PR of theirs.
+    def about(its, line, named):
+        """What a line of "Waiting on you" is about: also each PR it names or links, and an ask without an item that has
+        a claim, unless its session is closed: then no row of the claim asks it. A gap is about none of them: it is a
+        question beside the change (steps/gap.md), which no row of the PR asks."""
+        if line["what"].startswith("Gap beside "):
+            return []
+        return [*its, *filter(is_pull, named),
+                *(key for key, claim in held.items() if claim["alive"] and line["what"].startswith(f"{key}:"))]
+
+    # A wait on others is not about what its text names: that blocks it, and its link may lead to a PR of theirs.
     on_user = [(refs, line, owed) for its, line, owed, named in listed(text, "Waiting on you", now, known, repos)
-               if still_open(refs := [*its, *filter(is_pull, named)])]
+               if still_open(refs := about(its, line, named))]
     on_others = [(refs, line, named) for refs, line, _, named in listed(text, "Waiting on others", now, known, repos)
                  if still_open(line["key"].split())]
 
@@ -667,13 +676,13 @@ def current(now, state=None, also=(), missed=None):
             held[its] = {"kind": "session", "holder": name, "purpose": said, "stage": None, "doing": f"{name} · {said}",
                          "title": "", "since": now, "alive": True, "lapsed": 0}
 
-    pr_of, line_of = {}, {}
+    pr_of, line_of, asked_on = {}, {}, set()
     for key, pr in sorted(prs.items(), key=lambda kv: pr_order(kv[0])):
         refs = [key, *pr["tickets"]]
         if active & set(refs):
             continue
         pr_of.update(dict.fromkeys(pr["tickets"], key))
-        i, action = place(refs), LINKS.sub("", pr["action"])
+        i, action = place(refs), pr["action"]
         its = sorted((held[ref] for ref in refs if ref in held), key=lambda claim: claim["since"])
         claim = its[0] if its else None
         working = next(filter(agent_on, its), None)
@@ -683,7 +692,10 @@ def current(now, state=None, also=(), missed=None):
         line = row(key=key, title=title(i) or short(pr["title"]), what=action, age=age(owed), url=pr["url"],
                    why=due_words(order[i]["due"], now)[0] if i is not None else "", detail=pr_detail(pr, claim))
         line_of[key] = line
-        if question:
+        if id(question) in asked_on:   # on the row of another PR of the same item
+            put_off(i, line, action)
+        elif question:
+            asked_on.add(id(question))
             answer(line, question, i)
         elif working or session:
             show(agents, i, agent(working, session, line, pr["tickets"]))
@@ -693,7 +705,7 @@ def current(now, state=None, also=(), missed=None):
             show(folds["low"], i, line)
         elif pr["who"] == "agent" and on_hold(i):
             # Nobody may start it: the row of its item in `next` carries it until the user says go.
-            deferred.setdefault(i, []).append((key, line, joined(line["detail"], f"then: {action}")))
+            put_off(i, line, action)
         elif pr["who"] == "agent" and owed >= STALL_AFTER:
             target = " ".join(pr["tickets"]) or key
             show(stalled, i, {**line, "meta": lapse(claim) if claim else "no agent on it",
@@ -704,11 +716,8 @@ def current(now, state=None, also=(), missed=None):
         elif part := part_of_user(pr):
             if not stopped(i, refs):
                 ask({**line, "what": part}, i, owed)
-            # No ask while its item is blocked: the item's one row, where a blocked item goes.
-            elif i is None:
-                parked.append({**line, "what": "", "detail": joined(line["detail"], f"then: {part}")})
-            else:
-                deferred.setdefault(i, []).append((key, line, joined(line["detail"], f"then: {part}")))
+            else:   # no ask while its item is blocked: the item's one row, where a blocked item goes
+                put_off(i, line, part)
         else:
             show(waiting, i, line)
 
@@ -771,13 +780,13 @@ def current(now, state=None, also=(), missed=None):
     rides = {}
     for i, waits in deferred.items():
         keep = None if i in placed else item_key(order[i])
-        for key, line, detail in waits:
-            if key == keep:
-                rides[i] = detail
+        for line in waits:
+            if line["key"] == keep:
+                rides[i] = line["detail"]
             else:
-                parked.append(tagged({**line, "what": "", "detail": detail}, tags(None, i)))
+                parked.append(tagged(line, tags(None, i)))
                 if after := open_after(order[i]):
-                    blocked_by.setdefault(key, []).append(after)
+                    blocked_by.setdefault(line["key"], []).append(after)
 
     # A wait on someone else wins over where the PR would otherwise be: it moves to `waiting` in the line's words. Only
     # what is the user's to do keeps its place, the wait as its detail.
@@ -798,10 +807,9 @@ def current(now, state=None, also=(), missed=None):
                 moved["detail"] = joined(moved.get("detail"), f"waiting on {line['what']}")
             else:
                 rows.remove(moved)
-                moved = {k: v for k, v in moved.items() if k not in ("meta", "prompt", "who")}
-                waiting.append({**moved, "what": line["what"], "age": line["age"] or moved["age"],
-                                "detail": joined(moved.get("detail"), moved["what"])})
-                moved = waiting[-1]
+                moved = {**{k: v for k, v in moved.items() if k not in ("meta", "prompt", "who")}, "what": line["what"],
+                         "age": line["age"] or moved["age"], "detail": joined(moved.get("detail"), moved["what"])}
+                waiting.append(moved)
         blocked_by.setdefault(called(moved), []).extend(name for name in named if name not in keys)
 
     upcoming, yours = [], []
@@ -918,15 +926,15 @@ def current(now, state=None, also=(), missed=None):
     def may_start(r, kind):
         """Whether a worker takes this row by itself. The row of an item that has a PR has the PR's key."""
         rec = tickets.get(r["key"])
-        return bool(rec and r.get("tags") == START_TAGS[kind] and rec["state"] == "open" and rec["trusted"]
-                    and rec["mine"] is not False and mine.lists(rec["repo"]) and r["key"] not in taken
+        return bool(rec and r.get("tags") == START_TAGS[kind] and rec["state"] == "open"
+                    and not only_on_a_go(rec) and mine.lists(rec["repo"]) and r["key"] not in taken
                     and not reads.get(rec["part"], {}).get("error") and not unread_of(rec))
 
-    hushed, start = quiet.since(now, quiet.last_prompt()), {}
-    full = enough(now, [pr for name, pr in prs.items() if name not in active])
     if missed is None:
         told = store.load(store.REPORTED()).get("prs") or {}
         missed = not {pr["url"] for pr in told.values()} <= {pr["url"] for pr in prs.values()}
+    hushed, start = quiet.since(now, quiet.last_prompt()), {}
+    full = enough(now, [pr for name, pr in prs.items() if name not in active])
     # An item may have a pull request by now that nobody knows of.
     none = everything or not watched or looked > STALE_WATCHER or missed
     # A worker that was stopped keeps its place: it is to go on.
@@ -988,11 +996,11 @@ def current(now, state=None, also=(), missed=None):
              "coming": times[:COMING],
              "pulse": [*pulse(looked, text, held, mine.clones, hushed, full)],
              "folds": [{"id": name, "label": labels[name], "rows": rows} for name, rows in folds.items() if rows]}
-    if {key for key, rec in every.items() if rec} - tickets.keys() or (not state and giving(mine, "items")):
+    if {key for key, rec in every.items() if rec} - tickets.keys() or (not state and parts.giving(mine, "items")):
         board["tagsNote"] = "tags stale"
     if queue is not None:
         board["reviews"] = reviews(queue, now, repos)
-        oldest = min((reads.get(name, {}).get("read") or 0 for name in giving(mine, "reviews")), default=now)
+        oldest = min((reads.get(part.name, {}).get("read") or 0 for part in parts.giving(mine, "reviews")), default=now)
         if now - oldest > items.STALE:
             board["reviewsNote"] = f"read {age(now - oldest)} ago" if oldest else "never read"
     drawn = [*(r for rows in sections for r in rows), *later, *board["coming"], *board.get("reviews", ())]

@@ -12,9 +12,11 @@ PULL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
 LINK = r"""https?://[^\s<>()\[\]|,"'`]*[\w/]"""
 PULL_NAME = r"(?:[\w.-]+/)?[\w.-]+#\d+(?!\w)"
 BRACKETS = re.compile(r"\(([^()]+)\)")
-# Alone on a line of a PR's text: the trackers' words for "done once this merges", then those that only tie it.
+# Alone on a line of a PR's text: the trackers' words for "done once this merges", for a step of an item, and for
+# something that is only related.
 FINISH = ("Fixes {key}", "Closes {key}", "Resolves {key}")
-TIE = ("Part of {key}", "Refs {key}")
+STEP = ("Part of {key}",)
+RELATED = ("Refs {key}",)
 
 
 def full(url):
@@ -93,13 +95,17 @@ def could_tie(pr, patterns):
 
 
 def tied(pr, tickets):
-    """The items a PR belongs to: those that name it themselves (`prs`), then those named by a line of its text, by
-    `(…)` in its title or in its branch. Anywhere else a key is only talk."""
-    by_tracker = [key for key, ticket in tickets.items() if pr["url"] in (ticket.get("prs") or ())]
+    """The items a PR belongs to: those it finishes, then those that name it themselves (`prs`) or that are named by a
+    line of its text, by `(…)` in its title or in its branch. A related one counts only when there is no other. Anywhere
+    else a key is only talk."""
+    related = _its_own(pr, tickets, _on_a_line(pr, tickets, RELATED))
+    by_tracker = [key for key, ticket in tickets.items()
+                  if pr["url"] in (ticket.get("prs") or ()) and key not in related]
     by_title = [key for key in BRACKETS.findall(pr["title"]) if key in tickets]
     written = {key.lower(): key for key in tickets}
     by_branch = [written[m.lower()] for m in re.findall(_any_of(tickets), pr["headRefName"], re.I)]
-    return _its_own(pr, tickets, [*by_tracker, *_on_a_line(pr, tickets, TIE), *by_title, *by_branch])
+    return _its_own(pr, tickets, [*_on_a_line(pr, tickets), *by_tracker, *_on_a_line(pr, tickets, STEP), *by_title,
+                                  *by_branch]) or related
 
 
 def finishes(pr, tickets):
@@ -114,11 +120,11 @@ def asks(branch):
     return [key, key.removeprefix("feat-")]
 
 
-def _on_a_line(pr, tickets, also=()):
-    """The items with such a line in the PR's text: alone or as a list item, in capitals or not. `closes` in a record is
-    the line that its part wants."""
+def _on_a_line(pr, tickets, lines=()):
+    """The items with one of these lines in the PR's text, alone or as a list item, in capitals or not. Without `lines`
+    those that it finishes: `closes` in a record is the line that its part wants."""
     keys = {line.replace("{key}", key).lower(): key for key, ticket in tickets.items()
-            for line in (*FINISH, ticket.get("closes") or FINISH[0], *also)}
+            for line in lines or (*FINISH, ticket.get("closes") or FINISH[0])}
     said = (re.sub(r"^[-*] ", "", line.strip()).lower() for line in pr["body"].splitlines())
     return [keys[line] for line in said if line in keys]
 

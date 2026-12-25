@@ -135,7 +135,7 @@ Make the `notify_when_idle` call of `start` for each one that is working.
 | `workers failing:` | run `software-factory workers` and tell the user what it says |
 | `timer due:` | a line of their Timers: act on it. A pause that ended: ask them to resume, extend or clear it |
 | `reads failing:` | a tracker or chat was not read for 30 minutes: tell them, with the error |
-| `left out, because` | a part gave an item or a message in a form that can't be used: tell them which, once |
+| `left out of the items of` | a part gave an item or a message in a form that can't be used: tell them which, once |
 | an approval, a reply or a push that the chat or GitHub shows | `ask`, or `review-others` when the PR is not theirs |
 | a comment on an item that waits on the user | from them it is the answer: `read` the thread and act on it. From anyone else, give it to them with the ask |
 | a deploy: live, failed, went back, or waits no longer | `live` |

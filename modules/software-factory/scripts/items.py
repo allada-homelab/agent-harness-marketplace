@@ -15,9 +15,8 @@ to propose for "next up", and when to ask the user to groom.
       "blocked_by": ["EX-9"],  the needs that are still open
       "done": false,           it holds up nobody any more: landed, done or dropped
       "landed": false,         merged, but the tracker still wants something
-      "merged": 1798127000,    only from a merge that `landed` noted until the next read: when that was
-      "cycle": "now"}},        its group's `when`: "now", "next" or null
-   "groups": {"current", "next"},   the group that is now and the one after it, null without one
+      "rests": true,           only after a merge that `merged` noted: it does not start by itself
+      "merged": 1798127000}},  only from such a merge until the next read: when that was
    "pool": ["EX-21"],               the user's items that are up now, not in their order, nobody on them, best first
    "suggested": ["EX-21"],          the first of them, proposed to fill "next up": the user confirms
    "unclear": [],                   the candidates when no due date or priority ranks them
@@ -134,17 +133,18 @@ def record(item, part, prev, setup):
     `setup`: the user's settings."""
     def off(step):
         return bool(item.get("repo")) and words.off(step, item["repo"], setup)
-    marks, group, state = item.get("marks") or (), item.get("group"), item["state"]
+    marks, state = item.get("marks") or (), item["state"]
     no_grooming, picked = off("groom"), item["key"] in prev["picked"]
     answered = prev["picked"].get(item["key"]) == item["word"]
     # `picked` and `asks` come after grooming.
     is_groomed = no_grooming or bool(marks) or picked or item["key"] in prev["groomed"]
-    return {**{name: item.get(name) for name in ("title", "url", "repo", "repo_path", "due", "mine", "closes")},
+    given = ("title", "url", "repo", "repo_path", "due", "group", "mine", "closes")
+    return {**{name: item.get(name) for name in given},
             "part": part, "priority": item.get("priority") or 0, "prs": item.get("prs") or [],
             "groomed": is_groomed, "picked": "picked" in marks or picked or no_grooming or (is_groomed and off("pick")),
             "needs_input": "asks" in marks and not answered, "needs": item.get("needs") or [],
             "state": state, "status": item["word"], "done": state in OVER, "landed": state == "landed",
-            "group": group, "cycle": group.get("when") if group else None, "trusted": item["by"]["trusted"]}
+            "trusted": item["by"]["trusted"]}
 
 
 def rank(t):
@@ -155,10 +155,12 @@ def rank(t):
 def up_now(tickets, setup):
     """The items to go on with, the user's own or nobody's, in a repo whose group is on: those of the cycle that is now,
     or every open one of a part that has none."""
-    grouped = {t["part"] for t in tickets.values() if t["cycle"] == "now"}
+    def is_now(t):
+        return bool(t["group"]) and t["group"].get("when") == "now"
+    grouped = {t["part"] for t in tickets.values() if is_now(t)}
     return {key: t for key, t in tickets.items()
             if t["mine"] is not False and not t["done"] and setup.lists(t["repo"])
-            and (t["cycle"] == "now" or t["part"] not in grouped)}
+            and (is_now(t) or t["part"] not in grouped)}
 
 
 def suggest(up, taken, need):
@@ -213,7 +215,7 @@ def write(answers, now):
                 continue
             was = prev["tickets"].get(item["key"], {})
             if was.get("landed") and item["state"] not in OVER and ("merged" in was or was["status"] == item["word"]):
-                item = {**item, "state": "landed",   # see `landed`
+                item = {**item, "state": "landed",   # see `merged`
                         "marks": [mark for mark in item.get("marks") or () if mark != "asks"]}
             listed[item["key"]] = part, item
 
@@ -223,14 +225,15 @@ def write(answers, now):
     done = {*prev["done"], *over} - (going - over)
     tickets = {key: t for key, t in kept.items() if key not in listed}
     tickets |= {key: record(item, part, prev, setup) for key, (part, item) in listed.items()
-                if item["state"] not in ("done", "dropped")}
+                if not finished(item)}
     for key, t in tickets.items():
-        if (merged := prev["tickets"].get(key, {}).get("merged", 0)) > now:   # this read began before the merge
-            t["merged"] = merged
+        was = prev["tickets"].get(key, {})
+        if was.get("rests") and ("merged" in was or was["status"] == t["status"]):
+            t["rests"] = True
+        if was.get("merged", 0) > now:   # this read began before the merge
+            t["merged"] = was["merged"]
         t["blocked_by"] = [need["key"] for need in t["needs"] if need["state"] not in OVER and need["key"] not in done]
-    groups = {name: next((t["group"] for t in tickets.values() if t["cycle"] == when), None)
-              for name, when in (("current", "now"), ("next", "next"))}
-    state = {"written_at": iso(now), "tickets": tickets, "groups": groups, "pool": [], "suggested": [], "unclear": [],
+    state = {"written_at": iso(now), "tickets": tickets, "pool": [], "suggested": [], "unclear": [],
              "lull_since": prev["lull_since"], "groom_prompt": prev["groom_prompt"],
              "groomed": prev["groomed"], "picked": prev["picked"], "done": sorted(done)}
 
@@ -270,7 +273,8 @@ def _end(state, key, how):
     state["done"] = sorted({*state["done"], key})
     if key in state["tickets"]:
         state["tickets"][key].update(done=True, landed=how == "landed", state=how, needs_input=False)
-        state["tickets"][key].update({"status": "Done"} if how == "done" else {"merged": time.time()})
+        if how == "done":
+            state["tickets"][key]["status"] = "Done"
     store.save(store.ITEMS(), state)
     return freed
 
@@ -284,12 +288,17 @@ def done(key):
     return f"{key} done; no longer blocks: {', '.join(_end(state, key, 'done')) or 'none'}"
 
 
-def landed(keys):
-    """A PR that finishes these items (`names.finishes`) has merged. They count as landed from now on, whatever their
-    tracker says, until its word is another one than in the first read after this: the merge itself often moves them."""
-    for key in keys:
+def merged(its, finished):
+    """A PR of the items `its` has merged. From now on none of them starts by itself, and those that it `finished`
+    (`names.finishes`) count as landed, whatever their tracker says, until its word is another one than in the first
+    read after this: the merge itself often moves them."""
+    for key in its:
         if (state := read()) and key in state["tickets"]:
-            _end(state, key, "landed")
+            state["tickets"][key].update(rests=True, merged=time.time())
+            if key in finished:
+                _end(state, key, "landed")
+            else:
+                store.save(store.ITEMS(), state)
 
 
 def mark(how, key):
@@ -333,6 +342,7 @@ def main(argv):
         every = known()   # hello#12 is the item octocat/hello#12 there, and ex-12 is EX-12
         key = next(iter(names.find(a.key, every)), None)
         key = key or {one.lower(): one for one in every}.get(a.key.lower(), a.key)
-        if key not in every and not words.trackers_of(key, None, settings.load()):
-            raise ship.Fail(f"{key} is no item of a tracker: when an ask is over, delete its file and its lines in user.md")
+        if a.cmd == "done" and key not in every and not words.trackers_of(key, None, settings.load()):
+            raise ship.Fail(f"{key} is no item of a tracker: when an ask is over, delete its file, its lines in user.md "
+                            f"and each `[after {key}]` there")
         print(done(key) if a.cmd == "done" else mark(a.cmd, key))

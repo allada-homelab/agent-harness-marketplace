@@ -188,7 +188,7 @@ def test_the_newest_finished_review_is_the_one_that_counts(tools, pr, world, rev
     reviewed("20261224-130000.old", sha="four")   # put aside by hand
     # A rebase moved it, and GitHub writes longer hashes.
     world.answers(patch("a.py", "+x = 1", at=90, base="33333334444", now="55555556666"), "pr diff")
-    assert tools.review_of(pr()) == {"sha": "one", "open": [], "clean": True, "changed": [], "fits": True}
+    assert tools.review_of(pr()) == {"sha": "one", "open": [], "changed": []}
     assert [(run["sha"], run["finished"]) for run in tools.runs(pr())] == [("one", True), ("two", False)]
     assert tools.runs(pr())[0]["folder"] == first
 
@@ -200,7 +200,7 @@ def test_code_that_changed_since_is_named_and_docs_and_tests_are_not(tools, pr, 
                   "pr diff")
     assert tools.unreviewed(pr()) == ["b.py", "q.sql"]
     its = tools.review_of(pr())
-    assert (its["changed"], its["fits"], its["clean"]) == (["b.py", "q.sql"], False, True)
+    assert (its["changed"], its["open"]) == (["b.py", "q.sql"], [])
 
 
 def test_a_push_that_moves_a_reviewed_line_changed_the_file(tools, pr, world, reviewed):
@@ -261,9 +261,9 @@ def test_open_is_what_its_judge_left_to_act_on(tools, pr, reviewed):
     its = tools.review_of(pr())
     left = ("CC-1", "CX-1", "CC-2", "CC-3", "OLD-1")
     assert [f["title"] for f in its["open"]] == [f"title of {name}" for name in left]
-    assert not its["clean"] and its["fits"]
+    assert its["changed"] == []
     reviewed("20261224-110000", sha=head, claude=[finding("CC-1")], decisions={"CC-1": {"as": "dropped-by-judge"}})
-    assert tools.review_of(pr())["clean"]
+    assert tools.review_of(pr())["open"] == []
 
 
 def test_when_nothing_says_what_became_of_the_findings_all_are_open(tools, pr, reviewed):

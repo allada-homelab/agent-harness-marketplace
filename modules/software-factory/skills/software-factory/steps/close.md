@@ -9,11 +9,11 @@ Without asking, for each item they named:
    "Waiting on you" is `- <key>: <title> · set points? (recommended 2: <why>) [points 1,2,3,5] | <link> (since <date>)`,
    which the sidebar draws with a button for each. On "set <key> to 2 points" write it to the item; on "skip points for
    <key>" add `Points: skipped` to What shipped. Then take the line out.
-3. `software-factory workers rm <key>`, if it had a build worker. Then `pr-flow teardown <branch>` from the clone, for
-   each worktree that the factory made for it, also those for trying it out. What it refuses to remove goes to the user
-   as an ask; never force it.
-4. Take off `asks`, and release the claim. An ask without an item has neither 1 nor 2: delete its file and its lines in
-   `user.md`.
+3. `software-factory workers rm <key>`, if it had a build worker, by the name that `software-factory workers` gives it.
+   Then `pr-flow teardown <branch>` from the clone, for each worktree that the factory made for it, also those for
+   trying it out. What it refuses to remove goes to the user as an ask; never force it.
+4. Take off `asks`, and release the claim. An ask without an item has neither 1 nor 2: delete its file, its lines in
+   `user.md` and each `[after <key>]` there.
 5. **The gaps that the user has not answered:** each `Gap beside <key>:` line that was asked before the merge becomes an
    item, as `file` says, when that may go alone here. Take the line out, and name each new item in your reply, so that
    they can drop or start it. One asked at the merge or after it waits for them.

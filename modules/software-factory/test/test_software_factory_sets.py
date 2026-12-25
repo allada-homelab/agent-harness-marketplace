@@ -168,6 +168,41 @@ def test_a_pr_without_a_link_goes_by_its_own_push_alone(sets, pr, ago, world):
     assert [sets.at_work(p, [pushed, quiet], {}, world.now) for p in (pushed, quiet)] == ["pushed 4 minutes ago", ""]
 
 
+@pytest.fixture
+def claimed(sets, load, pr, world, monkeypatch, ago):
+    """claimed("ticket:EX-1", "factory: 5 finish"): who that claim puts on hello#7, a pull request of EX-1 on the branch
+    of the ask `dark-mode`. It was pushed four minutes ago."""
+    monkeypatch.setattr(load("items"), "known", lambda: {"EX-1": {}, "EX-2": {}})
+
+    def make(name, purpose="factory: 5 finish · hello", alive=True):
+        claim = {"purpose": purpose, "holder": "hello-1", "alive": alive}
+        monkeypatch.setattr(load("tools"), "claims", lambda now: {name: claim})
+        one = pr(7, body="Part of EX-1", headRefName="feat/dark-mode", pushed=ago(4))
+        assert sets.busy([one], {}, world.now)[one["url"]] == (
+            sets.claimed([one], world.now).get(one["url"]) or "pushed 4 minutes ago")
+        return sets.claimed([one, pr(8)], world.now).get(one["url"])
+    return make
+
+
+@pytest.mark.parametrize("name", ["pr:hello#7", "pr:octocat/hello#7", "ticket:EX-1", "ticket:dark-mode"])
+def test_a_claim_on_a_pr_or_its_item_or_its_ask_puts_its_session_on_it(claimed, name):
+    assert claimed(name) == 'session "hello-1" is on it'
+
+
+@pytest.mark.parametrize("purpose, counts", [
+    ("factory: checking · hello", True), ("factory: question · blue or green?", True), ("factory: 7 approve", False)])
+def test_a_claim_counts_until_the_next_step_is_the_users(claimed, purpose, counts):
+    assert bool(claimed("pr:hello#7", purpose)) is counts
+
+
+def test_a_claim_on_something_else_or_one_that_is_over_puts_nobody_on_it(claimed):
+    assert not claimed("ticket:EX-2") and not claimed("pr:mona/hello#9") and not claimed("pr:hello#7", alive=False)
+
+
+def test_without_switchboard_nobody_has_a_claim(sets, pr, world):
+    assert sets.claimed([pr()], world.now) == {}
+
+
 def test_the_session_the_list_is_shown_in_is_never_at_work(sets, pr, ago, world):
     one = pr(session=LINK, pushed=ago(1), createdAt=ago(1))
     assert sets.at_work(one, [one], opened(busy=True, here=True), world.now) == ""

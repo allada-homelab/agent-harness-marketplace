@@ -4,9 +4,9 @@ They ask for it, and it needs no item. It is a review and nothing else: never pu
 label it or comment on it.
 
 1. **Which ones.** Those they link, or whose author they name. "The open PRs", with no name, are never their own: take
-   `software-factory reviews refresh`, then from `~/.local/state/software-factory/review-queue.json` each with
-   `status: "open"` or `again`, but not one with `pending`, a draft of theirs that is not sent: show those as they are.
-   Say in one line which ones you took.
+   `software-factory reviews refresh`, then of `reviews` in `software-factory sidebar` each row without `done` or
+   `warn`. One with `drafted` or `approvable` has a review of theirs that is not sent: show it as it is. Say in one line
+   which ones you took.
 2. **Review them.** One agent for each (`subagent_type: "general-purpose"`, `model: "opus"`), at most four at a time and
    within the limit of tasks: "Run `/dual-agent-pr-review <PR url>` to its end in the foreground, and return the draft's
    link, which ends in `#pullrequestreview-<id>`, and the verdict, with each finding in one plain sentence." The draft

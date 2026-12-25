@@ -77,9 +77,9 @@ def factory(load, world, monkeypatch):
         items.main(list(args))
         return capsys.readouterr().out.strip()
 
-    def landed(*keys, at=world.now):
+    def landed(*keys, at=world.now, wholly=True):
         monkeypatch.setattr(items.time, "time", lambda: at)
-        items.landed(keys)
+        items.merged(keys, keys if wholly else ())
 
     return SimpleNamespace(items=items, store=store, ship=ship, read=read, write=write, landed=landed, cli=cli, off=off,
                            on=on, watched=watched)
@@ -110,8 +110,7 @@ def test_an_item_as_items_json_has_it(factory):
         "repo_path": None, "due": "2026-12-20", "priority": 2, "groomed": True, "picked": True, "needs_input": False,
         "closes": None, "prs": [pull], "needs": given["needs"],
         "blocked_by": ["EX-2", "its blockers could not be read"], "state": "open", "status": "Todo", "done": False,
-        "landed": False, "cycle": "now", "group": given["group"], "mine": True, "trusted": True}}
-    assert state["groups"] == {"current": given["group"], "next": None}
+        "landed": False, "group": given["group"], "mine": True, "trusted": True}}
     assert state["written_at"] == "2026-12-24T15:43:20+00:00"
 
 
@@ -120,7 +119,7 @@ def test_an_item_with_only_what_it_must_have(factory):
     state, _ = factory.read([{**bare, "by": {"name": "hubot", "trusted": False}}])
     one = state["tickets"]["EX-1"]
     assert (one["mine"], one["priority"], one["prs"], one["needs"]) == (None, 0, [], [])
-    assert (one["cycle"], one["group"]) == (None, None)
+    assert one["group"] is None
     assert not (one["groomed"] or one["picked"] or one["needs_input"] or one["trusted"])
 
 
@@ -149,7 +148,6 @@ def test_an_item_that_is_over_leaves_the_list_and_is_kept_as_done(factory):
     state, _ = factory.read(listed)
     assert state["done"] == ["EX-86", "EX-87"] and sorted(state["tickets"]) == ["EX-81", "EX-84", "EX-85"]
     assert state["tickets"]["EX-81"]["blocked_by"] == ["EX-82"]
-    assert [state["tickets"][k]["cycle"] for k in ("EX-81", "EX-84", "EX-85")] == ["now", "next", None]
     assert factory.items.known().keys() == {"EX-81", "EX-84", "EX-85", "EX-86", "EX-87"}
 
 
@@ -157,7 +155,7 @@ def test_the_next_read_starts_over(factory):
     """What it does not list is gone, and what was done and is open again blocks again."""
     factory.read([item("EX-81"), item("EX-84", when="next"), *(item(k, state="done") for k in ("EX-86", "EX-87"))])
     state, _ = factory.read([item("EX-86", needs=[("EX-87", "started")])])
-    assert list(state["tickets"]) == ["EX-86"] and state["groups"]["next"] is None
+    assert list(state["tickets"]) == ["EX-86"]
     assert state["done"] == [] and state["tickets"]["EX-86"]["blocked_by"] == ["EX-87"]
 
 
@@ -182,6 +180,12 @@ def test_an_ask_that_no_tracker_holds_is_not_marked_done(factory, capsys):
     with pytest.raises(factory.ship.Fail, match="dark-mode is no item of a tracker"):
         factory.cli(capsys, "done", "dark-mode")
     assert factory.items.read()["done"] == []
+
+
+def test_an_ask_that_no_tracker_holds_can_be_groomed(factory, capsys):
+    factory.read([item("EX-1")])
+    factory.cli(capsys, "groomed", "dark-mode")
+    assert factory.items.read()["groomed"] == ["dark-mode"]
 
 
 def test_a_landed_item_holds_up_nobody_and_stays_until_it_is_done(factory):
@@ -521,6 +525,16 @@ def test_the_word_that_the_merge_itself_gives_an_item_takes_nothing_back(factory
     assert lands(50, "In Review")   # a read that was under way when it merged
     assert lands(90, "To release") and lands(120, "To release")
     assert not lands(150, "In Progress")
+
+
+def test_an_item_rests_from_the_merge_of_one_of_its_pull_requests_until_its_word_changes(factory):
+    def rests(word):
+        one = factory.read([item("EX-1", word=word)])[0]["tickets"]["EX-1"]
+        return one["state"] == "open" and one.get("rests", False)
+    assert not rests("Todo")
+    factory.landed("EX-1", wholly=False)
+    assert rests("Next") and rests("Next")   # the merge itself moved it
+    assert not rests("Todo")
 
 
 def test_a_landed_item_goes_when_its_tracker_closes_it(factory):

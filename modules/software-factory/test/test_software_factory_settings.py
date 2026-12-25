@@ -3,9 +3,7 @@ every setting."""
 import datetime
 import os
 import re
-import sys
 from pathlib import Path
-from types import ModuleType
 
 import pytest
 
@@ -43,10 +41,8 @@ def missing():
 
 @pytest.fixture
 def table(load, missing):
-    parts = ModuleType("parts")
-    parts.wrong = lambda settings: missing
     with pytest.MonkeyPatch.context() as patch:   # undone before `load` puts other modules' names back
-        patch.setitem(sys.modules, "parts", parts)
+        patch.setattr(load("parts"), "wrong", lambda settings: missing)
         yield load("table")
 
 

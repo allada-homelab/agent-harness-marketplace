@@ -730,7 +730,7 @@ modules:
     command, or a polling loop without a limit) and name the better way to wait.
   skills: []
 - name: software-factory
-  version: 0.2.0
+  version: 0.3.0
   kinds:
   - skills
   - dsh-plugin
@@ -738,8 +738,9 @@ modules:
   harness:
   - claude
   description: Every open pull request of yours in one list, with what each one lacks, and one answer
-    lands the ones you pick. What is special about a repo, an account or a computer is a settings file,
-    and you change it by saying what you want.
+    lands the ones you pick. It also takes your tickets from an idea to a merged change, with a Claude
+    Code session for each, and comes back only for what needs you. What is special about a repo, an account
+    or a computer is a settings file, and you change it by saying what you want.
   skills:
   - name: prs
     path: modules/software-factory/skills/prs/SKILL.md

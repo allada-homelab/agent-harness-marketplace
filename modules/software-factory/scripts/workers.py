@@ -8,8 +8,8 @@
   rm <key>                             once its work is over: take it off the list of `claude agents`
 
 A worker is the session named `software-factory <key>` in `claude agents --json`; that name is the only record of it. It
-outlives the session that started it, and holds the claim on its work itself. The branch of an ask has the ask's name,
-so its worker is found by its pull request too: `tell hello#8` reaches `dark-mode`.
+outlives the session that started it, and holds the claim on its work itself. The worker of an item or an ask has its
+pull requests too, so it is found by their names: `tell hello#8` reaches `EX-12` or `dark-mode`.
 
 Claude Code takes every prompt of a session for the user's own words. So each one sent from here starts with LEAD, which
 says who wrote it. The hook that notes when the user was last here knows LEAD's first words.
@@ -81,13 +81,15 @@ def workers():
 
 
 def last(session):
-    """From the session's transcript: the id of its newest message (`at`) and its `time`, the newest text it wrote
-    (`said`), and, when its last turn broke off, the `error` that Claude Code wrote there and when the usage limit
-    behind it `resets`, else 0. Messages that came in since don't change that: while a limit holds, a command that ends
-    in the background leaves one that starts no turn. But one that the user stopped did not break off. Read from the
-    end: a build's transcript is large, and the watcher asks again and again. A line that can't be read is one that is
-    being written."""
-    found, answered = {"at": "", "time": 0, "said": "", "error": "", "resets": 0}, False
+    """From the session's transcript: the id of its newest message (`at`) and its `time`, what it `said`, and, when its
+    last turn broke off, the `error` that Claude Code wrote there and when the usage limit behind it `resets`, else 0.
+    `said` is the last text of each turn since the last prompt: a command that ends in the background after the report
+    starts one more, and so does a Stop hook. Messages that came in after an error don't take it back: while a limit
+    holds, such a command leaves one that starts no turn. But a turn that the user stopped did not break off. Read from
+    the end: a build's transcript is large, and the watcher asks again and again. A line that can't be read is one that
+    is being written."""
+    found, said = {"at": "", "time": 0, "error": "", "resets": 0}, []
+    in_turn = answered = False
     for transcript in transcripts(session):
         for line in reversed(transcript.split("\n")):
             try:
@@ -96,20 +98,37 @@ def last(session):
                 continue
             if row.get("type") not in ("user", "assistant"):
                 continue
+            words = row["message"]["content"]   # a list, or for some messages just their text
+            text = words if isinstance(words, str) else "\n".join(
+                b["text"] for b in words if b["type"] == "text").strip()
+            by = (row.get("origin") or {}).get("kind")   # of a message that starts a turn; none of a command's output
+            if row.get("isMeta") and text.startswith("Stop hook feedback"):
+                by = "hook"
             if not found["at"]:
                 found |= {"at": row["uuid"], "time": datetime.fromisoformat(row["timestamp"]).timestamp()}
-            said = row["message"]["content"]   # a list, or for some messages just their text
-            text = said if isinstance(said, str) else "\n".join(b["text"] for b in said if b["type"] == "text").strip()
-            if row["type"] == "user":
-                answered = answered or text.startswith("[Request interrupted by user")
-                continue
             if row.get("isApiErrorMessage") and not answered:
                 found |= {"error": " ".join(text.split())[:200] or "an error",
                           "resets": (row.get("quotaLimits") or {}).get("resetsAt") or 0}
-            answered = True
-            if text:
-                return {**found, "said": text}
-    return found
+            answered = answered or row["type"] == "assistant" or text.startswith("[Request interrupted by user")
+            if by == "human":
+                return {**found, "said": "\n\n".join(said)}
+            if by:
+                in_turn = False
+            elif row["type"] == "assistant" and text and not in_turn:
+                said, in_turn = [text, *said], True
+    return {**found, "said": "\n\n".join(said)}
+
+
+def open_prs():
+    """{name: its row} of the user's open pull requests, as the watcher has them. One that its last look missed is among
+    those that it told of."""
+    return {**(store.load(store.REPORTED()).get("prs") or {}), **store.load(store.WATCH())}
+
+
+def pulls(key):
+    """{name: its row} of the open pull requests that this key names: itself, or those of an item or an ask."""
+    return {name: pr for name, pr in open_prs().items()
+            if key in (name, *pr["tickets"], *names.asks(pr["branch"]))}
 
 
 def transcripts(session):
@@ -120,20 +139,25 @@ def transcripts(session):
 
 def reopen(key):
     """Takes back that the pull requests of this worker are finished: it is told something new."""
-    its = {pr["url"] for name, pr in store.load(store.WATCH()).items()
-           if key in (name, *pr["tickets"], *names.asks(pr["branch"]))}
+    its = {pr["url"] for pr in pulls(key).values()}
     packets = store.load(store.PACKETS())
     store.save(store.PACKETS(), {url: commit for url, commit in packets.items() if url not in its})
 
 
 def on(key):
-    """The workers of an item, a pull request or an ask."""
-    return [w for w in workers() if w["key"] in (key, *names.asks(branch(key)))]
+    """The workers of an item, a pull request or an ask. All pull requests of an item or ask have one, which is named
+    after that. One that began before its pull request had an item has the name of the pull request."""
+    known, prs = items.known(), open_prs()
+    repos = {names.PULL.match(pr["url"])[1] for pr in prs.values()}
 
-
-def branch(key):
-    """That of a pull request which the watcher has seen, else ""."""
-    return store.load(store.WATCH()).get(key, {}).get("branch", "")
+    def its(name):
+        return prs[name]["tickets"] if name in prs else []
+    key = pauses.shown(key, known, repos)
+    found = [(pauses.shown(w["key"], known, repos), w) for w in workers()]
+    for one in (key, *its(key), *(names.asks(prs[key]["branch"]) if key in prs else ())):
+        if those := [w for name, w in found if one in (name, *its(name)[:1])]:
+            return those
+    return []
 
 
 def the(key):
@@ -304,13 +328,13 @@ def started_in(session, pid):
 
 def is_own(tree, key):
     """Whether this worktree is that of a worker's own work: its spec names the item, as the step `build` has it
-    written, or its branch is that of the pull request or of the ask."""
+    written, or its branch is that of one of its pull requests or of the ask."""
     spec = tree / packet.SPEC
     said = spec.read_text(encoding="utf-8", errors="replace") if spec.exists() else ""
     if said.partition("\n")[0].strip() == f"Ticket: {key}":
         return True
     its = subprocess.run(["git", "-C", tree, "branch", "--show-current"], capture_output=True, text=True).stdout.strip()
-    return its != "" and (its == branch(key) or key in names.asks(its))
+    return key in names.asks(its) or its in [pr["branch"] for pr in pulls(key).values()]
 
 
 def worktrees(w):
@@ -360,12 +384,16 @@ def end(pids):
 
 
 def start(key, title, brief):
+    """Starts a worker for this item, pull request or ask. Gives its name and its id."""
     pauses.refuse()
     if not re.fullmatch(r"\S+", key):
         raise ship.Fail(f"{key!r} is no key: its worker is found again by it, so write one word, such as dark-mode")
     if had := on(key):
         raise ship.Fail(f"{key} has a worker already, {had[0]['key']} ({had[0]['id']} {state(had[0])}): tell it, or rm "
                         "it first")
+    if its := [name for name in pulls(key) if name != key]:
+        raise ship.Fail(f"{key} has an open pull request: {', '.join(its)}. Start a worker for its next step under "
+                        f"that name; for more of {key}, wait until it has merged")
     if not (m := BRIEF.match(brief)):
         raise ship.Fail("the brief starts with `Work: <what the user agreed to>` and has a line "
                         "`Repo: <owner/repo>, clone: <its folder>`: the worker starts there")
@@ -373,17 +401,21 @@ def start(key, title, brief):
     if not clone.is_dir():
         raise ship.Fail(f"{clone} is no folder: the brief's `Repo:` line has to name the clone of {repo}")
     title = " ".join(title.split())
-    is_pr = re.fullmatch(names.PULL_NAME, key) and key not in items.known()
-    url = f"https://github.com/{repo}/pull/{key.rpartition('#')[2]}"
-    if is_pr and (its := store.load(store.WATCH()).get(key, {}).get("url", url)).lower() != url.lower():
-        raise ship.Fail(f"{key} is {its}, and the brief's `Repo:` line names {repo}")
-    about = f"--pr {url}" if is_pr else f"--item {shlex.quote(key)}"
-    claim = tools.claim(f"{'pr' if is_pr else 'ticket'}:{key}", f"factory: 3 build · {title}")
+    about, work = f"--item {shlex.quote(key)}", f"ticket:{key}"
+    if re.fullmatch(names.PULL_NAME, key) and key not in items.known():
+        url = f"https://github.com/{repo}/pull/{key.rpartition('#')[2]}"
+        if (seen := store.load(store.WATCH()).get(key, {}).get("url", url)).lower() != url.lower():
+            raise ship.Fail(f"{key} is {seen}, and the brief's `Repo:` line names {repo}")
+        # Work on a PR with an item is claimed as the item (its first: `names.tied`), so that no other session takes
+        # that one meanwhile, and the worker is the item's: this PR may merge before the others of it.
+        its = [name for pr in open_prs().values() if pr["url"].lower() == url.lower() for name in pr["tickets"]]
+        about, work, key = f"--pr {url}", f"ticket:{its[0]}" if its else f"pr:{key}", its[0] if its else key
+    claim = tools.claim(work, f"factory: 3 build · {title}")
     first = FIRST.format(about=f"--repo {shlex.quote(repo)} {about}", claim=claim)
     prompt = "\n\n".join((LEAD.format(key=key, title=title), first, brief))
     reopen(key)
-    return begun(claude("--bg", "--name", NAME + key, "--model", "opus", "--settings", own_settings(), prompt,
-                        cwd=clone))
+    return key, begun(claude("--bg", "--name", NAME + key, "--model", "opus", "--settings", own_settings(), prompt,
+                             cwd=clone))
 
 
 def own_settings():
@@ -416,7 +448,6 @@ def tell(w, message):
         claude("rm", new)   # a copy has the worker's name, so it must not stay on the list
         raise ship.Fail(f"{w['key']}: Claude Code started a copy ({new}) and not {w['id']}; the copy is gone, "
                         "try again")
-    return new
 
 
 def whole(key):
@@ -449,12 +480,14 @@ def main(argv):
         return
     key = whole(a.key)
     if a.cmd == "start":
-        print(f"worker {key} started: claude attach {start(key, a.title, a.file)}")
-        print(NOTICE % (NAME + key))
+        name, session = start(key, a.title, a.file)
+        print(f"worker {name} started: claude attach {session}")
+        print(NOTICE % (NAME + name))
         return
     w = the(key)
     if a.cmd == "tell":
-        print(f"worker {w['key']} goes on: claude attach {tell(w, a.file)}")
+        tell(w, a.file)
+        print(f"worker {w['key']} goes on: claude attach {w['id']}")
         print(NOTICE % (NAME + w["key"]))
     elif a.cmd == "report":
         print(w["said"])

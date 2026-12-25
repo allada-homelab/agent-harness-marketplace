@@ -19,7 +19,8 @@ yes" is `software-factory yes 1 --said '1 yes'`. Merge in no other way: no `gh p
 
 **What lands without asking.** `software-factory alone` lists each PR that may land now by a rule in their settings, or
 by a set that they told to build and land, and nothing else lands so. Run it when the watcher says `may land without
-asking`, and when a draft of such a set is finished. For each PR on it:
+asking`, and when a draft of such a set is finished. Release your own claim on that one first: what somebody works on is
+not listed. For each PR on it:
 
 1. Read their whole sentence, then the change (`gh pr diff <url>`). Would they be surprised to find that merged? Then it
    waits for them: `software-factory alone --leave <url> '<why, in a sentence>'` puts it into their list with that

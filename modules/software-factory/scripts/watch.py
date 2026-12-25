@@ -9,9 +9,9 @@ GitHub and changes nothing there.
 - of two waits on `others`, only the end of the running checks, green or red.
 One that may land without another question (alone.py) is an agent's turn: its action is MAY_LAND, so it is told, shown
 and called stalled like every other step of an agent.
-Of a PR that the settings leave alone, and of one that is paused or whose item is, only that it merged or closed. A PR
-that finishes an item and has merged also makes that item count as landed (items.py). One that merged is told with its
-steps `Then:` that are still to do (lines.py).
+Of a PR that the settings leave alone, and of one that is paused or whose item is, only that it merged or closed. Once
+one has merged, the item that it finishes counts as landed, and one that it is a part of does not start by itself
+(items.py). It is told with its steps `Then:` that are still to do (lines.py).
 
 **What the other sources have for the main session**, each line once for as long as it holds:
 - `timer due:` a line of `## Timers` in user.md whose time has come, or a pause that is over;
@@ -88,8 +88,6 @@ AWAY = 2 * POLL
 PROMPT_CHECK = 30   # while quiet, a prompt of the user ends the wait within so many seconds
 MAY_LAND = "may land without asking"
 REPLACED = "watch: replaced by a newer watcher; this one ends (do not start it again)"
-# How my_prs.next_action begins when checks run or soon will. A move into one of these needs no step.
-RUNNING = ("still running: ", "has not run yet: ", "pushed just now")
 
 
 # The open PRs. In here they go by their address: a name gets or loses its owner when another PR comes or goes.
@@ -113,7 +111,8 @@ def in_order(url):
 
 
 def running(row):
-    return row["who"] == "others" and row["action"].startswith(RUNNING)
+    """Whether it waits for its checks. A move into that needs no step."""
+    return row["who"] == "others" and row["action"].startswith(my_prs.NOT_YET)
 
 
 def steady(row):
@@ -194,7 +193,7 @@ def change(old, row):
 def left(rows, seen):
     """{address: what became of it, in words} for PRs that are on the list no more. Without those that the look before
     had `seen` and that GitHub still calls open or gives no answer for: its search can miss one, so the next look asks
-    once more. The items that a merged one finishes count as landed from now on."""
+    once more. `items.merged` hears of each merged one."""
     found = my_prs.ask_each(list(rows), "url state title body headRefName baseRefName "
                                         "baseRepository{defaultBranchRef{name}}") if rows else {}
     known, out = items.known(), {}
@@ -210,10 +209,10 @@ def left(rows, seen):
             base, default = pr["baseRefName"], pr["baseRepository"]["defaultBranchRef"]["name"]
             if what == "open":
                 what = "is still open, but not on your list any more"
-            elif what == "merged" and base != default:
-                what = f"merged into the branch {base}, not into {default}"
             elif what == "merged":
-                items.landed(names.finishes(pr, known))
+                items.merged(its, names.finishes(pr, known) if base == default else ())
+                if base != default:
+                    what = f"merged into the branch {base}, not into {default}"
         belongs = f" ({' '.join(its)})" if its else ""
         out[url] = f"{what}{belongs}: {row['title']}{still}"
     return out
@@ -241,13 +240,9 @@ def timers(text, now):
 
 def ended(paused, now):
     """The pauses that are over. Those that the sidebar shows as one row, with one note and one end, are one line."""
-    out, over = {}, {}
-    for name in sorted(paused.keys() - pauses.active(paused, now)):
-        over.setdefault((paused[name]["note"], paused[name]["until"]), []).append(name)
-    for (_, until), those in over.items():
-        out[f"{' '.join(those)} {until}"] = (f"timer due: the pause of {', '.join(those)} ended {pauses.ends(until)}: "
-                                             "resume, extend or clear it")
-    return out
+    return {f"{' '.join(those)} {until}": f"timer due: the pause of {', '.join(those)} ended {pauses.ends(until)}: "
+                                          "resume, extend or clear it"
+            for (_, until), those in pauses.ended(paused, now).items()}
 
 
 def asks(now):
@@ -283,9 +278,9 @@ def found(now, awake, missed):
     One with an empty line holds, but there is nothing to say."""
     out, silent = {}, set()
     for name, source in {"reads": lambda: reads.due(now, awake), "asks": lambda: asks(now),
-                         "owed": lambda: owed(now, missed), "sets": lambda: asked.news(now), "live": live.due,
-                         "approvals": review_queue.approvals, "rereviews": review_queue.rereviews,
-                         "workers": workers.due}.items():
+                         "owed": lambda: owed(now, missed), "sets": lambda: None if missed else asked.news(now),
+                         "live": live.due, "approvals": review_queue.approvals,
+                         "rereviews": review_queue.rereviews, "workers": workers.due}.items():
         try:
             lines = source()
         except Exception as e:   # whatever it is, the PRs are still watched

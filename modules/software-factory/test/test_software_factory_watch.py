@@ -159,7 +159,7 @@ def desk(load, world, pr, monkeypatch, capsys):
         s.store.USER().write_text(text)
 
     def paused(**until):
-        s.store.save(s.store.PAUSES(), {name.replace("_", "#"): {"status": "paused", "until": end, "note": "", "set": 1}
+        s.store.save(s.store.PAUSES(), {name.replace("hello_", "octocat/hello#"): {"until": end, "note": "", "set": 1}
                                         for name, end in until.items()})
 
     def listed(**items):
@@ -311,7 +311,6 @@ def test_what_comes_again_once_the_checks_have_run_is_told_again(desk, over):
     ("[]", {"commits": checks()}, "pushed just now"),
 ])
 def test_the_three_ways_to_say_that_checks_run(desk, must_run, over, begins):
-    """In my_prs.py's own words: when these change, RUNNING has to."""
     desk.world.settings(user=f'version = 1\n[repo."octocat/hello"]\nmust_run = {must_run}\n')
     desk.open = [desk.pr(7, pushed=datetime.now(UTC).isoformat(), **over)]
     desk.look()
@@ -409,6 +408,7 @@ def test_what_became_of_it_and_of_its_items(desk, over, says, over_items):
     items = desk.items.read()
     assert items["done"] == over_items
     assert items["tickets"]["EX-14"]["blocked_by"] == ([] if over_items else ["EX-12"])
+    assert items["tickets"]["EX-13"].get("rests", False) == (over["state"] == "MERGED")
 
 
 def test_a_merged_one_names_what_is_still_to_do_after_it(desk):
@@ -481,6 +481,16 @@ def test_a_look_that_missed_one_repeats_no_start(missing):
     assert missing.look("--once") == LOOK
 
 
+def test_a_set_does_not_end_in_the_look_that_missed_one(missing):
+    """Its item is done, but this pull request of it is still to land."""
+    missing.asked.write({"at": NOW, "name": "notes", "said": "go on", "land": True, "items": ["EX-12"], "about": {}})
+    missing.gone = {f"{HELLO}/8": missing.pr(8, body="Fixes EX-12")}
+    missing.items.done("EX-12")
+    assert missing.look("--once") == ["nothing new (1 open PRs)"] and missing.asked.live()
+    missing.gone = {f"{HELLO}/8": missing.pr(8, body="Fixes EX-12", state="MERGED")}
+    assert missing.look()[1] == 'the set "notes" is over: it is done'
+
+
 def test_one_without_an_answer_does_not_keep_the_others_from_being_told(missing):
     missing.refused, missing.gone = [f"{HELLO}/8"], {f"{HELLO}/7": missing.pr(7, state="MERGED")}
     missing.open.clear()
@@ -496,7 +506,7 @@ def test_a_merge_frees_what_it_blocked_before_the_starts_are_read(desk, monkeypa
     def current(now, missed):
         free = [{"key": key, "title": item["title"]} for key, item in desk.items.known().items()
                 if key == "EX-14" and not item["blocked_by"]]
-        return {"stalled": [], "start": {"build": free}}
+        return {"stalled": [], "start": {"build": free if missed is False else []}}
     monkeypatch.setattr(desk.sidebar, "current", current)
     assert desk.look() == [f"hello#8 merged (EX-12): Say hello {HELLO}/8", "start build: EX-14 c"]
 
@@ -508,7 +518,7 @@ def test_a_pause_hushes_a_pull_request_by_its_name_or_its_item(desk):
     desk.open = [desk.pr(7, body="Part of EX-12", **RUNS), desk.pr(8, **RUNS)]
     desk.look()
     desk.open = [desk.pr(7, body="Part of EX-12", **RED), desk.pr(8, **RED)]
-    desk.paused(**{"EX-12": NOW + HOUR, "octocat/hello_8": NOW + HOUR})
+    desk.paused(**{"EX-12": NOW + HOUR, "hello_8": NOW + HOUR})
     assert desk.look("--once") == LOOK
 
 

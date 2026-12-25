@@ -24,9 +24,8 @@ PARTS = (
     additions deletions mergeable mergeStateStatus reviewDecision labels(first:100){nodes{name}}
     baseRepository{nameWithOwner viewerPermission mergeCommitAllowed defaultBranchRef{name}
     marker:object(expression:"HEAD:.agents/deploys-on-merge"){... on Blob{text}}}""",
-    """url commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} nodes{__typename
-    ... on StatusContext{context state description}
-    ... on CheckRun{name status conclusion startedAt detailsUrl checkSuite{workflowRun{event workflow{name}}}}}}}}}}""",
+    """url commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100){pageInfo{hasNextPage endCursor}
+    nodes{CHECK}}}}}}""".replace("CHECK", ship.CHECK),
     """url files(first:100){totalCount nodes{path additions deletions changeType}}
     history:commits(last:100){totalCount nodes{commit{oid committedDate messageHeadline author{name} parents{totalCount}}}}
     first:commits(first:1){nodes{commit{author{name}}}}
@@ -39,6 +38,8 @@ SESSION = re.compile(r"https://claude\.ai/code/(session_\w+)")
 GHOST = {"__typename": "User", "login": "ghost"}   # GitHub's name for an account that is gone
 CONFLICT = "conflicts with"
 UNSURE = "GitHub is still working out whether it can be merged"
+RUNS, NOT_RUN, PUSHED = "still running", "has not run yet", "pushed just now"
+NOT_YET = (RUNS, NOT_RUN, PUSHED)   # how an action begins that only takes time
 
 
 # Reading them
@@ -123,7 +124,7 @@ def read_the_rest(pr):
     if pr["reviewThreads"]["pageInfo"]["hasNextPage"]:
         pr["reviewThreads"]["nodes"] = ship.review_threads(pr)
     if ship.contexts(pr)["pageInfo"]["hasNextPage"]:
-        pr["listed"] = ship.listed_checks(pr)
+        ship.contexts(pr)["nodes"] += ship.more_checks(pr)
 
 
 def finish(prs):
@@ -257,14 +258,14 @@ def next_action(pr, facts):
     # GitHub lists the first check some time after the push.
     just_pushed = not checks and time.time() - datetime.fromisoformat(pr["pushed"]).timestamp() < 300
     if pending:
-        return Action("others", f"still running: {some(pending)}")
+        return Action("others", f"{RUNS}: {some(pending)}")
     if missing:
-        return Action("others", f"has not run yet: {some(missing)}")
+        return Action("others", f"{NOT_RUN}: {some(missing)}")
     if just_pushed:
-        return Action("others", "pushed just now, its checks have not started")
+        return Action("others", f"{PUSHED}, its checks have not started")
     state = pr["mergeStateStatus"]
     # GitHub also counts a cancelled check that a newer run replaced, which `checks` has no more.
-    if state == "UNSTABLE" and all(c["bucket"] in ("pass", "skipping") for c in ship.every_check(pr)):
+    if state == "UNSTABLE" and all(c["bucket"] in ("pass", "skipping") for c in ship.rollup_checks(pr)):
         return Action("you", "a workflow that GitHub leaves out of the checks has not passed, it may wait for an approval: "
                              "look at its page")
     if pr["isDraft"]:

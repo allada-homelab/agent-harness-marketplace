@@ -13,6 +13,7 @@ DAY = 24 * 3600
 NOW_IS = {"name": "Sprint 55", "ends": "2026-12-31", "when": "now"}
 THEN = {"name": "Sprint 56", "ends": "2027-01-14", "when": "next"}
 GREEN = "could merge now"
+OPENED = 1798106400   # when conftest's pull requests were opened, 2026-12-24 10:00 UTC
 
 
 def link(number, repo="octocat/hello"):
@@ -27,7 +28,7 @@ def item(state="open", word="Todo", priority=0, group=NOW_IS, needs=(), **over):
     """An item as items.json has it, but for its title and address. `needs`: (key, state)."""
     return {"part": "linear", "repo": None, "repo_path": None, "due": None, "mine": True, "closes": None, "prs": [],
             "priority": priority, "groomed": False, "picked": False, "needs_input": False, "state": state,
-            "status": word, "done": False, "landed": state == "landed", "group": group, "cycle": None, "trusted": True,
+            "status": word, "done": False, "landed": state == "landed", "group": group, "trusted": True,
             "needs": [{"key": key, "state": how} for key, how in needs], "blocked_by": [key for key, _ in needs],
             **over}
 
@@ -122,6 +123,8 @@ def test_two_repos_of_one_name_are_told_apart(board, node):
      ["in-review", "", "", "", "merged: it waits for your test", "you", "your input"]),
     (item(groomed=True), ["Todo", "", "", "", "groomed: pick an approach", "you", ""]),
     (item(groomed=True, picked=True), ["Todo", "", "", "", "ready to build", "agent", ""]),
+    (item(groomed=True, picked=True, rests=True),
+     ["Todo", "", "", "", "say go: one of its pull requests has merged", "you", ""]),
     (item(groomed=True, needs_input=True), ["Todo", "", "", "", "groomed: pick an approach", "you", "your input"]),
     (item(needs=[("EX-5", "open"), ("EX-6", "started"), ("its needs could not be read", "unknown")]),
      ["Todo", "", "", "", "not started", "others", "EX-5 (Todo), EX-6 (started), its needs could not be read"]),
@@ -193,10 +196,15 @@ def test_an_item_that_is_over_is_no_row_any_more(board, node):
 
 
 def test_a_word_that_could_be_an_item_is_said_and_stops_nothing(board, node):
-    lines = board.draw({"EX-1": item()}, draft(node, 7, key="EX-77"), draft(node, 8, key="EX-1"))
+    lines = board.draw({"EX-1": item()}, draft(node, 7, key="EX-77"), draft(node, 8, key="EX-1"), read=OPENED - 1)
     assert cells(lines, "hello#7") and cells(lines, "EX-1")[6] == "you"
     assert ("Named there, but listed by no tracker: EX-77. If one is an item, call software_factory_refresh, then run "
             "this again.") in lines
+
+
+def test_a_word_that_the_tracker_was_asked_about_is_not_said_again(board, node):
+    lines = board.draw({"EX-1": item()}, draft(node, 7, key="NODE-26"), read=OPENED + 1)
+    assert cells(lines, "hello#7") and "listed by no tracker" not in "\n".join(lines)
 
 
 def test_without_items_it_is_the_table_of_pull_requests(board, node):
@@ -228,11 +236,11 @@ def test_pull_requests_that_the_settings_hide_or_leave_alone(board, node):
 
 def test_a_pause_makes_it_nobodys_turn_until_it_ends(board, node):
     def pause(left, note=""):
-        return {"status": "paused", "until": board.now + left, "note": note, "set": 0}
+        return {"until": board.now + left, "note": note, "set": 0}
 
     lines = board.draw({"EX-1": item(picked=True), "EX-2": item("started", "Doing"), "EX-3": item(picked=True)},
                        node(7, body="Fixes EX-2"), node(8),
-                       pauses={"EX-1": pause(DAY, "the freeze"), "hello#7": pause(-DAY),
+                       pauses={"EX-1": pause(DAY, "the freeze"), "octocat/hello#7": pause(-DAY),
                                "octocat/hello#8": pause(2 * DAY)})
     assert cells(lines, "EX-1")[5:7] == ["paused until 12-25: the freeze", ""]
     assert cells(lines, "EX-2")[5:7] == ["paused ended 12-23: resume, extend or clear", "you"]
@@ -282,13 +290,13 @@ def test_what_the_user_holds_waits_for_their_go(board, node, order):
 def test_a_hold_leaves_the_users_own_step_and_a_pause_as_they_are(board, node, order):
     order("- EX-1 [hold]", "- EX-2 [hold]")
     lines = board.draw({"EX-1": item("started", "Doing"), "EX-2": item(picked=True)}, node(7, body="Part of EX-1"),
-                       pauses={"EX-2": {"status": "paused", "until": board.now + DAY, "note": "", "set": 0}})
+                       pauses={"EX-2": {"until": board.now + DAY, "note": "", "set": 0}})
     assert [cells(lines, key)[5:7] for key in ("EX-1", "EX-2")] == [[GREEN, "you"], ["paused until 12-25", ""]]
 
 
 def test_a_pause_holds_beside_a_second_repo_of_that_name(board, node):
-    pause = {"status": "paused", "until": board.now + DAY, "note": "", "set": 0}
-    lines = board.draw({}, node(7), node(3, "mona/hello"), pauses={"hello#7": pause})
+    pause = {"until": board.now + DAY, "note": "", "set": 0}
+    lines = board.draw({}, node(7), node(3, "mona/hello"), pauses={"octocat/hello#7": pause})
     assert cells(lines, "octocat/hello#7")[2:] == ["paused until 12-25", ""]
 
 
@@ -303,6 +311,11 @@ def test_the_session_at_work_stands_behind_whose_turn_it_is(board, node):
     assert [cells(lines, key)[6] for key in ("EX-1", "EX-2", "EX-3", "EX-4")] == [
         "agent · hello-1", "you · hello-2", "agent", "you"]
     assert cells(lines, "hello#7")[3] == "you · hello-1"
+
+
+def test_the_session_with_the_claim_on_an_ask_is_at_work_on_its_pull_request(board, node):
+    board.sessions(("hello-1", "main"), claims=[("ticket:dark-mode", "hello-1")])
+    assert cells(board.draw({}, node(7, headRefName="feat/dark-mode")), "hello#7")[3] == "you · hello-1"
 
 
 def test_a_session_in_another_repo_is_not_at_work_on_a_branch_of_that_name(board, node, clone):

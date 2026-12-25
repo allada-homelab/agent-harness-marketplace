@@ -12,6 +12,7 @@ import argparse
 import re
 import time
 from collections import Counter
+from datetime import datetime
 
 import asked
 import facts
@@ -43,6 +44,12 @@ def not_fresh(readers, now):
             yield f"The items of `{part.name}` {when}: {error or 'call software_factory_refresh, then run this again'}"
 
 
+def not_asked(readers, pr):
+    """The `key` patterns of the parts that were not read since this PR was opened: a read asks about its words."""
+    read, opened = store.load(store.READS()).get("parts", {}), datetime.fromisoformat(pr["createdAt"]).timestamp()
+    return [part.toml["read"]["key"] for part in readers if (read.get(part.name, {}).get("read") or 0) < opened]
+
+
 def at_work(now, known, repos):
     """({item or PR: who has the claim on it}, {(repo, branch): the session on it}, why nobody can say, or "")."""
     try:
@@ -59,8 +66,8 @@ def held(paused, targets, who, action, now):
         return who, action
     if pause["until"] > now:
         note = f": {pause['note']}" if pause["note"] else ""
-        return "", f"{pause['status']} until {pauses.ends(pause['until'])}{note}"
-    return "you", f"{pause['status']} ended {pauses.ends(pause['until'])}: resume, extend or clear"
+        return "", f"paused until {pauses.ends(pause['until'])}{note}"
+    return "you", f"paused ended {pauses.ends(pause['until'])}: resume, extend or clear"
 
 
 def by_rank(key, ticket):
@@ -96,7 +103,10 @@ def step(ticket, linked, needs):
         return "you", "in progress, no open PR: link its PR or say where the work is"
     # A picked approach is the user's go to build; before that an item waits on nobody.
     if ticket["picked"]:
-        return ("others", f"blocked by {', '.join(needs)}") if needs else ("agent", "ready to build")
+        if needs:
+            return "others", f"blocked by {', '.join(needs)}"
+        why = sidebar.only_on_a_go(ticket)
+        return ("you", why) if why else ("agent", "ready to build")
     return ("you", "groomed: pick an approach") if ticket["groomed"] else ("", "not started")
 
 
@@ -117,8 +127,8 @@ def text(now):
     """The whole board as Markdown. Raises ship.Fail."""
     setup, state = settings.load(), items.read() or items.BEFORE
     known = items.known(state)
-    tickets = {key: t for key, t in state["tickets"].items() if t["state"] not in ("done", "dropped")}
-    readers = [part for part in parts.active(setup) if "items" in part.toml.get("read", {}).get("gives", ())]
+    tickets = {key: t for key, t in state["tickets"].items() if not items.finished(t)}
+    readers = parts.giving(setup, "items")
     prs = my_prs.search(setup)
     repos = {pr["repo"] for pr in prs}
     claims, on_branch, nobody_knows = at_work(now, known, repos)
@@ -127,7 +137,8 @@ def text(now):
 
     def on(linked, key=""):
         """' · <session>' for the one at work on this item or these PRs, or ''."""
-        found = [claims.get(name) for name in (key, *(pr["ref"] for pr in linked))]
+        found = [claims.get(name) for name in (key, *(pr["ref"] for pr in linked),
+                                               *(ask for pr in linked for ask in names.asks(pr["headRefName"])))]
         found += [on_branch.get((pr["repo"].lower(), pr["headRefName"])) for pr in linked]
         return next((f" · {session}" for session in found if session), "")
 
@@ -172,7 +183,7 @@ def text(now):
             t["due"] or "", ", ".join(f"[{pr['ref']}]({pr['url']}) {ready(pr)}" for pr in linked), cell(action),
             f"{who}{on(linked, key)}", cell(", ".join(stops))])
 
-    mistakes = [f"- {m.text}" for m in (*setup.mistakes, *facts.mistakes(setup), *parts.wrong(setup))]
+    mistakes = [f"- {m.text}" for m in parts.mistakes(setup)]
     blocks = [said] if (said := pauses.everything()) else []
     blocks += ["\n".join(["Mistakes in your settings:", *mistakes])] if mistakes else []
     blocks += [*not_fresh(readers, now), *filter(None, [nobody_knows])]
@@ -187,8 +198,8 @@ def text(now):
             lines.append([f"[{pr['ref']}]({pr['url']}) {cell(pr['title'][:60])}", ready(pr), cell(action),
                           f"{who}{on([pr])}"])
         blocks += ["## PRs without an item", table(("PR", "State", "Next", "Who"), lines)]
-        patterns = [part.toml["read"]["key"] for part in readers]
-        named = dict.fromkeys(key for pr in without for key in names.could_tie(pr, patterns) if key not in known)
+        named = dict.fromkeys(key for pr in without for key in names.could_tie(pr, not_asked(readers, pr))
+                              if key not in known)
         if named:
             blocks.append(f"Named there, but listed by no tracker: {', '.join(named)}. If one is an item, call "
                           "software_factory_refresh, then run this again.")

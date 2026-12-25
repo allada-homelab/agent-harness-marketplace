@@ -145,6 +145,31 @@ def test_one_word_that_names_nothing_stops_the_whole_answer(desk, word, sentence
     assert nothing_happened(desk)
 
 
+@pytest.mark.parametrize("word", ["2", "1-3"])
+def test_a_number_whose_row_asks_for_no_merge_is_refused_with_what_it_asks(desk, word):
+    desk.put("merge", desk.pr(7))
+    desk.rows.append({"n": 2, "section": "read it and approve", "prs": []})
+    desk.put("merge", desk.pr(8))
+    with pytest.raises(desk.refused, match='row 2 asks for no merge but says "read it and approve"'):
+        desk.say(word)
+    assert nothing_happened(desk)
+    assert lands(desk.say("1", "3")) == ["hello#7", "hello#8"]
+
+
+@pytest.mark.parametrize("given", ["answered", "then"])
+def test_so_is_one_whose_question_or_step_they_agreed_to(desk, given):
+    desk.put("merge", desk.pr(7))
+    desk.rows.append({"n": 2, "section": "read it and approve", "prs": []})
+    with pytest.raises(desk.refused, match="row 2 asks for no merge"):
+        desk.say("1", **{given: ["2"]})
+
+
+def test_but_not_a_row_that_asks_for_no_merge_leaves_the_others(desk):
+    desk.put("merge", desk.pr(7))
+    desk.rows.append({"n": 2, "section": "read it and approve", "prs": []})
+    assert lands(desk.say("green", but=["2"])) == ["hello#7"]
+
+
 def test_a_name_is_the_whole_name_of_a_repo(desk):
     desk.put("merge", desk.pr(7, "octocat/othello"))
     desk.put("merge", desk.pr(7))
@@ -211,6 +236,16 @@ def test_a_green_one_that_a_session_took_up_since_the_list_is_left_out_but_lands
     assert "Left out" not in desk.text
 
 
+def test_a_green_one_that_a_worker_has_claimed_since_the_list_is_left_out_but_lands_when_named(desk, load, monkeypatch):
+    three(desk)
+    claim = {"purpose": "factory: 5 finish · hello", "holder": "hello-1", "alive": True}
+    monkeypatch.setattr(load("tools"), "claims", lambda now: {"pr:hello#8": claim})
+    assert lands(desk.say("green")) == ["hello#7", "notes#3"]
+    assert 'Left out of "the green ones": hello#8 (session "hello-1" is on it)' in desk.text
+    assert lands(desk.say("2")) == ["hello#8"]
+    assert '(hello#8: session "hello-1" is on it; you named it all the same)' in desk.text
+
+
 @pytest.fixture
 def aside(desk, load, world):
     """Since the list, hello#7 is paused and hello#8 on hold; so is EX-1 paused, which notes#3 belongs to. Gives what
@@ -220,7 +255,7 @@ def aside(desk, load, world):
     desk.settings('version = 1\n[on]\nparts = ["linear"]\n')
     store.save(store.ITEMS(), {**items.BEFORE, "tickets": {"EX-1": {"part": "linear"}}})
     store.USER().write_text("## Focus order\n\n- hello#8 the export [hold]\n")
-    pause = {"status": "paused", "until": world.now + 2 * 86400, "note": "", "set": 1}
+    pause = {"until": world.now + 2 * 86400, "note": "", "set": 1}
     store.save(store.PAUSES(), {"octocat/hello#7": pause, "EX-1": pause})
     return lambda: [*store.load(store.PAUSES())]
 

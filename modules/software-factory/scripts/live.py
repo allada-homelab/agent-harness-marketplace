@@ -67,8 +67,7 @@ def checks(mine):
 
 def check_of(repo, mine):
     """The part whose live check covers a repo of the user's list, or None."""
-    listed = mine.patterns()
-    return facts.of(repo, mine)["live"] if not listed or settings.fits(repo, listed) else None
+    return facts.of(repo, mine)["live"] if mine.lists(repo) else None
 
 
 # What has landed
@@ -167,7 +166,7 @@ def ask(part, prs, keep, mine, now):
         raise ship.Fail(f"{part}: this part is off, or something is wrong with it: `software-factory check` says what")
     merged = [{"pr": pr["url"], "sha": pr["sha"], "at": int(datetime.fromisoformat(pr["merged"]).timestamp()),
                "files": pr["files"]} for pr in prs]
-    answer = parts.ask_live(on, merged, keep, [], now)
+    answer = parts.ask_live(on, merged, keep, now)
     if "calls" in answer:
         raise ship.Fail(f"{part}: its live check asks for a connector, and only a reader can use one")
     if "error" in answer:

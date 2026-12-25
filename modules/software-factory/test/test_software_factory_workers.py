@@ -165,7 +165,8 @@ def test_its_settings_hold_the_guard_and_no_second_worktree(desk):
 def test_without_a_part_that_reads_a_connector_the_guard_sees_shell_commands_only(desk):
     desk.parts.clear()
     desk.run("start", "EX-12", "Say hello", desk.brief)
-    assert json.loads(desk.ran("--bg")[7])["hooks"]["PreToolUse"][0]["matcher"] == "^(Bash|Monitor|PowerShell|RemoteTrigger)$"
+    hook, = json.loads(desk.ran("--bg")[7])["hooks"]["PreToolUse"]
+    assert hook["matcher"] == "^(Bash|Monitor|PowerShell|RemoteTrigger)$"
 
 
 def test_nobody_starts_while_a_mistake_may_hide_which_connectors_are_read(desk):
@@ -212,19 +213,88 @@ def test_no_second_worker_on_the_same_work(desk):
     assert code == 1 and "EX-12 has a worker already, EX-12 (EX-12-id returned)" in said and not desk.ran("--bg")
 
 
-@pytest.mark.parametrize("ask, branch", [("dark-mode", "feat/dark-mode"), ("fix-login", "fix/login")])
-def test_the_worker_of_an_ask_is_the_one_of_its_pull_request_too(desk, ask, branch):
+@pytest.mark.parametrize("key", ["hello#8", "octocat/hello#8"])
+@pytest.mark.parametrize("worker, branch", [("dark-mode", "feat/dark-mode"), ("fix-login", "fix/login"),
+                                            ("EX-12", "x"), ("hello#8", "x"), ("octocat/hello#8", "x")])
+def test_the_worker_of_an_item_or_an_ask_is_the_one_of_its_pull_request_too(desk, key, worker, branch):
     desk.world.state.mkdir(exist_ok=True)
-    (desk.world.state / "watch-state.json").write_text(json.dumps({"hello#8": {**PULL, "branch": branch}}))
-    desk.rows(desk.row(ask), desk.row("mode"))
-    code, said = desk.run("start", "hello#8", "Dark mode", desk.brief)
-    assert code == 1 and f"hello#8 has a worker already, {ask} ({ask}-id returned)" in said
-    assert desk.run("tell", "hello#8", desk.brief)[1].startswith(f"worker {ask} goes on: ")
+    (desk.world.state / "watch-state.json").write_text(json.dumps({"hello#8": {
+        "url": "https://github.com/octocat/hello/pull/8", "tickets": ["EX-12"], "branch": branch}}))
+    desk.rows(desk.row(worker), desk.row("mode"), desk.row("mona/hello#8"), desk.row("hello#18"))
+    code, said = desk.run("start", key, "Dark mode", desk.brief)
+    assert code == 1 and f"{key} has a worker already, {worker} ({worker}-id returned)" in said
+    assert desk.run("tell", key, desk.brief)[1].startswith(f"worker {worker} goes on: ")
+
+
+PULLS = {"hello#8": {"url": "https://github.com/octocat/hello/pull/8", "tickets": ["EX-12"], "branch": "x"}}
+
+
+def open_pulls(desk, **rows):
+    """open_pulls(desk, hello_8=["EX-12"]): the watcher has hello#8, of EX-12. A branch in place of items: of none."""
+    desk.world.state.mkdir(exist_ok=True)
+    (desk.world.state / "watch-state.json").write_text(json.dumps({name.replace("_", "#"): {
+        "url": f"https://github.com/octocat/hello/pull/{name[6:]}", "tickets": its if isinstance(its, list) else [],
+        "branch": "x" if isinstance(its, list) else its} for name, its in rows.items()}))
+
+
+def test_all_pull_requests_of_an_item_have_one_worker(desk):
+    open_pulls(desk, hello_8=["EX-12"], hello_9=["EX-12"])
+    desk.rows(desk.row("hello#8"))
+    code, said = desk.run("start", "hello#9", "Say hello", desk.brief)
+    assert code == 1 and "hello#9 has a worker already, hello#8" in said and not desk.ran("--bg")
+
+
+def test_a_worker_of_an_item_has_its_name_and_goes_on_after_a_merge(desk):
+    open_pulls(desk, hello_8=["EX-12"], hello_9=["EX-12"])
+    code, said = desk.run("start", "hello#8", "Say hello", desk.brief)
+    assert code == 0 and said.startswith("worker EX-12 started") and "lease ticket:EX-12 acquire" in desk.ran("--bg")[8]
+    open_pulls(desk, hello_9=["EX-12"])
+    desk.rows(desk.row("EX-12"))
+    assert desk.run("tell", "hello#9", desk.brief)[0] == 0
+
+
+def test_a_worker_is_found_by_any_item_of_its_pull_request(desk):
+    open_pulls(desk, hello_8=["EX-12", "EX-13"])
+    desk.rows(desk.row("EX-13"))
+    assert desk.run("start", "hello#8", "Say hello", desk.brief)[0] == 1
+    assert desk.run("tell", "hello#8", desk.brief)[0] == 0
+
+
+def test_an_ask_with_an_open_pull_request_goes_on_under_the_name_of_that_one(desk):
+    open_pulls(desk, hello_8="feat/dark-mode")
+    code, said = desk.run("start", "dark-mode", "Dark mode", desk.brief)
+    assert code == 1 and "dark-mode has an open pull request: hello#8." in said and not desk.ran("--bg")
+
+
+@pytest.mark.parametrize("file, holds", [("watch-state.json", PULLS), ("watch-state-reported.json", {"prs": PULLS})])
+def test_an_item_with_an_open_pull_request_goes_on_under_the_name_of_that_one(desk, file, holds):
+    """Also one that the last look missed: it is still among those that the watcher told of."""
+    desk.world.state.mkdir(exist_ok=True)
+    (desk.world.state / file).write_text(json.dumps(holds))
+    code, said = desk.run("start", "EX-12", "Say hello", desk.brief)
+    assert code == 1 and "EX-12 has an open pull request: hello#8." in said and not desk.ran("--bg")
+    assert desk.run("start", "hello#8", "Say hello", desk.brief)[0] == 0
+
+
+@pytest.mark.parametrize("key", ["hello#8", "octocat/hello#8"])
+def test_the_worker_of_a_pull_request_with_an_item_claims_the_item(desk, key):
+    desk.world.state.mkdir(exist_ok=True)
+    (desk.world.state / "watch-state.json").write_text(json.dumps(PULLS))
+    assert desk.run("start", key, "Say hello", desk.brief)[0] == 0
+    prompt = desk.ran("--bg")[8]
+    assert "lease ticket:EX-12 acquire" in prompt and "--pr https://github.com/octocat/hello/pull/8\n" in prompt
+
+
+def test_a_pull_request_with_a_worker_of_its_own_and_one_on_its_item_means_its_own(desk):
+    desk.world.state.mkdir(exist_ok=True)
+    (desk.world.state / "watch-state.json").write_text(json.dumps(PULLS))
+    desk.rows(desk.row("EX-12"), desk.row("hello#8"))
+    assert desk.run("tell", "hello#8", desk.brief)[1].startswith("worker hello#8 goes on: ")
 
 
 def test_a_brief_about_another_repo_of_the_same_name_is_refused(desk):
     desk.world.state.mkdir(exist_ok=True)
-    pull = {**PULL, "branch": "feat/x", "url": "https://github.com/example/hello/pull/9"}
+    pull = {"branch": "feat/x", "url": "https://github.com/example/hello/pull/9", "tickets": []}
     (desk.world.state / "watch-state.json").write_text(json.dumps({"hello#9": pull}))
     code, said = desk.run("start", "hello#9", "Say hello", desk.brief)
     assert code == 1 and "example/hello/pull/9" in said and "names octocat/hello" in said and not desk.ran("--bg")
@@ -313,6 +383,25 @@ def test_a_report_silences_its_turn_and_no_other(desk):
     desk.wrote("EX-12", "u3", "The second one\nQuestion: A or B?")
     assert desk.due()["EX-12-id returned u3"].startswith("worker EX-12 returned")
     assert desk.run("report", "EX-12") == (0, "The second one\nQuestion: A or B?")
+
+
+def test_a_command_that_ends_after_the_report_does_not_hide_it(desk):
+    """Seen on 2.1.358: what ran in the background starts one more turn. The answer to an earlier prompt is no part."""
+    desk.rows(desk.row())
+    for uuid, text, by in (("p1", "The brief", "human"), ("a1", "The first report", None), ("p2", "Go on", "human"),
+                           ("a2", "I look at it", None), ("a3", "It is pushed", None),
+                           ("p3", "`sleep` has ended", "task-notification"), ("a4", "Nothing to do", None)):
+        desk.wrote("EX-12", uuid, text, **({"type": "user", "origin": {"kind": by}} if by else {}))
+    assert desk.run("report", "EX-12") == (0, "It is pushed\n\nNothing to do")
+
+
+def test_a_stop_hook_after_the_report_does_not_hide_it(desk):
+    """Such a message has no `origin`."""
+    desk.rows(desk.row())
+    desk.wrote("EX-12", "a1", "It is pushed. Question: A or B?")
+    desk.wrote("EX-12", "h1", "", type="user", isMeta=True, message={"content": "Stop hook feedback: save it"})
+    desk.wrote("EX-12", "a2", "Saved nothing.")
+    assert desk.run("report", "EX-12") == (0, "It is pushed. Question: A or B?\n\nSaved nothing.")
 
 
 def test_a_second_dialog_is_news_and_no_report_silences_one(desk):
@@ -580,9 +669,9 @@ def test_while_everything_is_paused_nobody_starts_and_nobody_goes_on(desk, load)
     assert desk.ran("--bg") is None and desk.ran("--resume") is None
 
 
-@pytest.mark.parametrize("key", ["EX-12", "hello#7", "dark-mode"])
-@pytest.mark.parametrize("how", ["tell", "start"])
-def test_a_new_instruction_ends_that_its_pull_request_is_finished(desk, load, key, how):
+@pytest.mark.parametrize("how, key", [("tell", "EX-12"), ("tell", "hello#7"), ("tell", "dark-mode"),
+                                      ("start", "hello#7")])
+def test_a_new_instruction_ends_that_its_pull_request_is_finished(desk, load, how, key):
     store, hello = load("store"), "https://github.com/octocat/hello/pull"
     store.save(store.WATCH(), {"hello#7": {"url": f"{hello}/7", "branch": "feat/dark-mode", "tickets": ["EX-12"]},
                                "hello#8": {"url": f"{hello}/8", "branch": "feat/more", "tickets": ["EX-13"]}})

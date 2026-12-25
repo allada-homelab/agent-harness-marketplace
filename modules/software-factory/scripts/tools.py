@@ -131,12 +131,11 @@ STAYS_OPEN = ("blocking", "unresolved", "needs-check", "non-blocking")   # what 
 
 
 def review_of(pr):
-    """The newest finished review of the PR, or None without one: the `sha` it read, its `open` findings, `clean` when
-    there is none, the files that `changed` since, and whether it still `fits` the code."""
+    """The newest finished review of the PR, or None without one: the `sha` it read, its `open` findings, and the files
+    that `changed` since."""
     if not (last := _newest(pr)):
         return None
-    still, changed = _still_open(last["folder"]), _changed(pr, last)
-    return {"sha": last["sha"], "open": still, "clean": not still, "changed": changed, "fits": not changed}
+    return {"sha": last["sha"], "open": _still_open(last["folder"]), "changed": _changed(pr, last)}
 
 
 def unreviewed(pr):

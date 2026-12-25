@@ -18,6 +18,7 @@ import settings
 import ship
 from lines import asked, code
 
+NUMBERS = re.compile(r"(\d+)(?:-(\d+))?")
 URL = re.compile(rf"{names.PULL.pattern}(?:[/?#].*)?", re.I)
 NAME = re.compile(r"((?:[\w.-]+/)?[\w.-]+)#(\d+)")
 FORMS = "Name a row (4), rows (1-4), a pull request (hello#7), its URL, or `green`"
@@ -56,7 +57,7 @@ def chosen(words, listed):
     for word in words:
         if word == "green":
             found |= {url for url, pr in listed.items() if pr["ok"]}
-        elif m := re.fullmatch(r"(\d+)(?:-(\d+))?", word):
+        elif m := NUMBERS.fullmatch(word):
             first, last = int(m[1]), int(m[2] or m[1])
             numbers = {pr["row"] for pr in listed.values()}
             if first > last or not {first, last} <= numbers:
@@ -69,6 +70,15 @@ def chosen(words, listed):
         else:
             raise ship.Fail(f"can't read {word!r}. {FORMS}")
     return found
+
+
+def only_merges(words, shown):
+    """Raises ship.Fail for a number whose row asks for something else (`rows.save`)."""
+    for m in filter(None, map(NUMBERS.fullmatch, words)):
+        for row in shown:
+            if not row["prs"] and int(m[1]) <= row["n"] <= int(m[2] or m[1]):
+                raise ship.Fail(f'row {row["n"]} asks for no merge but says "{row["section"]}": a yes to it lands '
+                                "nothing")
 
 
 def swept(words, listed):
@@ -101,7 +111,8 @@ def named(word, repo, number, listed):
     """The URL of the one listed PR with this number in this repo, whose owner may be left out."""
     fit = [url for url in listed if f"/{url.lower()}".endswith(f"/{repo}/pull/{number}")]
     if not fit:
-        raise ship.Fail(f"{word} is not on the list. {FORMS}")
+        raise ship.Fail(f"{word} is not on the list shown last, or its row there asks for no merge. `software-factory "
+                        f"list` shows every open pull request. {FORMS}")
     if len(fit) > 1:
         raise ship.Fail(f"{word} could be {' or '.join(listed[url]['ref'] for url in fit)}")
     return fit[0]
@@ -133,7 +144,7 @@ def against(pr, its):
     """What is against a PR but for its own checks and conflicts, or "". It lands joined with others, which are checked
     together: what somebody wrote on it, or did with it, still holds."""
     return missing({**pr, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "pushed": "2000-01-01T00:00:00+00:00",
-                    "commits": {"nodes": []}, "listed": None}, {**its, "must_run": []})
+                    "commits": {"nodes": []}}, {**its, "must_run": []})
 
 
 def written(pr, seen):
@@ -326,9 +337,9 @@ def joined(prs, now, its):
     return fit
 
 
-def left_out(listed, known, green, aside, now):
+def left_out(listed, green, busy, aside):
     """{url: why "the green ones" does not cover it}: what the list did not call green, though it needs nothing but the
-    user, and what somebody has been at work on since, or the user has put `aside`."""
+    user, and what somebody is `busy` on since, or the user has put `aside`."""
     could = {pr["ref"] for pr in listed.values() if pr["section"] == "merge"}
     left = {}
     for url, pr in listed.items():
@@ -337,10 +348,8 @@ def left_out(listed, known, green, aside, now):
             left[url] = ("a draft" if pr["draft"] else asked(pr["asks"]) if pr["asks"] else pr["at_work"] or pr["aside"]
                          or ("no review" if pr["no_review"] else "") or (f"brings {words_for(more)}" if more else "")
                          or "your settings have a mistake about its repo")
-    others, sessions = still_open(known), sets.sessions()
-    for url in green & others.keys():
-        if why := sets.at_work(others[url], list(others.values()), sessions, now) or "; ".join(
-                why for why, _ in aside.get(url, ())):
+    for url in green:
+        if why := busy.get(url) or "; ".join(why for why, _ in aside.get(url, ())):
             left[url] = why
     return left
 
@@ -352,6 +361,9 @@ def read(words, but, deploy, said, now, answered=(), then=()):
     shown = rows.shown()
     if shown is None:
         raise ship.Fail("No list was shown in this session. Run: software-factory list")
+    no_merge = {str(row["n"]) for row in shown if not row["prs"]}
+    but = [word for word in but if word not in no_merge]   # "but not 2", where 2 is a question: it lands nothing anyway
+    only_merges([*words, *but, *deploy, *answered, *then], shown)
     listed = {pr["url"]: {**pr, "row": row["n"], "section": row["section"]}
               for row in shown if row["section"] != "owed" for pr in row["prs"]}
     for row, merged in ((row, row["prs"][0]) for row in shown if row["section"] == "owed"):
@@ -371,18 +383,17 @@ def read(words, but, deploy, said, now, answered=(), then=()):
     mine = settings.load()
     brought = [sister(url, ref) for url in near for ref in listed[url]["brings"]]
     known = my_prs.reread(list(dict.fromkeys(near + brought))) if near else {}
-    aside = pauses.set_aside([*still_open(known).values()], now)
-    left = left_out(listed, known, green, aside, now) if "green" in words else {}
+    now_open = [*still_open(known).values()]
+    busy, aside = sets.busy(now_open, sets.sessions(), now), pauses.set_aside(now_open, now)
+    left = left_out(listed, green, busy, aside) if "green" in words else {}
     wanted = [url for url in listed if url not in out and (url in one_by_one or url in green and url not in left)]
 
     unsaid = swept([word for word in words if word != "green"], listed)
     check = Check(wanted, agreed, unsaid, listed, known, mine, answered)
     name = {url: pr["ref"] for url, pr in listed.items()}
-    others, sessions = list(check.open.values()), sets.sessions() if check.lands else {}
     lands = [Landing(url, name[url], known[url]["repo"], listed[url]["sha"],
                      tuple(other for other in check.lands[:place] if other in check.needs[url]),
-                     sets.at_work(known[url], others, sessions, now),
-                     {step: url in then and step in listed[url]["then"] for step in known[url]["then"]},
+                     busy[url], {step: url in then and step in listed[url]["then"] for step in known[url]["then"]},
                      "; ".join(done for _, done in aside.get(url, ())))
              for place, url in enumerate(check.lands)]
     noted = [{"url": landing.url, "sha": landing.sha, "after": landing.after, "holds": known[landing.url]["holds"],

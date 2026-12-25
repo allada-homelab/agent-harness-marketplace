@@ -107,7 +107,7 @@ class Board:
 
     def pauses(self, **ones):
         self.store.save(self.store.PAUSES(), {
-            name: {"status": "paused", "until": NOW + left, "note": note, "set": NOW - DAY}
+            name: {"until": NOW + left, "note": note, "set": NOW - DAY}
             for name, (left, note) in ones.items()})
 
     def set(self, name, *its, over=""):
@@ -219,8 +219,7 @@ def test_a_step_that_nobody_is_on_is_stalled_with_its_prompt(busy):
 
 
 def test_a_pr_without_an_item_is_named_itself_in_the_prompt(board):
-    board.prs(hello_7=pr(7, "", {
-        "who": "agent", "action": "answer 2 review comments: [1](https://a.example/1) [2](https://a.example/2)"}, HOUR))
+    board.prs(hello_7=pr(7, "", {"who": "agent", "action": "answer 2 review comments"}, HOUR))
     assert board()["stalled"][0]["prompt"] == ("Run the software factory on hello#7: answer 2 review comments "
                                                "(https://github.com/octocat/hello/pull/7).")
     assert board()["stalled"][0]["what"] == "answer 2 review comments"
@@ -313,6 +312,15 @@ def test_an_ask_is_not_about_the_item_that_its_link_leads_to(board):
     assert where(out, "EX-1") == ["focus"] and where(out, "EX-9") == ["agents"]
 
 
+def test_a_gap_beside_a_pr_is_an_ask_of_its_own_until_it_is_answered(board):
+    gap = "Gap beside hello#7: renaming a file has the same mistake. this PR / new PR / item"
+    board.user(f"## Waiting on you\n\n- {gap} | https://github.com/octocat/hello/pull/7 (since 2026-12-24)\n")
+    board.prs(hello_7=pr(7, say=REVIEW))
+    assert [row["what"] for row in board()["focus"]] == [gap] and keys(board()["waiting"]) == ["hello#7"]
+    board.prs()   # merged
+    assert [row["what"] for row in board()["focus"]] == [gap]
+
+
 def test_a_question_of_a_worker_is_an_ask_and_a_result_being_checked_is_work(board):
     board.items(EX_1=picked(), EX_2=picked(), EX_3=item())
     board.user("## Focus order\n\n- EX-1 lint\n- EX-2 key rotation\n- EX-3 ramp\n\n## Waiting on you\n\n"
@@ -341,6 +349,16 @@ def test_a_claim_on_an_item_puts_its_pr_among_the_agents_in_the_claims_words(boa
     assert get(out["stalled"], "hello#58")["meta"] == "no agent on it" and everywhere(out) == ["hello#58"]
 
 
+@pytest.mark.parametrize("say", [DRAFT, RED])
+def test_a_claim_on_an_ask_without_an_item_puts_its_pr_among_the_agents(board, say):
+    board.prs(hello_8=pr(8, "", say, 20 * MIN, branch="feat/dark-mode"))
+    board.people([lease("ticket:dark-mode", "factory: 3 build · dark mode")])
+    out = board()
+    assert [of(row, "key", "title", "what", "who") for row in out["agents"]] == [
+        ("hello#8", "dark mode", "building", "hello-1")]
+    assert everywhere(out) == ["hello#8"]
+
+
 def test_the_first_of_two_claims_is_shown(board):
     board.prs(hello_7=pr(7, "EX-1", since=HOUR))
     for first, second in ((20, 10), (10, 20)):
@@ -360,6 +378,26 @@ def test_a_question_about_an_item_is_asked_on_the_row_of_its_pr(board):
     assert [of(row, "key", "what", "why", "age") for row in out["focus"]] == [
         ("hello#7", "answer: which one?", "due Sat 12-26", "5m"), ("EX-3", "pick a limit", "", "")]
     assert everywhere(out) == ["hello#7", "EX-3"]
+
+
+def test_a_question_about_an_item_with_two_prs_is_asked_once(board):
+    board.items(EX_1=picked())
+    board.prs(hello_7=pr(7, "EX-1", since=HOUR), hello_8=pr(8, "EX-1", since=HOUR))
+    board.people([lease("ticket:EX-1", "factory: question · which one?", since=5 * MIN)])
+    out = board()
+    assert [of(row, "key", "what") for row in out["focus"]] == [("hello#7", "answer: which one?")]
+    assert where(out, "hello#8") == ["next"]
+
+
+def test_a_question_about_an_ask_without_an_item_is_one_row(board):
+    board.user("## Waiting on you\n\n- dark-mode: blue or green? (since 2026-12-24)\n")
+    board.people([lease("ticket:dark-mode", "factory: question · blue or green?", since=5 * MIN)])
+    assert [of(row, "key", "what") for row in board()["focus"]] == [("", "dark-mode: blue or green?")]
+    board.prs(hello_8=pr(8, branch="feat/dark-mode"))
+    assert [of(row, "key", "what") for row in board()["focus"]] == [("hello#8", "answer: blue or green?")]
+    # The session that asked is closed: its claim asks nothing any more, so the line has to.
+    board.people([lease("ticket:dark-mode", "factory: question · blue or green?", "gone")])
+    assert ("", "dark-mode: blue or green?") in [of(row, "key", "what") for row in board()["focus"]]
 
 
 def test_a_claim_on_a_task_is_a_row_of_its_own(board):
@@ -747,15 +785,17 @@ def test_a_question_about_points_has_its_buttons(board):
 
 
 def test_what_an_item_of_the_order_says_when_nobody_is_on_it(board):
-    board.user("## Focus order\n\n" + "".join(f"- EX-{n} x\n" for n in range(1, 8)))
+    board.user("## Focus order\n\n" + "".join(f"- EX-{n} x\n" for n in range(1, 9)))
     board.items(EX_1=item(), EX_2=picked(state="started", status="In Progress"), EX_3=picked(),
                 EX_4=picked(blocked_by=["EX-9"]), EX_5=picked(mine=False), EX_6=picked(trusted=False),
-                EX_7=picked(state="landed", status="In Review", done=True, landed=True), EX_9=item(status="In Review"))
+                EX_7=picked(state="landed", status="In Review", done=True, landed=True), EX_8=picked(rests=True),
+                EX_9=item(status="In Review"))
     assert [of(row, "tags", "what") for row in board()["next"]] == [
         (["not groomed"], "needs grooming"), (["ready"], "in progress"), (["ready"], "ready to start"),
         (["blocked"], ""),
         (["ready"], "say go: it is assigned to someone else"),
-        (["ready"], "say go: someone outside your team wrote it"), (None, "merged: close it")]
+        (["ready"], "say go: someone outside your team wrote it"), (None, "merged: close it"),
+        (["ready"], "say go: one of its pull requests has merged")]
 
 
 def test_a_line_of_the_order_whose_items_are_all_done_is_no_row_and_no_date(board):
@@ -1254,7 +1294,7 @@ def test_each_free_place_takes_the_next_row_of_the_order(places):
     assert places()["start"]["build"] == [{"key": "EX-11", "title": "one"}]
 
 
-@pytest.mark.parametrize("more", [{"state": "started"}, {"trusted": False}, {"mine": False}])
+@pytest.mark.parametrize("more", [{"state": "started"}, {"trusted": False}, {"mine": False}, {"rests": True}])
 def test_no_worker_starts_by_itself_on_what_is_not_open_trusted_and_theirs(places, more):
     places.items(**{**ELIGIBLE, "EX_11": picked(**more)})
     assert places()["start"]["build"] == []
@@ -1278,6 +1318,15 @@ def test_no_worker_starts_by_itself_on_an_item_of_a_part_whose_newest_read_faile
         return keys(places()["start"]["build"])
 
     assert [read(), read(error="signed out")] == [["EX-11"], []]
+
+
+def test_nothing_starts_by_itself_after_a_look_that_missed_a_pull_request(places):
+    """Its item looks free then. The watcher keeps it among those that the session was told of."""
+    places.prs(hello_7=pr(7))
+    places.store.save(places.store.REPORTED(), {"prs": {"hello#7": pr(7), "hello#8": pr(8, "EX-11")}})
+    assert places()["start"] == {"build": [], "groom": []}
+    places.store.save(places.store.REPORTED(), {"prs": {"hello#7": pr(7)}})
+    assert keys(places()["start"]["build"]) == ["EX-11"]
 
 
 def test_no_worker_starts_by_itself_on_an_item_of_a_group_that_is_off(places):

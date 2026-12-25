@@ -28,7 +28,6 @@ import settings
 import ship
 import sidebar
 import store
-import tools
 import workers
 import yes
 
@@ -146,7 +145,7 @@ def landings(prs, mine, now):
     is read again each time: nothing is remembered from the last look."""
     if pauses.everything():
         return {}, {}
-    known, sessions, live, team = items.known(), sets.sessions(), asked.live(), cache(workers.workers)
+    known, live, team, busy = items.known(), asked.live(), cache(workers.workers), sets.busy(prs, sets.sessions(), now)
     aside, every, left = pauses.set_aside(prs, now), {pr["url"]: pr for pr in prs}, store.load(store.LEFT())
     asks = {name: line["what"] for refs, line, _, named in sidebar.listed(
         store.user(), "Waiting on you", now, known, {pr["repo"] for pr in prs}) for name in (*refs, *named)}
@@ -156,7 +155,7 @@ def landings(prs, mine, now):
             continue
         url, its, about = pr["url"], names.tied(pr, known), facts.of(pr["repo"], mine, pr["marker"])
         theirs = [one for one in live if set(one["items"]).intersection(its)]
-        seen = rows.look(pr, prs, mine, sessions, aside.get(url, ()), now)
+        seen = rows.look(pr, prs, mine, busy[url], aside.get(url, ()))
         packet = store.load(store.PACKETS()).get(url, "")
         ways = [(Landing(f'They started the set "{one["name"]}" with', one["said"], packet),
                  against("land", seen, mine, about, of_a_set=True) or unfinished(pr, packet, its, one["at"], now, team))
@@ -167,7 +166,7 @@ def landings(prs, mine, now):
             continue
         landing, why = next((way for way in ways if not way[1]), ways[0])
         ask = next((asks[name] for name in (*its, pr["ref"]) if name in asks), "")
-        why = why or waits(pr, its, known, theirs, now, team) or ask and f'you have not answered yet: "{ask}"'
+        why = why or waits(pr, its, known, theirs, team) or ask and f'you have not answered yet: "{ask}"'
         read = []
         if not why:
             # The same judge as for a yes: what comes along, what it still lacks, and what was pushed since that commit.
@@ -199,7 +198,7 @@ def unfinished(pr, packet, its, began, now, team):
     return ""
 
 
-def waits(pr, its, known, theirs, now, team):
+def waits(pr, its, known, theirs, team):
     """What of its items, its sets or its workers keeps it waiting, or ""."""
     for key in its:
         if known[key].get("trusted") is False:
@@ -208,16 +207,13 @@ def waits(pr, its, known, theirs, now, team):
             return f"{key} waits for your input"
     if only := [one["name"] for one in theirs if not one["land"]]:
         return f'the set "{only[0]}", with the same item, is only to build'
-    keys = [*its, pr["ref"], *names.asks(pr["headRefName"])]
+    full = names.full(pr["url"])   # a worker has kept the name that the lists showed when it began
+    keys = [*its, full, full.partition("/")[2], *names.asks(pr["headRefName"])]
     for one in (one for one in team() if one["key"] in keys):
         if (state := workers.state(one)) != "returned":
             return f"its worker {one['key']} is not back: {state}"
         if store.load(store.READ()).get(one["key"]) != workers.turn(one):
             return f"nobody has read yet what its worker {one['key']} said last"
-        claims = tools.claims(now)
-        if any(claim["alive"] and claim["purpose"].startswith("factory: question") for key in keys
-               for claim in (claims.get(f"ticket:{key}"), claims.get(f"pr:{key}")) if claim):
-            return f"its worker {one['key']} asks you something"
     return ""
 
 

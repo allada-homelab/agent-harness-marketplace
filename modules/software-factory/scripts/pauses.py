@@ -10,10 +10,10 @@ Nothing starts and nothing lands (`refuse`), the watcher names no step, a landin
 worktrees stay, and they keep their places among those that may run at once. Reading and showing go on, and say first
 that everything is paused (`everything`).
 
-pauses.json holds {name: {"status": "paused", "until": <epoch seconds>, "note", "set": <when, in epoch seconds>}}, and
-under ALL, while everything is paused, only its `set`. Only this file writes it. An item's name is its key. A PR's
-always has its owner, `octocat/hello#7`: what the lists show as `hello#7` today may need it tomorrow. `load` gives the
-names that they show now."""
+pauses.json holds {name: {"until": <epoch seconds>, "note", "set": <when, in epoch seconds>}}, and under ALL, while
+everything is paused, only its `set`. Only this file writes it. An item's name is its key. A PR's always has its owner,
+`octocat/hello#7`: what the lists show as `hello#7` today may need it tomorrow. `load` gives the names that they show
+now."""
 import argparse
 import re
 import time
@@ -45,17 +45,9 @@ def refuse():
         raise ship.Fail(f"nothing starts or lands now. {said}, which only the user can ask for")
 
 
-def kept(repos):
-    """What pauses.json holds of items and PRs. Older files have a PR without its owner: it stands for that number in
-    each of `repos` that has the name."""
-    out = {}
-    for name, pause in store.load(store.PAUSES()).items():
-        if name == ALL:
-            continue
-        short, _, number = name.partition("#")
-        own = [f"{repo}#{number}" for repo in repos if number and repo.partition("/")[2] == short]
-        out |= dict.fromkeys(own or [name], pause)
-    return out
+def singles():
+    """What pauses.json holds of items and PRs."""
+    return {name: pause for name, pause in store.load(store.PAUSES()).items() if name != ALL}
 
 
 def load(known, repos, urls):
@@ -67,7 +59,7 @@ def load(known, repos, urls):
         if name in known:
             return items.finished(known[name])
         return bool(re.fullmatch(names.PULL_NAME, name)) and name not in still_open
-    return {shown(name, known, repos): pause for name, pause in kept(repos).items() if not over(name)}
+    return {shown(name, known, repos): pause for name, pause in singles().items() if not over(name)}
 
 
 def shown(name, known, repos):
@@ -106,7 +98,7 @@ def keep(pauses):
 
 def end(urls):
     """Ends the pauses of the PRs at `urls`, but none of an item: there may be more to do for it."""
-    before = kept({names.PULL.match(url)[1] for url in urls})
+    before = singles()
     after = {name: pause for name, pause in before.items() if name not in map(names.full, urls)}
     if after != before:
         keep(after)
@@ -115,6 +107,14 @@ def end(urls):
 def active(pauses, now):
     """The names whose pause has not ended."""
     return {name for name, pause in pauses.items() if name == ALL or pause["until"] > now}
+
+
+def ended(pauses, now):
+    """{(note, end): names} of those that are over. What was paused with one note until one end is one question."""
+    found = {}
+    for name in sorted(pauses.keys() - active(pauses, now)):
+        found.setdefault((pauses[name]["note"], pauses[name]["until"]), []).append(name)
+    return found
 
 
 def ends(until):
@@ -187,7 +187,7 @@ def main(argv):
         p.error("a name goes with --days, --until or --clear, and each of those with a name")
     known, prs = items.known(), store.load(store.WATCH())
     repos = {names.PULL.match(pr["url"])[1] for pr in prs.values()}
-    pauses = kept(repos)
+    pauses = singles()
     # Also what is paused: a pause must still end when its item is on no list any more.
     lists = {**{shown(name, known, repos): name for name in pauses}, **{key: key for key in known},
              **{name: names.full(pr["url"]) for name, pr in prs.items()}}
@@ -201,14 +201,14 @@ def main(argv):
         if not now < until <= now + MOST:
             raise ship.Fail("a pause has to end in the future and at most 90 days from now")
         for name in named(words, lists, repos):
-            pauses[name] = {"status": "paused", "until": round(until), "note": a.note, "set": round(now)}
+            pauses[name] = {"until": round(until), "note": a.note, "set": round(now)}
     if a.names:
         keep(pauses)
     if said := everything():
         print(said)
     for name, pause in sorted((shown(name, known, repos), pause) for name, pause in pauses.items()):
         state = "active" if pause["until"] > now else "OVER: resume, extend or clear it"
-        print(f"{name} {pause['status']} until {ends(pause['until'])} ({state})"
+        print(f"{name} paused until {ends(pause['until'])} ({state})"
               f"{': ' + pause['note'] if pause['note'] else ''}")
     if not pauses:
         print("nothing is paused")

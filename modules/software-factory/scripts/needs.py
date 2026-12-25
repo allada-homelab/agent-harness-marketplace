@@ -3,7 +3,8 @@ so that they can answer by number. That is the sidebar's `ready`, `focus` and `l
 teammate's pull request (PR) whose drafted review is theirs to send.
 
 - Every item and PR stands there with what it is in words, also one that an ask only mentions.
-- Its numbers answer to `software-factory yes`, as those of `software-factory list` do: at the commit that stood there.
+- The numbers of its merges answer to `software-factory yes`, as those of `software-factory list` do: at the commit that
+  stood there. Any other number is refused there with what its row asks.
 - A PR of the user's that waits for them, or that is no draft any more, has a line `proof:`, the checks of
   `software-factory evidence`. When GitHub does not answer for one, that line says so and the list goes on.
 - A line `FIX FIRST:`, on standard error, is what the main session has to put right before the list counts. It is never
@@ -111,20 +112,24 @@ def fix_first(view, asks, lines, paused):
                    "and name no pull request")
 
 
-def keep(asks, mine, now):
-    """Saves which PR stands at which number, and at which commit, for `software-factory yes`. With none to merge there
-    is nothing that a yes could land, so GitHub is not asked."""
-    numbers = {mine[r["key"]]["url"]: n for n, r in enumerate(asks, 1) if r["key"] in mine}
+def keep(asks, ready, mine, now):
+    """Saves for `software-factory yes` which PR to merge stands at which number, and at which commit, and what each
+    other row asks, such as a question about a PR that could merge. `ready`: the rows that ask for a merge or a look.
+    With none to merge there is nothing that a yes could land, so GitHub is not asked."""
+    merges = {n: mine[r["key"]]["url"] for n, r in enumerate(asks, 1)
+              if r in ready and mine.get(r["key"], {}).get("step") == "merge"}
     found = []
-    if any(pr["step"] == "merge" for pr in mine.values() if pr["url"] in numbers):
+    if merges:
         its = settings.load()
         try:
             found = rows.build(my_prs.search(its), its, sets.sessions(), now, old=True)
         except ship.Fail:   # the line `proof:` says so, and `yes` refuses the numbers
             pass
     # A step for after the merge does not stand in this list, so a yes to a number of it says nothing about one.
-    rows.save([rows.Row(numbers[pr["url"]], row.section, [{**pr, "then": []}])
-               for row in found for pr in row.prs if pr["url"] in numbers])
+    numbers = {url: n for n, url in merges.items()}
+    rows.save([*(rows.Row(numbers[pr["url"]], row.section, [{**pr, "then": []}])
+                 for row in found for pr in row.prs if pr["url"] in numbers),
+               *(rows.Row(n, r["what"], []) for n, r in enumerate(asks, 1) if n not in merges)])
 
 
 def main(argv):
@@ -139,12 +144,14 @@ def main(argv):
                     {**store.load(store.REVIEWS()).get("prs", {}), **merged, **{pr["url"]: pr for pr in mine.values()}})
 
     def show(heading, rows, numbered=False):
+        prs = [mine.get(r["key"]) for r in rows]
+        urls = [pr["url"] for pr in prs if pr and (pr["who"] == "you" or not pr["draft"])]
+        proofs = dict(zip(urls, evidence.each(proof, urls)))
         print(f"### {heading} ({len(rows)})")
-        for n, r in enumerate(rows, 1):
+        for n, (r, pr) in enumerate(zip(rows, prs), 1):
             print(f"{n}." if numbered else "-", line(r, said, repos))
-            pr = mine.get(r["key"])
-            if pr and (pr["who"] == "you" or not pr["draft"]):
-                print(f"   {proof(pr['url'])}")
+            if pr and pr["url"] in proofs:
+                print(f"   {proofs[pr['url']]}")
 
     asks = [*view["ready"], *view["focus"], *view["later"]]
     paused = pauses.active(pauses.load(known, repos, [pr["url"] for pr in mine.values()]), now)
@@ -153,7 +160,7 @@ def main(argv):
     asks = [r for r in asks if r["key"] not in OURS]
     asks += [to_send(r) for r in view.get("reviews", ()) if r.get("drafted") or r.get("approvable")]
     if asks:   # without a number of its own, those of the last list still count
-        keep(asks, mine, now)
+        keep(asks, view["ready"], mine, now)
     if view["paused"]:
         print(f"{view['paused']}\n")
     for heading, those in others(view, merged_today(merged, repos, now)) if everything else ():

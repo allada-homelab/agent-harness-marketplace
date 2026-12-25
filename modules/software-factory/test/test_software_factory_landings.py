@@ -220,8 +220,8 @@ def test_what_lands_without_asking_is_no_yes_of_the_user(desk):
     ({"worker": {"status": "busy", "state": "working"}}, "its worker EX-1 is not back: working"),
     ({"worker": {"error": "Overloaded"}}, "its worker EX-1 is not back: stopped (Overloaded)"),
     ({"unread": True}, "nobody has read yet what its worker EX-1 said last"),
-    ({"claims": {"ticket:EX-1": {"alive": True, "purpose": "factory: question · the old files too?"}}},
-     "its worker EX-1 asks you something"),
+    ({"claims": {"ticket:EX-1": {"alive": True, "holder": "code-4", "purpose": "factory: question · in French too?"}}},
+     'session "code-4" is on it'),
 ], ids=["it works", "it broke off", "not read", "a question"])
 def test_it_waits_until_its_worker_is_back_and_was_heard(desk, way, worker, why):
     assert desk.lands(**way, **worker) == {}
@@ -241,6 +241,12 @@ def test_so_does_one_whose_words_only_name_the_item(desk):
     desk.set_up()
     desk.store.USER().write_text("## Waiting on you\n\n- Which color for EX-1?\n")
     assert desk.held() == 'you have not answered yet: "Which color for EX-1?"'
+
+
+@pytest.mark.parametrize("key", ["hello#7", "octocat/hello#7", "feat-7"])
+def test_a_worker_with_the_name_of_the_pull_request_or_of_its_branch_is_its_own_too(desk, key):
+    desk.set_up(**{"pr_": {"isDraft": False}, **BY_A_RULE}, worker={"key": key, "error": "Overloaded"})
+    assert desk.held() == f"its worker {key} is not back: stopped (Overloaded)"
 
 
 def test_it_waits_for_the_workers_of_both_its_items(desk):
@@ -275,10 +281,10 @@ def test_nothing_lands_for_a_set_that_they_ended(desk):
     assert desk.again() == {}
 
 
-@pytest.mark.parametrize("paused", ["EX-1", "hello#7", "octocat/hello#7"])
+@pytest.mark.parametrize("paused", ["EX-1", "octocat/hello#7"])
 def test_what_is_paused_waits(desk, paused):
     desk.set_up()
-    desk.store.save(desk.store.PAUSES(), {paused: {"status": "paused", "until": desk.now + HOUR, "note": "", "set": 1}})
+    desk.store.save(desk.store.PAUSES(), {paused: {"until": desk.now + HOUR, "note": "", "set": 1}})
     assert desk.again() == {}
 
 

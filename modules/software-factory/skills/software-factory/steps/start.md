@@ -6,12 +6,17 @@ One session of the factory is best. More may run: the claims keep them apart. Ru
 `switchboard lease ticket:<key> status`. For a PR without an item the claim is `pr:hello#7`, here and below.
 
 **An ask with neither an item nor a PR gets a key from you:** two or three words with dashes, such as `dark-mode`. Its
-claim is `ticket:dark-mode`, its branch has the same name, and it keeps this key when its PR is open: `start`, `tell`
-and `report` know its worker by the name of the PR too.
+claim is `ticket:dark-mode`, its branch has the same name, and its worker keeps this key when its PR is open: `tell`,
+`report` and `rm` know it by the name of the PR too.
 
 - A build worker that is working, waits, stopped or failed still has its item, whatever the claim or the sidebar says.
   Follow it or tell it to go on, and start nothing else there.
 - One that came back gets the item's next turn too.
+- An item or ask with an open PR goes on under the name of that PR: `start` refuses its own key, because a second PR
+  would do the work twice.
+- All PRs of one item have one worker, which has the item's name: tell it the next step of each. For a PR in another
+  repo than its first, give it the `Repo:` line of that one, and have it run `software-factory words build --repo
+  <owner/repo> --item <key>`, then the same for `open` and `check`.
 - Another live session holds the claim: leave the item, and say which session has it.
 - The watcher named the item (`start build` or `start groom`): `read` it again first, because the list may be hours old.
   When it is done, or somebody's open PR is on it, don't start it: ask the user.

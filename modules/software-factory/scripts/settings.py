@@ -3,7 +3,7 @@ steps. table.py declares what may stand there. A line with a mistake counts as n
 read nothing counts. Each is named, with its place."""
 import os
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import NamedTuple
@@ -38,12 +38,12 @@ class Settings:
     tables: tuple[tuple[str, dict], ...]   # (file, its [repo.*] tables), weakest first: patterns before exact names
     mistakes: tuple[Mistake, ...]          # without those inside the [repo.*] tables: facts.mistakes finds them
     lines: tuple[tuple, ...]               # (file, heading, word, value) of the other lines that count, for table.text
-    clones: tuple[str, ...] = ()           # "/Users/mona/code/*", "/Users/mona/dotfiles"
-    parts: tuple[str, ...] = ()            # the names of those that are on, also of one that is not there
-    part: dict[str, dict] = field(default_factory=dict)                # {name of a part: its own settings}
-    steps: dict[str, tuple[str, ...]] = field(default_factory=dict)    # {group: the steps that are left out}
-    alone: tuple[Rule, ...] = ()
-    words: dict[tuple[str, str], Path] = field(default_factory=dict)   # {(group or "all", step): the user's own file}
+    clones: tuple[str, ...]                # "/Users/mona/code/*", "/Users/mona/dotfiles"
+    parts: tuple[str, ...]                 # the names of those that are on, also of one that is not there
+    part: dict[str, dict]                  # {name of a part: its own settings}
+    steps: dict[str, tuple[str, ...]]      # {group: the steps that are left out}
+    alone: tuple[Rule, ...]
+    words: dict[tuple[str, str], Path]     # {(group or "all", step): the user's own file}
 
     def patterns(self, group=None):
         """The repos of a group, or of all groups that are on. () means every repo."""

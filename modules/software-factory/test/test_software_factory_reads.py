@@ -281,7 +281,7 @@ def test_what_is_over_is_not_asked_about_again_but_what_only_landed_is(desk):
     assert desk.told("tracker")[0]["known"] == ["EX-1", "EX-7", "EX-9"] and desk.items.read()["done"] == ["EX-9"]
     desk.user("")
     desk.items.done("EX-1")
-    desk.items.landed(["EX-3"])
+    desk.items.merged(["EX-3"], ["EX-3"])
     desk.drive(at=5 * MINUTE)
     assert desk.told("tracker")[-1]["known"] == ["EX-3", "EX-7"]
 

@@ -425,18 +425,16 @@ def text(settings, repo=None):
     paths = {file: folder() / file for file in FILES}
     facts_of = {f"parts/{name}/repos.toml": path / "repos.toml" for name, path in part_folders().items()}
     link = {file: _link(path) for file, path in (paths | facts_of).items()}
-    mistakes = [*settings.mistakes, *parts.wrong(settings)]
+    mistakes = parts.mistakes(settings)
     if repo:
         mistakes = about(repo, mistakes)
-        held, wrong = facts.held(repo, settings)
-        blocks = ["\n".join(_repo(repo, settings, held, link))]
+        blocks = ["\n".join(_repo(repo, settings, facts.held(repo, settings)[0], link))]
     else:
-        wrong = [m.text for m in facts.mistakes(settings)]
         blocks = [HOW, *("\n".join(_setting(s, _now(s, settings, link))) for s in SETTINGS),
                   "\n".join(_words(settings)), "\n".join(_parts(settings))]
-    if wrong := [*(m.text for m in mistakes), *wrong]:
+    if mistakes:
         blocks.append("\n".join(["Mistakes, to be mended. Until then nothing happens without asking you: in the repos "
-                                 "that one names, or in all when it names none.", *(f"- {said}" for said in wrong)]))
+                                 "that one names, or in all when it names none.", *(f"- {m.text}" for m in mistakes)]))
     places = [f"{file}: {path}{link[file]}{'' if os.path.exists(path) else ' (not there yet)'}"
               for file, path in paths.items()]
     return "\n\n".join([*blocks, "\n".join(["The files:", *places])])
@@ -493,13 +491,12 @@ def _repo(repo, settings, held, link):
     from settings import fits
     groups = [f"{name} ({'on' if name in settings.on else 'off'})" for name, repos in settings.groups.items()
               if fits(repo, repos)]
-    shown = settings.patterns()
     yield repo
     yield f"Groups: {', '.join(groups) or 'none'}"
     if fits(repo, settings.hide):
         yield "On the list: no, [on] hide names it"
     else:
-        yield "On the list: " + ("yes" if not shown or fits(repo, shown) else "no, it is in no group that is on")
+        yield "On the list: " + ("yes" if settings.lists(repo) else "no, it is in no group that is on")
     yield "Left alone: " + ("yes, [on] leave names it" if fits(repo, settings.leave) else "no")
     yield f"Steps left out: {', '.join(settings.off(repo)) or 'none'}"
     words = [f"{name}/{step}.md" for name, step in settings.words

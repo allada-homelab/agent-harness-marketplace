@@ -58,8 +58,7 @@ def test_a_repo_without_any_checks_is_no_reason_to_wait(factory):
 # ---- which pull requests wait for a yes whatever a rule says
 
 def test_one_that_the_user_put_aside_waits(factory, world):
-    paused = {"status": "paused", "until": world.now + 60, "note": "", "set": 1}
-    factory.store.save(factory.store.PAUSES(), {"hello#7": paused})
+    factory.store.save(factory.store.PAUSES(), {"octocat/hello#7": {"until": world.now + 60, "note": "", "set": 1}})
     factory.store.USER().write_text("## Focus order\n\n- hello#8 [hold]\n")
     assert [factory("land", ALL, number=n) for n in (7, 8)] == ["", ""]
     assert factory("land", ALL, number=9)

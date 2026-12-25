@@ -18,6 +18,7 @@ import argparse
 import glob
 import re
 import textwrap
+from concurrent.futures import ThreadPoolExecutor
 from functools import cache
 from pathlib import Path
 
@@ -97,13 +98,15 @@ def names_it(pr):
     repo, number = names.PULL.match(pr["url"].lower()).groups()
     keys = {key.lower(): {} for key in names.tied(pr, items.known())}
     wanted = {names.ref(pr["url"]).lower(), *keys}
+    ends = {re.split("[/#]", name)[-1] for name in wanted}   # each way to write one of them has this in it
     said = rf"(?<!\w)prs?[ -]?#?{number}(?!\d)"
 
     def fits(_, where, text, repos):
         where, text = where.lower(), text.lower()
         if repo in repos and (re.search(rf"{said}|/{number}(?!\d)", where) or re.search(said, text)):
             return True
-        return not wanted.isdisjoint(names.find(f"{where}\n{text}", keys, [repo]))
+        return (any(end in where or end in text for end in ends)
+                and not wanted.isdisjoint(names.find(f"{where}\n{text}", keys, [repo])))
     return fits
 
 
@@ -136,6 +139,14 @@ def checks(url):
                 "live": live(pr)}
 
 
+def each(ask, urls):
+    """What `ask` gives for each of these PRs, asked side by side."""
+    if urls:
+        results()   # once, before the threads: each of them would start to read them
+    with ThreadPoolExecutor() as pool:
+        return list(pool.map(ask, urls))
+
+
 def link(said):
     """The address of the PR that `said` is or names. A name without its owner must be one that the watcher follows."""
     if pull := names.PULL.match(said):
@@ -164,4 +175,4 @@ def main(argv):
         urls = [pr["url"] for pr in my_prs.search(setup) if not sets.hidden(pr, setup)]
     among = [names.PULL.match(url)[1] for url in urls]
     print("\n".join(["| PR | Dual review | /simplify | Local test | Live |", "|---|---|---|---|---|",
-                     *(row(url, among) for url in urls)]))
+                     *each(lambda url: row(url, among), urls)]))
