@@ -180,8 +180,8 @@ class World:
         self.write("gh/reviews.json", [{"state": s, "html_url": f"https://example.test/r{i}", "submitted_at": at, "user": {"login": who}}
                                        for i, (who, s, at) in enumerate(reviews)])
 
-    def call(self, *args, rc=0, **env):
-        done = subprocess.run(["dual-review", *map(str, args)], env={**self.env, **env}, cwd=self.root / "work", capture_output=True, text=True, check=False)
+    def call(self, *args, rc=0, cwd="work", **env):
+        done = subprocess.run(["dual-review", *map(str, args)], env={**self.env, **env}, cwd=self.root / cwd, capture_output=True, text=True, check=False)
         assert done.returncode == rc, done.stdout + done.stderr
         return done.stdout + done.stderr
 
@@ -681,6 +681,19 @@ def test_a_checkout_that_was_tidied_away_is_made_again(world):
     world.argue(2, "peer", verdict("CC-1", "CONFIRM", "blocking"))
     assert "Your step: decide" in world.call("next", world.run)
     assert (checkout / "app.txt").read_text().startswith("one\n")
+
+
+def test_a_review_outlives_the_worktree_it_was_started_in(world):
+    work, aside = str(world.root / "work"), str(world.root / "aside")
+    world.git("-C", work, "worktree", "add", "-q", "--detach", aside)
+    world.found([finding("CC-1")])
+    world.argue(2, "peer", verdict("CC-1", "CONFIRM", "blocking"))
+    world.call("start", URL, cwd="aside")
+    world.git("-C", work, "worktree", "remove", "--force", aside)
+    world.decide(**{"CC-1": blocking()})
+    world.push("x\n", "other.txt")
+    world.call("finish", world.run)
+    assert world.posted and not world.checkout(world.run).exists()
 
 
 def test_two_runs_of_a_pr_read_their_own_commit(decided):

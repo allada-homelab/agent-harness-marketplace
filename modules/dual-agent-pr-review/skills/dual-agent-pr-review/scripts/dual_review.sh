@@ -865,11 +865,13 @@ They are NOT at a revision matched to this PR; say which revision you read when 
 repository is tagged \`INFERRED:\` in \`evidence\`, which keeps its finding non-blocking."
   fi
 
+  # The run may outlive a worktree it was started in, so it goes on from the main checkout.
+  local main_repo; main_repo=$(git -C "$src_repo" worktree list --porcelain | sed -n '1s/^worktree //p')
   # The other commands source this file, and a branch name may hold `$(…)`.
   local kv
   for kv in \
     "RUN_DIR=$run_dir" \
-    "SRC_REPO=$src_repo" \
+    "SRC_REPO=$main_repo" \
     "WORKTREE=$wt" \
     "OWNER_REPO=$owner_repo" \
     "PR_NUM=$num" \
