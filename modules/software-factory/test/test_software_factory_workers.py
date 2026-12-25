@@ -157,7 +157,8 @@ def test_its_settings_hold_the_guard_and_no_second_worktree(desk):
 def test_without_a_part_that_reads_a_connector_the_guard_sees_shell_commands_only(desk):
     desk.parts.clear()
     desk.run("start", "EX-12", "Say hello", desk.brief)
-    assert json.loads(desk.ran("--bg")[7])["hooks"]["PreToolUse"][0]["matcher"] == "^(Bash|Monitor|PowerShell|RemoteTrigger)$"
+    hook, = json.loads(desk.ran("--bg")[7])["hooks"]["PreToolUse"]
+    assert hook["matcher"] == "^(Bash|Monitor|PowerShell|RemoteTrigger)$"
 
 
 def test_nobody_starts_while_a_mistake_may_hide_which_connectors_are_read(desk):
@@ -230,6 +231,15 @@ def test_an_item_with_an_open_pull_request_goes_on_under_the_name_of_that_one(de
     assert desk.run("start", "hello#8", "Say hello", desk.brief)[0] == 0
 
 
+@pytest.mark.parametrize("key", ["hello#8", "octocat/hello#8"])
+def test_the_worker_of_a_pull_request_with_an_item_claims_the_item(desk, key):
+    desk.world.state.mkdir(exist_ok=True)
+    (desk.world.state / "watch-state.json").write_text(json.dumps(PULLS))
+    assert desk.run("start", key, "Say hello", desk.brief)[0] == 0
+    prompt = desk.ran("--bg")[8]
+    assert "lease ticket:EX-12 acquire" in prompt and "--pr https://github.com/octocat/hello/pull/8\n" in prompt
+
+
 def test_a_pull_request_with_a_worker_of_its_own_and_one_on_its_item_means_its_own(desk):
     desk.world.state.mkdir(exist_ok=True)
     (desk.world.state / "watch-state.json").write_text(json.dumps(PULLS))
@@ -239,7 +249,7 @@ def test_a_pull_request_with_a_worker_of_its_own_and_one_on_its_item_means_its_o
 
 def test_a_brief_about_another_repo_of_the_same_name_is_refused(desk):
     desk.world.state.mkdir(exist_ok=True)
-    pull = {"branch": "feat/x", "url": "https://github.com/example/hello/pull/9"}
+    pull = {"branch": "feat/x", "url": "https://github.com/example/hello/pull/9", "tickets": []}
     (desk.world.state / "watch-state.json").write_text(json.dumps({"hello#9": pull}))
     code, said = desk.run("start", "hello#9", "Say hello", desk.brief)
     assert code == 1 and "example/hello/pull/9" in said and "names octocat/hello" in said and not desk.ran("--bg")

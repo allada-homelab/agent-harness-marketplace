@@ -208,7 +208,10 @@ def start(key, title, brief):
     if is_pr and (its := store.load(store.WATCH()).get(key, {}).get("url", url)).lower() != url.lower():
         raise ship.Fail(f"{key} is {its}, and the brief's `Repo:` line names {repo}")
     about = f"--pr {url}" if is_pr else f"--item {shlex.quote(key)}"
-    claim = tools.claim(f"{'pr' if is_pr else 'ticket'}:{key}", f"factory: 3 build · {title}")
+    # Work on a PR with an item is claimed as the item, so that no other session takes that one meanwhile.
+    its = [name for pr in open_prs().values() if pr["url"].lower() == url.lower() for name in pr["tickets"]]
+    work = f"pr:{key}" if is_pr and not its else f"ticket:{its[0] if is_pr else key}"
+    claim = tools.claim(work, f"factory: 3 build · {title}")
     first = FIRST.format(about=f"--repo {shlex.quote(repo)} {about}", claim=claim)
     prompt = "\n\n".join((LEAD.format(key=key, title=title), first, brief))
     return begun(claude("--bg", "--name", NAME + key, "--model", "opus", "--settings", own_settings(), prompt,
