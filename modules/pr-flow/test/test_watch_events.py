@@ -191,6 +191,35 @@ def test_only_a_wait_for_an_approval_listens_to_reviews(repo, args):
     assert argv[argv.index("--resource") + 1] == RUNNING["url"] and cwd == str(repo[0].resolve())   # not the worktree
 
 
+TYPES = [f"com.github.pull_request.{t}.v1" for t in ("check_suite.status.changed", "head.changed", "merge_conflict", "state.changed")]
+REVIEWS = "com.github.pull_request.review.submitted.v1"
+# Two of this PR, as an earlier `--await-approval` asks for one more type, two that others made for it, and one of another PR.
+SUBSCRIPTIONS = {"plain": [RUNNING["url"], *TYPES], "reviews": [RUNNING["url"], REVIEWS, *TYPES], "users": [RUNNING["url"], REVIEWS],
+                 "tools": [RUNNING["url"], *TYPES, REVIEWS, "com.github.pull_request.comment.created.v1"], "other": [RUNNING["url"] + "1", *TYPES]}
+
+
+@pytest.mark.parametrize("views, args, left", [
+    ([GREEN], ("--merge",), ["users", "tools", "other"]),
+    ([pr(state="CLOSED")], (), ["users", "tools", "other"]),
+    ([GREEN], (), list(SUBSCRIPTIONS))])   # its next watch uses the same one
+def test_a_pr_that_is_over_gives_its_subscriptions_back(repo, views, args, left):
+    _, wt = opened(repo)
+    r = watch(wt, [ATTACHED], *args, views=views, subscriptions=SUBSCRIPTIONS)
+    assert list(json.loads((wt / ".gh-replay.json").read_text())["subscriptions"]) == left, r.stdout + r.stderr
+
+
+def test_a_stop_while_subscriptions_are_given_back_loses_no_word_of_the_merge(repo):
+    _, wt = opened(repo)
+    slow = wt / ".gh-slow"
+    p = popen("watch", "--merge", cwd=wt, env=SCALE, events=[ATTACHED], replay={"pr_view": [GREEN], "slow_list": str(slow)})
+    while not slow.exists() and p.poll() is None:
+        time.sleep(0.02)
+    p.send_signal(signal.SIGTERM)
+    out, err = p.communicate(timeout=60)
+    assert p.returncode == -signal.SIGTERM and out.startswith(f"merged {GREEN['url']}\n"), out + err
+    assert out.splitlines()[-1] == f"pr-flow: watch merged {GREEN['url']}"
+
+
 def test_a_verdict_on_the_first_read_starts_no_listener(repo):
     _, wt = opened(repo)
     assert watch(wt, [ATTACHED], views=[GREEN]).returncode == 0

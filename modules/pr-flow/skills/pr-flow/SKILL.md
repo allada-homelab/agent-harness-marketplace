@@ -72,8 +72,9 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
    list of private names, `open` refuses to publish one to a public repo and says
    where it is: reword it, and rewrite the commit that holds it. `gh pr edit` and a
    plain `git push` are not checked, so take the same care there. Checks for commits ahead of
-   base and refuses an already-merged PR before pushing; creates the PR against the recorded base (or reuses an open one, or
-   opens a fresh one if closed) and prints the URL. In a fork clone it
+   base and refuses an already-merged PR before pushing; creates the PR against the recorded base, or, once that branch
+   is gone, against the one its PR merged into (without a merged PR it stops: ask the user where the work belongs), or
+   reuses an open PR, or opens a fresh one if closed, and prints the URL. In a fork clone it
    owner-qualifies the head. Repeat the URL in every message that mentions the
    PR.
    **What the PR still needs from its owner** goes in the body, each alone on its line:

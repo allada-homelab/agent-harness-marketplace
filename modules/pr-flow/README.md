@@ -60,7 +60,10 @@ so parallel starts in one repo queue instead of failing on git's no-retry locks
 - Copies gitignored files matched by `.worktreeinclude` (refusing paths outside the repo or
   virtualenvs with `pyvenv.cfg`, preserving symlinks inside matched directories).
 - Records `--base` in `branch.<name>.pr-flow-base` so `open`, `watch`, and `teardown` stay
-  consistent on non-default bases.
+  consistent on non-default bases. Once that branch is gone from origin, `open` and `sync` take the one that the
+  branch's own open PR targets, or else the one that the merged PR of the gone branch went into, and say so. Without
+  such a PR it may have been thrown away, so they stop and name the command that sets the base.
+- When the repo's own `post-checkout` hook fails, `start` says so and goes on: git has made the worktree by then.
 - Every fetch uses an explicit `+refs/heads/<b>:refs/remotes/origin/<b>` refspec so
   single-branch clones still populate tracking refs.
 
@@ -109,8 +112,10 @@ number or URL (`pr-flow watch 42`). On main without a PR named, it refuses and n
   three minutes while check runs are running. What sends no event is read every 15 to 60 seconds: commit
   statuses, GitHub's default CodeQL setup, required checks not reported yet, `UNKNOWN` mergeability, the wait
   after a failure. So is everything while there are no events: an older `gh`, an account with 100 subscriptions,
-  GitHub Enterprise (the output says so once), or a lost connection. A failed job sends its event only when its
-  whole workflow run has ended, so its failure can be noticed three minutes late.
+  GitHub Enterprise (the output says so once), or a lost connection. A subscription lives 24 hours and `gh` leaves it
+  behind however its listener ends, so a watch that finds the PR merged or closed deletes those that watches
+  made for it. A failed job sends its event only when its whole workflow run has ended, so its failure can be noticed
+  three minutes late.
 - **Green means all done**: only the newest run of each workflow job counts (an older run
   that was cancelled, failed and re-run, or triggered twice says nothing about the head); a
   workflow run counts too when the PR lists none of its jobs: it is pending while it waits for its

@@ -1,5 +1,8 @@
+import subprocess
+
 import pytest
 from pr_flow_testlib import gh_calls, git, run
+from test_sync import layer, on_main, sync
 
 
 def body(wt, text="Why.\n\nVerified by: pytest -q (12 passed)\nLive: n/a — no runtime path\n"):
@@ -80,6 +83,84 @@ def test_open_uses_recorded_base(repo):
     assert r.returncode == 0, r.stderr
     create = next(c for c in gh_calls(wt) if c[:2] == ["pr", "create"])
     assert "--base" in create and create[create.index("--base") + 1] == "dev"
+
+
+def pr_of(n, base, head, state="MERGED", commit="c" * 40, before=()):
+    """PR n as GitHub shows it in the list of a branch: `commit` is what its merge became, `before` its heads before a force-push."""
+    return {"url": f"https://github.com/o/r/pull/{n}", "state": state, "baseRefName": base, "headRefOid": head, "isCrossRepository": False,
+            "mergeCommit": {"oid": commit} if state == "MERGED" else None,
+            "timelineItems": {"nodes": [{"beforeCommit": {"oid": c}} for c in before]}}
+
+
+@pytest.fixture
+def base_gone(repo):
+    """(root, the last commit of feat/a, one that is not in it): feat/b, without a PR, was started on feat/a, which is gone from origin."""
+    root, origin = repo
+    git("push", "-q", "origin", "main:refs/heads/release/1.2", cwd=root)
+    layer(root, "a", a="a\n")
+    layer(root, "b", "feat/a", b="b\n")
+    head = git("rev-parse", "feat/a", cwd=root)
+    git("update-ref", "-d", "refs/heads/feat/a", cwd=origin)
+    return root, head, git("rev-parse", "main", cwd=root)
+
+
+def open_b(root, prs_of, **replay):
+    """(the result of `open` on feat/b, the base of the PR it made)"""
+    wt = root / ".claude" / "worktrees" / "feat-b"
+    r = run("open", *body(wt), cwd=wt, replay={"pr_url": "", "prs_of": prs_of, **replay})
+    return r, next((c[c.index("--base") + 1] for c in gh_calls(wt) if c[:2] == ["pr", "create"]), None)
+
+
+@pytest.mark.parametrize("prs, base", [
+    (lambda a, other: {"feat/a": [pr_of(1, "main", a)]}, "main"),
+    (lambda a, other: {"feat/a": [pr_of(1, "release/1.2", a)]}, "release/1.2"),
+    (lambda a, other: {"feat/a": [pr_of(1, "release/1.2", other), pr_of(2, "main", a), pr_of(3, "release/1.2", other)]}, "main"),   # the name was used again
+    (lambda a, other: {"feat/a": [pr_of(1, "main", other, before=[a])]}, "main"),   # rebased before it merged
+    (lambda a, other: {"feat/a": [pr_of(1, "dev", a, commit="d" * 40)], "dev": [pr_of(2, "release/1.2", "d" * 40)]}, "release/1.2")],
+    ids=["default", "release", "name used again", "rebased first", "two merges"])
+def test_open_goes_where_the_pr_of_a_base_that_is_gone_merged(base_gone, prs, base):
+    root, *commits = base_gone
+    r, took = open_b(root, prs(*commits))
+    assert r.returncode == 0 and took == base and f"feat/a is gone from origin; the base of feat/b is now {base}" in r.stderr, r.stderr
+
+
+@pytest.mark.parametrize("prs, says", [
+    (lambda a, other: {}, "may have been thrown away"),
+    (lambda a, other: {"feat/a": [pr_of(1, "main", a, state="CLOSED")]}, "may have been thrown away"),
+    (lambda a, other: {"feat/a": [pr_of(1, "main", other)]}, "may have been thrown away"),   # another branch of that name
+    (lambda a, other: {"feat/a": [pr_of(1, "main", a), pr_of(2, "release/1.2", a)]}, "pull/1 merged into main and https://github.com/o/r/pull/2 merged into"),
+    (lambda a, other: None, "GitHub could not be asked")], ids=["no PR", "closed PR", "name used before", "two branches", "GitHub fails"])
+def test_open_stops_when_nothing_says_where_a_base_that_is_gone_went(base_gone, prs, says):
+    root, *commits = base_gone
+    r, took = open_b(root, prs(*commits))
+    assert r.returncode == 2 and not took and says in r.stderr, r.stderr
+    subprocess.run(r.stderr.split("run this again: ")[1].replace("<branch>", "release/1.2").split(), check=True)
+    r, took = open_b(root, None)
+    assert r.returncode == 0 and took == "release/1.2", r.stderr
+
+
+def test_open_knows_where_a_base_went_after_sync_took_its_commits_out(base_gone):
+    # A squash merge: `sync --rebase` drops feat/a's own commit, so nothing in feat/b shows any more what it stood on.
+    root, a, _ = base_gone
+    on_main(root, "a", "a\n")
+    prs = {"feat/a": [pr_of(1, "main", a)]}
+    r = sync(root, "feat/b", "--rebase", prs_of=prs, merged_heads=[a])
+    assert r.returncode == 0 and git("log", "--format=%s", "origin/main..feat/b", cwd=root) == "b: b", r.stdout + r.stderr
+    r, took = open_b(root, prs)
+    assert r.returncode == 0 and took == "main", r.stderr
+
+
+def test_open_updates_a_pr_by_the_base_that_it_has_now(base_gone):
+    root, a, _ = base_gone
+    prs = [pr_of(3, "main", a, state="OPEN"), pr_of(4, "release/1.2", a, state="OPEN")]
+    r, took = open_b(root, {"feat/b": prs}, pr_url="https://github.com/o/r/pull/4")
+    assert r.returncode == 0 and not took and "now release/1.2, which https://github.com/o/r/pull/4 targets" in r.stderr, r.stderr
+
+
+def test_open_does_not_take_a_base_it_cannot_ask_for_as_gone(base_gone, tmp_path):
+    git("remote", "set-url", "origin", str(tmp_path / "nowhere"), cwd=base_gone[0])
+    r = run("open", "--body-file", "/dev/null", cwd=base_gone[0] / ".claude" / "worktrees" / "feat-b")
+    assert r.returncode == 2 and "could not read origin/feat/a" in r.stderr, r.stderr
 
 
 def test_open_refuses_merged_pr(repo):

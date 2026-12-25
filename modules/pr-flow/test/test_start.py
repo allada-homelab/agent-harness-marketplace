@@ -324,6 +324,25 @@ def test_start_carry_resolves_path_relative_to_cwd_subdir(repo):
     assert (root / "other.txt").read_text() == "other\n"
 
 
+def test_start_carries_everything_beside_a_gitignored_worktreeinclude_target(repo):
+    root, _ = repo
+    (root / ".gitignore").write_text(".env\nsecrets/\n")
+    (root / ".worktreeinclude").write_text(".env\nsecrets\n")
+    git("add", ".", cwd=root)
+    git("commit", "-q", "-m", "ignore", cwd=root)
+    git("push", "-q", "origin", "main", cwd=root)
+    (root / ".env").write_text("A=1\n")
+    (root / "secrets").mkdir()
+    (root / "secrets" / "key").write_text("k\n")
+    (root / "README.md").write_text("edited\n")
+    (root / "new.txt").write_text("new\n")
+    r = run("start", "x", "--carry", cwd=root)
+    assert r.returncode == 0, r.stderr
+    wt = root / ".claude" / "worktrees" / "feat-x"
+    assert [(wt / f).read_text() for f in ("README.md", "new.txt", ".env", "secrets/key")] == ["edited\n", "new\n", "A=1\n", "k\n"]
+    assert git("status", "--porcelain", cwd=root) == git("stash", "list", cwd=root) == "" and (root / ".env").exists()
+
+
 def test_start_carry_refuses_file_inside_worktreeinclude_dir(repo):
     root, _ = repo
     (root / "secrets").mkdir()
@@ -578,6 +597,23 @@ def test_start_hands_back_a_worktree_whose_base_merged_and_is_gone(repo):
     git("push", "-q", "origin", "--delete", "par", cwd=root)
     r = run("start", "widget", cwd=root)
     assert r.returncode == 0, r.stderr
+
+
+def test_start_goes_on_when_the_repos_post_checkout_hook_fails(repo):
+    # Git has made the worktree by then, and only passes on how the hook ended.
+    root, _ = repo
+    git("push", "-q", "origin", "main:refs/heads/dev", cwd=root)
+    hook = root / ".git" / "hooks" / "post-checkout"
+    hook.write_text("#!/bin/sh\necho 'a-tool: not found' >&2\nexit 127\n")
+    hook.chmod(0o755)
+    (root / ".worktreeinclude").write_text(".env\n")
+    (root / ".env").write_text("A=1\n")
+    (root / "README.md").write_text("edited\n")
+    r = run("start", "x", "--base", "dev", "--carry", cwd=root)
+    wt = root / ".claude" / "worktrees" / "feat-x"
+    assert r.returncode == 0 and "a-tool: not found" in r.stderr, r.stderr
+    assert (wt / "README.md").read_text() == "edited\n" and (wt / ".env").exists()
+    assert git("config", "branch.feat/x.pr-flow-base", cwd=root) == "dev" and (root / "README.md").read_text() == "hello\n"
 
 
 def test_start_names_the_way_out_when_a_worktrees_folder_is_gone(repo):

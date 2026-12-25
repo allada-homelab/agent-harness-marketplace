@@ -293,6 +293,18 @@ def test_conflict_message_uses_recorded_base(repo):
     assert "merges origin/dev in" in r.stdout
 
 
+@pytest.mark.parametrize("state, said", [({"mergeable": "CONFLICTING"}, "conflicts with base"),
+                                         ({"mergeStateStatus": "BEHIND"}, "head is behind origin/main;")])
+def test_a_hint_goes_by_the_branch_the_pr_targets_now(repo, state, said):
+    # Started on another PR's branch; that PR merged, so GitHub made this one target main. No stack is left to rebase.
+    root, _ = repo
+    git("push", "-q", "origin", "main:refs/heads/feat/par", cwd=root)
+    assert run("start", "x", "--base", "feat/par", cwd=root).returncode == 0
+    r = run("watch", cwd=root / ".claude" / "worktrees" / "feat-x",
+            replay={"pr_view": [dict(pr(checks=[check("SUCCESS")], **state), baseRefName="main")]})
+    assert said in r.stdout and "sync feat/x (merges origin/main in and pushes)" in r.stdout, r.stdout + r.stderr
+
+
 def test_review_threads_and_changes_requested(repo):
     _, wt = opened(repo)
     r = run("watch", cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS")])], "threads_unresolved": 2})
