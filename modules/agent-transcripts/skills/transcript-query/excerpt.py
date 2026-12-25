@@ -306,6 +306,7 @@ def main(argv: list[str] | None = None) -> int:
         })
 
     manifest_path = args.work / "manifest.json"
+    args.work.mkdir(parents=True, exist_ok=True)  # no excerpt made it when nothing matched
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
     conn.close()
     n_trunc = sum(1 for s in manifest["sessions"] if s["truncated"])

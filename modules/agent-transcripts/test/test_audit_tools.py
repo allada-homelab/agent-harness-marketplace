@@ -246,6 +246,13 @@ def test_excerpt_writes_files_and_manifest(index, tmp_path):
     assert "Always check" not in text  # standing instruction was excluded
 
 
+def test_excerpt_of_a_term_nobody_used_says_so(index, tmp_path, capsys):
+    work = tmp_path / "new" / "run"
+    assert ex.main(["--term", "zeppelin", "--dest", str(index), "--work", str(work)]) == 0
+    assert "sessions=0" in capsys.readouterr().out
+    assert (work / "manifest.json").exists()
+
+
 def test_excerpt_next_reads_a_later_chunk(index, capsys):
     ex.main([
         "--next", "10", "--term", "devcontainer", "--exclude-injected",
