@@ -1,5 +1,6 @@
 """`software-factory check` against a fake `gh`, a fake `pr-flow`, and stand-ins for the settings and the search. Then
 what comes with the plugin, and what an old Python says."""
+import json
 import runpy
 import subprocess
 import sys
@@ -314,6 +315,14 @@ def test_an_owner_is_asked_for_once_and_all_in_one_call(computer):
 
 
 # On a computer that has none of this yet
+
+def test_the_plugins_that_it_calls_are_installed_with_it_and_can_be_left_out():
+    """Under `dependencies` the whole plugin would stop loading without one of them, and the list needs neither."""
+    manifest = json.loads((MODULE / ".claude-plugin/plugin.json").read_text())
+    market = json.loads((MODULE.parent.parent / ".claude-plugin/marketplace.json").read_text())
+    assert manifest["optionalDependencies"] == ["pr-flow", "switchboard"] and "dependencies" not in manifest
+    assert {*manifest["optionalDependencies"]} <= {plugin["name"] for plugin in market["plugins"]}
+
 
 def test_a_python_that_is_too_old_says_where_to_get_a_newer_one(monkeypatch):
     monkeypatch.setattr(sys, "version_info", (3, 9, 6))
