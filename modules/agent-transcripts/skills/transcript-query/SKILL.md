@@ -98,7 +98,9 @@ WHERE s.harness = 'claude' AND f.relpath LIKE '%/subagents/workflows/%/agent-%'
 Tokens processed per harness. `input_tokens` excludes the prompt cache on every harness,
 so summing it alone undercounts a cache-heavy session by an order of magnitude; add the
 cache columns (`NULL` where the harness did not report them). Each Claude API call's usage
-sits on one row of its response, the others `NULL`, so these sums count every call once:
+sits on one row of its response, the others `NULL`, so a sum counts it once per session. The
+calls that a continued session repeats count twice (0.2% of one index, seen 2026-12-25; "Schema
+facts that change answers" says how to leave them out):
 
 ```sql
 SELECT harness, sum(input_tokens) AS uncached, sum(cache_read_tokens) AS cache_read,
