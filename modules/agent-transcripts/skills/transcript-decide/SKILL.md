@@ -26,6 +26,10 @@ uv run --script ./decide.py run --battery turn
 uv run --script ./decide.py run --battery session
 ```
 
+A run sends excerpts of the user's private sessions to the gateway. As written above it sends
+nothing: it prints how many excerpts would go to which host, and ends with exit code 1. Show the
+user that line, and repeat the command with `--yes` only when they agree to it.
+
 - `turn` asks one state per human turn in main sessions: the turn plus the end of the agent
   message before it. Questions: `intent` (new_task, follow_up, correction, approval,
   answers_agent, asks_question, other), `corrects_agent`, `frustration`, `grants_permission`.

@@ -35,7 +35,7 @@ def asked(monkeypatch):
 
 
 def run(tmp_path, *extra):
-    return dc.main(["--dest", str(tmp_path), "run", *extra])
+    return dc.main(["--dest", str(tmp_path), "run", "--yes", *extra])
 
 
 def answers(tmp_path, battery):
@@ -61,6 +61,28 @@ def test_run_without_a_decision_url_skips_and_succeeds(index, tmp_path, capsys, 
     assert run(tmp_path, "--battery", "turn") == 0
     assert "DECISION_URL is not set" in capsys.readouterr().out
     assert not (tmp_path / "findings.db").exists()
+
+
+def test_run_without_yes_sends_nothing_and_names_the_host_and_the_count(
+        index, tmp_path, asked, capsys, monkeypatch):
+    monkeypatch.setenv("DECISION_URL", "https://name:secret@decision.test:8443/base")
+    s = index.session("main1")
+    index.user(s, "first")
+    index.user(s, "second")
+    index.close()
+    assert dc.main(["--dest", str(tmp_path), "run", "--battery", "turn"]) == 1
+    out = capsys.readouterr().out
+    assert asked == []
+    assert "2 excerpts of your sessions to decision.test:8443. " in out
+    assert "--yes" in out
+    assert "secret" not in out
+
+
+def test_run_without_yes_succeeds_when_nothing_is_left_to_send(index, tmp_path, asked):
+    index.user(index.session("main1"), "first")
+    index.close()
+    run(tmp_path, "--battery", "turn")
+    assert dc.main(["--dest", str(tmp_path), "run", "--battery", "turn"]) == 0
 
 
 def test_turn_battery_asks_each_human_turn_of_main_sessions_only(index, tmp_path, asked):

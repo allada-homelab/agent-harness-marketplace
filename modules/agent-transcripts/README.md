@@ -148,7 +148,9 @@ showed, which need a stronger home. Its commands live in `transcript-review`'s s
 ## The decision labels
 
 `transcript-decide` is optional: it runs only when `DECISION_URL` points at a gateway serving
-a decision model (`decision-default`), and nothing else here depends on it. It asks fixed
+a decision model (`decision-default`), and nothing else here depends on it. `run` sends
+excerpts of your sessions to that gateway, so without `--yes` it sends nothing and only says
+how many would go to which host. It asks fixed
 batteries of yes/no and choice questions — one state per human turn, one per session's
 first request and final report — and stores the raw probabilities. States never include tool
 results and are capped, so none comes near the model's token limit. `calibrate` scores a
