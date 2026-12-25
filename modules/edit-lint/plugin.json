@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "edit-lint",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "After every edit, run the linter that fits the file (shellcheck, actionlint, kubeconform, node --check, tsc) and feed its findings back to the agent.",
   "author": {
     "name": "David Allada",

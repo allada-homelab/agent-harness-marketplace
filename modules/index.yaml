@@ -397,7 +397,7 @@ modules:
     summary: Review a GitHub PR with two independent CLI reviewers (Claude Code and Codex, Claude Sonnet
       or Antigravity) in parallel, then reconcile their findings into one evidence-backed consensus set.
 - name: edit-lint
-  version: 0.3.0
+  version: 0.3.1
   kinds:
   - dsh-plugin
   - hooks
