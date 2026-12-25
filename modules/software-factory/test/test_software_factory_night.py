@@ -299,21 +299,25 @@ def test_ten_items_a_crash_and_a_new_session(night):
         "EX-10": "you: read it and approve"}
 
 
-def test_a_usage_limit_in_the_night(night, world):
-    """Claude Code refuses the main session's turn, so no watcher runs any more, only the plugin's timer."""
+@pytest.mark.parametrize("hours, limit", [(3, {"quotaLimits": {"resetsAt": EVENING + 3 * HOUR}}), (0, {})],
+                         ids=["a usage limit", "a lost connection"])
+def test_a_turn_that_breaks_off_in_the_night(night, world, hours, limit):
+    """The main session does nothing any more, whatever the watcher told it. Only the plugin's timer goes on."""
     night.add("EX-1")
     night.add("EX-2", needs=["EX-1"])
     night.session_begins("the evening")
     night.says("build and land", "EX-1", "EX-2")
     night.wake()
     night.watcher()
-    over = time.time() + 3 * HOUR
-    said = {"type": "assistant", "uuid": "u", "timestamp": datetime.fromtimestamp(time.time(), UTC).isoformat(),
-            "message": {"content": []}, "isApiErrorMessage": True, "quotaLimits": {"resetsAt": over}}
+    broke_off = time.time()
+    said = {"type": "assistant", "uuid": "u", "timestamp": datetime.fromtimestamp(broke_off, UTC).isoformat(),
+            "message": {"content": []}, "isApiErrorMessage": True, **limit}
     log = world.claude / "projects" / "-code" / "the evening.jsonl"
     log.parent.mkdir(parents=True)
     log.write_text(json.dumps(said))
-    assert 5 * MINUTE < night.told_to_go_on() - over <= 10 * MINUTE, "soon after the limit is over, and not before"
+    over = EVENING + hours * HOUR if hours else broke_off
+    assert 5 * MINUTE < night.told_to_go_on() - over <= 10 * MINUTE, "soon after it is over, and not before"
 
+    log.unlink()   # its next turn ends well
     assert night.until_morning()[1] == 'the set "notes" is over: all 2 items are done'
     assert night.landed() == [1, 2]

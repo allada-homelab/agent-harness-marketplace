@@ -84,8 +84,9 @@ def last(session):
     """From the session's transcript: the id of its newest message (`at`) and its `time`, the newest text it wrote
     (`said`), and, when its last turn broke off, the `error` that Claude Code wrote there and when the usage limit
     behind it `resets`, else 0. Messages that came in since don't change that: while a limit holds, a command that ends
-    in the background leaves one that starts no turn. Read from the end: a build's transcript is large, and the watcher
-    asks again and again. A line that can't be read is one that is being written."""
+    in the background leaves one that starts no turn. But one that the user stopped did not break off. Read from the
+    end: a build's transcript is large, and the watcher asks again and again. A line that can't be read is one that is
+    being written."""
     found, answered = {"at": "", "time": 0, "said": "", "error": "", "resets": 0}, False
     for transcript in transcripts(session):
         for line in reversed(transcript.split("\n")):
@@ -97,9 +98,11 @@ def last(session):
                 continue
             if not found["at"]:
                 found |= {"at": row["uuid"], "time": datetime.fromisoformat(row["timestamp"]).timestamp()}
+            said = row["message"]["content"]   # a list, or for some messages just their text
+            text = said if isinstance(said, str) else "\n".join(b["text"] for b in said if b["type"] == "text").strip()
             if row["type"] == "user":
+                answered = answered or text.startswith("[Request interrupted by user")
                 continue
-            text = "\n".join(b["text"] for b in row["message"]["content"] if b["type"] == "text").strip()
             if row.get("isApiErrorMessage") and not answered:
                 found |= {"error": " ".join(text.split())[:200] or "an error",
                           "resets": (row.get("quotaLimits") or {}).get("resetsAt") or 0}

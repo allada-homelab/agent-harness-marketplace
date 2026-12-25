@@ -147,8 +147,9 @@ running. Nothing is deleted. A merge that GitHub is making at that moment may st
 until you say "go on".
 
 Leave that Claude Code session open and the computer awake. If either stops, open a new session and say
-`/software-factory:software-factory`: it goes on from its files and GitHub. When your plan's five-hour limit is reached, work
-stops, and it should go on by itself within about ten minutes after the limit is over. If it doesn't, type the same there.
+`/software-factory:software-factory`: it goes on from its files and GitHub. When your plan's five-hour limit is reached, or the
+connection is lost, work stops, and it should go on by itself within about ten minutes after that is over. If it doesn't, type
+the same there. When you stop it yourself, it stays stopped.
 
 ### Landing without asking
 

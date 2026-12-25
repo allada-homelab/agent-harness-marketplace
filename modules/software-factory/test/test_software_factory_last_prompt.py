@@ -51,7 +51,7 @@ def test_what_starts_a_worker_is_not_typed(types, world, load):
     assert types(prompt(load("workers").LEAD.format(key="EX-12", title="Say hello"))) is False
 
 
-def test_what_the_plugin_says_after_a_usage_limit_is_not_typed(types, world, load):
+def test_what_the_plugin_says_after_a_turn_that_broke_off_is_not_typed(types, world, load):
     world.state.mkdir()
     said = load("reads").GO_ON
     assert types(prompt(said)) is False

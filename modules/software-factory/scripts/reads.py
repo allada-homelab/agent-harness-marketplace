@@ -20,9 +20,10 @@ session reads however many are open, and in quiet mode only while a set goes on 
 and at any time, asks GitHub for the open pull requests (PRs) in place of the watcher's last look, and ends with the
 lines of `due` that the watcher has not said.
 
-**After a usage limit.** The watcher wakes its session by ending. While a usage limit of the plan holds, Claude Code
-refuses that turn, so nobody starts the watcher again, and after the reset it does not always go on by itself. This
-timer needs no turn of Claude's: `go_on` finds such a session, and `wake` gives it one.
+**After a turn that broke off.** The watcher wakes its session by ending. When that turn is refused by a usage limit of
+the plan, or ends with a lost connection or because the computer slept, nobody does what the watcher named, and Claude
+Code does not always go on by itself. This timer needs no turn of Claude's: `go_on` finds such a session, and `wake`
+gives it one, again and again until a turn ends well.
 
 What a part gives is saved as soon as it has finished: its items by items.py, the reviews by review_queue.py, the rest
 in reads.json. A part that fails keeps what its last good read gave, and never stops another. What a part gave goes
@@ -35,7 +36,6 @@ when the part is taken off, but not while nobody can say which parts are on (par
 `due` gives the watcher its lines, each while it holds: what somebody answered, while the PR that it is about is open;
 an entry that was left out; and a part that was not read for FAILING."""
 import argparse
-import fcntl
 import json
 import re
 import sys
@@ -60,10 +60,11 @@ import workers
 ROUNDS = 12      # how often a part may ask for calls in one read
 ALL = 120        # seconds after which it may ask for no more
 FAILING = 1800   # a part that was not read for this long is said
-GRACE = 300      # after a usage limit, a session that did nothing for this long does not go on by itself
+GRACE = 300      # a session whose turn broke off and that did nothing for this long does not go on by itself
 # hooks/last-prompt knows how this begins: the user didn't type it.
-GO_ON = ("The usage limit is over, and no software-factory watcher runs. Bring your picture up to date as in a new "
-         "session, act on what came in while the limit held, and start the watcher again.")
+GO_ON = ("Your last turn broke off: a usage limit, a lost connection or a sleep of the computer. Bring your picture up "
+         "to date as in a new session of the software factory, act on what came in, and start the watcher if none "
+         "runs.")
 # What Claude Code may give for a very long answer: a notice that names the file which holds it.
 SAVED = re.compile(r"(?:Error: result \(|<persisted-output>).*? saved to:? (/.*?\.txt)\.?\s", re.S)
 
@@ -257,14 +258,10 @@ def heard(limits):
 
 
 def go_on(session, now):
-    """GO_ON when a usage limit refused the last turn of this session, is over, and no watcher is there to wake it."""
-    with open(store.LOCK()) as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        except BlockingIOError:   # a watcher holds it as long as it runs
-            return ""
+    """GO_ON when the last turn of this session broke off, and the usage limit behind it, if there was one, is over.
+    Also while a watcher runs: what that has told once, it does not say again."""
     last = workers.last(session)
-    return GO_ON if last["resets"] and now > max(last["resets"], last["time"]) + GRACE else ""
+    return GO_ON if last["error"] and now > max(last["resets"], last["time"]) + GRACE else ""
 
 
 def main(argv):

@@ -116,10 +116,10 @@ test('a timer that comes round while a read goes on starts no second one', async
 })
 
 test('a session that a usage limit stopped is told to go on, once for each answer that says so', async ($, on) => {
-  const { clock, submitted } = serve(on, [{ said: '', wake: 'The usage limit is over' }, { said: '' }])
+  const { clock, submitted } = serve(on, [{ said: '', wake: 'Your last turn broke off' }, { said: '' }])
   await $.session.start(START)
   await clock.advance(PERIOD)
-  expect(submitted).toEqual(['The usage limit is over'])
+  expect(submitted).toEqual(['Your last turn broke off'])
   await clock.advance(PERIOD)
   expect(submitted.length).toBe(1)
 })

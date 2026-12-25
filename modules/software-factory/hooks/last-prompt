@@ -14,7 +14,7 @@ import store  # noqa: E402
 # alone and as Claude Code puts it.
 NOT_TYPED = ("<task-notification>", "Another Claude session sent a message", "<agent-message", "<cross-session-message",
              "[Cross-session idle notice]", "Factory worker ",
-             "The usage limit is over", "The software-factory plugin sent a message")
+             "Your last turn broke off", "The software-factory plugin sent a message")
 # A script's `claude -p`, as in nudge.py. A background session has the second one, and the user can type there.
 SCRIPTED = os.environ.get("CLAUDE_CODE_SESSION_ATTENDED") == "0" and "CLAUDE_JOB_DIR" not in os.environ
 

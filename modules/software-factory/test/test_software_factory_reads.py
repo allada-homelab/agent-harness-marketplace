@@ -607,25 +607,26 @@ def test_a_limit_that_says_no_time_is_left_out(desk, monkeypatch, capsys):
 
 @pytest.fixture
 def refused(desk, world, monkeypatch, capsys):
-    """A usage limit refused the last turn of the watcher's session, and is over since `ago` seconds. Then what the
-    session wrote, each as (type, seconds ago). Returns what reads.ts is told to submit."""
+    """A usage limit refused the last turn of the watcher's session, and is over since `ago` seconds; None: a lost
+    connection ended it. Then what the session wrote, each as (type, seconds ago) or with its text. Returns what
+    reads.ts is told to submit."""
     desk.clock.now = time.time()
     desk.store.LOCK().write_text("123\nsess-a")
     log = world.claude / "projects" / "-code" / "sess-a.jsonl"
     log.parent.mkdir(parents=True)
 
     def go(ago, *after, session="sess-a"):
-        limit = {"isApiErrorMessage": True, "quotaLimits": {"resetsAt": time.time() - ago}}
-        rows = [{"type": kind, "uuid": "u", "message": {"content": [{"type": "text", "text": "hi"}]}, **more,
-                 "timestamp": datetime.fromtimestamp(time.time() - when, UTC).isoformat()}
-                for kind, when, more in [("assistant", 3 * HOUR, limit), *((*said, {}) for said in after)]]
+        ended = {"isApiErrorMessage": True, **({} if ago is None else {"quotaLimits": {"resetsAt": time.time() - ago}})}
+        rows = [{"type": kind, "uuid": "u", "message": {"content": [{"type": "text", "text": (*text, "hi")[0]}]},
+                 **more, "timestamp": datetime.fromtimestamp(time.time() - when, UTC).isoformat()}
+                for more, (kind, when, *text) in [(ended, ("assistant", 3 * HOUR)), *(({}, one) for one in after)]]
         log.write_text("\n".join(map(json.dumps, rows)))
         return run(desk, monkeypatch, capsys, session).get("wake")
     return go
 
 
-def test_after_a_usage_limit_the_session_without_a_watcher_is_told_to_go_on(refused):
-    assert refused(6 * MINUTE).startswith("The usage limit is over")
+def test_after_a_usage_limit_the_session_is_told_to_go_on(refused):
+    assert refused(6 * MINUTE).startswith("Your last turn broke off")
     assert refused(6 * MINUTE, ("user", HOUR)), "a command that ended while the limit held woke nobody"
     assert refused(-MINUTE) is None, "the limit still holds"
     assert refused(6 * MINUTE, session="sess-b") is None, "another session is not the watcher's"
@@ -637,11 +638,23 @@ def test_a_session_that_goes_on_by_itself_is_left_alone(refused):
     assert refused(HOUR, ("user", 40 * MINUTE), ("assistant", 30 * MINUTE)) is None
 
 
-def test_while_a_watcher_runs_it_wakes_the_session_itself(refused, desk):
+def test_so_it_is_after_a_lost_connection_or_a_sleep_of_the_computer(refused):
+    assert refused(None)
+    assert refused(None, ("user", 2 * HOUR), ("assistant", HOUR)) is None, "it went on"
+
+
+def test_a_watcher_that_runs_does_not_keep_the_session_from_being_told(refused, desk):
+    """What that watcher has told once, it does not say again."""
     with open(desk.store.LOCK()) as held:
         fcntl.flock(held, fcntl.LOCK_EX)
-        assert refused(HOUR) is None
-    assert refused(HOUR)
+        assert refused(HOUR)
+
+
+@pytest.mark.parametrize("ago", [HOUR, None], ids=["after a limit", "after a lost connection"])
+@pytest.mark.parametrize("stopped", ["[Request interrupted by user]", "[Request interrupted by user for tool use]"])
+def test_a_session_whose_user_stopped_it_is_not_woken(refused, ago, stopped):
+    assert refused(ago, ("user", 2 * HOUR, "Go on"), ("user", HOUR, stopped)) is None
+    assert refused(ago, ("user", 2 * HOUR, stopped), ("user", HOUR, "<task-notification>")) is None
 
 
 def test_now_ends_with_the_lines_that_the_watcher_has_not_said(desk, world, monkeypatch, capsys):

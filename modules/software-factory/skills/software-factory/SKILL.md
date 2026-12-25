@@ -128,7 +128,7 @@ Make the `notify_when_idle` call of `start` for each one that is working.
 | a changed PR | find its stage above and take its next step now |
 | `may land without asking` | `software-factory alone`, then as `land` says |
 | `the set … is over` | what became of it, as `software-factory words set` says |
-| `The usage limit is over` | your turns were refused, and no watcher runs. Start it again, and look at what came in meanwhile |
+| `Your last turn broke off` | what that turn had begun, and what came in since. Start the watcher if none runs |
 | `worker <key> returned`, an idle notice, an agent that finished | [a hand-back](#who-does-the-work) |
 | `worker <key> stopped` or `failed` | the computer, the session or a usage limit ended it: `software-factory tell` it to go on |
 | `worker <key> waits` | a dialog that only the user can answer: an ask with its `claude attach <id>`; never answer it another way |
