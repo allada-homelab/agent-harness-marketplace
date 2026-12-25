@@ -30,11 +30,12 @@ With the draft open, make each of these true. Each needs an answer in your last 
 
 ## Your last message
 
-A build worker first clears its status and releases its claim:
+A build worker first clears its status and gives back the claim that its first prompt named, `ticket:…` or `pr:…`. As
+long as you hold it, the user does not hear that the draft is finished. An agent has none.
 
 ```
 switchboard doing ""
-switchboard lease ticket:<key> release --result "<the state reached>" --state "NOT checked"
+switchboard lease <your claim> release --result "<the state reached>" --state "NOT checked"
 ```
 
 Then **end your turn** with this as your last message, whatever your output style says. A question goes back the same
