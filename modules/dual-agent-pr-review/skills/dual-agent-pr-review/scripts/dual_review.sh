@@ -727,7 +727,8 @@ cmd_prepare() {
     || die "the two Claude reviewers are the same model ($claude_model, $second). Take another one for the first (--claude-model, or claude_model in the settings) or for the second (--peer sonnet --peer-model, or sonnet_model in the settings)"
 
   local run_dir="$RUNS_ROOT/$slug"
-  local wt="$WORKTREE_ROOT/${owner_repo##*/}/pr-${num}-review"
+  # A checkout of its own: another run of this PR may still be reading in its one.
+  local wt="$WORKTREE_ROOT/${owner_repo##*/}/pr-${num}-${slug: -15}-review" old
   mkdir -p "$run_dir"
   # A prepare that dies halfway leaves a run dir that looks like a run; config.env
   # is written last, so its absence marks the dir as a stub to remove.
@@ -777,7 +778,10 @@ cmd_prepare() {
   [[ -s "$run_dir/diff.patch" ]] || die "PR diff is empty — wrong PR, or no permission to read it"
   git -C "$src_repo" -c core.quotePath=false -c diff.orderFile=/dev/null diff --name-only -M "$merge_base" "$head_oid" > "$run_dir/changed_files.txt"
 
-  git -C "$src_repo" worktree remove --force "$wt" 2>/dev/null || true
+  # What an unfinished run of this PR left a day ago. Should that run go on, `next` makes it again.
+  while IFS= read -r old; do
+    git -C "$src_repo" worktree remove --force "$old" 2>/dev/null || rm -rf "${old:?}"
+  done < <(find "${wt%/*}" -maxdepth 1 -name "pr-${num}-*review*" -mmin +1440 2>/dev/null)
   # hooksPath is redirected because repos commonly run a dependency sync on
   # post-checkout; a read-only review worktree does not need one.
   git -C "$src_repo" -c core.hooksPath=/dev/null worktree add -q --detach "$wt" "$head_oid" \
@@ -844,7 +848,6 @@ $above
   fi
 
   local context_note="" linked
-  rm -rf "${wt:?}-linked"
   linked=$(checkout_linked "$owner_repo" "$src_repo" "$wt-linked" "$meta")
   if [[ -n "$linked" ]]; then
     find "$wt-linked" -mindepth 1 -maxdepth 1 >> "$run_dir/context_repos.txt"

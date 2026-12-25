@@ -30,7 +30,7 @@ def test_the_file_sets_the_models_the_texts_and_the_folders(world):
     out = review(world)
     config = (world.run / "config.env").read_text()
     assert "CLAUDE_MODEL=big-1\nCLAUDE_EFFORT=low\nPEER=sonnet\nPEER_MODEL=sonnet-1\nPEER_EFFORT=max\n" in config
-    assert f"WORKTREE={world.env['HOME']}/checkouts/shop/pr-7-review\n" in config
+    assert f"WORKTREE={world.env['HOME']}/checkouts/shop/pr-7-" in config
     assert "first reviewer: big-1/low" in out and "second reviewer: sonnet-1/max" in out
     assert world.posted["comments"][0]["body"] == "[Robot] **[Blocking · correctness]** This breaks."
     assert world.posted["body"].endswith("checked against the code.\n> I read it again myself.")

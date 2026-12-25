@@ -189,6 +189,10 @@ class World:
     def run(self):
         return max((self.root / "runs").iterdir())
 
+    def checkout(self, run):
+        """Where the reviewers of a run read the code."""
+        return Path(re.search(r"^WORKTREE=(.+)$", (run / "config.env").read_text(), re.M)[1])
+
     def pairs(self, *same, **more):
         (self.run / "pairs.json").write_text(json.dumps({"same": same, **more}))
 
@@ -670,13 +674,33 @@ def test_an_unfinished_run_is_found_and_taken_over(decided):
 def test_a_checkout_that_was_tidied_away_is_made_again(world):
     world.found([finding("CC-1")], [finding("SN-1", line=2)])
     world.call("start", URL)
-    checkout = next((world.root / "wt").rglob("app.txt")).parent
+    checkout = world.checkout(world.run)
     shutil.rmtree(checkout)
     world.pairs()
     world.argue(2, "claude", verdict("SN-1", "CONFIRM", "blocking"))
     world.argue(2, "peer", verdict("CC-1", "CONFIRM", "blocking"))
     assert "Your step: decide" in world.call("next", world.run)
     assert (checkout / "app.txt").read_text().startswith("one\n")
+
+
+def test_two_runs_of_a_pr_read_their_own_commit(decided):
+    first = decided.run
+    decided.push("zero\n" + "".join(f"{n}\n" for n in range(2, 41)))
+    decided.call("start", URL)
+    old, new = decided.checkout(first), decided.checkout(decided.run)
+    assert (old / "app.txt").read_text().startswith("one\n") and (new / "app.txt").read_text().startswith("zero\n")
+    decided.call("finish", first, "--no-post")
+    assert not old.exists() and new.exists(), "finish takes only its own"
+
+
+def test_what_an_unfinished_run_left_a_day_ago_is_taken_away(decided):
+    checkout = decided.checkout(decided.run)
+    linked = Path(f"{checkout}-linked")
+    linked.mkdir()
+    for folder in (checkout, linked):
+        os.utime(folder, (0, 0))
+    decided.call("start", URL)
+    assert not checkout.exists() and not linked.exists() and decided.checkout(decided.run).exists()
 
 
 @pytest.mark.parametrize("age, newer", [("20200101-000000", False), (None, True)])

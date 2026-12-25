@@ -406,7 +406,7 @@ def linked(world):  # noqa: F811
 
 def test_a_linked_pr_is_read_at_its_own_commit(linked):
     out = linked.call("start", URL)
-    folder = linked.root / "wt/shop/pr-7-review-linked/till-3"
+    folder = Path(f"{linked.checkout(linked.run)}-linked/till-3")
     prompt = (linked.run / "round1/claude.prompt.md").read_text()
     assert f"- `{folder}`: acme/till#3 at {linked.till}, open: the guard" in prompt and prompt.count("acme/till#3 at") == 1
     assert "No other repository is available" not in prompt and "NOT at a revision matched" not in prompt
@@ -430,7 +430,7 @@ def test_a_stranger_cannot_have_another_repository_read(linked):
     linked.pull(isCrossRepository=True)
     out = linked.call("start", URL)
     assert "none for a PR from a fork: acme/till#3 acme/till#4" in out
-    assert "acme/till#3 at" not in (linked.run / "round1/claude.prompt.md").read_text() and not (linked.root / "wt/shop/pr-7-review-linked").exists()
+    assert "acme/till#3 at" not in (linked.run / "round1/claude.prompt.md").read_text() and not Path(f"{linked.checkout(linked.run)}-linked").exists()
 
 
 def test_a_named_checkout_stands_beside_a_linked_pr(linked):
