@@ -520,6 +520,14 @@ def test_the_users_own_pr_gets_a_fix_list(decided):
     assert decided.posted is None and "Posted: nothing: it is the user's own PR" in decided.ledger
 
 
+def test_the_fix_list_holds_what_a_comment_says_already(decided):
+    decided.pull(author={"login": "me"})
+    shutil.copy(decided.root / "gh/pr.json", decided.run / "pr.json")
+    decided.decide(**{"CC-1": blocking(thread="https://example.test/c1")})
+    out = decided.call("finish", decided.run)
+    assert "- **Blocking** app.txt:1: title CC-1" in out and "Nothing to fix" not in out
+
+
 def test_no_post_shows_the_draft_until_the_user_asks_for_it(world):
     world.found([finding("CC-1"), finding("CC-2", line=2)])
     world.argue(2, "peer", verdict("CC-1", "CONFIRM", "blocking"), verdict("CC-2", "CONFIRM", "blocking"))
