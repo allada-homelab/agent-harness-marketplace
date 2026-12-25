@@ -222,7 +222,7 @@ PULLS = {"hello#8": {"url": "https://github.com/octocat/hello/pull/8", "tickets"
 
 
 def open_pulls(desk, **rows):
-    """open_pulls(desk, hello_8=["EX-12"]): the watcher has hello#8, of EX-12. A branch in place of the items: of none."""
+    """open_pulls(desk, hello_8=["EX-12"]): the watcher has hello#8, of EX-12. A branch in place of items: of none."""
     desk.world.state.mkdir(exist_ok=True)
     (desk.world.state / "watch-state.json").write_text(json.dumps({name.replace("_", "#"): {
         "url": f"https://github.com/octocat/hello/pull/{name[6:]}", "tickets": its if isinstance(its, list) else [],
@@ -385,6 +385,15 @@ def test_a_command_that_ends_after_the_report_does_not_hide_it(desk):
                            ("p3", "`sleep` has ended", "task-notification"), ("a4", "Nothing to do", None)):
         desk.wrote("EX-12", uuid, text, **({"type": "user", "origin": {"kind": by}} if by else {}))
     assert desk.run("report", "EX-12") == (0, "It is pushed\n\nNothing to do")
+
+
+def test_a_stop_hook_after_the_report_does_not_hide_it(desk):
+    """Such a message has no `origin`."""
+    desk.rows(desk.row())
+    desk.wrote("EX-12", "a1", "It is pushed. Question: A or B?")
+    desk.wrote("EX-12", "h1", "", type="user", isMeta=True, message={"content": "Stop hook feedback: save it"})
+    desk.wrote("EX-12", "a2", "Saved nothing.")
+    assert desk.run("report", "EX-12") == (0, "It is pushed. Question: A or B?\n\nSaved nothing.")
 
 
 def test_a_second_dialog_is_news_and_no_report_silences_one(desk):
