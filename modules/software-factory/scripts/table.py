@@ -423,18 +423,16 @@ def text(settings, repo=None):
     paths = {file: folder() / file for file in FILES}
     facts_of = {f"parts/{name}/repos.toml": path / "repos.toml" for name, path in part_folders().items()}
     link = {file: _link(path) for file, path in (paths | facts_of).items()}
-    mistakes = [*settings.mistakes, *parts.wrong(settings)]
+    mistakes = parts.mistakes(settings)
     if repo:
         mistakes = about(repo, mistakes)
-        held, wrong = facts.held(repo, settings)
-        blocks = ["\n".join(_repo(repo, settings, held, link))]
+        blocks = ["\n".join(_repo(repo, settings, facts.held(repo, settings)[0], link))]
     else:
-        wrong = [m.text for m in facts.mistakes(settings)]
         blocks = [HOW, *("\n".join(_setting(s, _now(s, settings, link))) for s in SETTINGS),
                   "\n".join(_words(settings)), "\n".join(_parts(settings))]
-    if wrong := [*(m.text for m in mistakes), *wrong]:
+    if mistakes:
         blocks.append("\n".join(["Mistakes, to be mended. Until then nothing happens without asking you: in the repos "
-                                 "that one names, or in all when it names none.", *(f"- {said}" for said in wrong)]))
+                                 "that one names, or in all when it names none.", *(f"- {m.text}" for m in mistakes)]))
     places = [f"{file}: {path}{link[file]}{'' if os.path.exists(path) else ' (not there yet)'}"
               for file, path in paths.items()]
     return "\n\n".join([*blocks, "\n".join(["The files:", *places])])

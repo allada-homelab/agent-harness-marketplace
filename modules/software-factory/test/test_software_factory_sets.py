@@ -157,15 +157,17 @@ def test_a_pr_without_a_link_goes_by_its_own_push_alone(sets, pr, ago, world):
 
 
 @pytest.fixture
-def claimed(sets, load, pr, world, monkeypatch):
+def claimed(sets, load, pr, world, monkeypatch, ago):
     """claimed("ticket:EX-1", "factory: 5 finish"): who that claim puts on hello#7, a pull request of EX-1 on the branch
-    of the ask `dark-mode`."""
+    of the ask `dark-mode`. It was pushed four minutes ago."""
     monkeypatch.setattr(load("items"), "known", lambda: {"EX-1": {}, "EX-2": {}})
 
     def make(name, purpose="factory: 5 finish · hello", alive=True):
         claim = {"purpose": purpose, "holder": "hello-1", "alive": alive}
         monkeypatch.setattr(load("tools"), "claims", lambda now: {name: claim})
-        one = pr(7, body="Part of EX-1", headRefName="feat/dark-mode")
+        one = pr(7, body="Part of EX-1", headRefName="feat/dark-mode", pushed=ago(4))
+        assert sets.busy([one], {}, world.now)[one["url"]] == (
+            sets.claimed([one], world.now).get(one["url"]) or "pushed 4 minutes ago")
         return sets.claimed([one, pr(8)], world.now).get(one["url"])
     return make
 

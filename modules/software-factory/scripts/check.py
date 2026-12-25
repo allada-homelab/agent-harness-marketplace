@@ -7,7 +7,6 @@ import shutil
 import subprocess
 from pathlib import Path
 
-import facts
 import my_prs
 import parts
 import settings
@@ -88,7 +87,7 @@ def files(mine):
                                  f"{', '.join(every)}. Correct the name, or take them out"))
         elif heading == "[part.*]" and name not in mine.parts:
             found.append((True, f"{file}: the lines under [part.{name}] wait until that part is on"))
-    for mistake in (*mine.mistakes, *facts.mistakes(mine), *parts.wrong(mine)):
+    for mistake in parts.mistakes(mine):
         found.append((False, f"{mistake.text}. `/software-factory:settings` helps to mend it"))
     return found
 

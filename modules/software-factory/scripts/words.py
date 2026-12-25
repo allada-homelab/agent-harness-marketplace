@@ -67,7 +67,7 @@ def of(step, repo, setup, key=None, url=None):
     groups = [name for name, repos in setup.groups.items() if fits(repo, repos)]
     steps = WORKER if step == WORKER[-1] else (step,)
     words = {one: words_for(one, theirs, groups, setup) for one in steps}
-    wrong = [*(m.text for m in about(repo, (*setup.mistakes, *parts.wrong(setup)))), *its["wrong"]]
+    wrong = [m.text for m in about(repo, parts.mistakes(setup))]
 
     blocks = []
     if off(step, repo, setup):
@@ -115,7 +115,7 @@ def on_github(repo, url):
 def trackers_of(key, ticket, setup):
     """The parts whose words are about the item: the one that lists it; for an item that no read has listed those that
     write a key like this one; without an item every part that lists items."""
-    lists = [part for part in parts.active(setup) if "items" in part.toml.get("read", {}).get("gives", ())]
+    lists = parts.giving(setup, "items")
     if ticket:
         return [part for part in lists if part.name == ticket["part"]]
     if key:

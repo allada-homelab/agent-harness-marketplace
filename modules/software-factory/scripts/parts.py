@@ -16,6 +16,7 @@ from datetime import date
 from pathlib import Path
 from typing import NamedTuple
 
+import facts
 import names
 import ship
 import table
@@ -76,6 +77,11 @@ def active(settings):
     return [part for part, faults in _on(settings) if not faults]
 
 
+def giving(settings, what):
+    """Those of them whose reader gives `items` or `reviews`."""
+    return [part for part in active(settings) if what in part.toml.get("read", {}).get("gives", ())]
+
+
 def wrong(settings):
     """A Mistake for each thing that keeps a part from running, and for each repo that leans on a part that is off or
     can't do what it is named for."""
@@ -93,12 +99,17 @@ def wrong(settings):
             return "has no live check. Name one that has"
         return ""
     for file, tables in settings.tables:
-        for repo, facts in tables.items():
-            named = {word: name for word in ("ask", "live") if table.is_part(name := facts.get(word))}
+        for repo, its in tables.items():
+            named = {word: name for word in ("ask", "live") if table.is_part(name := its.get(word))}
             out += [Mistake(f"{file}, [repo.{table.toml(repo)}]: `{table.line(word, name)}` does nothing, because the "
                             f"part {name} {why}, or take this line out", (repo,))
                     for word, name in named.items() if (why := why_not(word, name))]
     return out
+
+
+def mistakes(settings):
+    """Everything that is wrong in the settings: in the two files, in a [repo.*] table, and with a part."""
+    return [*settings.mistakes, *facts.mistakes(settings), *wrong(settings)]
 
 
 def counts(settings):

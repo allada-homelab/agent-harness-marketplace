@@ -127,7 +127,7 @@ def text(now):
     setup, state = settings.load(), items.read() or items.BEFORE
     known = items.known(state)
     tickets = {key: t for key, t in state["tickets"].items() if not items.finished(t)}
-    readers = [part for part in parts.active(setup) if "items" in part.toml.get("read", {}).get("gives", ())]
+    readers = parts.giving(setup, "items")
     prs = my_prs.search(setup)
     repos = {pr["repo"] for pr in prs}
     claims, on_branch, nobody_knows = at_work(now, known, repos)
@@ -182,7 +182,7 @@ def text(now):
             t["due"] or "", ", ".join(f"[{pr['ref']}]({pr['url']}) {ready(pr)}" for pr in linked), cell(action),
             f"{who}{on(linked, key)}", cell(", ".join(stops))])
 
-    mistakes = [f"- {m.text}" for m in (*setup.mistakes, *facts.mistakes(setup), *parts.wrong(setup))]
+    mistakes = [f"- {m.text}" for m in parts.mistakes(setup)]
     blocks = ["\n".join(["Mistakes in your settings:", *mistakes])] if mistakes else []
     blocks += [*not_fresh(readers, now), *filter(None, [nobody_knows])]
     head = ("Item", "Status", "Priority", "Due", "PRs", "Next", "Who", "Waits for")

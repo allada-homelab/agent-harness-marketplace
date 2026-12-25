@@ -87,9 +87,9 @@ def marks(pr):
     return found
 
 
-def look(pr, prs, settings, open_sessions, claimed, aside, now):
+def look(pr, prs, settings, at_work, aside):
     """A copy of the PR with its section and all the list says about it but `ok`, which depends on the other rows.
-    `claimed` and `aside`: what sets.claimed and pauses.set_aside say of it."""
+    `at_work` and `aside`: what sets.busy and pauses.set_aside say of it."""
     its = facts.of(pr["repo"], settings, pr["marker"])
     action = my_prs.next_action(pr, its)
     would = section_of(action)
@@ -99,7 +99,7 @@ def look(pr, prs, settings, open_sessions, claimed, aside, now):
           "finished": would == "drafts",
           "wrong": bool(its["wrong"]) or any(m.repos and fits(pr["repo"], m.repos) for m in settings.mistakes),
           "sha": pr["headRefOid"], "base": pr["baseRefName"], "draft": pr["isDraft"], "deploys": deploys(pr, its["deploys"]),
-          "brings": sets.brings(pr, prs), "at_work": claimed or sets.at_work(pr, prs, open_sessions, now),
+          "brings": sets.brings(pr, prs), "at_work": at_work,
           "aside": "; ".join(why for why, _ in aside), "no_review": tools.no_review(pr, its)}
     return {**pr, "marks": marks(pr)}
 
@@ -123,12 +123,11 @@ def in_order(shared):
 def build(prs, settings, open_sessions, now, old=False):
     """The rows of `prs`, numbered through all sections. `old`: also those not pushed for a week."""
     rows, found = Rows(), {section: [] for section in SECTIONS}
-    claimed, aside = sets.claimed(prs, now), pauses.set_aside(prs, now)
+    busy, aside = sets.busy(prs, open_sessions, now), pauses.set_aside(prs, now)
     shown = [pr for pr in prs if not sets.hidden(pr, settings)]
     rows.hidden = len(prs) - len(shown)
     with ThreadPoolExecutor() as pool:   # GitHub is asked for the diff of each one that was reviewed
-        looked = pool.map(lambda pr: look(pr, prs, settings, open_sessions, claimed.get(pr["url"]),
-                                          aside.get(pr["url"], ()), now), shown)
+        looked = pool.map(lambda pr: look(pr, prs, settings, busy[pr["url"]], aside.get(pr["url"], ())), shown)
     for pr in looked:
         if pr["section"] != "merge" and not old and now - datetime.fromisoformat(pr["pushed"]).timestamp() > WEEK:
             rows.old += 1
@@ -184,7 +183,7 @@ def lines(row):
 
 def text(rows, settings, now):
     """The whole list as Markdown."""
-    mistakes = [*settings.mistakes, *parts.wrong(settings), *facts.mistakes(settings)]
+    mistakes = parts.mistakes(settings)
     blocks = ["\n".join(["Mistakes in your settings:", *(
         f"- {m.text}{'' if m.repos or m.lands else '. Nothing lands until it is mended'}" for m in mistakes)])
     ] if mistakes else []

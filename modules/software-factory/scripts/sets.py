@@ -85,6 +85,12 @@ def claimed(prs, now):
     return found
 
 
+def busy(prs, open_sessions, now):
+    """{url: why somebody seems to be at work on it, in words, or ""} for each of `prs`, the whole list."""
+    by_claim = claimed(prs, now)
+    return {pr["url"]: by_claim.get(pr["url"]) or at_work(pr, prs, open_sessions, now) for pr in prs}
+
+
 def brings(pr, prs):
     """Refs of the other open PRs whose commits a merge of `pr` would land too, all of them or some. A PR that lies
     whole inside another one brings nothing of it. When each has commits of its own beside the shared ones, both name

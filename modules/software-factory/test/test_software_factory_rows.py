@@ -30,14 +30,13 @@ def rows(load, world, settings, monkeypatch):
 
     neighbours = {
         "my_prs": SimpleNamespace(next_action=lambda pr, facts: pr.get("_action", MERGE)),
-        "facts": SimpleNamespace(of=facts_of, mistakes=lambda mine: mine.wrong_facts),
+        "facts": SimpleNamespace(of=facts_of),
         "tools": SimpleNamespace(no_review=lambda pr, facts: pr.get("_no_review", False)),
-        "parts": SimpleNamespace(wrong=lambda mine: mine.wrong_parts),
+        "parts": SimpleNamespace(mistakes=lambda mine: [*mine.mistakes, *mine.wrong_facts, *mine.wrong_parts]),
         "pauses": SimpleNamespace(set_aside=lambda prs, now: {pr["url"]: [(pr["_aside"], "")] for pr in prs
                                                               if "_aside" in pr}),
         "sets": SimpleNamespace(brings=lambda pr, prs: pr.get("_brings", []),
-                                claimed=lambda prs, now: {pr["url"]: pr.get("_claimed") for pr in prs},
-                                at_work=lambda pr, prs, open_sessions, now: pr.get("_at_work", ""),
+                                busy=lambda prs, open_sessions, now: {pr["url"]: pr.get("_at_work", "") for pr in prs},
                                 left_alone=lambda pr, mine: pr.get("_left", False),
                                 hidden=lambda pr, mine: pr.get("_hidden", False)),
     }
@@ -182,7 +181,6 @@ def test_a_shared_row_says_once_what_all_its_prs_say(to_know, pr, settings):
     ("no checks", {"commits": {"nodes": [{"commit": {"statusCheckRollup": None}}]}}),
     ("no review", {"_no_review": True}),
     ('session "blue" is on it', {"_at_work": 'session "blue" is on it'}),
-    ('session "hello-1" is on it', {"_claimed": 'session "hello-1" is on it', "_at_work": "pushed 4 minutes ago"}),
     ("paused until 12-26", {"_aside": "paused until 12-26"}),
     ('first read @mona: "rename it"', {"approval": ['@mona: "rename it"']}),
 ])
@@ -311,7 +309,7 @@ def test_a_merge_with_nothing_against_it_is_ok(saved, pr):
 
 @pytest.mark.parametrize("against", [
     {"_action": DRAFT, "isDraft": True}, {"_action": RED}, {"_left": True}, {"_at_work": "busy"}, {"_no_review": True},
-    {"_brings": ["hello#9"]}, {"_aside": "on hold"}, {"_claimed": 'session "hello-1" is on it'},
+    {"_brings": ["hello#9"]}, {"_aside": "on hold"},
 ])
 def test_the_green_ones_leave_out(saved, pr, against):
     assert saved(pr(**against), pr(9, _action=RED))["hello#7"]["ok"] is False

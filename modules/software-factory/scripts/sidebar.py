@@ -68,7 +68,6 @@ import time
 from datetime import date, datetime, timedelta
 from glob import glob
 
-import facts
 import items
 import live
 import names
@@ -436,11 +435,6 @@ def pulse(looked, text, held, clones, hushed):
         yield {"text": f"quiet since {datetime.fromtimestamp(hushed):%H:%M}"}
 
 
-def giving(setup, what):
-    """The names of the parts that are on and give `items` or `reviews`."""
-    return [part.name for part in parts.active(setup) if what in part.toml.get("read", {}).get("gives", ())]
-
-
 def reviews(prs, now, repos):
     """The rows of what review_queue.py has `listed`."""
     order = {"open": 0, "again": 0, "unchecked": 1, "reviewed": 2}
@@ -560,7 +554,7 @@ def current(now, state=None, missed=None):
             first=True)
     if wrong := mistakes(text, order):
         ask(row(key="user.md", what="; ".join(wrong)), None, 0, first=True)
-    if unread := [*mine.mistakes, *facts.mistakes(mine), *parts.wrong(mine)]:
+    if unread := parts.mistakes(mine):
         some = "" if any(m.repos is None for m in unread) else " in some repos"
         ask(row(key="settings", what=f"nothing starts by itself{some} until this is mended: "
                                      f"{'; '.join(m.text for m in unread)}"), None, 0, first=True)
@@ -877,8 +871,8 @@ def current(now, state=None, missed=None):
     def may_start(r, kind):
         """Whether a worker takes this row by itself. The row of an item that has a PR has the PR's key."""
         rec = tickets.get(r["key"])
-        return bool(rec and r.get("tags") == START_TAGS[kind] and rec["state"] == "open" and rec["trusted"]
-                    and not rec.get("rests") and rec["mine"] is not False and mine.lists(rec["repo"])
+        return bool(rec and r.get("tags") == START_TAGS[kind] and rec["state"] == "open"
+                    and not only_on_a_go(rec) and mine.lists(rec["repo"])
                     and r["key"] not in taken and not reads.get(rec["part"], {}).get("error")
                     and not (settings.about(rec["repo"], unread) if rec["repo"] else unread))
 
@@ -894,11 +888,11 @@ def current(now, state=None, missed=None):
              "next": upcoming, "agents": agents, "waiting": waiting, "coming": times[:COMING],
              "pulse": [*pulse(looked, text, held, mine.clones, hushed)],
              "folds": [{"id": name, "label": labels[name], "rows": rows} for name, rows in folds.items() if rows]}
-    if {key for key, rec in every.items() if rec} - tickets.keys() or (not state and giving(mine, "items")):
+    if {key for key, rec in every.items() if rec} - tickets.keys() or (not state and parts.giving(mine, "items")):
         board["tagsNote"] = "tags stale"
     if queue is not None:
         board["reviews"] = reviews(queue, now, repos)
-        oldest = min((reads.get(name, {}).get("read") or 0 for name in giving(mine, "reviews")), default=now)
+        oldest = min((reads.get(part.name, {}).get("read") or 0 for part in parts.giving(mine, "reviews")), default=now)
         if now - oldest > items.STALE:
             board["reviewsNote"] = f"read {age(now - oldest)} ago" if oldest else "never read"
     drawn = [*(r for rows in sections for r in rows), *later, *board["coming"], *board.get("reviews", ())]

@@ -16,7 +16,7 @@ def computer(load, world):
         pass
 
     mine = SimpleNamespace(groups={"personal": ("octocat/*",)}, on=("personal",), mistakes=(), parts=(), lines=())
-    here = SimpleNamespace(mine=mine, prs={"personal": [{}, {}, {}]}, wrong_facts=[], parts=[], wrong_parts=[],
+    here = SimpleNamespace(mine=mine, prs={"personal": [{}, {}, {}]}, parts=[], wrong=[],
                            searched=[], Fail=Fail, world=world)
 
     def search(settings, group=None):
@@ -42,9 +42,8 @@ def computer(load, world):
         for name, holds in {"settings": {"load": lambda: mine, "folder": lambda: world.config,
                                          "state": lambda: world.state, "FILES": ("user.toml", "account.toml"),
                                          "part_folders": lambda: {"linear": world.tmp, "slack": world.tmp}},
-                            "facts": {"mistakes": lambda settings: here.wrong_facts},
                             "parts": {"active": lambda settings: here.parts,
-                                      "wrong": lambda settings: here.wrong_parts},
+                                      "mistakes": lambda settings: [*mine.mistakes, *here.wrong]},
                             "ship": {**vars(load("ship")), "Fail": Fail}, "my_prs": {"search": search}}.items():
             stand_in = ModuleType(name)
             vars(stand_in).update(holds)
@@ -168,8 +167,7 @@ def test_a_pr_flow_too_old_to_land_the_named_commit_is_not_well(computer):
 def test_every_mistake_in_the_files_is_a_line_with_the_way_out(computer):
     computer.github(octocat=SEES)
     computer.mine.mistakes = (mistake("user.toml: [on] leaves is not a setting"),)
-    computer.wrong_facts = [mistake('account.toml: [repo."octocat/hello"] review = 7')]
-    computer.wrong_parts = [mistake("there is no part slak")]
+    computer.wrong = [mistake('account.toml: [repo."octocat/hello"] review = 7'), mistake("there is no part slak")]
     lines, well = computer.lines()
     assert not well
     first, second, third = wrong(lines)
