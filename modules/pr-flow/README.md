@@ -173,21 +173,28 @@ number or URL (`pr-flow watch 42`). On main without a PR named, it refuses and n
   asked (`compare/<branch>...<commit>`, so it works from a fork's or another repo's checkout) whether the branch
   has the commit the PR became. If not after five reads, or if GitHub does not say, the verdict is `not-landed`
   (18) and the worktree stays; `watch --merge` run again asks again. A PR that merged into another branch
-  before the watch began ends there too.
+  before the watch began ends there too. A plain `watch` ends `merged` for it, prints the branch it went into and
+  removes the worktree.
 - **What comes along**: a branch that had another PR's branch merged into it, or was built on one, lands that PR's
-  change too. Before a merge, and before a draft is marked ready for one, `watch` looks for other open PRs whose
-  newest commit is among the commits that would land, and ends `brings-others` (19) unless `--with <number|url>`
-  names each of them. A mention in the PR's text is no permission: "stacked on #8" names #8 as well. If GitHub cannot be
-  asked, it exits 2 and merges nothing. A plain `green` lists the same PRs. Not seen: a PR that got more commits
-  since its branch was merged in, of which only the older ones land.
+  change too. With a merge flag, `watch` looks for other open PRs whose newest commit is among the commits that would
+  land, at the first look at each head and again before the merge, and ends `brings-others` (19) unless
+  `--with <number|url>...` names each of them. A PR at the very same commit is the same change and does not count. If
+  GitHub cannot be asked, it exits 2 and merges nothing. A plain `green` lists the same PRs. Not seen: a PR that got more
+  commits since its branch was merged in, of which only the older ones land.
 - **Sync hints**: conflict and behind-base hints name the `pr-flow sync` command, with `--rebase` (and the
   user's go) on rebase-only repos and stacked branches.
 - **A named commit**: `--merge --head <sha>` merges only the commit that was reviewed or approved, or a newer one
   that makes the same change: only the base was merged in since, or the branch was rebased. `watch` merges what
   the newer one has of the base into the named one, and git has to get the same files without a conflict. So a
-  conflict that somebody resolved is a new change, and a reworded message is not. With any other commit on the PR it
-  exits 2 and merges nothing, as it does when the two cannot be compared. A commit that this clone does not have is
-  fetched from origin, which takes its whole id.
+  conflict that somebody resolved is a new change, and a reworded message is not. Nor is a commit that was reverted
+  again, and then both land. With any other commit on the PR it exits 2 and merges nothing, as it does when the two
+  cannot be compared. A commit that this clone does not have is fetched from origin, which takes its whole id.
+- **A named commit of a stacked PR**: what the PRs below it held is not part of the change. A PR below can land
+  without a file that review took out, or be closed or reverted, and this branch may still hold that file; then the
+  go does not cover it. GitHub tells which branches the PR targeted before, and what those branches held, also before
+  a force-push; `gh pr list` adds the PRs that merged into the base. When nothing tells what such a branch held, it
+  exits 2. Not seen: commits pushed to the lower branch after its PR merged, once that branch is gone. The named commit
+  itself always counts, even if the PR targets another branch now.
 
 ## Sync
 

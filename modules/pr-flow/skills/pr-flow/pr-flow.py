@@ -26,7 +26,6 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import quote
 
 GH = os.environ.get("PR_FLOW_GH", "gh")
 GIT = os.environ.get("PR_FLOW_GIT", "git")
@@ -1210,19 +1209,18 @@ def default_branch(cwd, pr):
 def compare(cwd, pr, branch, commit, jq):
     """What GitHub says of `commit` beside `branch` in `pr`'s own repo; origin here can be a fork, or another repo."""
     owner, repo = pr_owner_repo(pr)
-    return gh("api", "--paginate", f"repos/{owner}/{repo}/compare/{quote(branch)}...{commit}?per_page=100", "--jq", jq, cwd=cwd)
+    return gh("api", "--paginate", f"repos/{owner}/{repo}/compare/{branch}...{commit}?per_page=100", "--jq", jq, cwd=cwd)
 
 
 def brought_along(cwd, pr, base):
     """The other open PRs whose newest commit a merge of `pr` into `base` lands, so that their change goes in with it."""
     owner, repo = pr_owner_repo(pr)
-    head = pr["headRefOid"]
-    lands = set(compare(cwd, pr, base, head, ".commits[].sha").split())
+    # A PR at this very commit, as a backport is, makes the same change and not another one.
+    lands = set(compare(cwd, pr, base, pr["headRefOid"], ".commits[].sha").split()) - {pr["headRefOid"]}
     rows = json.loads(gh("pr", "list", "-R", f"{owner}/{repo}", "--state", "open", "--limit", "1000", "--json",
-                         "number,url,title,headRefOid,baseRefName", cwd=cwd))
-    # A PR that takes this very commit to another branch, as a backport does, is the same change and not another one.
-    return [r for r in rows if r["number"] != pr["number"] and r["headRefOid"] in lands
-            and (r["headRefOid"] != head or r["baseRefName"] == base)]
+                         "number,url,title,headRefOid", cwd=cwd))
+    # By number too: right after a push the list can still have this PR at its commit before that.
+    return [r for r in rows if r["headRefOid"] in lands and r["number"] != pr["number"]]
 
 
 def landed(cwd, pr, branch):
@@ -1508,13 +1506,44 @@ def three_way(root, base, ours, theirs):
     return tree, [name for name in files if name] or ["a moved or renamed directory"] * p.returncode
 
 
+TARGETED_Q = ("query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){timelineItems(last:100,"
+              "itemTypes:[BASE_REF_CHANGED_EVENT,AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT]){nodes{... on BaseRefChangedEvent"
+              "{was:previousRefName}... on AutomaticBaseChangeSucceededEvent{was:oldBase}}}}}}")
+HELD_Q = ("query($o:String!,$r:String!,$b:String!){repository(owner:$o,name:$r){pullRequests(headRefName:$b,last:20){nodes{"
+          "isCrossRepository headRefOid timelineItems(last:100,itemTypes:[HEAD_REF_FORCE_PUSHED_EVENT]){nodes{"
+          "... on HeadRefForcePushedEvent{beforeCommit{oid}}}}}}}}")
+
+
+def held_below(cwd, pr, base):
+    """The newest commits, now and before each force-push, of `base` and of every branch that `pr` targeted before it."""
+    owner, repo = pr_owner_repo(pr)
+
+    def ask(query, *args):
+        return graphql(cwd, query, "-f", f"o={owner}", "-f", f"r={repo}", *args)["repository"]
+    held = []
+    before = ask(TARGETED_Q, "-F", f"n={pr['number']}")["pullRequest"]["timelineItems"]["nodes"]
+    for branch in dict.fromkeys([base, *(e["was"] for e in before)]):
+        prs = [p for p in ask(HELD_Q, "-f", f"b={branch}")["pullRequests"]["nodes"] if not p["isCrossRepository"]]
+        now = origin_commit(cwd, branch)
+        if not (now or prs):
+            raise Fail(f"it targeted {branch} before, and nothing tells what that branch held, so it needs a new go")
+        held += [*filter(None, [now]), *(p["headRefOid"] for p in prs),
+                 *(e["beforeCommit"]["oid"] for p in prs for e in p["timelineItems"]["nodes"])]
+    return held
+
+
 def same_change(cwd, pr, base, agreed, head):
     """Whether the commit `head` changes what `agreed` does and nothing else: `base` was merged in since, or it was rebased. It
-    is so when git, merging what `head` has of `base` into `agreed`, gets the very files of `head` and no conflict."""
-    for commit in (agreed, head):
-        if not commit_of(cwd, commit):   # pushed from elsewhere; GitHub also serves one that a force-push left behind
-            git("fetch", "-q", "origin", commit, cwd=cwd)
+    is so when git, merging what `head` has of `base` into `agreed`, gets the very files of `head` and no conflict. The commits
+    of a PR below this one count as in `base`: `agreed` holds them, but they are not its change, and they can have landed
+    under other ids, without a part that was taken out, or not at all."""
+    below = held_below(cwd, pr, base)
+    if missing := [c for c in (agreed, head, *below) if not commit_of(cwd, c)]:   # GitHub also serves what a force-push left behind
+        git("fetch", "-q", "origin", *missing, cwd=cwd)
     onto = compare(cwd, pr, base, head, ".merge_base_commit.sha").split()[0]
+    below += filter(None, [merged_part(cwd, base, agreed, onto)[0]])
+    onto = git("-c", "user.name=pr-flow", "-c", "user.email=pr-flow", "commit-tree", f"{onto}^{{tree}}",
+               *(x for c in dict.fromkeys([onto, *below]) for x in ("-p", c)), "-m", "the base, with the PRs below in it", cwd=cwd)
     tree, conflicts = three_way(cwd, None, agreed, onto)
     return not conflicts and tree == git("rev-parse", f"{head}^{{tree}}", cwd=cwd)
 
@@ -1674,6 +1703,8 @@ def cmd_sync(a):
             x.new = write_commit(root, tree, [x.source, below], f"Merge branch '{base}' into {branch}")
             continue
         merged, reverted = (None, False) if x.parent else merged_part(root, base, x.source, onto)
+        if merged and not reverted:
+            print(f"left out, a merged PR has them: {named(root, own_commits(root, onto, merged, onto)) or merged[:7]}")
         built_on = [below, *(c for c in ((x.parent.origin, x.parent.source) if x.parent else (merged,)) if c and not reverted)]
         fork, unclear = fork_point(root, x.source, f"refs/remotes/origin/{below_name}", built_on)
         ask = f"it holds commits that were on {below_name} and are not there now: %s. Do they belong to this PR?"
@@ -1785,7 +1816,6 @@ def merged_part(root, base, tip, onto):
     tree, conflicts = three_way(root, None, onto, next(h for h in here if is_ancestor(root, found, h)))
     if not conflicts and tree != git("rev-parse", f"{onto}^{{tree}}", cwd=root):
         return found, True
-    print(f"left out, a merged PR has them: {named(root, own_commits(root, onto, found, onto)) or found[:7]}")
     return found, False
 
 
@@ -2261,10 +2291,13 @@ def watch(a, events):
                 no_checks_since = None
                 grace_expired = False
                 fail_since = None
+                if into and pr.get("state") == "OPEN" and brings_others(base):
+                    verdict = "brings-others"
+                    break
             expected = pushed_head(cwd, ctx.branch) if pr.get("state") not in ("MERGED", "CLOSED") else None
             if a.head and pr.get("state") == "OPEN" and not any(agreed(sha, base) for sha in (expected, pr["headRefOid"]) if sha):
-                raise Fail(f"{pr['url']} is at {pr['headRefOid'][:12]}, and something else changed since the approved {a.head} than "
-                           f"{base} coming in; not merged")
+                raise Fail(f"{pr['url']} is at {pr['headRefOid'][:12]}, which is not just the approved {a.head} with {base} "
+                           "brought in; not merged")
             stale = bool(expected) and pr.get("headRefOid") != expected
             if stale:
                 # Same grace window as an empty rollup: a head that never catches up (a PR whose
@@ -2296,9 +2329,6 @@ def watch(a, events):
             readied = bool(pr.get("isDraft") and pr.get("state") == "OPEN" and (a.merge or (
                 a.merge_if_only and paths_outside(ctx, cwd, pr.get("headRefOid"), base, a.merge_if_only) == []
                 and deploys_on_merge(cwd, base, pr.get("headRefOid")) is None)))
-            if readied and brings_others(base):
-                verdict = "brings-others"
-                break
             if readied:
                 gh("pr", "ready", pr.get("url") or str(pr["number"]), cwd=cwd)
                 print(f"marked draft PR {pr.get('url', '')} ready for review: its merge is authorized")
@@ -2484,17 +2514,20 @@ def watch(a, events):
         print("merge-ready. On the user's go, merge with `pr-flow watch --merge`, not `gh pr merge`: "
               "it merges exactly this commit and tears the worktree down")
         brings_others(base)
-    if verdict == "merged" and into:
+    if verdict == "merged" and not into:
+        print(f"merged into {base}")
+    elif verdict == "merged":
         commit, there = landed(ctx.main_root, pr, into)   # another session may have removed the worktree by now
         if there:
             print(f"on {into} as {commit}")
         else:
             verdict = "not-landed"
             print(f"GitHub merged this PR into {base}, but "
-                  + (f"did not say whether {into} has it; keeping the worktree — run this again" if there is None else
-                     f"{into} does not have the commit it became ({commit[:12]}); keeping the worktree. A PR merges only once: "
-                     f"merge the branch that has it, or take its commits to a new branch and PR. If {base} was squash-merged "
-                     f"since, look on {into} for the change first: it is there under another commit"))
+                  + (f"did not say whether {into} has it" if there is None else
+                     f"{into} does not have the commit it became ({commit[:12]})") + "; keeping the worktree"
+                  + (" — run this again" if there is None or base == into else
+                     f". A PR merges only once: merge {base}, or take its commits to a new branch and PR. If {base} was "
+                     f"squash-merged since, look on {into} for the change first: it is there under another commit"))
     if verdict == "merged" and (not ctx.is_main or worktree_for_branch(ctx.main_root, ctx.branch)):
         # Ruling 1: a PR merged by someone else may not yet be an ancestor of the base in
         # this worktree — teardown failing here must never turn a merged verdict into exit 2.
@@ -2991,9 +3024,9 @@ def main(argv=None):
                                                  "any other push ends the watch unmerged")
     w.add_argument("--into", metavar="BRANCH", help="with --merge: the branch the PR may merge into (default: the repo's default "
                                                     "branch); a PR that targets another one ends the watch unmerged")
-    w.add_argument("--with", dest="with_prs", metavar="PR", action="append", default=[],
-                   help="with --merge: another open PR (number or URL) that this merge may bring along, because the branch holds "
-                        "its commits; repeat for several. One that is not named ends the watch unmerged")
+    w.add_argument("--with", dest="with_prs", metavar="PR", nargs="+", action="extend", default=[],
+                   help="with --merge: other open PRs (numbers or URLs) that this merge may bring along, because the branch holds "
+                        "their commits. One that is not named ends the watch unmerged")
     w.add_argument("--await-approval", action="store_true",
                    help="with --merge: once CI is green, wait for a person's approval and then merge, even in a repo that "
                         "does not require one")

@@ -22,7 +22,7 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
 2. **Start** — `pr-flow start <slug>` from the main checkout (`<slug>` becomes
    `feat/<slug>`, and `fix-<x>`, `docs-<x>` or `chore-<x>` become `fix/<x>` and so on; `--base
    <branch>` builds off a non-default branch and is remembered for
-   `open`/`watch`/`teardown`). It prints the worktree path under
+   `open`/`watch`/`teardown`; a merge into it also needs `--into`). It prints the worktree path under
    `.claude/worktrees/` (use that printed path, never a guessed one) and
    maintains the `.agents/worktrees` symlink. To keep working on an existing
    PR's branch, run `pr-flow start --pr <number>`: the worktree starts at the
@@ -121,7 +121,9 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
      behind-the-base hint means sync as for `conflict` if branch protection
      requires up-to-date branches.
    - `merged` (0): already merged and torn down. After `--merge` the output names the
-     commit it became, which GitHub found on the branch.
+     commit it became, which GitHub found on the target branch. Without it, the output names
+     the branch the PR merged into: if that is not the repo's default one, say so, because
+     the default branch may not have the change yet.
    - `checks-failed` (10): every failed check is named (the others get 3 minutes to
      finish) with its log. For one that `also fails on <base>`, compare the two
      logs: the same failure is not this PR's, so say so instead of changing the PR. Else fix in the worktree, commit, push, watch again.
@@ -156,13 +158,13 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
      than the repo's default one. If that is another PR's branch, merge that PR first,
      then retarget this one with the command in the output. Add `--into <branch>` only
      when the user means the change to go there.
-   - `not-landed` (18): GitHub calls the PR merged, but the branch does not have its
+   - `not-landed` (18): GitHub calls the PR merged, but the target branch does not have its
      commit, or GitHub did not say. Never report it as merged: the worktree is kept, and
      the output says whether to run it again or how to bring the change over.
-   - `brings-others` (19): `--merge` merged nothing, because the branch holds the newest
-     commit of other open PRs, so their change would land with it. The output lists them.
-     Add `--with <number>` for each one that the user's go covers; for the others ask, or
-     merge them first.
+   - `brings-others` (19): `--merge` merged nothing, because this PR's branch holds the
+     newest commit of other open PRs, so their change would land with it. The output lists
+     them. Add `--with <number>...` with the ones that the user's go covers; for the others
+     ask, or merge them first.
    `green` needs every check finished: the newest run of each check counts (a
    cancelled or failed run that a newer run replaced does not), a workflow run
    that has not ended and a check the base branch requires count as
@@ -173,7 +175,10 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
    conflict (`DIRTY`) or `UNKNOWN` mergeability is never green.
    When the go was for one commit (a reviewed or approved one), add `--head <sha>`, the
    whole id. The go still holds once only the base was merged in or the same change was
-   rebased, as `sync` does; any other push ends the watch unmerged (exit 2): ask again.
+   rebased, as `sync` does. After any other change, the watch ends unmerged (exit 2): ask
+   again. That includes a stacked PR that would now also bring in something of the PR below
+   it. Only the files are compared: a commit that was pushed and then reverted does not end
+   the go, and both land.
    `--merge` binds to the exact green commit (`--match-head-commit`) and refuses
    (exit 2) if the head moved. A PR GitHub holds in a merge queue (or for
    auto-merge) after the merge call is waited on within `--timeout`. A `green` reached only because a wait timed out
