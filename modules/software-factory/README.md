@@ -104,8 +104,8 @@ Each stage can be left out for a group of repos, and has its own page of words, 
 
 - `/software-factory-sidebar` opens a pane beside the chat with everything that waits for you.
 - `software-factory board` is all of it as a table, `software-factory needs` only what waits for you.
-- It never merges, deploys, asks people for a review or writes to them without your yes. A guard in each worker keeps it from
-  doing so in your place.
+- It never merges, deploys, asks people for a review or writes to them without your yes. A guard in each worker refuses the
+  plain ways to do so in your place. It can't see all of them, such as what a script file does.
 
 **Your tickets and chats** come from parts. `linear` and `slack` are here, and read through the connectors of claude.ai. For
 another tracker or chat, Claude can write a part of your own: [parts/README.md](parts/README.md) says how. Without one the

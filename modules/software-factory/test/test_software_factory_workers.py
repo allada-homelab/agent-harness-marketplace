@@ -141,7 +141,7 @@ def test_its_settings_hold_the_guard_and_no_second_worktree(desk):
     its = json.loads(desk.ran("--bg")[7])
     assert its["worktree"] == {"bgIsolation": "none"}
     (group,), = its["hooks"].values()
-    assert group["matcher"] == "^Bash$|mcp__claude_ai_Example__"
+    assert group["matcher"] == "^(Bash|Monitor|PowerShell)$|mcp__claude_ai_Example__"
     (hook,) = group["hooks"]
     assert (hook["command"], hook["onFailure"]) == ("python3", "block")
     # The plugin's folder goes away after an update: the guard is a copy in the state folder.
@@ -157,7 +157,7 @@ def test_its_settings_hold_the_guard_and_no_second_worktree(desk):
 def test_without_a_part_that_reads_a_connector_the_guard_sees_shell_commands_only(desk):
     desk.parts.clear()
     desk.run("start", "EX-12", "Say hello", desk.brief)
-    assert json.loads(desk.ran("--bg")[7])["hooks"]["PreToolUse"][0]["matcher"] == "^Bash$"
+    assert json.loads(desk.ran("--bg")[7])["hooks"]["PreToolUse"][0]["matcher"] == "^(Bash|Monitor|PowerShell)$"
 
 
 def test_nobody_starts_while_a_mistake_may_hide_which_connectors_are_read(desk):

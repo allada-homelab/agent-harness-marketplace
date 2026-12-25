@@ -63,6 +63,7 @@ def clone(tmp_path):
     ("gh api graphql -f query='mutation{requestReviews(input:{}){clientMutationId}}'", REVIEW),
     ("gh pr close 7", JUDGE),
     ("gh pr review 7 --approve", JUDGE),
+    ("gh api -X PATCH repos/octocat/hello/pulls/7 -f state=closed", JUDGE),
     ("gh issue create --title 'Say hello'", ISSUE),
     ("gh api repos/octocat/hello/issues -f title='Say hello'", ISSUE),
     ("gh api --method=PATCH repos/octocat/hello/issues/12 -f state=closed", ISSUE),
@@ -81,6 +82,8 @@ def clone(tmp_path):
     ("git push --force-with-lease origin +HEAD:refs/heads/main", PUSH),
     ("git push --all origin", PUSH),
     ("git push --mirror origin", PUSH),
+    ("gh api -X PATCH repos/octocat/hello/git/refs/heads/main -f sha=a7a7", PUSH),
+    ("gh api -X PUT repos/octocat/hello/contents/README.md -f message=Hello -f content=aGk=", PUSH),
 ])
 def test_what_is_the_main_sessions_part_is_refused_with_its_reason(ask, command, why):
     code, said = ask(command)
@@ -121,6 +124,9 @@ def test_a_pull_request_opens_only_as_a_draft(ask, line):
     "eval 'gh pr merge 7'",
     "bash <<'EOF'\ngh pr merge 7\nEOF",
     "cat <<'EOF' | sudo /bin/sh -s\ngh pr merge 7\nEOF",
+    "echo 'gh pr merge 7' | bash",
+    "echo gh pr merge 7 | sudo /bin/sh -s 2>&1",
+    "printf '%s\\n' 'cd ../hello' 'gh pr merge 7' | bash",
     "devc exec . -- gh pr merge 7",
     "gh pr comment 7 --body \"$(cat <<EOF\nI ran `gh pr merge 7`\nEOF\n)\"",   # no quotes around EOF: the shell runs it
     "git commit -F - <<'EOF'\nit's done\nEOF\ngh pr merge 7",
@@ -138,12 +144,16 @@ def test_a_merge_is_seen_wherever_the_shell_would_run_it(ask, line):
     "git commit -m 'Run it with bash too' -F - <<'EOF'\ngh pr merge 7\nEOF",
     "cat <<-EOF > notes.md\n\tgh pr merge 7\n\tEOF",
     "echo gh pr merge 7",
+    "bash test.sh; echo gh pr merge 7 | tee notes.md",
+    "echo 'it works' | bash hello.sh",
     "rg 'gh pr merge' hooks # gh pr merge 7",
     "gh pr view 7 --json mergeable; gh pr checks 7",
     "gh pr edit 7 --add-label merge",
     "gh pr comment 7 --body 'ready to merge'",
     "gh api repos/octocat/hello/pulls/7/comments --jq '.[].body'",
     "gh api repos/octocat/hello/pulls/7/merge",   # a question: has it landed?
+    "gh api repos/octocat/hello/contents/README.md --jq .content",
+    "gh api -X PATCH repos/octocat/hello/pulls/7 -f body='It was state=closed before'",
     "gh api repos/octocat/hello/pulls/7/comments/3/replies -f body='Fixed, see octocat/hello/issues/12'",
     "gh api repos/octocat/hello/issues/7/comments -f body='Fixed in a7a7'",
     "gh api graphql -f query='mutation{addPullRequestReviewThreadReply(input:{}){clientMutationId}}'",
@@ -186,6 +196,15 @@ def test_a_push_without_a_name_goes_where_the_folder_stands(ask, clone):
 def test_the_default_branch_is_known_also_where_the_folder_is_a_variable(ask, clone):
     assert PUSH in ask("cd \"$WORK\" && git push origin trunk", cwd=clone)[1]
     assert PUSH in ask("git -C $WORK push origin HEAD:trunk", cwd=clone)[1]
+
+
+@pytest.mark.parametrize("tool", ["Monitor", "PowerShell"])
+def test_the_other_tools_that_run_a_shell_command_are_held_too(ask, tool):
+    assert MERGE in ask("gh pr merge 7", tool)[1] and ask("gh pr checks 7 --watch", tool) == (0, "")
+
+
+def test_a_monitor_that_reads_a_web_socket_runs_no_command(ask):
+    assert ask(tool="Monitor", ws={"url": "wss://example.com/events"}) == (0, "")
 
 
 def test_of_a_connector_that_a_part_reads_only_the_reading_tools_work(ask):

@@ -3,19 +3,21 @@ make a pull request that is no draft, ask people for a review, push to the defau
 and steer other sessions: all of it is for the main session, after the user's yes. scripts/workers.py puts the guard
 into the worker's own settings, where it holds for its agents too; no other session runs it.
 
-It sees each shell command, and each call of a connector that a part of the factory reads. Exit code 2 refuses the call,
-with the reason for the worker; a crash refuses it too ("onFailure": "block"). Its one argument is
-{"<how the names of a connector's tools start>": ["<the rest of the name of each tool that only reads>"]}.
+It sees each command of the tools that run a shell, and each call of a connector that a part of the factory reads. Exit
+code 2 refuses the call, with the reason for the worker; a crash refuses it too ("onFailure": "block"). Its one argument
+is {"<how the names of a connector's tools start>": ["<the rest of the name of each tool that only reads>"]}.
 
-It can't see what a script file does, a deploy command, or a connector that no part names. There the text that the
-worker follows has to hold. It runs as a copy, with whatever `python3` is there: so it needs no other file, and nothing
-newer than Python 3.8."""
+It knows the plain ways to do these things, not every one. It can't see what a script or another file holds, what comes
+into a shell through a pipe unless `echo` or `printf` wrote it, a deploy command, a connector that no part names, or a
+message or a cloud task that reaches another session. There the text that the worker follows has to hold. It runs as a
+copy, with whatever `python3` is there: so it needs no other file, and nothing newer than Python 3.8."""
 import json
 import os
 import re
 import sys
 
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
+INTO_A_SHELL = re.compile(r"\|[^|;&\n]*\b(%s)\b" % "|".join(SHELLS))
 PROGRAMS = {"gh", "git", "claude", "pr-flow", "software-factory", "eval"} | SHELLS
 # What can stand before the program that runs.
 BEFORE = {"if", "then", "elif", "else", "while", "until", "do", "!", "{", "time", "command", "builtin", "exec", "env",
@@ -32,13 +34,13 @@ DRAFT = "A worker opens a pull request only as a draft: add `--draft`."
 REVIEW = "A worker never asks people for a review. The main session does, once the user has agreed."
 JUDGE = "A worker never closes a pull request and never writes a review of one. The main session does."
 ISSUE = "A worker never writes to a tracker. The main session does. `gh issue list`, `view` and `status` work here."
-PUSH = "A worker never pushes to the default branch, only to a branch of its own."
+PUSH = "A worker never pushes to the default branch, only to a branch of its own, and only with `git push`."
 SESSION = ("A worker never starts, wakes or stops another Claude session: that one would run without the rules that "
            "hold here. An agent of your own is fine.")
 TOOL = "A worker only reads with this connector, and {} is not one of the tools that only read."
 # What a call of GitHub's API is that writes to such a path, or that sends such a mutation.
 PATHS = {r"/pulls/[^/]+/merge$|/merges$": MERGE, r"/requested_reviewers$": REVIEW, r"/pulls/[^/]+/reviews": JUDGE,
-         r"/issues(/\d+)?$": ISSUE}
+         r"/issues(/\d+)?$": ISSUE, r"/git/refs|/contents/": PUSH}
 MUTATIONS = {r"\b(mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|mergeBranch)\b": MERGE,
              r"\bmarkPullRequestReadyForReview\b": READY, r"\brequestReviews\b": REVIEW,
              r"\b(closePullRequest|addPullRequestReview|submitPullRequestReview)\b": JUDGE,
@@ -138,6 +140,8 @@ def calls(line):
         if name in SHELLS:
             script = next((n for n, w in enumerate(args) if re.match(r"-\w*c", w)), len(args)) + 1
             yield from (("(", []), *calls("".join(args[script:script + 1])), (")", []))
+        elif name in ("echo", "printf") and INTO_A_SHELL.search(line):
+            yield from (("(", []), *calls("\n".join([" ".join(args), *args])), (")", []))
         elif name == "eval":
             yield from calls(" ".join(args))
         else:
@@ -178,6 +182,8 @@ def by_gh(plain, args, line):
     """The same for a call of `gh`. `plain`: its arguments without the options and their values."""
     what, verb = (*plain, "", "")[:2]
     if what == "api":
+        if re.search(r"/pulls/\d+$", verb) and any(w.endswith("state=closed") for w in args):
+            return JUDGE
         known = MUTATIONS if verb == "graphql" else PATHS if writes(args) else {}
         return next((why for form, why in known.items() if re.search(form, line if verb == "graphql" else verb)), "")
     if what == "issue":
@@ -224,7 +230,7 @@ def to_default(args, folder, start):
 def main():
     event = json.load(sys.stdin)
     tool, why = event["tool_name"], ""
-    if tool == "Bash":
+    if tool in ("Bash", "Monitor", "PowerShell"):
         why = refused(event["tool_input"].get("command", ""), event["cwd"])
     for start, reads in json.loads(sys.argv[1]).items():
         if tool.startswith(start) and tool[len(start):] not in reads:
