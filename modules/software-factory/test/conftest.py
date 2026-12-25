@@ -83,7 +83,7 @@ NODE = {   # what GitHub's GraphQL gives for a pull request that is green and ne
     "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "reviewDecision": None, "additions": 12, "deletions": 3,
     "author": {"login": "octocat"},
     "baseRepository": {"nameWithOwner": "octocat/hello", "viewerPermission": "ADMIN", "defaultBranchRef": {"name": "main"},
-                       "marker": None},
+                       "mergeCommitAllowed": True, "marker": None},
     "labels": {"nodes": []}, "reviews": {"nodes": []}, "comments": {"nodes": []},
     "reviewThreads": {"pageInfo": {"hasNextPage": False}, "nodes": []},
     "files": {"totalCount": 1, "nodes": [{"path": "hello.py", "additions": 12, "deletions": 3}]},

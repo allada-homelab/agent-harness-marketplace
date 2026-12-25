@@ -30,7 +30,8 @@ LONGEST = 6 * 3600     # seconds that pr-flow waits for the checks: GitHub ends 
 RUNNING = set()        # the pr-flow of each repo, for `stop`
 MARK = "Joined by software-factory land"
 LOOK = """url state headRefOid headRefName baseRefName mergeStateStatus reviewDecision
-baseRepository{defaultBranchRef{name}} commits(last:20){nodes{commit{oid parents(first:2){nodes{oid}}}}}"""
+baseRepository{mergeCommitAllowed defaultBranchRef{name}}
+commits(last:20){nodes{commit{oid parents(first:2){nodes{oid}}}}}"""
 EARLIER = """query($owner:String!,$name:String!,$branch:String!,$ref:String!,$default:String!){
 repository(owner:$owner,name:$name){
 ref(qualifiedName:$ref){target{... on Commit{message}} compare(headRef:$default){behindBy}}
@@ -68,8 +69,8 @@ def patient(ask):
     return answer
 
 
-ask_for, reread, read = patient(my_prs.ask_for), patient(my_prs.reread), patient(ship.read)
-change = patient(ship.run)
+glance = patient(lambda urls: my_prs.ask_for(urls, LOOK))
+reread, read, change = patient(my_prs.reread_alone), patient(ship.read), patient(ship.run)
 
 
 def agreed(number):
@@ -92,14 +93,10 @@ def number_of(url):
 
 def only_merges_on(pr, commit):
     """Whether nothing but merges lies on top of `commit`, up to the PR's newest one."""
-    below = {}
-    for node in pr["commits"]["nodes"]:
-        first, *others = [parent["oid"] for parent in node["commit"]["parents"]["nodes"]] or [None]
-        if others:
-            below[node["commit"]["oid"]] = first
+    parents = {node["commit"]["oid"]: node["commit"]["parents"]["nodes"] for node in pr["commits"]["nodes"]}
     at = pr["headRefOid"]
-    while at != commit and at in below:
-        at = below[at]
+    while at != commit and len(parents.get(at, ())) > 1:
+        at = parents[at][0]["oid"]
     return at == commit
 
 
@@ -114,13 +111,13 @@ def stop(number, _):
 
 
 class Repo:
-    """The PRs of one repo, `prs`: {url: its entry in the note}, lower ones first. Each ends in `landed` or in `why`.
-    `its`: what `facts.of` says of the repo, `wrong`: what `yes.mistake` does."""
+    """The PRs of one repo, `prs`: {url: its entry in the note}, lower ones first. `ends`: {url: why it did not land, ""
+    when it did} of those that are through."""
 
-    def __init__(self, name, prs, number, its, wrong):
-        self.name, self.its, self.wrong, self.branch = name, its, wrong, f"land/{number}"
-        self.prs = {one["url"]: one for one in prs}
-        self.landed, self.why = [], {}
+    def __init__(self, name, prs, number, mine):
+        self.name, self.branch, self.its = name, f"land/{number}", facts.of(name, mine)
+        self.wrong = yes.mistake(name, self.its, mine)
+        self.prs, self.ends = {one["url"]: one for one in prs}, {}
         self.aimed = {}   # {url: the branch it aimed at} of those that `merge_joined` aimed at the default branch
 
     def run(self):
@@ -135,14 +132,15 @@ class Repo:
                 self.furnish()
                 failed = len(self.prs) > 1 and self.together(now)
                 for url in self.prs:
-                    if url not in self.landed and url not in self.why:
+                    if url not in self.ends:
                         self.alone(url, failed)
         except ship.Fail as e:
-            for url in self.prs.keys() - self.landed - self.why.keys():
-                self.why[url] = str(e)
-        missed = [f"{self.ref(url)} ({self.why[url]})" for url in self.prs if url in self.why]
-        landed = f"landed {self.refs(self.landed)}" if self.landed else "nothing landed"
-        self.say(f"{landed}. Not landed: {'; '.join(missed)}" if missed else landed)
+            for url in self.prs:
+                self.ends.setdefault(url, str(e))
+        landed = [url for url, why in self.ends.items() if not why]
+        missed = [f"{self.ref(url)} ({self.ends[url]})" for url in self.prs if self.ends[url]]
+        said = f"landed {self.refs(landed)}" if landed else "nothing landed"
+        self.say(f"{said}. Not landed: {'; '.join(missed)}" if missed else said)
         return not missed
 
     @contextmanager
@@ -173,18 +171,15 @@ class Repo:
 
     def end(self, url, why=""):
         """One PR is through: it has landed, or stays behind because of `why`."""
-        if why:
-            self.why[url] = why
-            self.say(f"{self.ref(url)} did not land ({why}): {url}")
-        else:
-            self.landed.append(url)
-            self.say(f"landed {self.ref(url)}: {url}")
+        self.ends[url] = why
+        self.say(f"{self.ref(url)} did not land ({why}): {url}" if why else f"landed {self.ref(url)}: {url}")
 
     # GitHub and pr-flow
 
-    def look(self, urls):
-        now = ask_for(urls, LOOK)
-        if gone := [url for url in urls if not now[url]]:
+    def look(self, urls, ask=glance):
+        """What GitHub says of each now; with `reread` all that the list knows."""
+        now = ask(urls)
+        if gone := [url for url in urls if not now.get(url)]:
             raise ship.Fail(f"GitHub does not show {self.refs(gone)} any more")
         return now
 
@@ -278,7 +273,7 @@ class Repo:
     def alone(self, url, failed):
         """Lands one. `failed`: it did not land joined with others, and what is red together may be red after them."""
         one = self.prs[url]
-        if below := [lower for lower in one["after"] if lower not in self.landed]:
+        if below := [lower for lower in one["after"] if self.ends[lower]]:
             return self.end(url, f"it builds on {self.refs(below)}, which did not land")
         try:
             if one["after"] and self.above(url, self.look([url])[url]):
@@ -327,7 +322,7 @@ class Repo:
         joined, commit, urls = found
         self.say(f"{self.refs(urls)} are joined, to be checked once: {joined}")
         why = self.merge_joined(joined, commit, urls)
-        failed = bool(why) and self.look_until([joined], lambda pr: True)[joined]["state"] != "MERGED"
+        failed = bool(why) and self.look([joined])[joined]["state"] != "MERGED"
         if failed:
             for url, branch in self.aimed.items():
                 self.aim(url, branch)
@@ -345,30 +340,29 @@ class Repo:
         return failed
 
     def merge_joined(self, joined, commit, urls):
-        """`unmet` and `merge` for the PR that joins these. pr-flow looks at that one only, so what somebody wrote on one of
-        these, or did with it, is looked at here, and once more when the checks are through."""
-        pr = self.look([joined])[joined]
-        if pr["state"] == "OPEN":
-            if self.old(pr, False):   # joined by an earlier start
+        """`unmet` and `merge` for the PR that joins these. pr-flow looks at that one only, so what somebody wrote on
+        one of these, or did with it, is looked at here, and once more when the checks are through."""
+        now = self.look([joined, *urls], reread)
+        if now[joined]["state"] == "OPEN":
+            if self.old(now[joined], False):   # joined by an earlier start
                 return f"{self.default} has changed since they were joined"
-            if against := self.against(urls):
+            if against := self.against(now, urls):
                 return against
             why = self.unmet(joined)
-            if against := self.against([joined]):
+            now = self.look([joined, *urls], reread)
+            if against := self.against(now, [joined]):
                 # Said of all of them, or closed by somebody: one by one they would land over that.
                 raise ship.Fail(f"on the one that joins them, {against}")
-            if why := why or self.against(urls):
+            if why := why or self.against(now, urls):
                 return why
-            for url, pr in self.look(urls).items():
-                if self.above(url, pr):   # else GitHub would not call it merged
-                    self.aimed[url] = pr["baseRefName"]
+            for url in urls:
+                if self.above(url, now[url]):   # else GitHub would not call it merged
+                    self.aimed[url] = now[url]["baseRefName"]
                     self.aim(url, self.default)
         return self.merge(joined, commit, *(word for url in urls for word in ("--with", url)))
 
-    def against(self, urls):
+    def against(self, now, urls):
         """What somebody has against one of these, or "". Not that it was merged by hand meanwhile."""
-        self.look(urls)   # raises when GitHub does not show one any more
-        now = reread(urls)
         return next((f"{self.ref(url)}: {why}" for url in urls
                      if now[url]["state"] != "MERGED" and (why := yes.against(now[url], self.its))), "")
 
@@ -394,7 +388,7 @@ class Repo:
 
     def join(self, now):
         """Joins on GitHub what can be. Returns (URL of the joined PR, its commit, URLs of those in it), or None."""
-        prs = patient(yes.joined)(list(self.prs.values()), now, self.its)
+        prs = yes.joined(list(self.prs.values()), now, self.its)
         if not prs:
             return None
         made = False
@@ -456,9 +450,5 @@ def land(number):
     mine, repos = settings.load(), {}
     for one in agreed(number):
         repos.setdefault("/".join(one["url"].split("/")[3:5]), []).append(one)
-    def run(repo):
-        its = facts.of(repo, mine)
-        return Repo(repo, repos[repo], number, its, yes.mistake(repo, its, mine)).run()
     with ThreadPoolExecutor(len(repos)) as pool:
-        ends = list(pool.map(run, repos))
-    return all(ends)
+        return all([*pool.map(lambda repo: Repo(repo, repos[repo], number, mine).run(), repos)])

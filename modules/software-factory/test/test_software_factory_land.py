@@ -553,10 +553,10 @@ def test_where_no_check_ever_runs_they_land_joined_all_the_same(github, monkeypa
 # GitHub does not answer
 
 @pytest.mark.parametrize("call, when", [
-    (r"resource\(url:", {}), (r"pullRequests\(headRefName:\$branch", {}), (r"^repo view \S+ --json mergeCommitAllowed$", {}),
-    (r"/compare/", {"since": "open"}), (r"search\(query", {"since": "open"}), (r"^pr list -R", {"since": "open"}),
+    (r"resource\(url:", {}), (r"pullRequests\(headRefName:\$branch", {}),
+    (r"/compare/", {"since": "open"}), (r"resource\(url:.*reviewThreads", {"since": "open"}), (r"^pr list -R", {"since": "open"}),
     (r"^pr merge", {}), (r"^pr merge", {"when": "after"})],
-    ids=["the first look", "an earlier start", "merge commits", "a compare", "a search", "pr-flow's", "the merge",
+    ids=["the first look", "an earlier start", "a compare", "all of it", "pr-flow's", "the merge",
          "the merge, which it made"])
 def test_one_answer_that_got_lost_changes_nothing(github, call, when):
     three(github)
@@ -624,7 +624,7 @@ def test_stopped_with_nobody_there_to_read_it_nothing_more_happens(github):
     github.pr(7, {"c.py": "c\n"})
     p = subprocess.Popen([sys.executable, "-c", WAITS, str(MODULE / "scripts"), "land", str(github.agree(7))],
                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
-    until(lambda: any("search(" in " ".join(asked) for asked in github.asked()))
+    until(lambda: any("reviewThreads(first:50)" in " ".join(asked) for asked in github.asked()))   # land's own
     p.stdout.close()
     os.killpg(p.pid, signal.SIGINT)
     assert p.wait(5) == 128 + signal.SIGINT
