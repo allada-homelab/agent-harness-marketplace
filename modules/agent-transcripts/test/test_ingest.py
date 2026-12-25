@@ -2239,7 +2239,7 @@ def test_claude_custom_title_wins_and_an_api_error_is_its_stop_reason(tmp_path):
         _claude_rec("u1", None, content="go"),
         _claude_rec("a1", "u1", rtype="assistant", content=[{"type": "text", "text": "API Error"}],
                     isApiErrorMessage=True, error="rate_limit"),
-        {"type": "ai-title", "title": "generated"},
+        {"type": "ai-title", "aiTitle": "generated"},
     ])
     assert parsed.session.title == "mine"
     assert parsed.messages[-1].stop_reason == "api_error:rate_limit"

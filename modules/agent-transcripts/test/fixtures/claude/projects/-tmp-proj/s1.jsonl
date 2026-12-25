@@ -6,4 +6,4 @@
 {"type":"assistant","uuid":"a3","parentUuid":"r1","sessionId":"s1","cwd":"/tmp/proj","gitBranch":"main","version":"9.9.9","timestamp":"2026-01-01T00:00:05.000Z","isSidechain":false,"message":{"role":"assistant","model":"model-beta","stop_reason":"end_turn","usage":{"input_tokens":5,"output_tokens":6},"content":[{"type":"text","text":"there is one widget"}]}}
 {"type":"mode","uuid":"mode1","parentUuid":"a3","sessionId":"s1","timestamp":"2026-01-01T00:00:06.000Z","mode":"plan"}
 {"type":"user","uuid":"u2","parentUuid":"a3","sessionId":"s1","cwd":"/tmp/proj","gitBranch":"main","version":"9.9.9","timestamp":"2026-01-01T00:00:07.000Z","isSidechain":false,"message":{"role":"user","content":"thanks"}}
-{"type":"ai-title","title":"Widget count"}
+{"type":"ai-title","aiTitle":"Widget count"}

@@ -576,7 +576,8 @@ def export_sources(
 #     UserPromptSubmit/PreToolUse/Stop hook context is a `system` row, and a background
 #     task's output file (exported to task-outputs/) is appended to its task notification.
 # 17: a Claude session a script started, with no message a person wrote, is `scripted`.
-PARSER_VERSION = 17
+# 18: the title Claude gives a session is kept.
+PARSER_VERSION = 18
 
 # Migrations keyed on PRAGMA user_version (SQLITE-008). MIGRATIONS[0] is the
 # schema as of 0.6.3, idempotent for a database that already has it.
@@ -1328,7 +1329,7 @@ def parse_claude(path: Path, relpath: str) -> ParsedFile:
                 events_seen.add(key)
             events.append(ev)
         if rtype == "ai-title":
-            session.title = rec.get("title")
+            session.title = rec.get("aiTitle") or session.title
             continue
         if rtype == "custom-title":
             custom_title = rec.get("customTitle") or custom_title
