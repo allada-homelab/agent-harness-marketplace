@@ -103,17 +103,22 @@ def lineage():
     pid, seen = os.getpid(), set()
     while pid > 1 and pid not in seen:
         seen.add(pid)
-        pid, _ = every.get(pid, (0, ""))
+        pid = every[pid]["parent"] if pid in every else 0
     return seen
 
 
 def processes():
-    """{process: (the one that started it, its command)} for all on this computer. One whose parent has ended is a child
-    of process 1."""
-    out = subprocess.run(["ps", "-axww", "-o", "pid=,ppid=,command="], capture_output=True, text=True, errors="replace",
-                         timeout=10).stdout
-    lines = re.findall(r"^ *(\d+) +(\d+) +(.*)$", out, re.M)
-    return {int(pid): (int(parent), command) for pid, parent, command in lines}
+    """{process: its `parent`, whether it has a `terminal`, its `age` in seconds and its `command`} for all on this
+    computer. One whose parent has ended is a child of process 1."""
+    out = subprocess.run(["ps", "-axww", "-o", "pid=,ppid=,tty=,etime=,command="], capture_output=True, text=True,
+                         errors="replace", timeout=10).stdout
+    found = {}
+    for pid, parent, terminal, days, clock, command in re.findall(
+            r"^ *(\d+) +(\d+) +(\S+) +(?:(\d+)-)?([\d:]+) +(.*)$", out, re.M):
+        age = int(days or 0) * 86400 + sum(int(n) * 60 ** i for i, n in enumerate(reversed(clock.split(":"))))
+        found[int(pid)] = {"parent": int(parent), "terminal": bool(terminal.strip("?-")), "age": age,
+                           "command": command}
+    return found
 
 
 # The dual review. Each run has a folder `<repo>-pr7-YYYYmmdd-HHMMSS`; one that somebody renamed counts no more.

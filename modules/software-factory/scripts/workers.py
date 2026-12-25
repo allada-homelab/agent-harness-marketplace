@@ -34,6 +34,7 @@ from pathlib import Path
 
 import items
 import names
+import packet
 import parts
 import pauses
 import sets
@@ -115,10 +116,20 @@ def transcripts(session):
 
 
 def on(key):
-    """The workers of an item, a pull request or an ask. `pr-flow start dark-mode` makes the branch `feat/dark-mode`,
-    and `fix-login` is `fix/login`."""
-    branch = store.load(store.WATCH()).get(key, {}).get("branch", "").replace("/", "-")
-    return [w for w in workers() if w["key"] in (key, branch, branch.removeprefix("feat-"))]
+    """The workers of an item, a pull request or an ask."""
+    return [w for w in workers() if w["key"] in (key, *asks(branch(key)))]
+
+
+def branch(key):
+    """That of a pull request which the watcher has seen, else ""."""
+    return store.load(store.WATCH()).get(key, {}).get("branch", "")
+
+
+def asks(branch):
+    """The names that an ask with this branch may have: `pr-flow start dark-mode` makes `feat/dark-mode`, and
+    `fix-login` is `fix/login`."""
+    name = branch.replace("/", "-")
+    return name, name.removeprefix("feat-")
 
 
 def the(key):
@@ -213,12 +224,27 @@ def stop_all():
         except ship.Fail as e:
             yield False, f"NOT stopped: worker {w['key']}: {e}"
             continue
-        every = tools.processes()
-        left = {pid for pid in below | under(detached(w, every), every) if pid in every} - tools.lineage()
-        done = end(left)
-        what = "; ".join(sorted(every[pid][1][:80] for pid in left))
-        yield done, f"stopped: worker {w['key']}" + (
-            f"{', and what it left running' if done else ', but NOT all that it left running'}: {what}" if left else "")
+        every, me = tools.processes(), tools.lineage()
+        its, others = detached(w, every)
+        left = {pid for pid in below | its if pid in every} - me
+        others -= left | me
+        done, said = end(left), f"stopped: worker {w['key']}"
+        if left:
+            said += f", {'and what' if done else 'but NOT all that'} it left running: {commands(left, every)}"
+        if others:
+            some = "; ".join(f"{pid} {every[pid]['command'][:80]}" for pid in sorted(others))
+            said += f"; still running, because it may be somebody else's: {some}"
+        yield done, said
+
+
+SHELL = re.compile(r"(?:/\S*/)?(?:ba|da|z)?sh\s")
+
+
+def commands(pids, every):
+    """What these processes are called, without a shell that only runs others of them."""
+    parents = {every[pid]["parent"] for pid in pids}
+    return "; ".join(sorted(every[pid]["command"][:80] for pid in pids
+                            if pid not in parents or not SHELL.match(every[pid]["command"])))
 
 
 def under(tops, every):
@@ -226,34 +252,58 @@ def under(tops, every):
     found = set()
     while tops:
         found.update(tops)
-        tops = [pid for pid, (parent, _) in every.items() if parent in tops and pid not in found]
+        tops = [pid for pid, its in every.items() if its["parent"] in tops and pid not in found]
     return found
 
 
 def detached(w, every):
-    """The commands that were cut loose from this worker, such as with `nohup`, by the folder they work in: a worktree
-    of its. The clone is everybody's. One with a living parent, such as a shell in a terminal, is somebody's, and so is
-    an app of macOS that has the folder open. pr-flow goes by the same when it takes a worktree away."""
-    trees = worktrees(w)
-    loose = [pid for pid, (parent, command) in every.items() if parent == 1 and ".app/Contents/" not in command]
-    return [pid for pid, folder in (folders(loose) if trees else {}).items()
-            if any(folder.is_relative_to(tree) for tree in trees)]
+    """(the processes that were cut loose from this worker, such as with `nohup`, those that may be somebody else's), by
+    the folder they work in: a worktree that it was in. Its own are in the one of its own work, are younger than the
+    worker, and none of them has a terminal, as the user's tmux has. The clone is everybody's. One with a living parent
+    is somebody's, and so is an app of macOS that has the folder open."""
+    trees, age = worktrees(w)
+    # A Linux desktop gives them to the user's systemd and not to process 1.
+    adopts = {1, *(pid for pid, its in every.items() if its["command"].endswith("systemd --user"))}
+    loose = [pid for pid, its in every.items()
+             if its["parent"] in adopts and ".app/Contents/" not in its["command"]]
+    its_own, others = set(), set()
+    for pid, folder in (folders(loose) if trees else {}).items():
+        if tree := next((tree for tree in trees if folder.is_relative_to(tree)), None):
+            whole = under([pid], every)
+            if every[pid]["age"] <= age and is_own(tree, w["key"]) and not any(every[p]["terminal"] for p in whole):
+                its_own |= whole
+            else:
+                others.add(pid)
+    return its_own, others
+
+
+def is_own(tree, key):
+    """Whether this worktree is that of a worker's own work: its spec names the item, as the step `build` has it
+    written, or its branch is that of the pull request or of the ask."""
+    spec = tree / packet.SPEC
+    said = spec.read_text(encoding="utf-8", errors="replace") if spec.exists() else ""
+    if said.partition("\n")[0].strip() == f"Ticket: {key}":
+        return True
+    its = subprocess.run(["git", "-C", tree, "branch", "--show-current"], capture_output=True, text=True).stdout.strip()
+    return its != "" and (its == branch(key) or key in asks(its))
 
 
 def worktrees(w):
-    """The worktrees that a worker has worked in, by its transcript."""
-    places, found = set(), set()
+    """(the worktrees that a worker has worked in, its age in seconds), by its transcript."""
+    places, times, found = set(), [], set()
     for line in "\n".join(transcripts(w["sessionId"])).split("\n"):
         try:
-            places.add(json.loads(line).get("cwd") or "/")
+            row = json.loads(line)
         except ValueError:   # an empty line, or one that was being written
-            pass
+            continue
+        places.add(row.get("cwd") or "/")
+        times += [row["timestamp"]] if "timestamp" in row else []
     for place in map(Path, places):
         top = next((folder for folder in (place, *place.parents) if (folder / ".git").exists()), None)
         # In a clone it is a folder. In a submodule it is a file too, but one that names another place.
         if top and (top / ".git").is_file() and "/worktrees/" in (top / ".git").read_text():
             found.add(top.resolve())
-    return found
+    return found, time.time() - datetime.fromisoformat(min(times)).timestamp() if times else 0
 
 
 def folders(pids):

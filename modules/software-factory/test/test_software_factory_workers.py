@@ -353,8 +353,8 @@ def leaves(desk):
         left.append(int(its.stdout))
         return left[-1]
     yield run
-    for pid in left:
-        subprocess.run(["kill", str(pid)], capture_output=True)
+    for pid in left:   # by force, because one of them doesn't listen
+        subprocess.run(["kill", "-9", str(pid)], capture_output=True)
 
 
 @pytest.fixture
@@ -385,34 +385,120 @@ def test_a_worker_in_the_middle_of_its_work_is_stopped_with_what_it_left_running
     assert [*desk.due().values()] == ["worker EX-12 stopped: `software-factory tell EX-12` it to go on"]
 
 
-def test_what_was_cut_loose_is_known_by_the_worktree_that_the_worker_worked_in(desk, leaves, stop_all):
-    """The user's own command there, whose parent lives, stays, and so does one in the clone."""
-    tree = desk.world.tmp / "hello.worktrees" / "ex-12"
-    (tree / "src").mkdir(parents=True)
-    (tree / ".git").write_text(f"gitdir: {desk.clone}/.git/worktrees/ex-12\n")
-    (desk.clone / ".git").mkdir()
+def test_a_shell_is_no_name_for_what_it_runs(desk, leaves, stop_all):
+    its = leaves("sh -c '/bin/bash -c \"sleep 306; true\" & wait'")
+    child(child(its))
+    desk.rows({**desk.row(state="working", status="busy"), "pid": its})
+    assert stop_all() == [(True, "stopped: worker EX-12, and what it left running: sleep 306")]
+
+
+@pytest.fixture
+def tree(desk):
+    """`tree("fix/greeting", "Ticket: EX-12")`: a worktree on this branch, with this as the first line of its spec."""
+    git = ["git", "-C", desk.clone, "-c", "user.name=mona", "-c", "user.email=mona@example.com"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+
+    def make(branch, spec=""):
+        folder = desk.world.tmp / "hello.worktrees" / branch.replace("/", "-")
+        subprocess.run([*git, "worktree", "add", "-q", "-b", branch, folder], check=True, capture_output=True)
+        if spec:
+            (folder / ".local-dev" / "ship").mkdir(parents=True)
+            (folder / ".local-dev" / "ship" / "spec.md").write_text(f"{spec}\n\n## Acceptance criteria\n")
+        return folder
+    return make
+
+
+@pytest.mark.parametrize("key, branch, spec", [
+    ("EX-12", "fix/greeting", "Ticket: EX-12"), ("dark-mode", "feat/dark-mode", "Ask: make it dark"),
+    ("hello#7", "fix/typo", "")], ids=["an item", "an ask", "a pull request"])
+def test_what_was_cut_loose_in_the_worktree_of_its_own_work_is_ended(desk, leaves, tree, stop_all, load, key, branch,
+                                                                     spec):
+    load("store").save(load("store").WATCH(), {"hello#7": {"branch": "fix/typo"}})
+    own = tree(branch, spec)
+    desk.wrote(key, "a", "Here now.", cwd=str(own))
+    loose = leaves(f"cd '{own}' && exec sleep 302")
+    desk.rows(desk.row(key, state="working", status="busy", pid=True))
+    assert stop_all() == [(True, f"stopped: worker {key}, and what it left running: sleep 302")]
+    assert not runs(loose)
+
+
+def test_a_command_in_the_clone_or_with_a_living_parent_is_not_the_workers(desk, leaves, tree, stop_all):
+    own = tree("fix/greeting", "Ticket: EX-12")
     desk.wrote("EX-12", "a", "Off I go.", cwd=str(desk.clone))
-    desk.wrote("EX-12", "b", "Here now.", cwd=str(tree / "src"))
-    loose, in_clone = leaves(f"cd '{tree}/src' && exec sleep 302"), leaves(f"cd '{desk.clone}' && exec sleep 303")
-    users = subprocess.Popen(["sleep", "304"], cwd=tree)
+    desk.wrote("EX-12", "b", "Here now.", cwd=str(own))
+    in_clone, users = leaves(f"cd '{desk.clone}' && exec sleep 303"), subprocess.Popen(["sleep", "304"], cwd=own)
     desk.rows(desk.row(state="working", status="busy", pid=True))
     try:
-        assert stop_all() == [(True, "stopped: worker EX-12, and what it left running: sleep 302")]
-        assert (runs(loose), runs(in_clone), users.poll()) == (False, True, None)
+        assert stop_all() == [(True, "stopped: worker EX-12")]
+        assert runs(in_clone) and users.poll() is None
     finally:
         users.kill()
         users.wait()
 
 
-def test_an_app_that_has_the_worktree_open_stays(desk, leaves, load):
-    tree, app = desk.world.tmp / "tree", desk.world.tmp / "Editor.app" / "Contents" / "editor"
-    tree.mkdir()
-    (tree / ".git").write_text(f"gitdir: {desk.clone}/.git/worktrees/tree\n")
+MAYBE = "stopped: worker EX-12; still running, because it may be somebody else's: "
+
+
+def test_one_in_a_worktree_that_it_only_looked_into_stays_and_is_named(desk, leaves, tree, stop_all):
+    """Another session works on EX-13 there, and this worker did `cd ../ex-13 && git log`."""
+    theirs = tree("feat/ex-13", "Ticket: EX-13")
+    desk.wrote("EX-12", "a", "Looked at how EX-13 does it.", cwd=str(theirs))
+    server = leaves(f"cd '{theirs}' && exec sleep 307")
+    desk.rows(desk.row(state="working", status="busy", pid=True))
+    assert stop_all() == [(True, f"{MAYBE}{server} sleep 307")]
+    assert runs(server)
+
+
+def test_what_the_worker_runs_itself_ends_wherever_it_works(desk, leaves, tree, stop_all):
+    theirs = tree("feat/ex-13", "Ticket: EX-13")
+    desk.wrote("EX-12", "a", "Looked at how EX-13 does it.", cwd=str(theirs))
+    its = leaves(f"cd '{theirs}' && exec sh -c 'sleep 311 & wait'")
+    command = child(its)
+    desk.rows({**desk.row(state="working", status="busy"), "pid": its})
+    assert stop_all() == [(True, "stopped: worker EX-12, and what it left running: sleep 311")]
+    assert not runs(command)
+
+
+def test_one_with_a_terminal_in_it_such_as_the_users_tmux_stays(desk, leaves, tree, stop_all):
+    own = tree("fix/greeting", "Ticket: EX-12")
+    desk.wrote("EX-12", "a", "Here now.", cwd=str(own))
+    (desk.world.tmp / "mux").write_text("import pty; pty.spawn(['sleep', '308'])")
+    server = leaves(f"cd '{own}' && exec {sys.executable} ../../mux")
+    pane = child(server)
+    desk.rows(desk.row(state="working", status="busy", pid=True))
+    [(well, said)] = stop_all()
+    assert well and said.startswith(f"{MAYBE}{server} ") and runs(server) and runs(pane)
+
+
+def test_one_that_is_older_than_the_worker_stays(desk, leaves, tree, stop_all):
+    own = tree("fix/greeting", "Ticket: EX-12")
+    older = leaves(f"cd '{own}' && exec sleep 309")
+    desk.wrote("EX-12", "a", "Here now.", cwd=str(own), timestamp="2999-01-01T00:00:00.000Z")
+    desk.rows(desk.row(state="working", status="busy", pid=True))
+    assert stop_all() == [(True, f"{MAYBE}{older} sleep 309")]
+    assert runs(older)
+
+
+def test_on_a_linux_desktop_the_users_systemd_is_the_parent_of_what_was_cut_loose(desk, leaves, tree, load):
+    own, workers, every = tree("fix/greeting", "Ticket: EX-12"), load("workers"), load("tools").processes
+    desk.wrote("EX-12", "a", "Here now.", cwd=str(own))
+    loose = leaves(f"cd '{own}' && exec sleep 310")
+    now = every()
+    now |= {loose: {**now[loose], "parent": 900}, 900: {**now[1], "command": "/usr/lib/systemd/systemd --user"}}
+    desk.rows(desk.row())
+    assert workers.detached(*workers.workers(), now) == ({loose}, set())
+
+
+def test_an_app_that_has_the_worktree_open_stays(desk, leaves, tree, stop_all):
+    own, app = tree("fix/greeting", "Ticket: EX-12"), desk.world.tmp / "Editor.app" / "Contents" / "editor"
     app.parent.mkdir(parents=True)
     app.write_text("while :; do sleep 0.1; done\n")
-    desk.wrote("EX-12", "a", "Here now.", cwd=str(tree))
-    leaves(f"cd '{tree}' && exec sh '{app}'")
-    assert load("workers").detached(desk.row(), load("tools").processes()) == []
+    desk.wrote("EX-12", "a", "Here now.", cwd=str(own))
+    editor = leaves(f"cd '{own}' && exec sh '{app}'")
+    desk.rows(desk.row(state="working", status="busy", pid=True))
+    assert stop_all() == [(True, "stopped: worker EX-12")]
+    assert runs(editor)
 
 
 def test_said_inside_a_worker_it_does_not_end_itself(desk, leaves):
