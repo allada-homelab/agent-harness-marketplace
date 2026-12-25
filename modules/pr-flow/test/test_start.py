@@ -580,6 +580,23 @@ def test_start_hands_back_a_worktree_whose_base_merged_and_is_gone(repo):
     assert r.returncode == 0, r.stderr
 
 
+def test_start_goes_on_when_the_repos_post_checkout_hook_fails(repo):
+    # Git has made the worktree by then, and only passes on how the hook ended.
+    root, _ = repo
+    git("push", "-q", "origin", "main:refs/heads/dev", cwd=root)
+    hook = root / ".git" / "hooks" / "post-checkout"
+    hook.write_text("#!/bin/sh\necho 'a-tool: not found' >&2\nexit 127\n")
+    hook.chmod(0o755)
+    (root / ".worktreeinclude").write_text(".env\n")
+    (root / ".env").write_text("A=1\n")
+    (root / "README.md").write_text("edited\n")
+    r = run("start", "x", "--base", "dev", "--carry", cwd=root)
+    wt = root / ".claude" / "worktrees" / "feat-x"
+    assert r.returncode == 0 and "a-tool: not found" in r.stderr, r.stderr
+    assert (wt / "README.md").read_text() == "edited\n" and (wt / ".env").exists()
+    assert git("config", "branch.feat/x.pr-flow-base", cwd=root) == "dev" and (root / "README.md").read_text() == "hello\n"
+
+
 def test_start_names_the_way_out_when_a_worktrees_folder_is_gone(repo):
     root, _ = repo
     assert run("start", "widget", cwd=root).returncode == 0

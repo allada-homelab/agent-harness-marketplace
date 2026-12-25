@@ -63,6 +63,7 @@ so parallel starts in one repo queue instead of failing on git's no-retry locks
   consistent on non-default bases. Once that branch is gone from origin, `open` and `sync` take the one that the
   branch's own open PR targets, or else the one that the merged PR of the gone branch went into, and say so. Without
   such a PR it may have been thrown away, so they stop and name the command that sets the base.
+- When the repo's own `post-checkout` hook fails, `start` says so and goes on: git has made the worktree by then.
 - Every fetch uses an explicit `+refs/heads/<b>:refs/remotes/origin/<b>` refspec so
   single-branch clones still populate tracking refs.
 

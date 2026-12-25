@@ -470,8 +470,14 @@ def cmd_start(a):
             # An adopted PR continues from its head; new work starts from the base.
             # A new branch gets its upstream from `open`'s push; tracking the base until then would
             # point `git pull` and an upstream-mode `git push` at it. An adopted PR tracks its own branch.
-            git("worktree", "add", "-q", *([] if a.pr else ["--no-track"]), "-b", branch, wt,
-                f"origin/{branch if a.pr else base}", cwd=root)
+            try:
+                git("worktree", "add", "-q", *([] if a.pr else ["--no-track"]), "-b", branch, wt,
+                    f"origin/{branch if a.pr else base}", cwd=root)
+            except Fail as e:
+                # Git runs the repo's post-checkout hook last and ends with the hook's exit code: the worktree is there then.
+                if not worktree_for_branch(root, branch):
+                    raise
+                warn(f"the worktree is made, but this repo's post-checkout hook failed, so what the hook does is missing: {e}")
             wt_created = True
             git("config", f"branch.{branch}.pr-flow-base", base, cwd=root)
             copy_worktreeinclude(root, wt, include)
