@@ -505,7 +505,7 @@ def test_merge_uses_a_method_the_repo_allows(repo, allowed, flag):
     assert len(merges) == 1 and flag in merges[0]
 
 
-LINEAR = {"type": "REQUIRED_LINEAR_HISTORY", "parameters": None}
+LINEAR, SIGNED = ({"type": f"REQUIRED_{what}", "parameters": None} for what in ("LINEAR_HISTORY", "SIGNATURES"))
 
 
 def only(*methods):
@@ -513,7 +513,10 @@ def only(*methods):
 
 
 @pytest.mark.parametrize("base, flag", [
-    ({"linear_history": True}, "--rebase"), ({"base_rules": [LINEAR]}, "--rebase"),
+    ({"protection": {"requiresLinearHistory": True, "requiresSignatures": False}}, "--rebase"),
+    ({"protection": {"requiresLinearHistory": True, "requiresSignatures": True}}, "--squash"),
+    ({"base_rules": [LINEAR]}, "--rebase"), ({"base_rules": [LINEAR, SIGNED]}, "--squash"),
+    ({"base_rules": [SIGNED]}, "--merge"),
     ({"base_rules": [{"type": "DELETION", "parameters": None}, only("SQUASH")]}, "--squash"),
     ({"base_rules": [only("MERGE", "SQUASH"), only("SQUASH", "REBASE")]}, "--squash"),
     ({"base_rules": [only("MERGE", "SQUASH", "REBASE")]}, "--merge")])

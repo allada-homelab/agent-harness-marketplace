@@ -167,10 +167,11 @@ number or URL (`pr-flow watch 42`). On main without a PR named, it refuses and n
   that PR ends `green` and unmerged, waiting for an explicit `--merge`. After a merge the worktree is torn down, unless the
   calling shell's cwd is inside it: then it is kept and the `cd <main> && pr-flow teardown <branch>` to
   run is printed. A plain `green` (no merge flag) names `pr-flow watch --merge` as the way to merge on the user's go.
-- **What the base branch takes**: a ruleset can limit a branch to some merge methods, and "require linear history", in a
-  ruleset or in classic protection, rules out the merge commit. GitHub shows both without admin rights. If none of the
-  repo's methods is left, the PR ends `conflict`, and the output says so and names no command: that is a setting for
-  the user to change.
+- **What the base branch takes**: a ruleset can limit a branch to some merge methods. In a ruleset or in classic
+  protection, "require linear history" rules out the merge commit, and "require signed commits" the rebase, whose
+  commits GitHub cannot sign. GitHub shows these without admin rights (GitHub Enterprise Server from 3.17 on). If none
+  of the repo's methods is left, the PR ends `conflict`, and the output says so and names no command: that is a setting
+  for the user to change.
 - **What GitHub can rebase**: a rebase merge copies the branch's commits onto the base one by one and leaves its merge
   commits out, so merging the base in does no harm. GitHub refuses it when one of the commits conflicts by itself, when
   the files would not be those of a merge (a conflict solved in a merge commit would be lost), and for over 100 commits.

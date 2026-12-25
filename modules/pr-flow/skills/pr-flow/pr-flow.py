@@ -1189,8 +1189,12 @@ def print_failed_logs(pr, cwd):
 
 # refUpdateRule is the part of the classic branch protection that GitHub shows without admin rights; `rules` are the rulesets'.
 METHODS_Q = ("query($o:String!,$r:String!,$b:String!){repository(owner:$o,name:$r){mergeCommitAllowed rebaseMergeAllowed "
-             "squashMergeAllowed ref(qualifiedName:$b){refUpdateRule{requiresLinearHistory}rules(first:100){nodes{type "
-             "parameters{... on PullRequestParameters{allowedMergeMethods}}}}}}}")
+             "squashMergeAllowed ref(qualifiedName:$b){refUpdateRule{requiresLinearHistory requiresSignatures}"
+             "rules(first:100){nodes{type parameters{... on PullRequestParameters{allowedMergeMethods}}}}}}}")
+# What forbids a method, in the words of the protection and of a ruleset. GitHub signs the commits that it makes itself,
+# but not those that a rebase copies.
+FORBIDS = {"merge": ("requiresLinearHistory", "REQUIRED_LINEAR_HISTORY"),
+           "rebase": ("requiresSignatures", "REQUIRED_SIGNATURES")}
 
 
 def merge_methods(cwd, base, pr=None):
@@ -1203,12 +1207,11 @@ def merge_methods(cwd, base, pr=None):
     repo = graphql(cwd, METHODS_Q, *where, "-f", f"b=refs/heads/{base}")["repository"]
     ref = repo["ref"] or {}   # a rule that GitHub does not show forbids nothing here; the merge itself then says so
     rules = (ref.get("rules") or {}).get("nodes") or []
-    linear = ((ref.get("refUpdateRule") or {}).get("requiresLinearHistory")
-              or "REQUIRED_LINEAR_HISTORY" in [r["type"] for r in rules])
+    on = {r["type"] for r in rules} | {name for name, value in (ref.get("refUpdateRule") or {}).items() if value}
     limits = [some for r in rules if (some := (r["parameters"] or {}).get("allowedMergeMethods"))]
     return [method for method, key in (("merge", "mergeCommitAllowed"), ("rebase", "rebaseMergeAllowed"),
                                        ("squash", "squashMergeAllowed"))
-            if repo[key] and not (linear and method == "merge") and all(method.upper() in some for some in limits)]
+            if repo[key] and on.isdisjoint(FORBIDS.get(method, ())) and all(method.upper() in some for some in limits)]
 
 
 NO_METHOD = "the base branch takes none of the merge methods that this repo allows"
@@ -1996,12 +1999,15 @@ def an_agents(pid):
     return any(var.startswith((b"CLAUDECODE=", b"PI_SESSION_ID=", b"DSH_SESSION_ID=")) for var in env)
 
 
+# Started by an agent or not, an editor holds the user's own windows, of other projects too.
+EDITORS = re.compile(r"\.app/Contents/|^(\S*/)?(code|code-insiders|codium|cursor|windsurf|zed|zed-editor)( |$)")
+
+
 def stop_worktree_procs(wt):
     # A dev server or watcher started from the worktree and detached from its shell (parent pid
     # 1) outlives the worktree, holding its ports, with nothing left to find it by. Stop each such
-    # tree. A process with a live parent (an editor, a terminal) belongs to someone; a macOS .app
-    # opened on the worktree has parent pid 1 too, so it is spared by name, and on Linux an editor
-    # is, because no agent's command started it.
+    # tree. A process with a live parent (an editor, a terminal) belongs to someone; an editor
+    # opened on the worktree can have parent pid 1 too, so it is spared by name.
     try:
         out = subprocess.run(["ps", "-axww", "-o", "pid=,ppid=,command="],
                              capture_output=True, text=True, timeout=10).stdout
@@ -2024,9 +2030,9 @@ def stop_worktree_procs(wt):
         p = procs[p][0]
     # A Linux desktop gives them to the user's systemd and not to pid 1. After an update of systemd its
     # command goes on with ` --deserialize=22`.
-    adopts = {1, *(pid for pid, (_, cmd) in procs.items() if re.search(r"systemd --user( |$)", cmd))}
+    adopts = {1, *(pid for pid, (_, cmd) in procs.items() if re.match(r"(\S*/)?systemd --user( |$)", cmd))}
     tops = [pid for pid, (ppid, cmd) in procs.items() if ppid in adopts and pid != os.getpid() and pid not in own
-            and here.search(cmd) and ".app/Contents/" not in cmd and an_agents(pid)]
+            and here.search(cmd) and not EDITORS.search(cmd) and an_agents(pid)]
     if not tops:
         return
     tree = []

@@ -41,7 +41,7 @@ def test_status_of_a_ready_pr(repo):
     ("GitHub cannot rebase this branch: ", {"merge_methods": ["rebase"], "rebaseable": [False]}),
     ("GitHub cannot rebase this branch: ", {"base_rules": [only("REBASE")], "rebaseable": [False]}),
     ("GitHub has not said yet whether it can rebase", {"merge_methods": ["rebase"], "rebaseable": [None]}),
-    ("takes none of the merge methods that this repo allows", {"merge_methods": ["merge"], "linear_history": True}),
+    ("takes none of the merge methods that this repo allows", {"merge_methods": ["merge"], "protection": {"requiresLinearHistory": True}}),
     ("could not read whether this PR can land", {"merge_methods_fail": 1})])
 def test_status_is_not_ready_where_the_way_the_repo_merges_does_not_land_it(repo, says, github):
     _, wt = opened(repo)

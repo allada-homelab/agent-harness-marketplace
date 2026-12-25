@@ -56,23 +56,36 @@ def cut_loose(name, **env):
 def test_teardown_stops_detached_processes_running_from_the_worktree(repo):
     root, wt = merged_branch(repo)
     detached = cut_loose(f"{wt}/.direnv/bin/inv", CLAUDECODE="1")
-    editor = cut_loose(f"/usr/share/code/code {wt}")
+    editor = cut_loose(f"/usr/share/code/code {wt}", CLAUDECODE="1")
+    by_hand = cut_loose(f"{wt}/serve")
     owned = subprocess.Popen(["bash", "-c", 'exec -a "$1" sleep 300', "_", f"{wt}/.direnv/bin/inv"])
     try:
         r = run("teardown", "feat/w", cwd=root)
         assert r.returncode == 0, r.stderr
         assert not alive(detached)
         assert f"stopping {detached}" in r.stderr
-        assert owned.poll() is None
+        assert owned.poll() is None and alive(editor)
         if Path("/proc/self/environ").exists():   # only Linux shows who started it
-            assert alive(editor)
+            assert alive(by_hand)
     finally:
-        for pid in (detached, editor, owned.pid):
+        for pid in (detached, editor, by_hand, owned.pid):
             try:
                 os.kill(pid, 9)
             except ProcessLookupError:
                 pass
         owned.wait()
+
+
+def test_teardown_spares_the_child_of_a_program_that_only_names_systemd(repo):
+    root, wt = merged_branch(repo)
+    talk = subprocess.Popen(["bash", "-c", '(exec -a "$1" sleep 300) & wait', "mend systemd --user here", f"{wt}/serve"],
+                            start_new_session=True)
+    try:
+        r = run("teardown", "feat/w", cwd=root)
+        assert r.returncode == 0 and talk.poll() is None, r.stderr   # it ends with its child
+    finally:
+        os.killpg(talk.pid, 9)
+        talk.wait()
 
 
 def test_teardown_checks_the_default_branch_when_the_recorded_base_is_gone(repo):
