@@ -50,6 +50,8 @@ importers:
 
   modules/sleep-guard: {}
 
+  modules/software-factory: {}
+
   modules/ste-writing: {}
 
   modules/switchboard: {}

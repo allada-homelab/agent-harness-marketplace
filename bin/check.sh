@@ -233,6 +233,15 @@ else
     if [ -n "${CI:-}" ]; then echo "  FAIL: claude CLI missing in CI"; fail=1; else echo "  skipped (claude CLI not on PATH)"; fi
 fi
 
+step "claude plugin test (every hooks module that has tests)"
+if command -v claude >/dev/null; then
+    for t in $(ls modules/*/hooks/*.test.ts modules/*/hooks/*.test.tsx 2>/dev/null | cut -d/ -f1,2 | sort -u); do
+        if out=$(claude plugin test "$t" 2>&1); then echo "  ok $t"; else echo "  FAIL: $t"; echo "$out" | tail -40; fail=1; fi
+    done
+else
+    echo "  skipped (claude CLI not on PATH)"
+fi
+
 step "a changed module bumped its version (against \$CHECK_BASE)"
 # pi and dsh consume modules at a tag, so a change that keeps the version is
 # invisible to them. CI sets CHECK_BASE=origin/main; locally it is skipped.

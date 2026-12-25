@@ -39,7 +39,7 @@
       "name": "pr-flow",
       "description": "Work off main on every harness: branch + worktree, PR, watch CI until green, merge only when told, tear down after merge.",
       "category": "development",
-      "version": "0.7.0",
+      "version": "0.7.1",
       "source": "./modules/pr-flow"
     },
     {
@@ -139,6 +139,13 @@
       "category": "development",
       "version": "0.2.0",
       "source": "./modules/plugin-tuneup"
+    },
+    {
+      "name": "software-factory",
+      "description": "Every open pull request of yours in one list, with what each one lacks, and one answer lands the ones you pick. What is special about a repo, an account or a computer is a settings file, and you change it by saying what you want.",
+      "category": "development",
+      "version": "0.2.0",
+      "source": "./modules/software-factory"
     }
   ]
 }

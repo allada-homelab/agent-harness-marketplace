@@ -1,0 +1,26 @@
+# In your settings: [part.linear] team = "EX", the letters that the keys of your team's tickets start with.
+# Create two labels in Linear: `Factory: needs input` and `Factory: approach picked`. The factory sets and reads them.
+# If you like, a label group `repo` with a label `owner/name` for each repo: it says which repo a ticket is about.
+contract = 1
+about    = "Your Linear tickets, read through the Linear connector of claude.ai"
+
+[read]
+run    = ["python3", "read.py"]
+gives  = ["items", "signals"]
+key    = '[A-Z][A-Z0-9]*-\d+'
+closes = "Fixes {key}"
+
+[read.calls]   # the connector and all its tools that only read; a worker may use no other
+"claude.ai Linear" = [
+  "AggregateCustomerRequests", "AggregateInitiatives", "AggregateProjects", "CheckTriageResponsibility",
+  "DescribeEntityTypes", "ExtractImages", "GetCurrentUser", "GetProjectUpdateDraft", "GetPullRequestCheckLogs",
+  "GetPullRequestDiff", "GetPullRequestFile", "GetRiskAssessment", "ListAutomationRepositories", "ListAutomations",
+  "ListCustomerRequests", "ListCustomers", "ListCycles", "ListDocuments", "ListDocumentTemplates",
+  "ListEligibleTeamsForSkillSharing", "ListInboxNotifications", "ListInitiativeLabels", "ListInitiativesInView",
+  "ListInitiativeUpdates", "ListInitiativeViews", "ListIssueLabels", "ListIssues", "ListIssueTemplates",
+  "ListIssueViews", "ListProjectLabels", "ListProjects", "ListProjectTemplates", "ListProjectUpdates",
+  "ListProjectViews", "ListPullRequests", "ListReleaseNotes", "ListReleasePipelines", "ListReleases",
+  "ListReviewCriteria", "ListTeamMembers", "ListTeamResources", "ListTeams", "ListUsers", "ListUserSkills",
+  "ListWorkspaceResources", "QueryInitiativeActivity", "QueryIssueActivity", "QueryProjectActivity", "ReadFile",
+  "ReadSkillGuide", "RetrieveEntities", "SearchDocumentation", "SearchEntities", "ViewImage",
+]

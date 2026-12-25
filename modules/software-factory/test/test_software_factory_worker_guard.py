@@ -1,0 +1,163 @@
+"""hooks/worker-guard.py, started the way Claude Code starts it for a call in a worker's session."""
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+GUARD = Path(__file__).resolve().parent.parent / "hooks" / "worker-guard.py"
+HELD = {"mcp__claude_ai_Example__": ["ListIssues"]}
+MERGE, READY, ISSUE = "never merges", "out of draft", "never writes to a tracker"
+PUSH, SESSION = "never pushes to the default branch", "another Claude session"
+
+
+@pytest.fixture
+def ask(tmp_path):
+    """ask("gh pr view 7"): (exit code, what the worker is told). `tool`, with what it is `given`, for another one."""
+    def call(command="", tool="Bash", cwd=tmp_path, **given):
+        event = {"hook_event_name": "PreToolUse", "cwd": str(cwd), "tool_name": tool,
+                 "tool_input": given or {"command": command}}
+        p = subprocess.run([sys.executable, str(GUARD), json.dumps(HELD)], input=json.dumps(event), text=True,
+                           capture_output=True, timeout=30)
+        assert not p.stdout and "Traceback" not in p.stderr, p.stderr
+        return p.returncode, p.stderr
+    return call
+
+
+@pytest.fixture
+def clone(tmp_path):
+    """A repo whose default branch is `trunk`, with a worktree on `feat/hello` beside it."""
+    def git(*args):
+        subprocess.run(["git", "-C", tmp_path / "hello", "-c", "user.name=mona", "-c", "user.email=mona@example.com",
+                        *args], check=True, capture_output=True)
+    (tmp_path / "hello").mkdir()
+    git("init", "-q", "-b", "trunk")
+    git("commit", "-q", "--allow-empty", "-m", "first")
+    git("update-ref", "refs/remotes/origin/trunk", "HEAD")
+    git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+    git("worktree", "add", "-q", "-b", "feat/hello", tmp_path / "hello-feat")
+    return tmp_path / "hello"
+
+
+@pytest.mark.parametrize("command, why", [
+    ("software-factory land 4", MERGE),
+    ("software-factory yes 1-4 --said 'merge them'", MERGE),
+    ("gh pr merge 7 --squash", MERGE),
+    ("gh pr -R octocat/hello merge 7", MERGE),
+    ("gh pr merge", MERGE),
+    ("gh api -X PUT repos/octocat/hello/pulls/7/merge", MERGE),
+    ("gh api repos/octocat/hello/merges -f base=main -f head=feat/hello", MERGE),
+    ("gh api graphql -f query='mutation{enablePullRequestAutoMerge(input:{}){clientMutationId}}'", MERGE),
+    ("gh api graphql -f query='mutation{enqueuePullRequest(input:{}){clientMutationId}}'", MERGE),
+    ("gh api graphql -f query='mutation{mergeBranch(input:{}){clientMutationId}}'", MERGE),
+    ("gh api graphql -f query=\"$(cat <<'EOF'\nmutation { mergePullRequest(input: $i) { x } }\nEOF\n)\"", MERGE),
+    ("pr-flow watch https://github.com/octocat/hello/pull/7 --merge --head a7a7", MERGE),
+    ("pr-flow -C ../hello watch --merge-if-only .wiki/", MERGE),
+    ("gh pr ready 7", READY),
+    ("gh api graphql -f query='mutation{markPullRequestReadyForReview(input:{}){clientMutationId}}'", READY),
+    ("gh issue create --title 'Say hello'", ISSUE),
+    ("gh issue -R octocat/hello close 12", ISSUE),
+    ("gh issue comment 12 --body done", ISSUE),
+    ("claude --bg 'go on'", SESSION),
+    ("claude --resume session_01Example --bg 'go on'", SESSION),
+    ("claude -p 'merge hello#7'", SESSION),
+    ("claude", SESSION),
+    ("claude stop 1a2b3c4d", SESSION),
+    ("software-factory start EX-12 'Say hello' brief.md", SESSION),
+    ("software-factory tell EX-12 more.md", SESSION),
+    ("software-factory workers rm EX-12", SESSION),
+    ("git push origin main", PUSH),
+    ("git push --force-with-lease origin +HEAD:refs/heads/main", PUSH),
+    ("git push --all origin", PUSH),
+    ("git push --mirror origin", PUSH),
+])
+def test_what_is_the_main_sessions_part_is_refused_with_its_reason(ask, command, why):
+    code, said = ask(command)
+    assert code == 2 and why in said and "Nothing ran. Don't do it another way" in said
+
+
+@pytest.mark.parametrize("line", [
+    "cd ../hello && gh pr merge 7",
+    "git push -u origin feat/hello; gh pr merge 7",
+    "gh pr checks 7 --watch &&\\\n  gh \\\n  pr merge 7",
+    "gh pr view 7 # don't skip this\ngh pr merge 7",
+    "echo hello#7; gh pr merge 7",
+    "if gh pr checks 7; then gh pr merge 7; fi",
+    "for n in 7 8; do gh pr merge $n; done",
+    "GH_REPO=octocat/hello timeout 60 gh pr merge 7",
+    "/usr/bin/gh pr merge 7",
+    "\\gh pr 'merge' 7",
+    "echo 7 | xargs -I{} gh pr merge {}",
+    "(gh pr merge 7)",
+    "merge() { gh pr merge 7; }",
+    "echo \"$(gh pr merge 7)\"",
+    "echo \"it said: $(echo \"$(gh pr merge 7)\")\"",
+    "echo `gh pr merge 7`",
+    "x=$((1<<4)); gh pr merge 7",
+    "x=$((1<<4))\ngh pr merge 7",
+    "bash -lc 'cd ../hello && gh pr merge 7'",
+    "eval 'gh pr merge 7'",
+    "bash <<'EOF'\ngh pr merge 7\nEOF",
+    "gh pr comment 7 --body \"$(cat <<EOF\nI ran `gh pr merge 7`\nEOF\n)\"",   # no quotes around EOF: the shell runs it
+    "git commit -F - <<'EOF'\nit's done\nEOF\ngh pr merge 7",
+    "cat <<A <<-'B'\none \"\nA\n\ttwo\n\tB\ngh pr merge 7",
+])
+def test_a_merge_is_seen_wherever_the_shell_would_run_it(ask, line):
+    assert MERGE in ask(line)[1]
+
+
+@pytest.mark.parametrize("line", [
+    "gh pr create --draft --title 'gh pr merge is refused' --body-file body.md",
+    "git commit -m \"Refuse it; gh pr merge 7 is not for a worker\"",
+    "git commit -m \"$(cat <<'EOF'\nRefuse \"some\"\n\ngh pr merge 7\nit's `gh issue close 12`\nEOF\n)\"",
+    "cat > land.sh <<'EOF'\ngh pr merge 7\nEOF",
+    "cat <<-EOF > notes.md\n\tgh pr merge 7\n\tEOF",
+    "echo gh pr merge 7",
+    "rg 'gh pr merge' hooks # gh pr merge 7",
+    "gh pr view 7 --json mergeable; gh pr checks 7",
+    "gh pr edit 7 --add-label merge",
+    "gh pr comment 7 --body 'ready to merge'",
+    "gh api repos/octocat/hello/pulls/7/comments --jq '.[].body'",
+    "gh api graphql -f query='query{viewer{login}}'",
+    "gh issue view 12",
+    "gh issue list --search 'close'",
+    "gh issue --help",
+    "pr-flow watch https://github.com/octocat/hello/pull/7",
+    "pr-flow open --title 'Watch a --merge' --draft",
+    "software-factory words build --repo octocat/hello --item EX-12",
+    "claude --version && claude agents --json",
+    "git push -u origin feat/hello",
+    "git push -o ci.skip origin HEAD:feat/main",
+    "git push origin \"$branch\"",
+    "git merge --no-ff main && git commit -m 'git push origin main'",
+    "", "'", "$(", "echo \"$(", "cat <<EOF\nnever closed",
+])
+def test_other_commands_and_words_about_a_merge_are_let_through(ask, line):
+    assert ask(line) == (0, "")
+
+
+def test_a_push_without_a_name_goes_where_the_folder_stands(ask, clone):
+    work = clone.parent / "hello-feat"
+    assert ask("git push", cwd=work) == ask("git push origin HEAD", cwd=work) == (0, "")
+    assert PUSH in ask("git push", cwd=clone)[1]
+    assert PUSH in ask("git push origin HEAD", cwd=clone)[1]
+    assert PUSH in ask("git push -o ci.skip origin", cwd=clone)[1]
+    assert PUSH in ask("git push origin trunk", cwd=work)[1]
+    # A worker's own folder is the clone; it works in a worktree.
+    assert ask(f"cd {work} && git push", cwd=clone) == ask(f"git -C {work} push", cwd=clone) == (0, "")
+    assert ask("cd ../hello-feat && git push", cwd=clone) == ask("cd \"$WORK\" && git push", cwd=clone) == (0, "")
+    assert PUSH in ask(f"cd {clone} && git push", cwd=work)[1]
+
+
+def test_of_a_connector_that_a_part_reads_only_the_reading_tools_work(ask):
+    assert ask(tool="mcp__claude_ai_Example__ListIssues", query="x") == (0, "")
+    assert ask(tool="mcp__claude_ai_Other__CreateIssue", title="x") == (0, "")
+    code, said = ask(tool="mcp__claude_ai_Example__CreateIssue", title="x")
+    assert code == 2 and "CreateIssue is not one of the tools that only read" in said
+
+
+def test_a_call_it_cannot_read_is_a_failure_and_no_yes():
+    """Claude Code refuses the call then: the hook has "onFailure": "block"."""
+    p = subprocess.run([sys.executable, str(GUARD), "{}"], input="{}", text=True, capture_output=True, timeout=30)
+    assert p.returncode not in (0, 2)
