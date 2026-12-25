@@ -38,6 +38,8 @@ SESSION = re.compile(r"https://claude\.ai/code/(session_\w+)")
 GHOST = {"__typename": "User", "login": "ghost"}   # GitHub's name for an account that is gone
 CONFLICT = "conflicts with"
 UNSURE = "GitHub is still working out whether it can be merged"
+RUNS, NOT_RUN, PUSHED = "still running", "has not run yet", "pushed just now"
+NOT_YET = (RUNS, NOT_RUN, PUSHED)   # how an action begins that only takes time
 
 
 # Reading them
@@ -224,11 +226,11 @@ def next_action(pr, facts):
     # GitHub lists the first check some time after the push.
     just_pushed = not checks and time.time() - datetime.fromisoformat(pr["pushed"]).timestamp() < 300
     if pending:
-        return Action("others", f"still running: {some(pending)}")
+        return Action("others", f"{RUNS}: {some(pending)}")
     if missing:
-        return Action("others", f"has not run yet: {some(missing)}")
+        return Action("others", f"{NOT_RUN}: {some(missing)}")
     if just_pushed:
-        return Action("others", "pushed just now, its checks have not started")
+        return Action("others", f"{PUSHED}, its checks have not started")
     state = pr["mergeStateStatus"]
     # GitHub also counts a cancelled check that a newer run replaced, which `checks` has no more.
     if state == "UNSTABLE" and all(c["bucket"] in ("pass", "skipping") for c in ship.every_check(pr)):

@@ -126,7 +126,7 @@ def text(now):
     """The whole board as Markdown. Raises ship.Fail."""
     setup, state = settings.load(), items.read() or items.BEFORE
     known = items.known(state)
-    tickets = {key: t for key, t in state["tickets"].items() if t["state"] not in ("done", "dropped")}
+    tickets = {key: t for key, t in state["tickets"].items() if not items.finished(t)}
     readers = [part for part in parts.active(setup) if "items" in part.toml.get("read", {}).get("gives", ())]
     prs = my_prs.search(setup)
     repos = {pr["repo"] for pr in prs}

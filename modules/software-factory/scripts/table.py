@@ -491,13 +491,12 @@ def _repo(repo, settings, held, link):
     from settings import fits
     groups = [f"{name} ({'on' if name in settings.on else 'off'})" for name, repos in settings.groups.items()
               if fits(repo, repos)]
-    shown = settings.patterns()
     yield repo
     yield f"Groups: {', '.join(groups) or 'none'}"
     if fits(repo, settings.hide):
         yield "On the list: no, [on] hide names it"
     else:
-        yield "On the list: " + ("yes" if not shown or fits(repo, shown) else "no, it is in no group that is on")
+        yield "On the list: " + ("yes" if settings.lists(repo) else "no, it is in no group that is on")
     yield "Left alone: " + ("yes, [on] leave names it" if fits(repo, settings.leave) else "no")
     yield f"Steps left out: {', '.join(settings.off(repo)) or 'none'}"
     words = [f"{name}/{step}.md" for name, step in settings.words

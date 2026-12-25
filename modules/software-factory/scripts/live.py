@@ -67,8 +67,7 @@ def checks(mine):
 
 def check_of(repo, mine):
     """The part whose live check covers a repo of the user's list, or None."""
-    listed = mine.patterns()
-    return facts.of(repo, mine)["live"] if not listed or settings.fits(repo, listed) else None
+    return facts.of(repo, mine)["live"] if mine.lists(repo) else None
 
 
 # What has landed

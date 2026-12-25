@@ -196,9 +196,8 @@ def due(now, awake):
             why = its.get("error") or "none has finished since; a session older than the plugin has to be restarted"
             out[f"failing {name}"] = f"reads failing: {name}, last read {when}: {why}"
         if left := its.get("left_out"):
-            some = ", ".join(f"{key} ({why})" for key, why in [*left.items()][:3])
-            more = f" and {len(left) - 3} more" if len(left) > 3 else ""
-            out[f"left out {name} {' '.join(left)}"] = f"left out of the items of {name}: {some}{more}"
+            some = my_prs.some([f"{key} ({why})" for key, why in left.items()])
+            out[f"left out {name} {' '.join(left)}"] = f"left out of the items of {name}: {some}"
     prs = {pr["url"] for pr in store.load(store.WATCH()).values()}
     repos, counts = {names.PULL.match(url)[1] for url in prs}, parts.counts(mine)
     for i, one in state.get("signals", {}).items():

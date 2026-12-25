@@ -211,8 +211,7 @@ def test_a_step_that_nobody_is_on_is_stalled_with_its_prompt(busy):
 
 
 def test_a_pr_without_an_item_is_named_itself_in_the_prompt(board):
-    board.prs(hello_7=pr(7, "", {
-        "who": "agent", "action": "answer 2 review comments: [1](https://a.example/1) [2](https://a.example/2)"}, HOUR))
+    board.prs(hello_7=pr(7, "", {"who": "agent", "action": "answer 2 review comments"}, HOUR))
     assert board()["stalled"][0]["prompt"] == ("Run the software factory on hello#7: answer 2 review comments "
                                                "(https://github.com/octocat/hello/pull/7).")
     assert board()["stalled"][0]["what"] == "answer 2 review comments"

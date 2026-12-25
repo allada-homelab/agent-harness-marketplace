@@ -98,7 +98,6 @@ LAPSED_WITHIN = 24 * 3600   # a claim that ran out longer ago is history, no sta
 READY = "ready to start"    # what a row says when nothing stops it; dropped beside a blocker
 UNPLACED = "no rule of the sidebar placed it: report this"
 WHEN = re.compile(r"(\d{4}-\d\d-\d\d)(?:T(\d\d:\d\d)Z|\.\.((?:(?:\d{4}-)?\d\d-)?\d\d))?")
-LINKS = re.compile(r":?(?: ?\[\d+\]\(\S+?\))+")              # the links in a next action, which are for the chat
 TAG = re.compile(r"\s*\[([^\[\]]*)\](?!\()")                  # but not the words of a Markdown link
 TARGET = re.compile(r"(?:- )?Target (build|groom) agents:\s*(\d+)\b.*")
 SINCE = re.compile(r"\s*\(since ([\d-]+)\)")
@@ -640,7 +639,7 @@ def current(now, state=None, missed=None):
         if active & set(refs):
             continue
         pr_of.update(dict.fromkeys(pr["tickets"], key))
-        i, action = place(refs), LINKS.sub("", pr["action"])
+        i, action = place(refs), pr["action"]
         its = sorted((held[ref] for ref in refs if ref in held), key=lambda claim: claim["since"])
         claim = its[0] if its else None
         working = next(filter(agent_on, its), None)

@@ -280,7 +280,6 @@ def test_what_comes_again_once_the_checks_have_run_is_told_again(desk, over):
     ("[]", {"commits": checks()}, "pushed just now"),
 ])
 def test_the_three_ways_to_say_that_checks_run(desk, must_run, over, begins):
-    """In my_prs.py's own words: when these change, RUNNING has to."""
     desk.world.settings(user=f'version = 1\n[repo."octocat/hello"]\nmust_run = {must_run}\n')
     desk.open = [desk.pr(7, pushed=datetime.now(UTC).isoformat(), **over)]
     desk.look()

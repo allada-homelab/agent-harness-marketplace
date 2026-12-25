@@ -74,8 +74,6 @@ POLL = 300
 AWAY = 2 * POLL
 PROMPT_CHECK = 30   # while quiet, a prompt of the user ends the wait within so many seconds
 REPLACED = "watch: replaced by a newer watcher; this one ends (do not start it again)"
-# How my_prs.next_action begins when checks run or soon will. A move into one of these needs no step.
-RUNNING = ("still running: ", "has not run yet: ", "pushed just now")
 
 
 # The open PRs. In here they go by their address: a name gets or loses its owner when another PR comes or goes.
@@ -99,7 +97,8 @@ def in_order(url):
 
 
 def running(row):
-    return row["who"] == "others" and row["action"].startswith(RUNNING)
+    """Whether it waits for its checks. A move into that needs no step."""
+    return row["who"] == "others" and row["action"].startswith(my_prs.NOT_YET)
 
 
 def steady(row):

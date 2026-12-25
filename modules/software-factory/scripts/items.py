@@ -214,7 +214,7 @@ def write(answers, now):
     done = {*prev["done"], *over} - (going - over)
     tickets = {key: t for key, t in kept.items() if key not in listed}
     tickets |= {key: record(item, part, prev["groomed"], setup) for key, (part, item) in listed.items()
-                if item["state"] not in ("done", "dropped")}
+                if not finished(item)}
     for key, t in tickets.items():
         was = prev["tickets"].get(key, {})
         if was.get("rests") and ("merged" in was or was["status"] == t["status"]):
