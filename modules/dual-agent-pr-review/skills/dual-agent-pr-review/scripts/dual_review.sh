@@ -1249,7 +1249,7 @@ cmd_anchors() {
     # An added line that starts with `++ ` looks like a file header, so only the
     # lines before the first hunk are one. git ends a path with a space in a tab.
     /^diff --git / { header = 1; next }
-    header && /^\+\+\+ / { path = substr($0, 5); sub(/\t$/, "", path); path = (path == "/dev/null") ? "" : substr(path, 3); next }
+    header && /^\+\+\+ / { path = substr($0, 5); sub(/\t$/, "", path); path = (path == "/dev/null") ? "" : (path ~ /^"/) ? "\"" substr(path, 4) : substr(path, 3); next }
     /^@@ / {
       header = 0
       split($3, h, ","); start = substr(h[1], 2) + 0; len = (h[2] == "") ? 1 : h[2] + 0

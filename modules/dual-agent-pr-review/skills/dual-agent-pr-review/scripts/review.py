@@ -422,6 +422,8 @@ def draft(run, decided, body, login):
     ranges, comments, index, labels, lost = [], [], [], [], []
     for line in script("anchors", run.dir, capture_output=True).stdout.splitlines():
         path, _, span = line.rpartition(":")
+        if path.startswith('"'):  # git writes a name that is not ASCII as "caf\303\251.md"
+            path = path[1:-1].encode().decode("unicode_escape").encode("latin-1").decode(errors="replace")
         ranges.append((path, *map(int, span.split("-"))))
     for row, decision in decided:
         if not posted(decision):

@@ -704,6 +704,16 @@ def test_a_review_outlives_the_worktree_it_was_started_in(world):
     assert world.posted and not world.checkout(world.run).exists()
 
 
+def test_a_finding_goes_on_a_file_whose_name_is_not_ascii(world):
+    world.push("a\nb\n", 'caf\u00e9 "1".md')
+    world.found([finding("CC-1", file='caf\u00e9 "1".md', line=2)])
+    world.argue(2, "peer", verdict("CC-1", "CONFIRM", "blocking"))
+    world.call("start", URL)
+    world.decide(**{"CC-1": blocking()})
+    world.call("finish", world.run)
+    assert [(c["path"], c["line"]) for c in world.posted["comments"]] == [('caf\u00e9 "1".md', 2)]
+
+
 def test_two_runs_of_a_pr_read_their_own_commit(decided):
     first = decided.run
     decided.push("zero\n" + "".join(f"{n}\n" for n in range(2, 41)))
