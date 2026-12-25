@@ -76,8 +76,12 @@ def factory(load, world, monkeypatch):
         items.main(list(args))
         return capsys.readouterr().out.strip()
 
-    return SimpleNamespace(items=items, store=store, ship=ship, read=read, write=write, cli=cli, off=off, on=on,
-                           watched=watched)
+    def landed(*keys, at=world.now):
+        monkeypatch.setattr(items.time, "time", lambda: at)
+        items.landed(keys)
+
+    return SimpleNamespace(items=items, store=store, ship=ship, read=read, write=write, landed=landed, cli=cli, off=off,
+                           on=on, watched=watched)
 
 
 def lists(state):
@@ -460,7 +464,7 @@ def test_done_without_any_read_changes_nothing(factory, capsys):
 def test_a_merged_closing_pull_request_lands_its_item_whatever_the_tracker_says(factory):
     listed = [item("EX-1", state="started", word="In Review"), item("EX-2", needs=[("EX-1", "started")])]
     factory.read(listed)
-    factory.items.landed(["EX-1", "EX-404"])
+    factory.landed("EX-1", "EX-404")
     for state in (factory.items.read(), factory.read(listed)[0], factory.read(listed)[0]):
         one = state["tickets"]["EX-1"]
         assert (one["landed"], one["done"], one["state"], one["status"]) == (True, True, "landed", "In Review")
@@ -472,10 +476,21 @@ def test_a_merged_closing_pull_request_lands_its_item_whatever_the_tracker_says(
     assert state["tickets"]["EX-2"]["blocked_by"] == ["EX-1"]
 
 
+def test_the_word_that_the_merge_itself_gives_an_item_takes_nothing_back(factory, world):
+    def lands(seconds, word):
+        state, _ = factory.read([item("EX-1", state="started", word=word)], at=world.now + seconds)
+        return state["tickets"]["EX-1"]["landed"]
+    assert not lands(0, "In Review")
+    factory.landed("EX-1", at=world.now + 60)
+    assert lands(50, "In Review")   # a read that was under way when it merged
+    assert lands(90, "To release") and lands(120, "To release")
+    assert not lands(150, "In Progress")
+
+
 def test_a_landed_item_goes_when_its_tracker_closes_it(factory):
     """Also where the tracker has one word for all its states."""
     factory.read([item("EX-1")])
-    factory.items.landed(["EX-1"])
+    factory.landed("EX-1")
     state, _ = factory.read([item("EX-1", state="done")])
     assert (state["tickets"], state["done"]) == ({}, ["EX-1"])
 
