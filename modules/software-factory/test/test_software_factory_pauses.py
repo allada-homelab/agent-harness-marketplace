@@ -59,6 +59,8 @@ def desk(load, world, monkeypatch, capsys):
     (["ex-1", "--days", "7"], "'ex-1' is no item on your lists"),
     (["#7", "--days", "7"], "'#7' is no item on your lists, and none of your open pull requests"),
     (["helo#7", "--days", "7"], "which are written like hello#7"),
+    (["hello#9", "--days", "7"], "that the watcher has seen, which"),
+    (["hello#9", "--days", "7"], "If it was opened since the last look, try again in a few minutes"),
     (["hello#8", "--days", "7"], "'hello#8' is no item"),
     (["https://github.com/mona/hello/pull/7", "--days", "7"], "none of your open pull requests"),
     (["hello#7 hello#8", "--days", "7"], "'hello#7 hello#8' is no item"),

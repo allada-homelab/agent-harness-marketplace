@@ -94,8 +94,9 @@ def named(words, lists, repos):
     found = {word: names.find(word, lists, repos) for word in words}
     for word, its in found.items():
         if not its or any(name.lower() not in own for name in its):
-            raise ship.Fail(f"{word!r} is no item on your lists, and none of your open pull requests, which are "
-                            "written like hello#7")
+            raise ship.Fail(f"{word!r} is no item on your lists, and none of your open pull requests that the watcher "
+                            "has seen, which are written like hello#7. If it was opened since the last look, try "
+                            "again in a few minutes")
     return [own[name.lower()] for its in found.values() for name in its]
 
 
