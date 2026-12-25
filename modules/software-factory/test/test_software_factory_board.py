@@ -118,6 +118,8 @@ def test_two_repos_of_one_name_are_told_apart(board, node):
     (item("started", "Doing"),
      ["Doing", "", "", "", "in progress, no open PR: link its PR or say where the work is", "you", ""]),
     (item("landed", "In review"), ["In review", "", "", "", "merged: close it", "agent", ""]),
+    (item("landed", "in-review", needs_input=True),
+     ["in-review", "", "", "", "merged: it waits for your test", "you", "your input"]),
     (item(groomed=True), ["Todo", "", "", "", "groomed: pick an approach", "you", ""]),
     (item(groomed=True, picked=True), ["Todo", "", "", "", "ready to build", "agent", ""]),
     (item(groomed=True, needs_input=True), ["Todo", "", "", "", "groomed: pick an approach", "you", "your input"]),

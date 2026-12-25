@@ -504,6 +504,14 @@ def test_a_merged_closing_pull_request_lands_its_item_whatever_the_tracker_says(
     assert state["tickets"]["EX-2"]["blocked_by"] == ["EX-1"]
 
 
+def test_what_it_asked_before_the_merge_is_asked_no_more(factory):
+    listed = [item("EX-1", marks=ASKS)]
+    factory.read(listed)
+    factory.landed("EX-1")
+    at_once, later = factory.items.read(), factory.read(listed)[0]
+    assert [state["tickets"]["EX-1"]["needs_input"] for state in (at_once, later)] == [False, False]
+
+
 def test_the_word_that_the_merge_itself_gives_an_item_takes_nothing_back(factory, world):
     def lands(seconds, word):
         state, _ = factory.read([item("EX-1", state="started", word=word)], at=world.now + seconds)
@@ -533,9 +541,37 @@ def test_groomed_stays_over_the_reads(factory, capsys):
         assert state["tickets"]["EX-71"]["groomed"] and state["groomed"] == ["EX-71"]
 
 
-def test_groomed_needs_a_first_read(factory, capsys):
+@pytest.mark.parametrize("marks", [(), ["groomed"], ["asks"]])
+def test_what_the_user_picked_or_answered_stays_over_the_reads(factory, capsys, marks):
+    """For an item whose tracker has no mark for it."""
+    listed = [item("EX-71", marks=marks), item("EX-72", marks=ASKS)]
+    factory.read(listed)
+    assert factory.cli(capsys, "picked", "EX-71") == "EX-71 picked"
+    at_once, later, last = factory.items.read(), factory.read(listed)[0], factory.read(listed)[0]
+    assert [factory.items.tags(state["tickets"]["EX-71"]) for state in (at_once, later, last)] == [["ready"]] * 3
+    assert factory.items.tags(last["tickets"]["EX-72"]) == ["needs input"]
+
+
+def test_an_older_version_noted_no_pick(factory, capsys):
+    state, _ = factory.read([item("EX-71")])
+    del state["picked"]
+    factory.store.save(factory.store.ITEMS(), state)
+    factory.read([item("EX-71")])
+    factory.cli(capsys, "picked", "EX-71")
+    assert factory.items.tags(factory.items.read()["tickets"]["EX-71"]) == ["ready"]
+
+
+def test_a_question_that_came_after_the_pick_is_still_asked(factory, capsys):
+    factory.read([item("EX-71")])
+    factory.cli(capsys, "picked", "EX-71")
+    state, _ = factory.read([item("EX-71", marks=["asks"], word="Needs a decision")])
+    assert factory.items.tags(state["tickets"]["EX-71"]) == ["needs input"]
+
+
+@pytest.mark.parametrize("what", ["groomed", "picked"])
+def test_what_is_noted_needs_a_first_read(factory, capsys, what):
     with pytest.raises(factory.ship.Fail, match="no items have been read yet"):
-        factory.cli(capsys, "groomed", "EX-71")
+        factory.cli(capsys, what, "EX-71")
 
 
 def test_a_key_may_be_written_short_and_in_any_capitals(factory, capsys):

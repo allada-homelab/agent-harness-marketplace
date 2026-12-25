@@ -1481,6 +1481,12 @@ def test_one_that_landed_but_is_open_in_its_tracker_stays_in_sight_until_it_is_c
     assert [of(row, "key", "what") for row in board()["next"]] == [("EX-1", "merged: close it")]
 
 
+def test_one_that_waits_for_the_users_own_test_says_so(board):
+    board.items(EX_1=picked(state="landed", done=True, landed=True, needs_input=True))
+    board.user("## Focus order\n\n- EX-1 one\n")
+    assert get(board()["next"], "EX-1")["what"] == "merged: it waits for your test"
+
+
 def test_a_set_that_has_ended_starts_nothing(board):
     board.items(EX_1=picked())
     board.set("notes", "EX-1")

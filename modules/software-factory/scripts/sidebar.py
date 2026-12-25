@@ -429,7 +429,7 @@ def tail(one, rec, read):
     if not rec:
         return "on none of your lists" if read and not one["refs"] else ""
     if rec["landed"]:
-        return "merged: close it"
+        return items.closing(rec)
     if rec["state"] != "open":
         return rec["status"].lower()
     if rec["mine"] is False:

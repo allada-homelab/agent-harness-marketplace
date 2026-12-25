@@ -90,7 +90,7 @@ def step(ticket, linked, needs):
         said = [f"{pr['ref']}: {pr['action']}" if linked[1:] else pr["action"] for pr in linked]
         return next((who for who in WHO if any(pr["who"] == who for pr in linked)), ""), "; ".join(said)
     if ticket["state"] == "landed":
-        return "agent", "merged: close it"
+        return "agent", items.closing(ticket)
     if ticket["state"] == "started":
         # Its PR, if one is open, does not name the item: a worker started here would do the work twice.
         return "you", "in progress, no open PR: link its PR or say where the work is"

@@ -265,6 +265,11 @@ def test_a_status_it_does_not_know_is_passed_on_and_never_guessed(hub, line, sta
     assert (item["state"], item["word"]) == (state, word)
 
 
+def test_one_in_review_has_landed_and_waits_for_the_users_own_test(hub):
+    item = hub.one("Status: in-review\n").items()["hello#EX-1"]
+    assert (item["state"], item["marks"]) == ("landed", ["asks"])
+
+
 @pytest.mark.parametrize("field, blockers", [
     ("depends_on: []", []), ("depends_on: none", []), ("depends_on: —", []), ("depends_on: EX-8", ["EX-8"]),
     ("depends_on:\n  - EX-8\n  - EX-9", ["EX-8", "EX-9"]),

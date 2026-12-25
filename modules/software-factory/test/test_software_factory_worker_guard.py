@@ -49,6 +49,7 @@ def clone(tmp_path):
     ("software-factory set notes EX-1 EX-2", SET),
     ("software-factory set notes --said 'build and land' --land", SET),
     ("software-factory pause all --end", SET),
+    ("software-factory items picked EX-12", SET),
     ("gh pr merge 7 --squash", MERGE),
     ("gh pr -R octocat/hello merge 7", MERGE),
     ("gh pr merge", MERGE),

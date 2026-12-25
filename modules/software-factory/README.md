@@ -165,9 +165,10 @@ A rule holds until you take it back; a set covers only what was started with it.
 Work you didn't ask for by name, such as the next items of your order, doesn't start while you are away, from 90% of your plan's
 week or 85% of its five hours, or while 12 finished pull requests wait for your yes.
 
-**Your tickets and chats** come from parts. `linear` and `slack` are here, and read through the connectors of claude.ai. For
-another tracker or chat, Claude can write a part of your own: [parts/README.md](parts/README.md) says how. Without one the
-factory works on pull requests and on what you ask for in words.
+**Your tickets and chats** come from parts. `linear` and `slack` read through the connectors of claude.ai;
+`github-issues`, and `ticket-files` for tickets that are files in your repos, read with `gh`. For another tracker or
+chat, Claude can write a part of your own: [parts/README.md](parts/README.md) says how. Without one the factory works on
+pull requests and on what you ask for in words.
 
 ## Settings
 

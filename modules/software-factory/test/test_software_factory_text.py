@@ -45,6 +45,12 @@ def strangers(text):
     return found
 
 
+@pytest.mark.parametrize("readme", ["README.md", "parts/README.md"])
+def test_every_part_that_comes_with_it_is_named(readme):
+    text = (MODULE / readme).read_text()
+    assert [p.parent.name for p in MODULE.glob("parts/*/part.toml") if f"`{p.parent.name}" not in text] == []
+
+
 @each_text
 def test_every_command_it_names_is_there(name):
     named = set(re.findall(r"`software-factory ([\w-]+)|^software-factory ([\w-]+)", TEXTS[name], re.M))

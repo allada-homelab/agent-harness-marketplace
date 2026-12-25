@@ -23,7 +23,8 @@ from urllib.parse import quote
 ME = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()   # a new version may read the same text differently
 PULL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
 NAME = re.compile(r"[A-Z]+\d*-?\d+[a-z]?(?![A-Za-z\d])")   # EX-12, R0-008, T20 in front of a file's name
-# Any other word goes out as it is. `in-review` stands on the default branch, so the change that wrote it has landed.
+# Any other word goes out as it is. `in-review` stands on the default branch, so the change that wrote it has landed,
+# and what is left is the user's own test.
 STATES = {"todo": "open", "in-progress": "started", "in-review": "landed", "blocked": "open", "deferred": "open"}
 BOXES = {" ": ("open", "open"), "x": ("done", "done"), "~": ("started", "partly done"),
          "?": ("open", "needs a decision"), "n": ("dropped", "declined")}
@@ -63,6 +64,8 @@ def ticket(path, text):
            "title": re.sub(rf"^{re.escape(name)}[\s:—–-]+", "", title.strip(" \"'")),
            "state": STATES.get(word, word) or "no status: write `Status: todo` under its title",
            "waits": named(fields.get("depends on") or fields.get("dependencies") or "")}
+    if word == "in-review":
+        row["marks"] = ["asks"]
     if other := named(fields.get("superseded by", "")):
         row |= {"word": f"replaced by {other[0]}", "state": "dropped"}
     if not re.fullmatch(r"[A-Za-z][\w.-]*", name):
