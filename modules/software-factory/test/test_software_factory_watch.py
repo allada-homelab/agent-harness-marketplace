@@ -863,6 +863,14 @@ def test_a_second_watcher_replaces_the_first(github, start):
     assert lock.read_text() == f"{second.pid}\ntwo"
 
 
+def test_the_first_ends_at_once_also_while_github_is_slow(github, start):
+    github.gh.write_text(github.gh.read_text().replace("for a in", "import time; time.sleep(12)\nfor a in"))
+    first = start(CLAUDE_CODE_SESSION_ID="one")
+    until(github.asked)
+    start(CLAUDE_CODE_SESSION_ID="two")
+    assert first.communicate(timeout=8)[0].startswith("watch: replaced by a newer watcher")
+
+
 def test_a_watcher_whose_session_is_gone_ends(github, start):
     shell = f'"$@" >/dev/null 2>"{github.tmp}/err" & echo $!; sleep 1'
     pid = int(subprocess.run(["sh", "-c", shell, "_", sys.executable, "-c", start.program, start.scripts], text=True,

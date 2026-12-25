@@ -284,8 +284,9 @@ def doze(seconds, last):
 
 
 def replaced(*_):
+    """At once, also in the middle of a look: sys.exit would first wait for every answer of GitHub that is under way."""
     print(REPLACED, flush=True)
-    sys.exit(0)
+    os._exit(0)
 
 
 def hold(path):
