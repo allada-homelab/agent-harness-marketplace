@@ -373,6 +373,14 @@ def test_a_question_about_an_item_is_asked_on_the_row_of_its_pr(board):
     assert everywhere(out) == ["hello#7", "EX-3"]
 
 
+def test_a_question_about_an_ask_without_an_item_is_one_row(board):
+    board.user("## Waiting on you\n\n- dark-mode: blue or green? (since 2026-12-24)\n")
+    board.people([lease("ticket:dark-mode", "factory: question · blue or green?", since=5 * MIN)])
+    assert [of(row, "key", "what") for row in board()["focus"]] == [("", "dark-mode: blue or green?")]
+    board.prs(hello_8=pr(8, branch="feat/dark-mode"))
+    assert [of(row, "key", "what") for row in board()["focus"]] == [("hello#8", "answer: blue or green?")]
+
+
 def test_a_claim_on_a_task_is_a_row_of_its_own(board):
     board.people([lease("task:demo-deck", "factory: checking · a deck about queries", since=4 * MIN),
                   lease("task:other", "indexing")])   # another tool's

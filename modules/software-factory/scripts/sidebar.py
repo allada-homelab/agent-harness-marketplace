@@ -573,9 +573,12 @@ def current(now, state=None):
         return not watched or all(ref in covered for ref in refs if is_pull(ref))
 
     def about(its, line, named):
-        """What a line of "Waiting on you" is about: also each PR it names or links. A gap is about none of them: it is
-        a question beside the change (steps/gap.md), which no row of the PR asks."""
-        return [] if line["what"].startswith("Gap beside ") else [*its, *filter(is_pull, named)]
+        """What a line of "Waiting on you" is about: also each PR it names or links, and an ask without an item that has
+        a claim. A gap is about none of them: it is a question beside the change (steps/gap.md), which no row of the PR
+        asks."""
+        if line["what"].startswith("Gap beside "):
+            return []
+        return [*its, *filter(is_pull, named), *(key for key in held if line["what"].startswith(f"{key}:"))]
 
     # A wait on others is not about what its text names: that blocks it, and its link may lead to a PR of theirs.
     on_user = [(refs, line, owed) for its, line, owed, named in listed(text, "Waiting on you", now, known, repos)
