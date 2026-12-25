@@ -1,0 +1,10 @@
+# It needs no settings of its own: it reads the repos of your groups that are on, or without groups the repos you own.
+# In a public repo an issue that somebody else wrote is listed once it is assigned to you.
+# The line that finishes an issue is GitHub's own, also from another repo: `Closes octocat/hello#12`.
+contract = 1
+about    = "The open issues of your GitHub repos, read with `gh`"
+
+[read]
+run   = ["python3", "read.py"]
+gives = ["items"]
+key   = '[\w.-]+/[\w.-]+#\d+'   # with its owner: `#12` alone is in many repos at once

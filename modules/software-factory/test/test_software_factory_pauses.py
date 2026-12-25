@@ -12,15 +12,23 @@ DAY = 24 * 3600
 @pytest.fixture
 def desk(load, world, monkeypatch, capsys):
     """`run("EX-1", "--days", "7")`: (the lines it prints, what it refuses). EX-1 and EX-2 are listed items; hello#7 and
-    notes#9 are open pull requests."""
+    notes#9 are open pull requests. `stopped`: what the stop of the workers says, or why it can't be."""
     monkeypatch.setenv("TZ", "UTC")
     time.tzset()
     pauses, items, store, ship = load("pauses"), load("items"), load("store"), load("ship")
     monkeypatch.setattr(pauses, "time", SimpleNamespace(time=lambda: world.now))
     world.settings(user='version = 1\n[on]\nparts = ["linear"]\n')
-    store.save(store.ITEMS(), {**items.BEFORE, "tickets": {key: {"part": "linear"} for key in ("EX-1", "EX-2")}})
-    store.save(store.WATCH(), {name: {"url": f"https://github.com/octocat/{name.replace('#', '/pull/')}"}
-                               for name in ("hello#7", "notes#9")})
+    store.save(store.ITEMS(), {**items.BEFORE, "tickets": {key: {"part": "linear", "done": False}
+                                                           for key in ("EX-1", "EX-2")}})
+    store.save(store.WATCH(), {
+        name: {"url": f"https://github.com/octocat/{name.replace('#', '/pull/')}", "tickets": []}
+        for name in ("hello#7", "notes#9")})
+
+    stopped = []
+
+    def stop_all():
+        yield from stopped
+    monkeypatch.setattr(load("workers"), "stop_all", stop_all)
 
     def run(*argv):
         try:
@@ -35,11 +43,13 @@ def desk(load, world, monkeypatch, capsys):
     def opened(repo, number):
         """A PR of the user's in another repo of the same name, so all of them are listed with their owners."""
         prs = {"octocat/" + name: pr for name, pr in store.load(store.WATCH()).items()}
-        store.save(store.WATCH(), {**prs, f"{repo}#{number}": {"url": f"https://github.com/{repo}/pull/{number}"}})
+        store.save(store.WATCH(), {**prs, f"{repo}#{number}": {"url": f"https://github.com/{repo}/pull/{number}",
+                                                                "tickets": []}})
 
     def saved():
         return store.load(store.PAUSES())
-    yield SimpleNamespace(run=run, saved=saved, opened=opened, pauses=pauses, store=store, now=world.now)
+    yield SimpleNamespace(run=run, saved=saved, opened=opened, pauses=pauses, store=store, now=world.now, ship=ship,
+                          stopped=stopped)
     monkeypatch.undo()
     time.tzset()
 
@@ -65,6 +75,12 @@ def desk(load, world, monkeypatch, capsys):
     (["https://github.com/mona/hello/pull/7", "--days", "7"], "none of your open pull requests"),
     (["hello#7 hello#8", "--days", "7"], "'hello#7 hello#8' is no item"),
     (["EX-1", "EX-77", "--days", "7"], "'EX-77' is no item"),
+    (["all", "--days", "7"], "no date"),
+    (["all", "--note", "a break"], "no note"),
+    (["all", "EX-1"], "no other name"),
+    (["all", "--clear"], "it is `pause all`, and `pause all --end`"),
+    (["EX-1", "--end"], "it is `pause all`, and `pause all --end`"),
+    (["all", "--end"], "there is no pause of everything to end"),
 ])
 def test_a_pause_that_is_refused_writes_nothing(desk, argv, says):
     lines, wrong = desk.run(*argv)
@@ -73,15 +89,28 @@ def test_a_pause_that_is_refused_writes_nothing(desk, argv, says):
 
 # --- pause, list, clear
 
+NOT_THIS = "A landing that runs already goes on; `software-factory pause all` stops it"
+
+
+def test_a_set_is_paused_and_cleared_by_its_name_which_means_what_is_left_of_it(desk, load):
+    desk.store.save(desk.store.ITEMS(), {**desk.store.load(desk.store.ITEMS()), "done": ["EX-3"]})
+    load("asked").write({"at": 0, "name": "the notes", "land": False, "items": ["EX-1", "EX-2", "EX-3"]})
+    desk.run("the notes", "--days", "2")
+    assert list(desk.saved()) == ["EX-1", "EX-2"]
+    desk.run("the notes", "--clear")
+    assert desk.saved() == {}
+
+
 def test_several_things_are_paused_at_once_with_a_note(desk):
     lines, _ = desk.run("EX-1", "hello#7", "--days", "7", "--note", "hackathon")
-    assert lines == ["EX-1 paused until 12-31 (active): hackathon", "hello#7 paused until 12-31 (active): hackathon"]
+    assert lines == ["EX-1 paused until 12-31 (active): hackathon", "hello#7 paused until 12-31 (active): hackathon",
+                     NOT_THIS]
     assert desk.saved()["EX-1"] == {"until": desk.now + 7 * DAY, "note": "hackathon", "set": desk.now}
 
 
 def test_a_pause_until_a_day_ends_as_that_day_begins(desk):
     lines, _ = desk.run("EX-1", "--until", "2027-01-05")
-    assert lines == ["EX-1 paused until 01-05 (active)"]
+    assert lines == ["EX-1 paused until 01-05 (active)", NOT_THIS]
     assert desk.pauses.datetime.fromtimestamp(desk.saved()["EX-1"]["until"]).isoformat() == "2027-01-05T00:00:00"
 
 
@@ -109,7 +138,7 @@ def test_a_pause_can_be_cleared_when_its_item_is_on_no_list_any_more(desk):
 
 @pytest.mark.parametrize("word", ["hello#7", "Hello#7", "octocat/hello#7", "https://github.com/OctoCat/Hello/pull/7"])
 def test_a_pull_request_is_kept_with_its_owner_however_it_is_written(desk, word):
-    assert desk.run(word, "--days", "7")[0] == ["hello#7 paused until 12-31 (active)"]
+    assert desk.run(word, "--days", "7")[0] == ["hello#7 paused until 12-31 (active)", NOT_THIS]
     assert [*desk.saved()] == ["octocat/hello#7"]
 
 
@@ -142,3 +171,49 @@ def test_items_and_pauses_load_in_either_order(desk, first, second):
     """Each uses the other."""
     scripts = desk.pauses.__file__.rpartition("/")[0]
     subprocess.run([sys.executable, "-c", f"import {first}, {second}"], cwd=scripts, check=True)
+
+
+# --- everything at once
+
+SENTENCE = "Everything is paused since 12-24 15:43, until `software-factory pause all --end`"
+
+
+def test_everything_is_paused_until_that_is_ended(desk):
+    desk.run("all")
+    assert desk.pauses.everything() == SENTENCE and desk.run()[0] == [SENTENCE, "nothing is paused"]
+    with pytest.raises(desk.ship.Fail, match=f"nothing starts or lands now. {SENTENCE}, which only the user can ask"):
+        desk.pauses.refuse()
+    desk.run("all", "--end")
+    assert desk.pauses.everything() == "" and desk.pauses.refuse() is None
+
+
+def test_the_other_pauses_come_and_go_beside_it(desk):
+    desk.run("EX-1", "hello#7", "--days", "7")
+    desk.run("all")
+    desk.run("EX-1", "--clear")
+    desk.pauses.end(["https://github.com/octocat/hello/pull/7"])
+    desk.run("EX-2", "--days", "7")
+    assert list(desk.saved()) == ["all", "EX-2"]
+    desk.run("all", "--end")
+    assert list(desk.saved()) == ["EX-2"]
+
+
+def test_said_again_it_holds_since_the_first_time(desk):
+    desk.store.save(desk.store.PAUSES(), {"all": {"set": desk.now - DAY}})
+    assert desk.run("all")[0][0].startswith("Everything is paused since 12-23 15:43")
+
+
+def test_what_became_of_the_workers_is_said_and_one_that_runs_on_is_a_failure(desk):
+    desk.stopped += [(True, "stopped: worker EX-1"), (False, "NOT stopped: worker EX-2")]
+    assert desk.run("all")[0][1:] == ["stopped: worker EX-1", "NOT stopped: worker EX-2"]
+    assert desk.pauses.main(["all"]) == 1
+    desk.stopped.pop()
+    assert desk.pauses.main(["all"]) == 0
+
+
+def test_it_holds_also_when_nobody_can_stop_the_workers(desk, load, monkeypatch):
+    def fails():
+        raise desk.ship.Fail("`claude agents` does not start")
+    monkeypatch.setattr(load("workers"), "stop_all", fails)
+    assert "the workers that run were NOT stopped: `claude agents` does not start" in desk.run("all")[1]
+    assert desk.pauses.everything()

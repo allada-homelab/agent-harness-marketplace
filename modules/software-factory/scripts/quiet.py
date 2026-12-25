@@ -6,7 +6,7 @@ any time. Any prompt ends it. Before the first prompt it is never quiet.
 
 In quiet mode the watcher looks every QUIET_POLL seconds, wakes the main session only for what can't wait and holds the
 rest for the digest (`digest_due`); trackers and chats are not read, the sidebar shows `quiet since HH:MM`, and no
-worker starts by itself."""
+worker starts by itself. Quiet is about what is said to the user: a set that they started (asked.py) goes on."""
 from datetime import datetime
 
 import store

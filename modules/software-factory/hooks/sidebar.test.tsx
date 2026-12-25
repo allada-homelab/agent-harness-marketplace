@@ -21,6 +21,8 @@ const issue = (key: string) => `https://tracker.example.com/${key}`
 
 // A whole state, as `software-factory sidebar` prints it.
 const BOARD: Board = {
+  paused: '',
+  sets: [row('notes clean-up', '', '3 of 9 done · 2 at work · 4 waits', { age: '6h' })],
   ready: [row('hello#90', 'CSV export', 'approved + green: merge', { url: pull(90) }),
     row('notes#31', 'remove the old theme', 'approved + green: apply, then merge', { url: pull(31, 'notes') })],
   focus: [
@@ -101,16 +103,18 @@ test('/software-factory-sidebar draws what the command reports, on every surface
     const ui = await $.ui.mount({ ...PANE, surface })
     // The header counts the FOCUS rows it heads, nothing folded below.
     expect(await ui.find({ type: 'Text', text: /FOCUS · 2 things for you/ })).toBeDefined()
-    // Sections in the order the user reads them: what only their merge is left on, their asks, the work they
-    // carry, then what is stuck, moving, waiting on others and next; the folds last.
+    // Sections in the order the user reads them: what only their merge is left on, their asks, their sets, the work
+    // they carry, then what is stuck, moving, waiting on others and next; the folds last.
     const pane = (await ui.find({ type: 'Box' }))?.text ?? ''
-    const at = ['READY TO SHIP', 'FOCUS', 'YOUR TASKS (1)', 'STALLED', 'AGENTS WORKING', 'WAITING ON OTHERS (1)',
-      'NEXT UP', 'docs drafts (low)', 'cleanup paused'].map(h => pane.indexOf(h))
+    const at = ['READY TO SHIP', 'FOCUS', 'SETS (1)', 'YOUR TASKS (1)', 'STALLED', 'AGENTS WORKING',
+      'WAITING ON OTHERS (1)', 'NEXT UP', 'docs drafts (low)', 'cleanup paused'].map(h => pane.indexOf(h))
     expect(at.every((p, i) => p >= 0 && (i === 0 || p > at[i - 1]!))).toBe(true)
     expect((await ui.find({ key: 'row:focus:hello#72' }))?.text).toMatch(
       /hello#72 dark mode · accept the new screenshots \(1\)https/)
     // A row with no key draws its text on its own line, never a bare chevron.
     expect((await ui.find({ key: 'row:focus:Answer the survey.' }))?.text).toMatch(/Answer the survey\./)
+    expect((await ui.find({ key: 'row:sets:notes clean-up' }))?.text).toMatch(
+      /notes clean-up 3 of 9 done · 2 at work · 4 waits/)
     expect((await ui.find({ key: 'row:yours:EX-97' }))?.text).toMatch(
       /EX-97 new theme: move the docs \+ remove the old one · next: the old theme can go · in 3h29m/)
     expect(await ui.find({ type: 'Text', text: /claim lapsed/ })).toBeDefined()
@@ -183,6 +187,22 @@ test('nothing in FOCUS says so, whatever sits in a fold', async ($, on) => {
   expect(await ui.find({ type: 'Text', text: /FOCUS · nothing for you/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /need you/ })).toBeUndefined()
   expect((await ui.find({ key: 'fold:low' }))?.text).toMatch(/▸ 1\s*docs drafts \(low\)/)
+  await ui.unmount()
+})
+
+test('while everything is paused, that is the first line of the pane', async ($, on) => {
+  const paused = 'Everything is paused since 12-24 21:04, until `software-factory pause all --end`'
+  let board: Board = { ...BOARD, paused }
+  serve(on, () => board)
+  await $.session.start(START)
+  await $.command.run(RUN)
+  let ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ type: 'Box' }))?.text?.startsWith(paused)).toBe(true)
+  await ui.unmount()
+  board = BOARD
+  await $.command.run(RUN)
+  ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /is paused/ })).toBeUndefined()
   await ui.unmount()
 })
 

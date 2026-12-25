@@ -33,7 +33,7 @@ def factory(load, world, monkeypatch):
                  "hold": "[hold]" in line, "you": "[you]" in line} for line in lines]
 
     def current(now, state):
-        known, view = items.known(state), {**dict.fromkeys(("focus", "later", "agents", "stalled"), []),
+        known, view = items.known(state), {**dict.fromkeys(("focus", "asks", "agents", "stalled"), []),
                                               "next": [], **watched}
         for one in focus_order(store.user(), known):
             key = one["refs"][0] if one["refs"] else ""
@@ -357,6 +357,11 @@ def test_a_tie_at_the_cut_is_asked(factory):
     assert lists(factory.read([*MINE, *same], FOUR[:2])[0]) == ([], ["EX-41", "EX-42", "EX-43", "EX-44", "EX-45"])
 
 
+def test_what_is_in_a_set_is_not_proposed(factory, load):
+    load("asked").write({"at": 0, "name": "notes", "land": False, "items": ["EX-21"]})
+    assert factory.read(MINE + POOL, FOUR[:2])[0]["pool"] == ["EX-22", "EX-23", "EX-26"]
+
+
 def test_what_is_paused_is_not_proposed(factory, world):
     until = {"EX-21": world.now + HOUR, "EX-22": world.now - HOUR}
     factory.store.save(factory.store.PAUSES(), {key: {"until": at} for key, at in until.items()})
@@ -364,9 +369,10 @@ def test_what_is_paused_is_not_proposed(factory, world):
 
 
 def test_what_somebody_is_on_is_not_proposed(factory):
-    factory.watched.update(agents=[{"key": "EX-21"}], stalled=[{"key": "EX-22"}])
+    assert factory.read(MINE + POOL, FOUR[:2])[0]["pool"] == ["EX-21", "EX-22", "EX-23", "EX-26"]
+    factory.watched.update(agents=[{"key": "EX-21"}], stalled=[{"key": "EX-22"}], asks=[{"key": "EX-26"}])
     factory.store.save(factory.store.WATCH(), {"hello#7": {"tickets": ["EX-23"]}})
-    assert factory.read(MINE + POOL, FOUR[:2])[0]["pool"] == ["EX-26"]
+    assert factory.read(MINE + POOL, FOUR[:2])[0]["pool"] == []
 
 
 def test_what_is_in_a_group_that_is_off_is_neither_proposed_nor_counted_for_grooming(factory):
@@ -451,6 +457,13 @@ def test_the_question_goes_once_the_last_item_is_groomed_and_the_next_waits_its_
     assert state["groom_prompt"]["at"] == first["groom_prompt"]["at"] and "Groom prompt" not in said
 
 
+def test_the_question_counts_what_is_left_to_groom_now(factory, world):
+    first, _ = factory.read([item("EX-51"), item("EX-52")])
+    state, said = factory.read([item("EX-51", marks=["groomed"]), item("EX-52")], at=world.now + HOUR)
+    assert first["groom_prompt"]["not_groomed"] == 2
+    assert state["groom_prompt"] == {**first["groom_prompt"], "not_groomed": 1} and "Groom prompt" not in said
+
+
 def test_there_may_be_no_question_to_put_off(factory, capsys):
     assert factory.cli(capsys, "dismiss") == "no groom prompt"
 
@@ -503,6 +516,26 @@ def test_a_merged_closing_pull_request_lands_its_item_whatever_the_tracker_says(
     assert state["tickets"]["EX-2"]["blocked_by"] == ["EX-1"]
 
 
+def test_an_item_that_landed_and_was_called_done_does_not_start_again(factory, capsys):
+    """Its tracker may say so only later, such as a ticket's file, which changes with a pull request of its own."""
+    listed = [item("EX-1"), item("EX-2", needs=[("EX-1", "open")])]
+    factory.read(listed)
+    factory.landed("EX-1")
+    factory.read(listed)
+    factory.cli(capsys, "done", "EX-1")
+    assert factory.items.finished(factory.items.read()["tickets"]["EX-1"])
+    for state in (factory.read(listed)[0], factory.read(listed)[0]):
+        assert state["tickets"]["EX-1"]["state"] == "landed" and state["tickets"]["EX-2"]["blocked_by"] == []
+
+
+def test_what_it_asked_before_the_merge_is_asked_no_more(factory):
+    listed = [item("EX-1", marks=ASKS)]
+    factory.read(listed)
+    factory.landed("EX-1")
+    at_once, later = factory.items.read(), factory.read(listed)[0]
+    assert [state["tickets"]["EX-1"]["needs_input"] for state in (at_once, later)] == [False, False]
+
+
 def test_the_word_that_the_merge_itself_gives_an_item_takes_nothing_back(factory, world):
     def lands(seconds, word):
         state, _ = factory.read([item("EX-1", state="started", word=word)], at=world.now + seconds)
@@ -542,13 +575,42 @@ def test_groomed_stays_over_the_reads(factory, capsys):
         assert state["tickets"]["EX-71"]["groomed"] and state["groomed"] == ["EX-71"]
 
 
-def test_groomed_needs_a_first_read(factory, capsys):
+@pytest.mark.parametrize("marks", [(), ["groomed"], ["asks"]])
+def test_what_the_user_picked_or_answered_stays_over_the_reads(factory, capsys, marks):
+    """For an item whose tracker has no mark for it."""
+    listed = [item("EX-71", marks=marks), item("EX-72", marks=ASKS)]
+    factory.read(listed)
+    assert factory.cli(capsys, "picked", "EX-71") == "EX-71 picked"
+    at_once, later, last = factory.items.read(), factory.read(listed)[0], factory.read(listed)[0]
+    assert [factory.items.tags(state["tickets"]["EX-71"]) for state in (at_once, later, last)] == [["ready"]] * 3
+    assert factory.items.tags(last["tickets"]["EX-72"]) == ["needs input"]
+
+
+def test_an_older_version_noted_no_pick(factory, capsys):
+    state, _ = factory.read([item("EX-71")])
+    del state["picked"]
+    factory.store.save(factory.store.ITEMS(), state)
+    factory.read([item("EX-71")])
+    factory.cli(capsys, "picked", "EX-71")
+    assert factory.items.tags(factory.items.read()["tickets"]["EX-71"]) == ["ready"]
+
+
+def test_a_question_that_came_after_the_pick_is_still_asked(factory, capsys):
+    factory.read([item("EX-71")])
+    factory.cli(capsys, "picked", "EX-71")
+    state, _ = factory.read([item("EX-71", marks=["asks"], word="Needs a decision")])
+    assert factory.items.tags(state["tickets"]["EX-71"]) == ["needs input"]
+
+
+@pytest.mark.parametrize("what", ["groomed", "picked"])
+def test_what_is_noted_needs_a_first_read(factory, capsys, what):
     with pytest.raises(factory.ship.Fail, match="no items have been read yet"):
-        factory.cli(capsys, "groomed", "EX-71")
+        factory.cli(capsys, what, "EX-71")
 
 
 def test_a_key_may_be_written_short_and_in_any_capitals(factory, capsys):
-    factory.read([item("octocat/hello#12"), item("EX-1")])
+    factory.read([item("octocat/hello#12"), item("EX-1"), item("hello#EX-41b", marks=["asks"])])
+    assert factory.cli(capsys, "picked", "EX-41b") == "hello#EX-41b picked"
     assert factory.cli(capsys, "groomed", "hello#12") == "octocat/hello#12 groomed"
     assert factory.cli(capsys, "groomed", "ex-1") == "EX-1 groomed"
     assert factory.cli(capsys, "done", "EX-404") == "EX-404 done; no longer blocks: none"

@@ -2,7 +2,8 @@ import type { EngineInterface, On } from 'claude-code'
 
 type Call = { part: string; server: string; tool: string; args: Record<string, unknown> }
 type Made = Call & ({ text: string } | { error: string })
-type Printed = { said: string } | { calls: Call[]; may: Record<string, string[]>; so_far: unknown }
+type Said = { said: string; wake?: string }
+type Printed = Said | { calls: Call[]; may: Record<string, string[]>; so_far: unknown }
 
 const TOOL = 'software_factory_refresh'
 const EVERY = 5 * 60_000
@@ -37,14 +38,15 @@ async function make($: EngineInterface, call: Call, may: Record<string, string[]
 
 // Reads the user's trackers and chats without a turn of Claude's: scripts/reads.py names the calls and saves the
 // answers, and this makes them. It ends because reads.py lets no part ask for ever. What it says was read.
-async function readAll($: EngineInterface, who: string): Promise<string> {
+async function readAll($: EngineInterface, who: string): Promise<Said> {
+  const { rateLimits: limits } = await $.session.usage()
   const made: Made[] = []
   let so_far: unknown = null
   for (;;) {
     const next: Printed = JSON.parse(
-      await run($, ['reads', who], { stdin: JSON.stringify({ so_far, made }), timeoutMs: 120_000 }))
+      await run($, ['reads', who], { stdin: JSON.stringify({ so_far, made, limits }), timeoutMs: 120_000 }))
     if ('said' in next) {
-      return next.said
+      return next
     }
     made.push(...(await Promise.all(next.calls.map(call => make($, call, next.may)))))
     so_far = next.so_far
@@ -57,7 +59,10 @@ async function readOnTimer($: EngineInterface) {
   }
   isReading = true
   try {
-    await readAll($, await $.session.id())
+    const { wake } = await readAll($, await $.session.id())
+    if (wake) {
+      void $.prompt.submit({ text: wake })
+    }
   } catch (err) {
     $.ui.log(`software-factory reads: ${message(err)}`)
   } finally {
@@ -80,7 +85,7 @@ export async function startReads($: EngineInterface) {
 export const registerRefresh = (on: On) =>
   on('tool.run', { tool: `mcp__software-factory__${TOOL}` }, async $ => {
     try {
-      return { result: await readAll($, '--now') }
+      return { result: (await readAll($, '--now')).said }
     } catch (err) {
       return { deny: message(err) }
     }

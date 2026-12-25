@@ -37,6 +37,8 @@ def prompt(text):
     (prompt('<agent-message from="a1">\ndone\n</agent-message>'), False),
     (prompt('<cross-session-message from="s2">\nhi\n</cross-session-message>'), False),
     (prompt(NOTICE), False),
+    (prompt("Your claude.ai usage limit has reset. Continue the task you were working on"), False),
+    (prompt("Your claude.ai usage is available again before the usage-limit reset. Continue the task"), False),
     ('{"session_id": "s1"}', True),
     ("not json", True),
 ])
@@ -49,6 +51,13 @@ def test_what_starts_a_worker_is_not_typed(types, world, load):
     """The main session writes it, as the first prompt of the worker's own session."""
     world.state.mkdir()
     assert types(prompt(load("workers").LEAD.format(key="EX-12", title="Say hello"))) is False
+
+
+def test_what_the_plugin_says_after_a_turn_that_broke_off_is_not_typed(types, world, load):
+    world.state.mkdir()
+    said = load("reads").GO_ON
+    assert types(prompt(said)) is False
+    assert types(prompt(f"The software-factory plugin sent a message:\n{said}")) is False
 
 
 @pytest.mark.parametrize("env, typed", [

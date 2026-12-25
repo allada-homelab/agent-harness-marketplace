@@ -11,7 +11,7 @@ to propose for "next up", and when to ask the user to groom.
       "state", "status",       the item's `state`, and its `word`, the tracker's own name for that
       "trusted": true,         whether the one who wrote its text is
       "groomed", "picked",     its marks; a step that is off for its repo counts as done
-      "needs_input": false,    its mark `asks`
+      "needs_input": false,    its mark `asks`, unless the user has answered since; for one that landed: their own test
       "blocked_by": ["EX-9"],  the needs that are still open
       "done": false,           it holds up nobody any more: landed, done or dropped
       "landed": false,         merged, but the tracker still wants something
@@ -23,6 +23,8 @@ to propose for "next up", and when to ask the user to groom.
    "lull_since": null,              since when nothing is ready, asked or worked on
    "groom_prompt": null,            or {"at", "not_groomed": 4, "shown_until"}
    "groomed": ["EX-12"],            what `software-factory items groomed` recorded, kept over the reads
+   "picked": {"EX-12": "Todo"},     the same for `picked`, with its `status` then: the `asks` that it had there is
+                                    answered, and one that comes with another status is a new question
    "done": ["EX-5"]}                each key known to be over, kept over the reads
 
 An item that is done or dropped leaves `tickets` with the next read and stays in `done`, until a read calls it open."""
@@ -30,6 +32,7 @@ import argparse
 import time
 from datetime import UTC, datetime
 
+import asked
 import names
 import parts
 import pauses
@@ -46,8 +49,8 @@ PROMPT_EVERY = 20 * 3600  # at most one such question per working day
 PROMPT_SHOWN = 24 * 3600  # how long its row stays unless dismissed
 OVER = ("landed", "done", "dropped")   # the states of an item that holds up nobody
 # What there is before the first read.
-BEFORE = {"tickets": {}, "pool": [], "suggested": [], "unclear": [], "groomed": [], "done": [], "lull_since": None,
-          "groom_prompt": None}
+BEFORE = {"tickets": {}, "pool": [], "suggested": [], "unclear": [], "groomed": [], "picked": {}, "done": [],
+          "lull_since": None, "groom_prompt": None}
 
 
 def iso(t):
@@ -62,7 +65,7 @@ def read():
     """What items.json holds, or None before the first read. The items of a part that is off are not there."""
     state = store.load(store.ITEMS(), lambda: None)
     counts = parts.counts(settings.load())
-    return state and _only(state, lambda ticket: counts(ticket["part"]))
+    return state and _only({**BEFORE, **state}, lambda ticket: counts(ticket["part"]))
 
 
 def _only(state, wanted):
@@ -113,6 +116,11 @@ def finished(ticket):
     return not ticket or ticket.get("state") in ("done", "dropped")
 
 
+def closing(ticket):
+    """What is left to do for an item that has landed. One whose tracker asks for more waits for the user's own test."""
+    return "merged: it waits for your test" if ticket["needs_input"] else "merged: close it"
+
+
 def still_needs(ticket, has_pr):
     """The keys of what is open and has to be done first. Its sub-items hold back the start of an item, but not a pull
     request that it has."""
@@ -120,19 +128,21 @@ def still_needs(ticket, has_pr):
             if need["key"] in ticket["blocked_by"] and not (has_pr and need.get("sub"))]
 
 
-def record(item, part, groomed, setup):
-    """An item as items.json has it, but for `blocked_by`, which takes all items. `groomed`: the keys recorded as such;
+def record(item, part, prev, setup):
+    """An item as items.json has it, but for `blocked_by`, which takes all items. `prev`: the state before this read;
     `setup`: the user's settings."""
     def off(step):
         return bool(item.get("repo")) and words.off(step, item["repo"], setup)
     marks, state = item.get("marks") or (), item["state"]
-    no_grooming = off("groom")
-    is_groomed = no_grooming or bool(marks) or item["key"] in groomed   # `picked` and `asks` come after grooming
+    no_grooming, picked = off("groom"), item["key"] in prev["picked"]
+    answered = prev["picked"].get(item["key"]) == item["word"]
+    # `picked` and `asks` come after grooming.
+    is_groomed = no_grooming or bool(marks) or picked or item["key"] in prev["groomed"]
     given = ("title", "url", "repo", "repo_path", "due", "group", "mine", "closes")
     return {**{name: item.get(name) for name in given},
             "part": part, "priority": item.get("priority") or 0, "prs": item.get("prs") or [],
-            "groomed": is_groomed, "picked": "picked" in marks or no_grooming or (is_groomed and off("pick")),
-            "needs_input": "asks" in marks, "needs": item.get("needs") or [],
+            "groomed": is_groomed, "picked": "picked" in marks or picked or no_grooming or (is_groomed and off("pick")),
+            "needs_input": "asks" in marks and not answered, "needs": item.get("needs") or [],
             "state": state, "status": item["word"], "done": state in OVER, "landed": state == "landed",
             "trusted": item["by"]["trusted"]}
 
@@ -204,8 +214,10 @@ def write(answers, now):
                 answer["left_out"][item["key"]] = f"the part {other} lists it too"
                 continue
             was = prev["tickets"].get(item["key"], {})
-            if was.get("landed") and item["state"] not in OVER and ("merged" in was or was["status"] == item["word"]):
-                item = {**item, "state": "landed"}   # see `merged`
+            if (was.get("state") in ("landed", "done") and item["state"] not in OVER
+                    and ("merged" in was or was["status"] == item["word"])):
+                item = {**item, "state": "landed",   # see `merged`
+                        "marks": [mark for mark in item.get("marks") or () if mark != "asks"]}
             listed[item["key"]] = part, item
 
     over = {key for key, (_, item) in listed.items() if item["state"] in OVER}
@@ -213,7 +225,7 @@ def write(answers, now):
              if one["state"] in ("open", "started")}
     done = {*prev["done"], *over} - (going - over)
     tickets = {key: t for key, t in kept.items() if key not in listed}
-    tickets |= {key: record(item, part, prev["groomed"], setup) for key, (part, item) in listed.items()
+    tickets |= {key: record(item, part, prev, setup) for key, (part, item) in listed.items()
                 if not finished(item)}
     for key, t in tickets.items():
         was = prev["tickets"].get(key, {})
@@ -224,15 +236,16 @@ def write(answers, now):
         t["blocked_by"] = [need["key"] for need in t["needs"] if need["state"] not in OVER and need["key"] not in done]
     state = {"written_at": iso(now), "tickets": tickets, "pool": [], "suggested": [], "unclear": [],
              "lull_since": prev["lull_since"], "groom_prompt": prev["groom_prompt"],
-             "groomed": prev["groomed"], "done": sorted(done)}
+             "groomed": prev["groomed"], "picked": prev["picked"], "done": sorted(done)}
 
     # The sidebar, drawn from this state before any suggestion, says what "next up" shows and whether anything is
     # moving; suggestions fill "next up", the user's own items first, up to NEXT_UP rows.
     view = sidebar.current(now, state)
     order = sidebar.focus_order(store.user(), known(state))
-    paused, up = pauses.active(store.load(store.PAUSES()), now), up_now(tickets, setup)
+    paused = pauses.active(store.load(store.PAUSES()), now) | {key for one in asked.live() for key in one["items"]}
+    up = up_now(tickets, setup)
     # A worker is on it, asks the user something or is gone; or it has an open PR.
-    at_work = [row["key"].split() for part in ("agents", "focus", "later", "stalled") for row in view[part]]
+    at_work = [row["key"].split() for part in ("agents", "asks", "stalled") for row in view[part]]
     at_work += [pr["tickets"] for pr in store.load(store.WATCH()).values()]
     taken = {*paused, *(key for keys in (*at_work, *(one["refs"] for one in order)) for key in keys)}
     pool, suggested, unclear = suggest(up, taken, NEXT_UP - len(view["next"]))
@@ -249,6 +262,8 @@ def write(answers, now):
         state["groom_prompt"] = _gone(state)
     elif (groomed < GROOMED_MIN or lulled) and not (last and now - epoch(last["at"]) < PROMPT_EVERY):
         state["groom_prompt"] = {"at": iso(now), "not_groomed": bare, "shown_until": iso(now + PROMPT_SHOWN)}
+    elif last:
+        state["groom_prompt"] = {**last, "not_groomed": bare}
     store.save(store.ITEMS(), state)
     return state
 
@@ -260,9 +275,10 @@ def _end(state, key, how):
         t["blocked_by"] = [other for other in t["blocked_by"] if other != key]
     state["done"] = sorted({*state["done"], key})
     if key in state["tickets"]:
-        state["tickets"][key].update(done=True, landed=how == "landed", state=how)
-        if how == "done":
-            state["tickets"][key]["status"] = "Done"
+        ticket = state["tickets"][key]
+        if how == "done" and ticket.get("state") != "landed":   # one that landed keeps its word: see `merged`
+            ticket["status"] = "Done"
+        ticket.update(done=True, landed=how == "landed", state=how, needs_input=False)
     store.save(store.ITEMS(), state)
     return freed
 
@@ -289,15 +305,20 @@ def merged(its, finished):
                 store.save(store.ITEMS(), state)
 
 
-def mark_groomed(key):
+def mark(how, key):
+    """Notes that an item is `groomed` or `picked`, which its tracker may have no mark for."""
     state = read()
     if not state:
         raise ship.Fail("no items have been read yet, so none can be marked: `software-factory check` may say why")
-    state["groomed"] = sorted({*state["groomed"], key})
-    if key in state["tickets"]:
-        state["tickets"][key]["groomed"] = True
+    ticket = state["tickets"].get(key, {"status": ""})
+    ticket["groomed"] = True
+    if how == "groomed":
+        state["groomed"] = sorted({*state["groomed"], key})
+    else:
+        ticket.update(picked=True, needs_input=False)
+        state["picked"] = {**state["picked"], key: ticket["status"]}
     store.save(store.ITEMS(), state)
-    return f"{key} groomed"
+    return f"{key} {how}"
 
 
 def dismiss():
@@ -314,17 +335,18 @@ def main(argv):
     p = argparse.ArgumentParser(prog="software-factory items",
                                 description="Notes what happened to an item, before the next read of its tracker.")
     sub = p.add_subparsers(dest="cmd", required=True)
-    for name, about in (("groomed", "its brief is written"), ("done", "it is done in its tracker")):
+    for name, about in (("groomed", "its brief is written"), ("done", "it is done in its tracker"),
+                        ("picked", "the user picked its approach or answered it; for a tracker without that mark")):
         sub.add_parser(name, help=about).add_argument("key", help="as its tracker writes it, such as EX-12")
     sub.add_parser("dismiss", help="hide the question to groom the backlog")
     a = p.parse_args(argv)
     if a.cmd == "dismiss":
         print(dismiss())
     else:
-        every = known()   # hello#12 is the item octocat/hello#12 there, and ex-12 is EX-12
-        key = next(iter(names.find(a.key, every)), None)
+        every = known()   # hello#12 is the item octocat/hello#12 there, EX-41b is hello#EX-41b, and ex-12 is EX-12
+        key = names.short(every).get(a.key) or next(iter(names.find(a.key, every)), None)
         key = key or {one.lower(): one for one in every}.get(a.key.lower(), a.key)
         if a.cmd == "done" and key not in every and not words.trackers_of(key, None, settings.load()):
             raise ship.Fail(f"{key} is no item of a tracker: when an ask is over, delete its file, its lines in user.md "
                             f"and each `[after {key}]` there")
-        print(done(key) if a.cmd == "done" else mark_groomed(key))
+        print(done(key) if a.cmd == "done" else mark(a.cmd, key))

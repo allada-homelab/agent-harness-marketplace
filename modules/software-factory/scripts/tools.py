@@ -5,8 +5,10 @@ import json
 import os
 import re
 import shlex
+import shutil
 import sqlite3
 import subprocess
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -16,6 +18,8 @@ import ship
 
 PIDLESS_LIVE = 12 * 3600   # a session without a process id counts as open this long after it was last seen
 QUIET_AFTER = 3600         # a session that says what it does, seen longer ago than this, is not shown
+NO_CLAIMS = ("switchboard is not in use on this computer, so nobody can say which session works on what: "
+             "`/plugin install switchboard@agent-harness-marketplace`, then `/reload-plugins`")
 
 
 def claims(now):
@@ -52,7 +56,7 @@ def doing_sessions(now):
                              " (SELECT 1 FROM leases l WHERE l.holder = s.id AND l.expires > ?"
                              " AND (l.resource LIKE 'ticket:%' OR l.resource LIKE 'pr:%'))", now - QUIET_AFTER, now)
             if _open(r, now)]
-    mine = _lineage() if rows else set()
+    mine = lineage() if rows else set()
     return [(r["name"], r["doing"], _places(r)) for r in rows if r["pid"] not in mine]
 
 
@@ -69,8 +73,7 @@ def _rows(sql, *values):
     """Reads its file, because its commands print sentences, and its own way to open the file may change it."""
     file = Path(os.environ.get("SWITCHBOARD_HOME") or Path.home() / ".switchboard") / "switchboard.db"
     if not file.exists():
-        raise ship.Fail("switchboard is not in use on this computer, so nobody can say which session works on what: "
-                        "`/plugin install switchboard@agent-harness-marketplace`")
+        raise ship.Fail(NO_CLAIMS)
     # mode=ro can't make the -wal and -shm files, and switchboard's last writer deletes them. Without a -wal file every
     # change is in the main file, which `immutable` reads exactly.
     how = "mode=ro" if file.with_name(f"{file.name}-wal").exists() else "immutable=1"
@@ -97,28 +100,67 @@ def _open(session, now):
     return True
 
 
-def _lineage():
+def lineage():
     """This process and those above it: the session that asks is one of them."""
-    out = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True, timeout=10).stdout
-    above = dict(tuple(map(int, line.split())) for line in out.splitlines() if line.strip())
+    every = processes()
     pid, seen = os.getpid(), set()
     while pid > 1 and pid not in seen:
         seen.add(pid)
-        pid = above.get(pid, 0)
+        pid = every[pid]["parent"] if pid in every else 0
     return seen
+
+
+def processes():
+    """{process: its `parent`, whether it has a `terminal`, its `age` in seconds and its `command`} for all on this
+    computer. One whose parent has ended is a child of process 1."""
+    try:
+        out = subprocess.run(["ps", "-axww", "-o", "pid=,ppid=,tty=,etime=,command="], capture_output=True, text=True,
+                             errors="replace", timeout=10).stdout
+    except FileNotFoundError:   # in many containers
+        raise ship.Fail("`ps` is not installed, so nobody can say what runs on this computer: install the package "
+                        "procps") from None
+    found = {}
+    for pid, parent, terminal, days, clock, command in re.findall(
+            r"^ *(\d+) +(\d+) +(\S+) +(?:(\d+)-)?([\d:]+) +(.*)$", out, re.M):
+        age = int(days or 0) * 86400 + sum(int(n) * 60 ** i for i, n in enumerate(reversed(clock.split(":"))))
+        found[int(pid)] = {"parent": int(parent), "terminal": bool(terminal.strip("?-")), "age": age,
+                           "command": command}
+    return found
 
 
 # The dual review. Each run has a folder `<repo>-pr7-YYYYmmdd-HHMMSS`; one that somebody renamed counts no more.
 
 STAYS_OPEN = ("blocking", "unresolved", "needs-check", "non-blocking")   # what its judge writes for a finding to act on
+STOPPED_AFTER = 3600   # a reviewer has 40 minutes for a round, and writes nothing before its end
+NO_REVIEWER = ("the plugin dual-agent-pr-review is not there: "
+               "`/plugin install dual-agent-pr-review@agent-harness-marketplace`")
+
+
+def stopped(run):
+    """Whether an unfinished review goes on no more: nothing has been written in its folder for STOPPED_AFTER."""
+    return time.time() - max(file.stat().st_mtime for file in run["folder"].rglob("*")) > STOPPED_AFTER
+
+
+def no_reviewer():
+    """NO_REVIEWER when nobody can run a dual review here, else "", also when Claude Code does not say. A session keeps
+    the PATH that it began with, so a missing command alone does not show it."""
+    if shutil.which("dual-review"):
+        return ""
+    try:
+        said = subprocess.run(["claude", "plugin", "list", "--json"], stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, timeout=60).stdout
+        there = [one["id"].partition("@")[0] for one in json.loads(said) if one["enabled"]]
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return ""
+    return "" if "dual-agent-pr-review" in there else NO_REVIEWER
 
 
 def review_of(pr):
-    """The newest finished review of the PR, or None without one: the `sha` it read, its `open` findings, and the files
-    that `changed` since."""
+    """The newest finished one of `runs`, or None without one, with its `open` findings and the files that `changed`
+    since."""
     if not (last := _newest(pr)):
         return None
-    return {"sha": last["sha"], "open": _still_open(last["folder"]), "changed": _changed(pr, last)}
+    return {**last, "open": still_open(last["folder"]), "changed": _changed(pr, last)}
 
 
 def unreviewed(pr):
@@ -192,7 +234,8 @@ def _newest(pr):
     return next((run for run in reversed(runs(pr)) if run["finished"]), None)
 
 
-def _still_open(folder):
+def still_open(folder):
+    """The findings of a run that its judge did not drop: those to act on."""
     raised = {f["id"]: f for f in findings(folder)}
     decisions = folder / "decisions.json"
     if not decisions.exists():

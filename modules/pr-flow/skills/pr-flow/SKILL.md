@@ -76,6 +76,12 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
    opens a fresh one if closed) and prints the URL. In a fork clone it
    owner-qualifies the head. Repeat the URL in every message that mentions the
    PR.
+   **What the PR still needs from its owner** goes in the body, each alone on its line:
+   `Asks: <question>` (answered before it lands), `After: octocat/hello#7` (lands after
+   that PR; with ` live` behind it: once that one runs), `Then: <command or step>` (to do
+   after the merge). Anything else that must come first is an `Asks:`. Tick a line off once
+   it is settled: `- [x] Asks: …`. The software-factory plugin reads these lines, `pr-flow
+   watch --merge` does not: read them yourself before you merge.
    **Images and video in a PR body or comment:** `open` has no attach option;
    after it, run `gh pr edit <n> --body-file <file> --attach <image>
    --attach <video.webm>` (or `gh pr comment <n> --attach …`; `gh` 2.107.0).

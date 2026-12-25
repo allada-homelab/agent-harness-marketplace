@@ -5,6 +5,7 @@ import shlex
 import sqlite3
 import subprocess
 from contextlib import closing
+from types import SimpleNamespace
 
 import pytest
 
@@ -102,7 +103,7 @@ def test_a_branch_belongs_to_the_repos_that_the_sessions_folder_is_a_clone_of(to
 
 def test_sessions_that_say_what_they_do_are_named_unless_a_claim_says_it(tools, board, world, monkeypatch):
     now, pid = world.now, os.getppid()
-    monkeypatch.setattr(tools, "_lineage", lambda: {os.getpid()})
+    monkeypatch.setattr(tools, "lineage", lambda: {os.getpid()})
     board([("here", "hello-9", os.getpid(), now, None, None, "this session"),
            ("a", "hello-3", pid, now, None, "dev", "tidying"), ("b", "hello-4", pid, now, None, None, "on EX-1"),
            ("c", "hello-5", pid, now - 3700, None, None, "long ago"), ("d", "hello-6", pid, now, now, None, "ended"),
@@ -113,7 +114,7 @@ def test_sessions_that_say_what_they_do_are_named_unless_a_claim_says_it(tools, 
 
 
 def test_the_session_that_asks_is_among_the_processes_above_this_one(tools):
-    assert {os.getpid(), os.getppid()} <= tools._lineage()
+    assert {os.getpid(), os.getppid()} <= tools.lineage()
 
 
 def test_what_switchboard_has_just_written_is_read_and_its_files_stay_as_they_are(tools, board, world):
@@ -187,7 +188,8 @@ def test_the_newest_finished_review_is_the_one_that_counts(tools, pr, world, rev
     reviewed("20261224-130000.old", sha="four")   # put aside by hand
     # A rebase moved it, and GitHub writes longer hashes.
     world.answers(patch("a.py", "+x = 1", at=90, base="33333334444", now="55555556666"), "pr diff")
-    assert tools.review_of(pr()) == {"sha": "one", "open": [], "changed": []}
+    assert tools.review_of(pr()) == {"folder": first, "sha": "one", "finished": True, "peer": "", "open": [],
+                                     "changed": []}
     assert [(run["sha"], run["finished"]) for run in tools.runs(pr())] == [("one", True), ("two", False)]
     assert tools.runs(pr())[0]["folder"] == first
 
@@ -270,6 +272,19 @@ def test_when_nothing_says_what_became_of_the_findings_all_are_open(tools, pr, r
     assert [f["id"] for f in tools.review_of(pr())["open"]] == ["CC-1", "SN-1"]
 
 
+@pytest.mark.parametrize("name, said, missing", [
+    ("dual-review", "", False),
+    ("claude", '[{"id": "dual-agent-pr-review@shop", "enabled": true}]', False),   # installed after the session began
+    ("claude", '[{"id": "dual-agent-pr-review@shop", "enabled": false}]', True),
+    ("claude", "[]", True),
+    ("claude", "an error", False)])   # nobody knows, so no review is let off
+def test_whether_a_review_can_run_here(tools, tmp_path, monkeypatch, name, said, missing):
+    (tmp_path / name).write_text(f"#!/bin/sh\nprintf '%s' '{said}'\n")
+    (tmp_path / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    assert tools.no_reviewer() == (tools.NO_REVIEWER if missing else "")
+
+
 def test_a_run_names_its_second_reviewer(tools, pr, reviewed):
     reviewed("20261224-100000")
     (reviewed("20261224-110000") / "config.env").write_text("PEER_MODEL=x\nPEER=sonnet\nPEER_WHY=y\n")
@@ -301,3 +316,16 @@ def test_a_file_of_the_review_that_cannot_be_read_is_named(tools, load, pr, revi
     (folder / "round1" / "claude.json").write_text('{"findings": [')
     with pytest.raises(load("ship").Fail, match="claude.json can't be read"):
         tools.review_of(pr())
+
+
+def test_without_ps_it_says_what_to_install(tools, load, monkeypatch):
+    monkeypatch.setenv("PATH", "/nowhere")
+    with pytest.raises(load("ship").Fail, match="install the package procps"):
+        tools.processes()
+
+
+@pytest.mark.parametrize("clock, seconds", [("00:05", 5), ("01:02:03", 3723), ("07-17:52:28", 669148)])
+def test_how_long_a_process_has_run(tools, monkeypatch, clock, seconds):
+    line = f"  42     1 ??       {clock} sleep 1000000\n"
+    monkeypatch.setattr(tools.subprocess, "run", lambda *args, **more: SimpleNamespace(stdout=line))
+    assert tools.processes() == {42: {"parent": 1, "terminal": False, "age": seconds, "command": "sleep 1000000"}}

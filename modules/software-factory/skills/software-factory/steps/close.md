@@ -9,7 +9,7 @@ Without asking, for each item they named:
    "Waiting on you" is `- <key>: <title> · set points? (recommended 2: <why>) [points 1,2,3,5] | <link> (since <date>)`,
    which the sidebar draws with a button for each. On "set <key> to 2 points" write it to the item; on "skip points for
    <key>" add `Points: skipped` to What shipped. Then take the line out.
-3. `software-factory workers rm <key>`, if it had a build worker, by the name that `software-factory workers` gives it.
+3. `software-factory workers rm <key>`, if it has a worker, by the name that `software-factory workers` gives it.
    Then `pr-flow teardown <branch>` from the clone, for each worktree that the factory made for it, also those for
    trying it out. What it refuses to remove goes to the user as an ask; never force it.
 4. Take off `asks`, and release the claim. An ask without an item has neither 1 nor 2: delete its file, its lines in
@@ -22,5 +22,8 @@ Without asking, for each item they named:
    same function, copies of the same code. It returns only the places it confirmed by reading the path that reaches
    them, each with `file:line`, what goes wrong there, and an open item that covers it, if there is one. Ask about the
    rest as `gap` says. Nothing found is half a sentence in your reply.
+
+7. **"Still to do" in the watcher's line** are steps `Then:` of that pull request. Do one only when the user tells you
+   to, and tick it off once it is done: `software-factory done octocat/hello#7`.
 
 Something shared on this computer that still runs is not part of it: stopping it stays the user's.

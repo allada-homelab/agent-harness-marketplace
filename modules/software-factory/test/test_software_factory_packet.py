@@ -45,11 +45,13 @@ def person(login, kind="User"):
 
 
 def comment(login, body, day=24, **over):
-    return {"author": person(login), "body": body, "createdAt": f"2026-12-{day}T00:00:00Z", **over}
+    at = f"2026-12-{day}T00:00:00Z"
+    return {"author": person(login), "body": body, "createdAt": at, "updatedAt": at, "url": URL, **over}
 
 
 def review(login, state, body, day=24, kind="User"):
-    return {"author": person(login, kind), "body": body, "state": state, "submittedAt": f"2026-12-{day}T00:00:00Z"}
+    return {"author": person(login, kind), "body": body, "state": state, "submittedAt": f"2026-12-{day}T00:00:00Z",
+            "url": URL}
 
 
 def thread(body, n, author="mona", **over):
@@ -64,9 +66,10 @@ def finding(name, line=3):
 @pytest.fixture
 def draft(load, world, node, monkeypatch, capsys):
     """A draft of hello#7 whose review found CC-1, fixed by the commit after it, and CX-1, declined. `run()`: the exit
-    code and what `software-factory packet` prints in its folder."""
+    code and what `software-factory packet` prints in its folder; then `left()`: what `evidence` still lists there."""
     repo, folder = world.tmp / "repo", world.tmp / "runs" / RUN
     world.settings(user=SETTINGS)
+    monkeypatch.setattr(load("tools"), "no_reviewer", lambda: "")
     repo.mkdir()
     monkeypatch.chdir(repo)
     for who in ("AUTHOR", "COMMITTER"):
@@ -90,7 +93,8 @@ def draft(load, world, node, monkeypatch, capsys):
         return git("diff", "--no-ext-diff", "--no-color", "-U3", "--src-prefix=a/", "--dst-prefix=b/",
                    "origin/main...HEAD") + "\n"
 
-    git("init", "-q")
+    git("init", "-q", "-b", "feat/7")
+    git("remote", "add", "origin", "git@github.com:octocat/hello.git")
     base = commit("base")
     git("update-ref", "refs/remotes/origin/main", base)
     read = commit("reviewed", "big.py", lines=60)
@@ -111,18 +115,19 @@ def draft(load, world, node, monkeypatch, capsys):
     pr = node(isDraft=True, body="## Why\r\n\r\nFixes EX-7\r\n",
               reviews={"nodes": [review("omar", "COMMENTED", "cap it per domain"), review("ben", "APPROVED", "lgtm"),
                                  review("helper", "COMMENTED", "a summary", kind="Bot")]},
-              comments={"nodes": [comment("sam", "can this be per domain?"), comment("octocat", "@reviewer"),
-                                  comment("octocat", "Fixed in abc123 @omar @sam", day=25)]})
+              comments={"nodes": [
+                  comment("octocat", "@reviewer", day=23),
+                  *(comment("", body, url=f"{URL}#c{n}", author=person(login, "Bot")) for n, (login, body) in enumerate((
+                      ("scribe", "<!-- reviewer --> one bug"), ("hubot", "fine"), ("scribe", "<!-- reviewer --> fine"),
+                      ("scribe", "hm")), 2)),
+                  comment("sam", "can this be per domain?"), comment("octocat", "Fixed in abc123 @omar @sam", day=25)]})
     pr["reviewThreads"]["nodes"] = [thread("please fix", 1, isResolved=True),
                                     thread("Not acting: the caller checks it", 2), thread("Fixed in abc123", 3)]
     checks = [job("test"), job("deploy", "SKIPPED"),
               {"__typename": "StatusContext", "context": "owners", "state": "PENDING", "description": ""}]
     it = SimpleNamespace(
-        pr=pr, checks=checks, git=git, commit=commit, diff=diff, base=base, read=read, fix=fix, folder=folder, world=world,
-        spec=kept / "spec.md", answers=kept / "dispositions.md", head=None, newest=[],
-        comments=[comment(login, body, url=f"{URL}#c{n}") for n, (login, body) in enumerate((
-            ("octocat", "@reviewer"), ("scribe", "<!-- reviewer --> one bug"), ("hubot", "fine"),
-            ("scribe", "<!-- reviewer --> fine"), ("scribe", "hm")), 1)])
+        pr=pr, checks=checks, comments=pr["comments"]["nodes"], git=git, commit=commit, diff=diff, base=base, read=read,
+        fix=fix, folder=folder, world=world, spec=kept / "spec.md", answers=kept / "dispositions.md", head=None, newest=[])
 
     def run():
         files = [line.split("\t") for line in git("diff", "--numstat", "origin/main...HEAD").splitlines()]
@@ -130,7 +135,8 @@ def draft(load, world, node, monkeypatch, capsys):
             {"path": path, "additions": int(more.strip("-") or 0), "deletions": int(less.strip("-") or 0)} for more, less, path in files]}
         pr["headRefOid"] = it.head or git("rev-parse", "HEAD")
         pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["nodes"] = checks
-        world.answers({"url": URL, "comments": it.comments}, "pr view")
+        world.answers({"url": URL}, "pr view")
+        world.answers({"data": {"p0": pr}}, "resource(url:")
         world.answers(diff(), "pr diff")
         world.answers({"workflow_runs": [{"id": n, "name": "ci", "status": state,
                                             "conclusion": "success" if state == "completed" else None} for n, state in it.newest]},
@@ -140,6 +146,7 @@ def draft(load, world, node, monkeypatch, capsys):
         return load("packet").main([]), capsys.readouterr().out
 
     it.run = run
+    it.left = lambda: "\n".join(load("evidence").came_back(URL)).partition("Still running")[2]
     return it
 
 
@@ -300,13 +307,19 @@ def test_work_that_has_no_ticket(draft):
 # the draft and its newest commit
 
 @pytest.mark.parametrize("over, said", [
-    ({"isDraft": False}, "is out of draft already: only an open draft needs this"),
-    ({"state": "MERGED"}, "is merged: only an open draft needs this"),
+    ({"state": "MERGED"}, "is merged: only an open one needs this"),
     ({"mergeable": "CONFLICTING"}, "it conflicts with main. Fix: bring the newest main in"),
 ])
 def test_what_is_no_open_draft(draft, over, said):
     draft.pr.update(over)
     assert said in refused(draft, "draft-pr")
+
+
+def test_one_that_its_landing_took_out_of_draft_can_be_finished_again(draft, load):
+    draft.pr.update(isDraft=False, reviewThreads={"pageInfo": {"hasNextPage": False}, "nodes": []})
+    code, out = draft.run()
+    assert code == 0 and "| draft-pr | open, and out of draft |" in out
+    assert load("store").load(load("store").PACKETS()) == {URL: draft.fix}
 
 
 def test_a_commit_that_is_not_pushed(draft):
@@ -370,6 +383,20 @@ def test_code_that_no_review_has_read(draft, files):
     assert "no review has read this branch" in refused(draft, "review")
 
 
+def test_code_that_nobody_can_review_here(draft, load, monkeypatch):
+    """The draft goes on without a review, and the user reads that it had none."""
+    monkeypatch.setattr(load("tools"), "no_reviewer", lambda: "the plugin is not there")
+    only(draft, "small.py")
+    code, out = draft.run()
+    assert code == 0 and "| review | NOT reviewed, although this repo asks for it: the plugin is not there |" in out
+
+
+def test_a_stale_review_is_no_reason_to_go_without_one(draft, load, monkeypatch):
+    monkeypatch.setattr(load("tools"), "no_reviewer", lambda: "the plugin is not there")
+    rebase(draft, lines=61)
+    assert "have it reviewed, as the step `check` says. the plugin is not there\n" in refused(draft, "review")
+
+
 @pytest.mark.parametrize("wants", ["off", "big"])
 def test_a_repo_that_asks_for_no_review_of_this(draft, wants):
     draft.world.settings(user=SETTINGS.replace('"each"', f'"{wants}"'))
@@ -396,22 +423,41 @@ def test_answers_to_another_review(draft):
     assert f"does not start with `run: {RUN}`, the last review" in refused(draft, "review")
 
 
+def test_the_first_line_of_the_answers_may_be_the_path_of_the_run(draft):
+    draft.answers.write_text(draft.answers.read_text().replace(RUN, str(draft.folder)))
+    assert draft.run()[0] == 0
+
+
+def test_a_review_without_findings_needs_no_answers(draft):
+    for file in (draft.folder / "round1").iterdir():
+        file.write_text('{"findings": []}')
+    draft.answers.unlink()
+    assert draft.run()[0] == 0
+
+
+def test_a_finding_that_the_judge_dropped_needs_no_answer(draft):
+    (draft.folder / "decisions.json").write_text(json.dumps({"CC-1": {"as": "blocking"}, "CX-1": {"as": "rejected"}}))
+    draft.answers.write_text(f"run: {RUN}\nCC-1 | fixed {draft.fix}\n")
+    code, out = draft.run()
+    assert code == 0 and "): 1 fixed, 0 declined |" in out
+
+
 def test_a_finding_without_an_answer(draft):
     draft.answers.write_text(f"run: {RUN}\nCC-1 | fixed {draft.fix}\nCX-1 | declined\n")
-    assert "review: CX-1: no answer that can be read. Fix: write a line for each" in refused(draft, "review")
+    assert "review: CX-1 (blocking) a.py:3 title of CX-1: no answer yet. Fix: write a line" in refused(draft, "review")
 
 
 def test_a_blocker_of_the_review_before_that_nobody_reported_again(draft):
     old = {"id": "OLD-1", "file": "a.py", "line": 3, "title": "anyone can delete", "claim": "no check"}
     (draft.folder / "pairs.json").write_text(json.dumps({"same": [], "carried": [old]}))
-    assert "review: OLD-1: no answer that can be read" in refused(draft, "review")
+    assert "review: OLD-1 (blocking) a.py:3 anyone can delete: no answer yet" in refused(draft, "review")
     draft.answers.write_text(draft.answers.read_text() + "OLD-1 | declined | only the owner gets here\n")
     assert "- OLD-1 (blocking) a.py:3 anyone can delete: only the owner gets here\n" in draft.run()[1]
 
 
 def test_fixed_by_the_commit_that_was_reviewed(draft):
     draft.answers.write_text(draft.answers.read_text().replace(draft.fix, draft.read))
-    assert f"CC-1: {draft.read} is no commit of this branch after the reviewed" in refused(draft, "review")
+    assert f"title of CC-1: {draft.read} is no commit of this branch after the reviewed" in refused(draft, "review")
 
 
 def test_fixed_by_a_commit_of_another_branch(draft):
@@ -419,7 +465,7 @@ def test_fixed_by_a_commit_of_another_branch(draft):
     elsewhere = draft.commit("elsewhere", "other.py")
     draft.git("checkout", "-q", "--detach", draft.fix)
     draft.answers.write_text(draft.answers.read_text().replace(draft.fix, elsewhere))
-    assert f"CC-1: {elsewhere} is no commit of this branch" in refused(draft, "review")
+    assert f"title of CC-1: {elsewhere} is no commit of this branch" in refused(draft, "review")
 
 
 def test_fixed_by_what_the_base_brought_in(draft):
@@ -498,7 +544,7 @@ def test_fixed_by_the_reviewed_commit_under_its_new_name(draft):
     rebase(draft)
     again = draft.git("rev-parse", "HEAD~2")
     draft.answers.write_text(f"run: {RUN}\nCC-1 | fixed {again}\nCX-1 | declined | the caller checks it\n")
-    assert f"CC-1: {again} is no commit of this branch after the reviewed" in refused(draft, "review")
+    assert f"title of CC-1: {again} is no commit of this branch after the reviewed" in refused(draft, "review")
 
 
 # what people and bots wrote
@@ -534,9 +580,50 @@ def test_a_repo_without_bots(draft):
 
 
 def test_a_bot_that_has_not_written_yet(draft):
-    del draft.comments[1:]
+    del draft.comments[1:5]
     code, out = draft.run()
-    assert code == 0 and "- reviewer: no comment yet\n- second: no comment yet\n" in out
+    assert code == 0 and "- reviewer: no word yet\n- second: no word yet\n" in out
+
+
+# beside `software-factory evidence`
+
+NOTHING = ": nothing\nTo fix or to answer: nothing"
+
+
+@pytest.mark.parametrize("named, spoil", [
+    (NOTHING, lambda draft: None),
+    ("there is no /", lambda draft: draft.spec.unlink()),
+    ("has no line `Fixes EX-7`", lambda draft: draft.pr.update(body="Why")),
+    ("conflicts with main", lambda draft: draft.pr.update(mergeable="CONFLICTING")),
+    ("this folder is at", lambda draft: setattr(draft, "head", "c7" * 20)),   # somebody else pushed that
+    ("lint is red", lambda draft: draft.checks.append(job("lint", "FAILURE"))),
+    ("- lint", lambda draft: draft.checks.append(job("lint", "IN_PROGRESS"))),
+    ("a draft needs the label `run-ci`", lambda draft: draft.checks.clear()),
+    ("it may wait for an approval", lambda draft: (draft.pr.update(mergeStateStatus="UNSTABLE"), draft.checks.pop())),
+    ("no review has read this branch", lambda draft: only(draft, "small.py")),
+    ("a rebase changed the code", lambda draft: rebase(draft, lines=61)),
+    ("- your review in /", lambda draft: (draft.folder / "final.md").unlink()),
+    ("title of CC-1: no answer yet", lambda draft: draft.answers.unlink()),
+    ("is no commit of this branch", lambda draft: draft.answers.write_text(
+        f"run: {RUN}\nCC-1 | fixed {draft.read}\nCX-1 | declined | by design\n")),
+    ("no answer in the review thread", lambda draft: draft.pr["reviewThreads"]["nodes"].append(thread("hm", 4))),
+    ("no answer to what @ben wrote", lambda draft: draft.comments.append(comment("ben", "why?", day=26))),
+    ("nobody has called reviewer", lambda draft: draft.comments[0].update(body="thanks")),
+])
+def test_evidence_names_what_packet_refuses_for_and_has_nothing_left_when_it_passes(draft, named, spoil):
+    spoil(draft)
+    code, _ = draft.run()
+    left = draft.left()
+    assert named in left and (code == 0) == (left == NOTHING)
+
+
+@pytest.mark.parametrize("elsewhere", [("checkout", "-q", "-b", "other"),
+                                       ("remote", "set-url", "origin", "git@github.com:octocat/notes.git")])
+def test_evidence_asks_nothing_of_a_folder_that_is_not_the_worktree(draft, elsewhere):
+    draft.git(*elsewhere)
+    draft.spec.unlink()
+    draft.run()
+    assert draft.left() == NOTHING
 
 
 # what can't be read
@@ -557,6 +644,16 @@ def test_a_mistake_in_the_settings_is_shown(draft):
 def test_no_answer_from_github(draft, err, said):
     draft.world.answers("", "pr view", err=err, rc=1)
     assert said in refused(draft, "draft-pr")
+
+
+def test_the_commit_that_was_finished_is_kept_and_none_that_was_not(draft, load):
+    draft.run()
+    kept = load("store").load(load("store").PACKETS())
+    assert kept == {URL: draft.git("rev-parse", "HEAD")}
+    draft.commit("not pushed yet")
+    draft.head = kept[URL]
+    assert draft.run()[0] == 1
+    assert load("store").load(load("store").PACKETS()) == kept
 
 
 def test_outside_of_a_repo(load, world, monkeypatch, capsys):

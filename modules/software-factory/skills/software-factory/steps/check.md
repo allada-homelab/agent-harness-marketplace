@@ -3,19 +3,30 @@
 With the draft open, make each of these true. Each needs an answer in your last message: done, or skipped and why.
 
 - [ ] **The pushed change had a review of its own,** where `review` above asks for one (`each`: whenever code that runs
-  changed; `big`: only over 100 changed lines): run `/dual-agent-pr-review <PR url>` once, while the checks run; a round
-  takes 5 to 20 minutes. Not when every changed file is docs or tests; a changed comment in code that runs still gets
-  it. One that this branch had before counts, also after a rebase that left the reviewed lines and those right around
-  them as they were. After any other, as most conflicts are, it needs a new one. If it then answers
-  ALREADY REVIEWED, run `/dual-agent-pr-review <PR url> force`. Its own page says to start it again after the fixes: here
-  you don't, since the main session has them reviewed before the merge.
+  changed; `big`: only over 100 changed lines), once, while the checks run. You wrote the change, so an agent judges it,
+  not you. As soon as the draft is up, start both in one message: an agent (`subagent_type: "general-purpose"`,
+  `model: "opus"`) with "Run `/dual-agent-pr-review <PR url>` to its end in the foreground, change and push nothing, and
+  return the folder of the run", and `pr-flow watch --draft <PR url>` in the background, which ends when the checks
+  have, or some minutes after one is red. The review takes 5 to 20 minutes; push nothing before both are back. The watch
+  also waits for a check that a person answers. So when it still runs after the review, look with
+  `software-factory evidence <PR url>`: if no check is under "Still running", stop the watch by its id and go on. The
+  change needs no review when every changed file is docs or tests; a changed comment in code that runs still gets it.
+  One that this branch had before counts, also after a rebase that left the reviewed lines and those right around them
+  as they were. After any other, as most conflicts are, a new one is due. If that answers ALREADY REVIEWED, have it run
+  again with `force` behind the link. Its own page says to start it again after the fixes: here you don't, since the
+  main session has them reviewed before the merge. No such skill on this computer: say in one sentence that the change
+  had no review, and why, and go on. **When no review runs,** whatever the reason, don't wait for the checks either: do
+  the rest of this list and come back.
 - [ ] **Everything it found, each red check and each open review thread is fixed in one pass,** or declined with the
-  proof. A check that `person_checks` or `not_ci` above names is the user's: name it in your last message.
-- [ ] **`.local-dev/ship/dispositions.md` answers each finding of that review.** First line: `run: <folder of the run>`,
-  since every run counts its findings from 1. Then a line for each finding (`CC-1`, `CX-2`, …, and `OLD-1` for one
-  carried over from the review before it): `<id> | fixed <sha>` or `<id> | declined | <reason>`. The commit named is
-  newer than the reviewed one; after a rebase, write the new ones in.
-  One that the two reviewers took back still gets its line: `declined | withdrawn in reconciliation`.
+  proof. When the review and the checks are back, `software-factory evidence <PR url>`, run in the worktree, lists all
+  of it, and the last words of the review bots, which you read too. Don't wait for a bot that is silent by then, nor for
+  a check that still runs beside a red one: your push starts it again. A check that `person_checks` or `not_ci` above
+  names is the user's: name it in your last message.
+- [ ] **`.local-dev/ship/dispositions.md` answers each finding of that review** that `evidence` lists. Its first line
+  names the folder of the run, such as `run: hello-pr7-20261224-100000`, since every run counts its findings from 1.
+  Then a line for each (`CC-1`, `CX-2`, …, and `OLD-1` for one carried over from the review before it):
+  `<id> | fixed <sha>` or `<id> | declined | <reason>`. The commit named is newer than the reviewed one; after a rebase,
+  write the new ones in. One that the review itself dropped needs no line, and a review that found nothing no file.
 - [ ] **Each review thread has its answer,** and so does each comment or review text that a person wrote on the PR. It
   starts with `Fixed in <sha>` or `Not acting: <reason, with the commit or PR it points to>`; a person gets it as a
   comment on the PR that names them with `@`. A thread that GitHub calls outdated, or whose last comment is by the PR's
@@ -32,12 +43,13 @@ With the draft open, make each of these true. Each needs an answer in your last 
 
 ## Your last message
 
-A build worker first clears its status and gives back the claim that its first prompt named, `ticket:…` or `pr:…`. As
+First stop every server and watch that you started: while one runs, you count as at work and nobody hears that you are
+done. A worker then clears its status and gives back the claim that its first prompt named, `ticket:…` or `pr:…`. As
 long as you hold it, the user does not hear that the draft is finished. An agent has none.
 
 ```
 switchboard doing ""
-switchboard lease <your claim> release --result "<the state reached>" --state "NOT checked"
+switchboard lease <your claim> release --result '<the state reached>' --state 'NOT checked'
 ```
 
 Then **end your turn** with this as your last message, whatever your output style says. A question goes back the same

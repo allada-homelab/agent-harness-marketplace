@@ -536,6 +536,12 @@ def test_the_readers_know_what_the_table_declares_and_nothing_else(load, facts, 
     assert list(facts.FIELDS) == [name for name in DEFAULTS if name != "wrong"]
 
 
+def test_something_goes_by_each_setting_of_a_repo(facts, table):
+    scripts = Path(table.__file__).parent.glob("*.py")
+    code = "\n".join(path.read_text() for path in scripts if path.name != "table.py")
+    assert [name for name in facts.FIELDS if f'["{name}"]' not in code] == []
+
+
 @pytest.mark.parametrize("value", [
     None, True, 0, 1.5, "", " ", [], {}, [[]], [{}], {"": ""}, {"a": []}, datetime.date(2026, 12, 24)])
 def test_any_value_a_file_can_hold_gets_a_yes_or_a_no(table, value):
@@ -546,7 +552,7 @@ def test_any_value_a_file_can_hold_gets_a_yes_or_a_no(table, value):
 
 def test_each_setting_says_what_its_change_lets_through(table):
     silent = {setting.name for setting in table.SETTINGS if not setting.loosens}
-    assert silent == {"version", "clones", "[[alone]] said", "[repo.*] start_ci", "[repo.*] person_checks"}
+    assert silent == {"version", "clones", "[repo.*] start_ci", "[repo.*] person_checks"}
     hide = next(setting for setting in table.SETTINGS if setting.name == "[on] hide")
     assert hide.loosens.startswith("Add an entry") and "disappear" in hide.loosens
 
@@ -581,15 +587,17 @@ must_run = ["test"]
     (world.config / "account.toml").symlink_to(real)
     text = table.text(read(user=USER))
     assert block(text, "version").endswith(
-        f"Now: version = 1   user.toml\n       version = 1   account.toml, a link to {real}")
+        "Now: version = 1   user.toml\n       version = 1   account.toml")
     assert block(text, "[groups] <name>").endswith(
         'Now: personal = ["octocat/*"]   user.toml\n       work = ["example/*"]   user.toml')
     assert block(text, "[on] leave").endswith(
-        f'Now: leave = ["(my-bot)", "octocat/notes"]   user.toml\n       leave = []   account.toml, a link to {real}')
+        'Now: leave = ["(my-bot)", "octocat/notes"]   user.toml\n       leave = []   account.toml')
     assert block(text, "[repo.*] must_run").endswith(
-        f'Now: [repo."octocat/*"] must_run = ["test"]   account.toml, a link to {real}\n'
-        f'       [repo."octocat/hello"] must_run = ["lint"]   account.toml, a link to {real}')
-    assert f"account.toml: {world.config}/account.toml, a link to {real}\n" in text + "\n"
+        'Now: [repo."octocat/*"] must_run = ["test"]   account.toml\n'
+        '       [repo."octocat/hello"] must_run = ["lint"]   account.toml')
+    for shown in (text, table.text(read(user=USER), "octocat/hello")):   # once: a longer print is cut for Claude
+        assert f"account.toml: {world.config}/account.toml, a link to {real}\n" in shown + "\n"
+        assert shown.count(str(real)) == 1
     assert "Mistakes" not in text
 
 
@@ -657,6 +665,7 @@ channel = "C0EXAMPLE"
     assert block(text, "[part.*] <name>").endswith('Now: [part.slack] channel = "C0EXAMPLE"   account.toml')
     assert block(text, "[repo.*] live").endswith(
         'Now: [repo."octocat/blog"] live = "my-deploys"   parts/my-deploys/repos.toml')
+    assert f"parts/my-deploys/repos.toml: {folder}/repos.toml" in text.splitlines()
     assert f"  Now: {check}\n" in block(text, "words/<name>/<step>.md")
     assert all(f"\n    {step}: {what}\n" in text for step, what in table.STEPS.items())
     assert f"- my-deploys (on): Deploys of the blog. Its folder: {folder}\n" in text
@@ -680,14 +689,10 @@ said = "file what you find"
 """), "octocat/hello").splitlines()
     assert lines[4:9] == [
         "Steps left out: pick", "Your own words: all/land.md, personal/check.md",
-        "Not in use yet, so it still asks you: land, when nothing but docs/ changes, because you said "
-        '"docs merge once they are green"   rule 1 of user.toml',
+        'Without asking you: land, when nothing but docs/ changes, because you said "docs merge once they are green"   '
+        "rule 1 of user.toml",
         'Without asking you: repair, because you said "you may mend that one"   rule 2 of user.toml',
         "must_run: not set"]
-
-
-def test_a_rule_that_lets_it_land_alone_leaves_nothing_that_goes_without_asking(read, table):
-    assert "Without asking you: nothing" in table.text(read(user=USER + RULE), "octocat/hello").splitlines()
 
 
 def test_a_mistake_about_another_repo_is_not_in_the_text_for_this_one(read, table, load, missing):

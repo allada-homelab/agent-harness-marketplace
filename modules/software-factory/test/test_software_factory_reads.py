@@ -4,12 +4,14 @@ reads, and the lines for the watcher.
 Two small parts of the tests are read: `tracker` lists items and what was said on them, `chat` gives reviews and
 replies. `drive` does what hooks/reads.ts does, and the connectors answer from `desk.tickets` and `desk.posts`. The
 sidebar's rows and the look at teammates' pull requests on GitHub are stand-ins."""
+import fcntl
 import io
 import json
 import os
 import re
 import sys
 import time
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -83,7 +85,7 @@ def row(n, *could_tie, repo="octocat/hello"):
 @pytest.fixture
 def desk(load, world, monkeypatch):
     reads, items, store, sidebar = load("reads"), load("items"), load("store"), load("sidebar")
-    nothing = dict.fromkeys(("next", "ready", "focus", "later", "agents", "stalled"), [])
+    nothing = dict.fromkeys(("next", "ready", "focus", "asks", "agents", "stalled"), [])
     monkeypatch.setattr(sidebar, "current", lambda now, state: nothing)
     clock = SimpleNamespace(now=float(world.now), time=lambda: clock.now)
     monkeypatch.setattr(reads, "time", clock)
@@ -254,6 +256,12 @@ def test_known_is_what_the_user_wrote_what_a_pull_request_names_and_what_was_lis
     desk.watch(a=row(1, "EX-1"))
     desk.drive(at=5 * MINUTE)
     assert desk.told("tracker")[-1]["known"] == ["EX-1", "EX-3", "EX-7"]
+
+
+def test_the_items_of_a_set_are_asked_about_though_no_list_of_the_user_has_them(desk, load):
+    load("asked").write({"at": 0, "name": "notes", "land": False, "items": ["EX-30", "EX-31"]})
+    desk.drive()
+    assert {"EX-30", "EX-31"} <= set(desk.told("tracker")[0]["known"])
 
 
 def test_what_was_listed_in_a_repo_that_is_off_the_list_now_is_not_asked_about_again(desk):
@@ -544,8 +552,9 @@ def test_a_part_that_can_not_run_is_said_and_one_without_a_reader_is_not(desk, w
 
 # --- who reads, and when
 
-def run(desk, monkeypatch, capsys, *argv, so_far=None, made=()):
-    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"so_far": so_far, "made": [*made]})))
+def run(desk, monkeypatch, capsys, *argv, so_far=None, made=(), limits=()):
+    given = {"so_far": so_far, "made": [*made], "limits": [*limits]}
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(given)))
     desk.reads.main([*argv])
     return json.loads(capsys.readouterr().out)
 
@@ -562,6 +571,90 @@ def test_only_the_session_of_the_watcher_reads_and_not_while_the_user_is_away(de
     desk.store.LAST_PROMPT().touch()
     os.utime(desk.store.LAST_PROMPT(), (time.time() - 4 * HOUR,) * 2)
     assert not reads("sess-a") and reads("--now")
+
+
+def test_while_a_set_goes_on_it_reads_at_night_too(desk, load, monkeypatch, capsys):
+    desk.store.LOCK().write_text("123\nsess-a")
+    desk.store.LAST_PROMPT().touch()
+    os.utime(desk.store.LAST_PROMPT(), (time.time() - 4 * HOUR,) * 2)
+    desk.clock.now = time.time()
+    load("asked").write({"at": 0, "name": "notes", "land": False, "items": ["EX-1"]})
+    assert "calls" in run(desk, monkeypatch, capsys, "sess-a")
+    assert "calls" not in run(desk, monkeypatch, capsys, "sess-b")
+
+
+@pytest.fixture
+def usage(desk, monkeypatch, capsys):
+    """usage(<percent of the week>, <when it resets>): a session says so. Returns what is kept of the week."""
+    def say(percent, resets="2026-12-20T08:00:00.000Z", session="sess-b"):
+        limits = [{"kind": "seven_day", "percentUsed": percent, "resetsAt": resets}]
+        assert run(desk, monkeypatch, capsys, session, limits=limits) == {"said": ""}
+        return desk.store.load(desk.store.USAGE())["seven_day"]["percent"]
+    return say
+
+
+def test_every_session_says_how_much_of_the_plan_is_used_and_the_newest_word_counts(usage):
+    assert usage(40) == 40 and usage(88.5) == 88.5
+    assert usage(41) == 88.5, "that session's last turn is older"
+    assert usage(3, "2026-12-27T08:00:00.000Z") == 3, "a new week"
+    assert usage(99) == 3
+
+
+def test_a_limit_that_says_no_time_is_left_out(desk, monkeypatch, capsys):
+    run(desk, monkeypatch, capsys, "sess-b", limits=[{"kind": "spend_limit", "percentUsed": 99}])
+    assert desk.store.load(desk.store.USAGE()) == {}
+
+
+@pytest.fixture
+def refused(desk, world, monkeypatch, capsys):
+    """A usage limit refused the last turn of the watcher's session, and is over since `ago` seconds; None: a lost
+    connection ended it. Then what the session wrote, each as (type, seconds ago) or with its text. Returns what
+    reads.ts is told to submit."""
+    desk.clock.now = time.time()
+    desk.store.LOCK().write_text("123\nsess-a")
+    log = world.claude / "projects" / "-code" / "sess-a.jsonl"
+    log.parent.mkdir(parents=True)
+
+    def go(ago, *after, session="sess-a"):
+        ended = {"isApiErrorMessage": True, **({} if ago is None else {"quotaLimits": {"resetsAt": time.time() - ago}})}
+        rows = [{"type": kind, "uuid": "u", "message": {"content": [{"type": "text", "text": (*text, "hi")[0]}]},
+                 **more, "timestamp": datetime.fromtimestamp(time.time() - when, UTC).isoformat()}
+                for more, (kind, when, *text) in [(ended, ("assistant", 3 * HOUR)), *(({}, one) for one in after)]]
+        log.write_text("\n".join(map(json.dumps, rows)))
+        return run(desk, monkeypatch, capsys, session).get("wake")
+    return go
+
+
+def test_after_a_usage_limit_the_session_is_told_to_go_on(refused):
+    assert refused(6 * MINUTE).startswith("Your last turn broke off")
+    assert refused(6 * MINUTE, ("user", HOUR)), "a command that ended while the limit held woke nobody"
+    assert refused(-MINUTE) is None, "the limit still holds"
+    assert refused(6 * MINUTE, session="sess-b") is None, "another session is not the watcher's"
+
+
+def test_a_session_that_goes_on_by_itself_is_left_alone(refused):
+    assert refused(4 * MINUTE) is None, "Claude Code may still do it"
+    assert refused(6 * MINUTE, ("user", MINUTE)) is None, "a prompt just came in"
+    assert refused(HOUR, ("user", 40 * MINUTE), ("assistant", 30 * MINUTE)) is None
+
+
+def test_so_it_is_after_a_lost_connection_or_a_sleep_of_the_computer(refused):
+    assert refused(None)
+    assert refused(None, ("user", 2 * HOUR), ("assistant", HOUR)) is None, "it went on"
+
+
+def test_a_watcher_that_runs_does_not_keep_the_session_from_being_told(refused, desk):
+    """What that watcher has told once, it does not say again."""
+    with open(desk.store.LOCK()) as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        assert refused(HOUR)
+
+
+@pytest.mark.parametrize("ago", [HOUR, None], ids=["after a limit", "after a lost connection"])
+@pytest.mark.parametrize("stopped", ["[Request interrupted by user]", "[Request interrupted by user for tool use]"])
+def test_a_session_whose_user_stopped_it_is_not_woken(refused, ago, stopped):
+    assert refused(ago, ("user", 2 * HOUR, "Go on"), ("user", HOUR, stopped)) is None
+    assert refused(ago, ("user", 2 * HOUR, stopped), ("user", HOUR, "<task-notification>")) is None
 
 
 def test_now_ends_with_the_lines_that_the_watcher_has_not_said(desk, world, monkeypatch, capsys):

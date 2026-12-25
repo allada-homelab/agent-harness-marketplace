@@ -56,7 +56,8 @@ class Board:
     """The files of one board. Each method writes one of them; calling it gives what the sidebar prints."""
 
     def __init__(self, load, world, clone, monkeypatch):
-        self.world, self.sidebar, self.store, self.hello = world, load("sidebar"), load("store"), clone("octocat/hello")
+        self.world, self.sidebar, self.store, self.asked = world, load("sidebar"), load("store"), load("asked")
+        self.hello = clone("octocat/hello")
         world.state.mkdir()
         monkeypatch.setenv("SWITCHBOARD_HOME", str(world.tmp))
         self.settings()
@@ -108,6 +109,13 @@ class Board:
         self.store.save(self.store.PAUSES(), {
             name: {"until": NOW + left, "note": note, "set": NOW - DAY}
             for name, (left, note) in ones.items()})
+
+    def set(self, name, *its, over=""):
+        """The user's yes to these items at once, an hour ago; with `over` that this set has ended."""
+        line = {"at": NOW - HOUR, "name": name, "over": over} if over else {
+            "at": NOW - HOUR, "session": "here", "name": name, "said": "build them", "land": False, "items": list(its),
+            "about": {}}
+        self.asked.write(line)
 
     def __call__(self, now=NOW):
         return self.sidebar.current(now)
@@ -277,12 +285,33 @@ def test_ready_takes_a_step_before_the_merge_and_shows_what_an_approval_says(boa
     assert where(out, "hello#9") == ["waiting"]
 
 
+def test_a_finished_draft_says_what_to_read_before_the_yes(board):
+    board.prs(hello_7=pr(7, "", DRAFT, approval="why it did not land by itself: it deletes a file"))
+    assert [row["what"] for row in board()["focus"]] == [
+        "read it and approve · first read why it did not land by itself: it deletes a file"]
+
+
 def test_asks_come_from_waiting_on_you_oldest_first(busy):
     out = busy()
-    assert [row["key"] or row["what"] for row in out["focus"]] == ["Run the backup.", "EX-9", "hello#5"]
+    assert [row["key"] or row["what"] for row in out["focus"]] == ["hello#5", "Run the backup.", "EX-9"]
     assert get(out["focus"], "EX-9") == {"key": "EX-9", "title": "", "what": "pick an approach", "why": "",
                                          "age": "12-14", "url": "https://list.example/EX-9", "tags": ["not groomed"]}
     assert "not an ask" not in json.dumps(out)
+
+
+def test_what_holds_up_a_finished_pull_request_comes_first_and_the_offer_to_groom_last(board, load):
+    iso = load("items").iso
+    board.items(**open_items(1, 2, 4, 5), prompt={
+        "at": iso(NOW - 9 * HOUR), "not_groomed": 4, "shown_until": iso(NOW + HOUR)})
+    board.prs(hello_7=pr(7, "EX-2", REVIEW), hello_8=pr(8, "EX-4", DRAFT), hello_9=pr(9, "EX-5", RED, draft=True))
+    board.people([lease("ticket:EX-2", "factory: question · in French too?"),
+                  lease("ticket:EX-5", "factory: question · which color?")])
+    board.user("## Focus order\n\n- EX-1 a\n- EX-5 b\n- EX-2 c\n- EX-4 d\n\n## Waiting on you\n\n- EX-1: pick a limit\n"
+               "- Run the backup.\n- In the docs too? | https://list.example/EX-4\n")
+    assert [row["what"] for row in board()["asks"]] == [
+        "answer: in French too?", "read it and approve", "In the docs too?",
+        "pick a limit", "answer: which color?", "Run the backup.",
+        "groom the backlog: 4 not groomed"]
 
 
 def test_the_old_heading_is_read_too(board):
@@ -412,8 +441,9 @@ def test_no_files_at_all_is_only_the_watchers_row(board):
     board.store.WATCH().unlink()
     watcher = {"key": "PR watcher", "title": "", "what": "has not run: no PR rows", "why": "", "age": "", "url": ""}
     assert board() == {
-        "ready": [], "focus": [watcher], "later": [], "yours": [], "stalled": [], "start": {"build": [], "groom": []},
-        "next": [], "agents": [], "waiting": [], "coming": [], "folds": [], "links": {},
+        "paused": "", "ready": [], "focus": [watcher], "asks": [watcher], "yours": [], "stalled": [],
+        "start": {"build": [], "groom": []},
+        "next": [], "agents": [], "waiting": [], "coming": [], "folds": [], "links": {}, "sets": [],
         "pulse": [{"text": "watcher ?"}, {"text": "workers 0 build/0"}, {"text": "0 groom/0"}]}
 
 
@@ -458,6 +488,15 @@ def test_a_pause_of_what_is_over_is_no_row_and_holds_nothing(board):
     out = board()
     assert out["focus"] == [] and out["folds"] == []
     assert of(get(out["next"], "EX-2"), "what", "tags") == ("ready to start", ["ready"])
+
+
+def test_their_order_may_name_an_item_as_its_file_writes_it(board):
+    board.items(done=["hello#EX-3"], **{"hello#EX-1a": picked(), "hello#EX-2": picked(), "hello#EX-4": picked(),
+                                        "hello#docs": picked()})
+    board.user("## Focus order\n\n- EX-1a EX-4 pair\n- EX-2 docs again [after EX-1a]\n- docs first\n- EX-3 over\n")
+    assert [of(row, "key", "title", "blocked") for row in board()["next"]] == [
+        ("hello#EX-1a", "pair", None), ("hello#EX-2", "docs again", "blocked by hello#EX-1a (todo)"),
+        ("hello#docs", "first", None)]
 
 
 def test_a_mistake_in_user_md_costs_only_its_own_line(board):
@@ -572,13 +611,13 @@ def test_every_item_and_pr_of_a_day_is_one_row(day):
 
 def test_focus_follows_the_users_order_and_an_ask_off_it_stays(day):
     out = day()
-    assert [row["key"] or row["what"] for row in out["focus"]] == ["hello#69", "EX-32", "Run the backup.", "hello#58"]
+    assert [row["key"] or row["what"] for row in out["focus"]] == ["hello#69", "hello#58", "EX-32", "Run the backup."]
     assert of(out["focus"][0], "title", "what", "why", "age", "detail") == (
         "outcome cards", "accept the new pictures: screens (1 change); waits for a review", "", "10m",
         "ready · EX-45 EX-80 · hello-1: factory: 4 approve and test · outcome cards (hello#69) · waiting on mona: a "
         "stronger mark?")
     assert out["ready"] == []   # it still waits for its review
-    assert of(out["focus"][1], "title", "what", "url") == (
+    assert of(out["focus"][2], "title", "what", "url") == (
         "ramp queries", "pick the limit", "https://list.example/EX-32")
     assert "EX-30" not in everywhere(out)   # its PR is merged
 
@@ -693,8 +732,8 @@ def test_each_row_of_next_has_its_state_and_a_suggested_one_comes_last(tags):
 def test_an_item_that_needs_input_is_an_ask_in_one_row(tags):
     out = tags()
     assert [of(row, "key", "what", "tags") for row in out["focus"]] == [
-        ("EX-12", "pick an approach", ["needs input"]), ("EX-16", "give your input", ["needs input"]),
-        ("hello#58", "read it and approve", None)]
+        ("hello#58", "read it and approve", None), ("EX-12", "pick an approach", ["needs input"]),
+        ("EX-16", "give your input", ["needs input"])]
     assert where(out, "EX-12") == ["focus"]
 
 
@@ -824,18 +863,18 @@ def test_past_three_asks_an_item_of_the_order_says_your_turn_on_its_line(board):
     board.user(order)
     out = board()
     assert of(out["focus"][0], "key", "what", "tags") == ("EX-4", "give your input", ["needs input"])
-    assert "EX-4" not in keys(out["next"]) and out["later"] == []
+    assert "EX-4" not in keys(out["next"])
     asks = "\n## Waiting on you\n\n- EX-1: a\n- EX-2: b\n- EX-3: c\n"
     board.user(f"{order}{asks}")
     out = board()
     assert keys(out["focus"]) == ["EX-1", "EX-2", "EX-3"]
     assert get(out["next"], "EX-4")["what"] == "your turn: give your input"
-    assert [of(row, "key", "what") for row in out["later"]] == [("EX-4", "give your input")]
+    assert [of(row, "key", "what") for row in out["asks"][3:]] == [("EX-4", "give your input")]
     # needs.py finds the link of each of them by its own name.
     board.items(EX_5=item(url="https://list.example/EX-5"), **open_items(1, 2, 3, 4))
     board.user(order.replace("EX-4", "EX-4 EX-5") + asks + "- EX-5: d\n")
     out = board()
-    assert keys(out["next"]) == ["EX-4"] and keys(out["later"]) == ["EX-5"]
+    assert keys(out["next"]) == ["EX-4"] and keys(out["asks"][3:]) == ["EX-5"]
     assert out["links"] == {"EX-5": "https://list.example/EX-5"}
 
 
@@ -845,7 +884,7 @@ def test_a_second_ask_about_an_item_whose_first_is_shown_stays_beside_it(board):
                "- EX-1: two\n- EX-2: three (since 2026-12-14)\n- EX-2: four\n")
     out = board()
     assert [row["what"] for row in out["focus"]] == ["one", "two", "three", "four"]
-    assert out["next"] == out["later"] == []
+    assert out["next"] == []
 
 
 def test_the_line_of_an_ask_past_the_third_also_says_who_else_is_waited_on(board):
@@ -857,10 +896,10 @@ def test_the_line_of_an_ask_past_the_third_also_says_who_else_is_waited_on(board
     assert [of(row, "key", "what") for row in board()["next"]] == [
         ("EX-4", "your turn: give your input · waiting on your pick · waiting on mona sends the numbers"),
         ("EX-5", "your turn: pick 5 · waiting on mona signs")]
-    # Where another PR of the item took its line, no line could show the ask.
+    # With pull requests of the item, the wait stands with the one that others hold up.
     board.prs(notes_8=pr(8, "EX-5", REVIEW, repo="octocat/notes"), hello_7=pr(7, "EX-5", DRAFT))
     out = board()
-    assert keys(out["focus"]) == ["EX-1", "EX-2", "EX-3", "hello#7"] and keys(out["later"]) == ["EX-4"]
+    assert keys(out["asks"]) == ["hello#7", "EX-1", "EX-2", "EX-3", "EX-4"]
     assert get(out["waiting"], "notes#8")["what"] == "waits for a review · mona signs"
 
 
@@ -1069,6 +1108,7 @@ def test_nothing_can_start_names_the_users_ends_of_the_chains(board):
     board.items(**records)
     out = board()
     assert [row["what"] for row in out["focus"]] == ["nothing can start · EX-32: needs input · EX-29: not groomed"]
+    assert out["asks"] == out["focus"]
     assert [row["tags"] for row in out["next"]] == [["blocked"]] * 3
     board.user(f"{order}\n## Waiting on you\n\n- EX-32: read it and save the queries (since 2026-12-15)\n")
     assert keys(board()["focus"]) == ["EX-32"]
@@ -1365,7 +1405,7 @@ def test_no_item_of_an_ask_past_the_third_starts(places):
     places.user("Target build agents: 3\n\n## Focus order\n\n- EX-3 a\n- EX-13 b\n- EX-15 c\n- EX-1 d\n- EX-11 e\n\n"
                 "## Waiting on you\n\n- EX-3: a\n- EX-13: b\n- EX-15: c\n- EX-1 EX-11: which limit?\n")
     out = places()
-    assert keys(out["later"]) == ["EX-1 EX-11"] and out["start"]["build"] == []
+    assert keys(out["asks"][3:]) == ["EX-1 EX-11"] and out["start"]["build"] == []
     assert get(out["next"], "EX-11")["what"] == "your turn: which limit?"
 
 
@@ -1398,6 +1438,282 @@ def test_in_quiet_mode_no_worker_starts(places):
     os.utime(places.store.LAST_PROMPT(), (NOW - 4 * HOUR, NOW - 4 * HOUR))
     out = places()
     assert out["start"] == {"build": [], "groom": []} and out["pulse"][-1] == {"text": "quiet since 14:44"}
+
+
+FINISHED = {"who": "you", "action": "a finished draft", "step": "draft"}
+CAN_MERGE = {"who": "you", "action": "could merge now", "step": "merge"}
+
+
+@pytest.mark.parametrize("kind, percent, why", [("seven_day", 90, "90% of the week is used"),
+                                                ("five_hour", 85, "85% of the five hours is used")])
+def test_near_a_limit_of_the_plan_nothing_starts_that_the_user_did_not_ask_for(places, kind, percent, why):
+    places.set("notes", "EX-17")
+    def used(share, resets):
+        places.store.save(places.store.USAGE(), {kind: {"percent": share, "resets": resets}})
+        return places()
+    out = used(percent, NOW + HOUR)
+    assert starts(out) == {"build": ["EX-17"], "groom": []}
+    assert out["pulse"][-1] == {"text": f"no starts by themselves: {why}"}
+    assert starts(used(percent - 1, NOW + HOUR))["groom"] == ["EX-13"]
+    assert starts(used(percent, NOW - 1))["groom"] == ["EX-13"], "that window is over"
+
+
+def test_nor_while_twelve_finished_pull_requests_wait_for_a_yes(places):
+    waiting = {f"hello_{n}": pr(n, say=CAN_MERGE if n % 2 else FINISHED) for n in range(1, 13)}
+    places.prs(**waiting)
+    assert starts(places()) == {"build": [], "groom": []}
+    assert places()["pulse"][-1] == {"text": "no starts by themselves: 12 finished PRs wait for your yes"}
+    places.pauses(**{"hello#1": (DAY, "")})
+    assert starts(places())["build"] == ["EX-11"], "a paused one waits for nothing"
+    places.prs(**{**waiting, "hello_1": pr(1, say={**CAN_MERGE, "who": "agent"})})
+    places.pauses()
+    assert starts(places())["build"] == ["EX-11"], "one that may land without asking waits for no yes"
+
+
+def test_without_a_target_nothing_would_start_so_no_line_says_that_it_waits(board):
+    board.prs(**{f"hello_{n}": pr(n, say=FINISHED) for n in range(1, 13)})
+    assert not [line for line in board()["pulse"] if "no starts" in line["text"]]
+
+
+def test_while_everything_is_paused_nothing_starts_and_no_step_is_owed(places):
+    places.set("notes", "EX-17")
+    places.prs(hello_7=pr(7, since=HOUR))
+    before = places()
+    assert starts(before)["build"] and keys(before["stalled"]) == ["hello#7"]
+    places.store.save(places.store.PAUSES(), {"all": {"set": NOW}})
+    out = places()
+    assert out["paused"] == "Everything is paused since 12-24 15:43, until `software-factory pause all --end`"
+    assert starts(out) == {"build": [], "groom": []} and out["stalled"] == []
+    assert of(get(out["agents"], "hello#7"), "what", "prompt", "meta") == (
+        "paused · red: lint", None, None)
+
+
+# ---- a set: several items that the user started with one yes
+
+def starts(out):
+    return {kind: keys(rows) for kind, rows in out["start"].items()}
+
+
+def go_away(board):
+    """The user's last prompt was four hours ago."""
+    board.store.LAST_PROMPT().touch()
+    os.utime(board.store.LAST_PROMPT(), (NOW - 4 * HOUR, NOW - 4 * HOUR))
+
+
+def test_the_items_of_a_set_start_without_a_target_and_without_a_place_in_the_order(board):
+    board.items(EX_1=picked(title="Read faster"), EX_2=item(), EX_3=picked())
+    board.set("notes", "EX-1", "EX-2")
+    assert board()["start"] == {"build": [{"key": "EX-1", "title": "Read faster", "set": "notes"}],
+                                "groom": [{"key": "EX-2", "title": "t", "set": "notes"}]}
+
+
+def test_they_start_in_quiet_mode_too_and_nothing_else_does(places):
+    places.set("notes", "EX-16", "EX-17")   # EX-16 is `[you]` in the order
+    go_away(places)
+    assert starts(places()) == {"build": ["EX-17"], "groom": []}
+
+
+def test_an_item_that_waits_for_another_starts_once_that_one_has_landed(board):
+    board.set("notes", "EX-1", "EX-2")
+    board.items(EX_1=picked(), EX_2=picked(blocked_by=["EX-1"]))
+    assert starts(board())["build"] == ["EX-1"]
+    board.items(EX_1=picked(state="landed", done=True, landed=True), EX_2=picked(blocked_by=["EX-1"]))
+    assert starts(board())["build"] == ["EX-2"]
+
+
+@pytest.mark.parametrize("more", [
+    {"trusted": False}, {"needs_input": True}, {"mine": False}, {"state": "started"}, {"blocked_by": ["EX-99"]},
+    {"picked": False}, {"done": True}], ids=str)
+def test_an_item_of_a_set_that_may_not_start_does_not(board, more):
+    board.items(EX_1=item(**{"groomed": True, "picked": True, **more}))
+    board.set("notes", "EX-1")
+    assert starts(board())["build"] == []
+
+
+def test_an_item_on_hold_paused_or_with_an_open_pr_does_not_start_either(board):
+    board.items(EX_1=picked(), EX_2=picked(), EX_3=picked(), EX_4=picked())
+    board.set("notes", "EX-1", "EX-2", "EX-3", "EX-4")
+    board.user("## Focus order\n\n- EX-1 held [hold]\n")
+    board.prs(hello_3=pr(3, "EX-3"), hello_4=pr(4, "EX-4"))
+    board.pauses(**{"EX-2": (DAY, ""), "hello#4": (DAY, "")})
+    assert starts(board())["build"] == []
+
+
+def test_a_mistake_in_the_settings_stops_a_set_too(board):
+    board.items(EX_1=picked(repo="octocat/hello"))
+    board.set("notes", "EX-1")
+    board.settings(more='[repo."octocat/hello"]\nreview = "huge"')
+    assert starts(board())["build"] == []
+
+
+def test_one_that_landed_but_is_open_in_its_tracker_stays_in_sight_until_it_is_closed(board):
+    board.items(EX_1=picked(state="landed", done=True, landed=True), EX_2=picked())
+    board.set("notes", "EX-1", "EX-2")
+    assert [of(row, "key", "what") for row in board()["next"]] == [("EX-1", "merged: close it")]
+
+
+def test_one_that_waits_for_the_users_own_test_says_so(board):
+    board.items(EX_1=picked(state="landed", done=True, landed=True, needs_input=True))
+    board.user("## Focus order\n\n- EX-1 one\n")
+    assert get(board()["next"], "EX-1")["what"] == "merged: it waits for your test"
+
+
+def test_a_set_that_has_ended_starts_nothing(board):
+    board.items(EX_1=picked())
+    board.set("notes", "EX-1")
+    board.set("notes", over="ended by you")
+    out = board()
+    assert starts(out)["build"] == [] and out["sets"] == []
+
+
+def test_five_of_a_set_run_at_once_or_as_many_as_the_users_target_says(board):
+    board.items(**{f"EX_{n}": picked() for n in range(1, 9)})
+    board.set("notes", *(f"EX-{n}" for n in range(1, 9)))
+    board.people([lease("ticket:EX-1", "factory: 3 build · a"), lease("ticket:EX-9", "factory: 1 groom · b")])
+    assert starts(board())["build"] == ["EX-2", "EX-3", "EX-4"]
+    board.user("## Agent targets\n\nTarget build agents: 2\n")
+    assert starts(board())["build"] == ["EX-2"]
+
+
+def test_those_that_were_stopped_keep_their_places_until_somebody_takes_them_up(board):
+    """After `pause all --end`, or a crash that ended the workers, no five more start beside them."""
+    board.items(**{f"EX_{n}": picked() for n in range(1, 9)})
+    board.set("notes", *(f"EX-{n}" for n in range(1, 9)))
+    board.people([lease(f"ticket:EX-{n}", "factory: 3 build · a", "gone") for n in range(1, 5)])
+    board.prs(hello_4=pr(4, "EX-4", {"who": "agent", "action": "red: test"}))
+    assert keys(board()["stalled"]) == ["EX-1", "EX-2", "EX-3"], "hello#4 has waited for minutes only"
+    assert starts(board())["build"] == ["EX-5"]
+
+
+def test_the_claim_of_one_that_is_finished_takes_no_place(board):
+    board.items(EX_1=picked(), EX_2=picked())
+    board.user("## Agent targets\n\nTarget build agents: 1\n")
+    board.set("notes", "EX-1", "EX-2")
+    board.people([lease("ticket:EX-1", "factory: 3 build · a", "gone")])
+    board.prs(hello_1=pr(1, "EX-1", say=FINISHED))
+    assert starts(board())["build"] == ["EX-2"]
+
+
+def test_builds_and_studies_of_a_set_share_the_five(board):
+    board.items(**{f"EX_{n}": picked() for n in range(1, 5)}, **{f"EX_{n}": item() for n in range(5, 9)})
+    board.set("notes", *(f"EX-{n}" for n in range(1, 9)))
+    assert starts(board()) == {"build": ["EX-1", "EX-2", "EX-3", "EX-4"], "groom": ["EX-5"]}
+
+
+def test_nothing_starts_while_nobody_knows_which_pull_requests_are_open(places):
+    places.set("notes", "EX-17")
+    assert starts(places()) == {"build": ["EX-17", "EX-11"], "groom": ["EX-13"]}
+    places.prs(looked=21 * MIN)
+    assert starts(places()) == {"build": [], "groom": []}
+    places.store.WATCH().unlink()
+    assert starts(places()) == {"build": [], "groom": []}
+
+
+def test_nothing_starts_after_a_look_that_missed_a_pull_request(places):
+    """Its item looks free then. The watcher keeps it among those that the session was told of."""
+    places.set("notes", "EX-17")
+    places.store.save(places.store.REPORTED(), {"prs": {"hello#99": pr(99, "EX-17")}})
+    assert starts(places()) == {"build": [], "groom": []}
+
+
+def test_a_set_makes_no_place_for_what_is_not_in_it(board):
+    board.items(EX_1=picked(), EX_2=picked())
+    board.user("## Focus order\n\n- EX-1 first\n- EX-2 second\n")
+    board.set("notes", "EX-2")
+    assert starts(board())["build"] == ["EX-2"]
+
+
+def test_a_set_comes_before_what_the_user_did_not_ask_for(places):
+    places.items(**{**ELIGIBLE, "EX_21": picked(), "EX_22": picked()})
+    places.set("notes", "EX-21")
+    assert starts(places())["build"] == ["EX-21", "EX-11"]
+
+
+def test_one_the_user_put_last_starts_with_its_set(board):
+    board.items(EX_1=picked())
+    board.user("## Focus order\n\n- low: EX-1 tidy up\n")
+    board.set("notes", "EX-1")
+    assert starts(board())["build"] == ["EX-1"]
+
+
+def test_what_stalls_of_a_set_says_which_set_it_is_of(board):
+    board.items(EX_1=picked(), EX_2=picked())
+    board.set("notes", "EX-1")
+    board.prs(hello_1=pr(1, "EX-1", {"who": "agent", "action": "red: test"}, since=HOUR),
+              hello_2=pr(2, "EX-2", {"who": "agent", "action": "red: test"}, since=HOUR))
+    assert [(row["key"], row.get("set")) for row in board()["stalled"]] == [("hello#1", "notes"), ("hello#2", None)]
+
+
+def test_a_set_is_one_row_that_says_how_far_it_is(board):
+    board.items(done=["EX-1"], EX_2=picked(), EX_3=picked(), EX_4=picked(blocked_by=["EX-3"]), EX_5=picked(),
+                EX_6=item(needs_input=True), EX_7=picked(trusted=False), EX_8=picked())
+    board.set("notes", *(f"EX-{n}" for n in range(1, 9)))
+    board.people([lease("ticket:EX-2", "factory: 3 build · a")])
+    board.prs(hello_3=pr(3, "EX-3", {"who": "others", "action": "still running: test"}), hello_5=pr(5, "EX-5", MERGE))
+    board.pauses(**{"EX-8": (DAY, "")})
+    out = board()
+    assert of(out["sets"][0], "key", "what", "age") == (
+        "notes", "1 of 8 done · 2 at work · 1 waits · 1 paused · on you: EX-5, EX-6, EX-7", "1h")
+    assert {one["key"]: one["how"] for one in out["sets"][0]["items"]} == {
+        "EX-1": "done", "EX-2": "at work", "EX-3": "at work", "EX-4": "waits", "EX-5": "you", "EX-6": "you",
+        "EX-7": "you", "EX-8": "paused"}
+    # What the user has to do stands where it always does, and the rest of the set only in its own row.
+    assert keys(out["ready"]) == ["hello#5"] and keys(out["focus"]) == ["EX-6"] and out["next"] == []
+
+
+def test_one_whose_worker_a_usage_limit_stopped_does_not_stand_as_at_work(board):
+    board.items(EX_1=picked(), EX_2=picked())
+    board.set("notes", "EX-1", "EX-2")
+    board.people([lease("ticket:EX-1", "factory: 3 build · a"), lease("ticket:EX-2", "factory: 3 build · b")])
+    board.store.save(board.store.STOPPED(), {"EX-1": NOW + 3 * HOUR, "EX-2": NOW - MIN})
+    out = board()
+    assert get(out["agents"], "EX-1")["what"] == "stopped by a usage limit, over in 3h"
+    assert out["sets"][0]["what"] == "0 of 2 done · 1 at work · 1 stopped"
+    assert of(out["sets"][0]["items"][0], "how", "what") == ("stopped", "by a usage limit, over in 3h")
+
+
+def test_the_row_of_a_set_says_why_an_item_does_not_start(board):
+    def says(read=0, more="", on="", **my_list):
+        board.items(read, EX_1=picked(repo="octocat/hello"))
+        board.world.settings(user=f'version = 1\n{more}[on]\nparts = ["my-list"]\n{on}')
+        board.store.save(board.store.READS(), {"parts": {"my-list": {"read": NOW, **my_list}}})
+        return of(board()["sets"][0]["items"][0], "how", "what")
+
+    board.set("notes", "EX-1")
+    assert says() == ("waits", "ready to start")
+    assert says(error="signed out") == says(read=3 * HOUR) == ("waits", "its tracker could not be read")
+    assert says(more='[repo."octocat/hello"]\nreview = "huge"\n') == ("you", "mend your settings first")
+    assert says(more='[groups]\nhome = ["mona/*"]\n', on='groups = ["home"]\n') == (
+        "you", "its repo is in no group that is on")
+
+
+def test_sub_items_hold_back_the_start_of_an_item_but_not_its_pull_request(board):
+    sub = {"key": "EX-2", "state": "open", "sub": True}
+    board.items(EX_1=picked(blocked_by=["EX-2"], needs=[sub]), EX_2=picked())
+    board.set("notes", "EX-1", "EX-2")
+    assert board()["sets"][0]["items"][0]["by"] == ["EX-2"] and starts(board())["build"] == ["EX-2"]
+    board.prs(hello_1=pr(1, "EX-1", MERGE))
+    assert board()["sets"][0]["items"][0]["by"] == []
+
+
+def test_an_item_whose_pull_request_is_paused_stands_as_paused(board):
+    board.items(EX_1=picked())
+    board.set("notes", "EX-1")
+    board.prs(hello_1=pr(1, "EX-1"))
+    board.pauses(**{"hello#1": (DAY, "")})
+    assert board()["sets"][0]["what"] == "0 of 1 done · 1 paused"
+
+
+def test_an_ask_of_a_set_never_moves_to_a_line_that_is_not_drawn(board):
+    board.items(**{f"EX_{n}": item(needs_input=True) for n in range(1, 6)})
+    board.set("notes", *(f"EX-{n}" for n in range(1, 6)))
+    out = board()
+    assert keys(out["focus"]) == ["EX-1", "EX-2", "EX-3", "EX-4", "EX-5"]
+
+
+def test_an_item_of_a_set_that_is_in_the_order_keeps_its_line_there(places):
+    places.set("notes", "EX-11", "EX-17")
+    assert "EX-11" in keys(places()["next"]) and "EX-17" not in keys(places()["next"])
 
 
 def test_what_the_user_does_themselves_has_a_part_of_its_own(board):
@@ -1587,7 +1903,7 @@ def test_a_number_alone_names_no_pr(board):
     board.items(EX_1=item())
     board.user("## Focus order\n\n- EX-1 follow-up of #7\n\n## Waiting on you\n\n- Look at #9 again.\n")
     out = board()
-    assert keys(out["focus"]) == ["", "hello#7"] and out["focus"][0]["what"] == "Look at #9 again."
+    assert keys(out["focus"]) == ["hello#7", ""] and out["focus"][1]["what"] == "Look at #9 again."
     assert "#7" not in out["links"]
 
 

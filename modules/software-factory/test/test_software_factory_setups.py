@@ -75,9 +75,9 @@ def github(world, monkeypatch):
     """`github(*pulls)`: from now on GitHub holds these pull requests. `fails=…`: and gh answers so when a question
     holds its `when`. At the end: nothing was written there, and nothing landed."""
     world.gh.write_text(GITHUB.replace("{python}", sys.executable, 1))
-    pr_flow = world.gh.with_name("pr-flow")
-    pr_flow.write_text(PR_FLOW)
-    pr_flow.chmod(0o755)
+    for name in ("pr-flow", "switchboard"):
+        world.gh.with_name(name).write_text(PR_FLOW)
+        world.gh.with_name(name).chmod(0o755)
     monkeypatch.setenv("PATH", f"{world.gh.parent}:/usr/bin:/bin")
 
     def holds(*pulls, fails=None):
@@ -320,8 +320,10 @@ def test_company_list_marks_a_deploy_by_its_folder_and_what_an_approval_asks(wor
 
 
 def test_company_list_takes_a_few_questions_not_one_for_each_pr(world, company):
+    listed(world)   # the first one on a computer also looks four weeks back for what is owed after a merge
+    first = len(world.asked())
     listed(world)
-    assert len(world.asked()) < 5
+    assert len(world.asked()) - first < 6
 
 
 def test_company_groups_keep_work_and_home_apart(world, company):
@@ -510,8 +512,9 @@ def test_home_check_and_settings(world, pile):
 
 @pytest.fixture
 def stranger(world, github, monkeypatch):
-    """`stranger(*pulls)`: GitHub holds these. A plain terminal: no settings, no pr-flow, no Claude Code folder."""
-    world.gh.with_name("pr-flow").unlink()
+    """`stranger(*pulls)`: GitHub holds these. A plain terminal: no settings, no other plugin, no Claude Code folder."""
+    for name in ("pr-flow", "switchboard"):
+        world.gh.with_name(name).unlink()
     for name in ("SOFTWARE_FACTORY_CONFIG", "SOFTWARE_FACTORY_STATE", "CLAUDE_CONFIG_DIR", "DUAL_REVIEW_RUNS",
                  "CLAUDE_CODE_SESSION_ID"):
         monkeypatch.delenv(name)
@@ -531,7 +534,9 @@ def test_stranger_sees_every_repo_and_lands_without_any_settings(world, stranger
 def test_stranger_check_says_what_is_missing_and_what_to_do(world, stranger):
     well, wrong = check(world)
     assert "octocat" in well
-    assert "landing needs pr-flow, or merge on GitHub yourself" in wrong and len(wrong.splitlines()) == 1
+    pr_flow, switchboard = wrong.splitlines()
+    assert "landing needs pr-flow, or merge on GitHub yourself" in pr_flow and "/plugin install pr-flow@" in pr_flow
+    assert "/plugin install switchboard@" in switchboard and "Only the list and landing work without it" in switchboard
 
 
 def test_stranger_settings_make_nothing(world, stranger):

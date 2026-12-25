@@ -13,8 +13,8 @@ TEXTS = {p.relative_to(MODULE).as_posix(): p.read_text()
          for p in (SKILL, *STEPS.values(), *sorted(MODULE.glob("parts/*/words/*.md")))}
 each_text = pytest.mark.parametrize("name", TEXTS)
 
-VERBS = set("board check evidence items land list live needs nudge packet pause reads report reviews settings sidebar start"
-            " tell watch words workers yes".split())
+VERBS = set("alone board check done evidence items land list live needs nudge packet pause reads report reviews set settings"
+            " sidebar start tell watch words workers yes".split())
 # What a text may be about: invented names, and what is written the same way everywhere.
 ITEMS = r"(?:EX|CC|CX|OLD)-\d+"  # CC-1, CX-2 and OLD-1 number the findings of a dual review
 REPOS = r"(?:octocat|example)/[\w.-]+"
@@ -45,10 +45,22 @@ def strangers(text):
     return found
 
 
+@pytest.mark.parametrize("readme", ["README.md", "parts/README.md"])
+def test_every_part_that_comes_with_it_is_named(readme):
+    text = (MODULE / readme).read_text()
+    assert [p.parent.name for p in MODULE.glob("parts/*/part.toml") if f"`{p.parent.name}" not in text] == []
+
+
 @each_text
 def test_every_command_it_names_is_there(name):
     named = set(re.findall(r"`software-factory ([\w-]+)|^software-factory ([\w-]+)", TEXTS[name], re.M))
     assert {a or b for a, b in named} <= VERBS
+
+
+@each_text
+def test_what_is_filled_in_stands_in_single_quotes(name):
+    """In double ones the shell would run what the title of an issue has between backticks."""
+    assert re.findall(r'(?:gh|git|switchboard|software-factory) [^`\n]*"[^"\n]*<[^"\n]*"', TEXTS[name]) == []
 
 
 def test_every_step_has_its_text(known):

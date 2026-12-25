@@ -42,7 +42,8 @@ def load():
 @pytest.fixture
 def world(tmp_path, monkeypatch):
     """`answers(out, *when)`: what gh prints when the call and its input hold all of `when`; the first that fits wins.
-    `asked()`: every call so far. `run("list")`: bin/software-factory. `settings(user=…, account=…)`: writes the two files."""
+    `forget()`: no answers any more. `asked()`: every call so far. `run("list")`: bin/software-factory.
+    `settings(user=…, account=…)`: writes the two files."""
     bin_, config, state, claude = (tmp_path / n for n in ("bin", "config", "state", "claude"))
     for d in (bin_, config, claude / "sessions"):
         d.mkdir(parents=True)
@@ -73,8 +74,8 @@ def world(tmp_path, monkeypatch):
         return subprocess.run([sys.executable, str(MODULE / "bin/software-factory"), *args], input=stdin, text=True,
                               capture_output=True, timeout=30, env={**os.environ, **(env or {})})
 
-    return SimpleNamespace(answers=answers, asked=asked, settings=files, run=run, tmp=tmp_path, config=config,
-                           state=state, claude=claude, gh=gh, now=NOW)
+    return SimpleNamespace(answers=answers, forget=known.clear, asked=asked, settings=files, run=run, tmp=tmp_path,
+                           config=config, state=state, claude=claude, gh=gh, now=NOW)
 
 
 @pytest.fixture
@@ -124,14 +125,15 @@ def node():
 
 
 @pytest.fixture
-def pr(node):
+def pr(node, load):
     """pr(8, repo="octocat/notes", session="session_01Example"): one pull request as `my_prs.search` returns it."""
     def make(number=7, repo="octocat/hello", **over):
         raw = {k: v for k, v in over.items() if k in NODE and k not in ("labels", "reviews", "comments")}
         p = node(number, repo, **raw)
         p.update(repo=repo, ref=f"{repo.split('/')[1]}#{number}", default="main", marker=None, labels=set(), paths=["hello.py"],
                  big=False, shas=[p["headRefOid"]], first_author="Octo Cat", last_author="Octo Cat",
-                 pushed="2026-12-24T10:00:00Z", session=None, onto=None, reviews=[], comments=[], approval=[])
+                 pushed="2026-12-24T10:00:00Z", session=None, onto=None, reviews=[], comments=[], approval=[],
+                 **load("lines").read(p["body"], repo))
         p.update({k: v for k, v in over.items() if k not in raw})
         return p
     return make

@@ -6,17 +6,24 @@
 Only an open session of Claude Code can reach a connector of claude.ai. So this program names the calls that the parts
 ask for, reads.ts makes them, and this runs once more, until no part asks for another. Standard input is
 
-  {"so_far": <what the round before printed there, null at first>, "made": [<each call so far, with `text` or `error`>]}
+  {"so_far": <what the round before printed there, null at first>, "made": [<each call so far, with `text` or `error`>],
+   "limits": [{"kind": "five_hour" or "seven_day", "percentUsed", "resetsAt"}]}   # as this session last heard them
 
 and standard output one of
 
   {"calls": [{"part", "server", "tool", "args"}], "may": {<connector>: [<the tools that part.toml names>]}, "so_far"}
   {"said": "<a line for each part: what was read, or what failed>"}
+  {"said": "", "wake": "<what reads.ts submits to this session as a prompt>"}
 
 With a session's id it reads only when that session started the newest watcher (watch.py's lock names it), so one
-session reads however many are open, and never in quiet mode. `--now` reads in any session and at any time, asks GitHub
-for the open pull requests (PRs) in place of the watcher's last look, and ends with the lines of `due` that the watcher
-has not said.
+session reads however many are open, and in quiet mode only while a set goes on (asked.py). `--now` reads in any session
+and at any time, asks GitHub for the open pull requests (PRs) in place of the watcher's last look, and ends with the
+lines of `due` that the watcher has not said.
+
+**After a turn that broke off.** The watcher wakes its session by ending. When that turn is refused by a usage limit of
+the plan, or ends with a lost connection or because the computer slept, nobody does what the watcher named, and Claude
+Code does not always go on by itself. This timer needs no turn of Claude's: `go_on` finds such a session, and `wake`
+gives it one, again and again until a turn ends well.
 
 What a part gives is saved as soon as it has finished: its items by items.py, the reviews by review_queue.py, the rest
 in reads.json. A part that fails keeps what its last good read gave, and never stops another. What a part gave goes
@@ -37,6 +44,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
+import asked
 import items
 import my_prs
 import names
@@ -47,10 +55,16 @@ import settings
 import ship
 import sidebar
 import store
+import workers
 
 ROUNDS = 12      # how often a part may ask for calls in one read
 ALL = 120        # seconds after which it may ask for no more
 FAILING = 1800   # a part that was not read for this long is said
+GRACE = 300      # a session whose turn broke off and that did nothing for this long does not go on by itself
+# hooks/last-prompt knows how this begins: the user didn't type it.
+GO_ON = ("Your last turn broke off: a usage limit, a lost connection or a sleep of the computer. Bring your picture up "
+         "to date as in a new session of the software factory, act on what came in, and start the watcher if none "
+         "runs.")
 # What Claude Code may give for a very long answer: a notice that names the file which holds it.
 SAVED = re.compile(r"(?:Error: result \(|<persisted-output>).*? saved to:? (/.*?\.txt)\.?\s", re.S)
 
@@ -102,7 +116,7 @@ def begin(mine, readers, fresh):
     prs = {pr["url"]: pr["could_tie"] for pr in store.load(store.WATCH()).values()}
     try:
         if readers:
-            me = {"github": ship.run("api", "user", "--jq", ".login").strip()}
+            me = {"github": ship.login()}
         if readers and fresh:
             prs = {pr["url"]: names.could_tie(pr, keys.values()) for pr in my_prs.search(mine)}
     except ship.Fail as e:
@@ -127,9 +141,11 @@ def begin(mine, readers, fresh):
 
 def typed(known, keys, now):
     """The names that the lines of user.md are about, also those that only look like a key: whether they are items, a
-    reader has to say. What a line merely mentions ("as EX-12 did") is not asked about."""
+    reader has to say. The items of a set (asked.py) are named by the user too. What a line merely mentions ("as EX-12
+    did") is not asked about."""
     text = store.user()
     known = {**dict.fromkeys(names.candidates(text, keys), {}), **known}
+    yield from (key for one in asked.live() for key in one["items"])
     for one in sidebar.focus_order(text, known):
         yield from (*one["refs"], one["after"])
     for heading in ("Waiting on you", "Waiting on others"):
@@ -226,6 +242,24 @@ def reader():
     return store.LOCK().read_text().partition("\n")[2] if store.LOCK().exists() else ""
 
 
+def heard(limits):
+    """Saves how much of the plan's limits is used, for sidebar.py: {kind: {"percent", "resets"}}. Each session knows
+    only what its own last answer said, so of one window the fullest counts."""
+    used = store.load(store.USAGE())
+    for one in limits:
+        if "resetsAt" in one:
+            new = {"percent": one["percentUsed"], "resets": datetime.fromisoformat(one["resetsAt"]).timestamp()}
+            used[one["kind"]] = max(new, used.get(one["kind"], new), key=lambda it: (it["resets"], it["percent"]))
+    store.save(store.USAGE(), used)
+
+
+def go_on(session, now):
+    """GO_ON when the last turn of this session broke off, and the usage limit behind it, if there was one, is over.
+    Also while a watcher runs: what that has told once, it does not say again."""
+    last = workers.last(session)
+    return GO_ON if last["error"] and now > max(last["resets"], last["time"]) + GRACE else ""
+
+
 def main(argv):
     p = argparse.ArgumentParser(prog="software-factory reads", description=(
         "Reads your trackers and chats. The plugin runs this itself, because it takes an open session to reach them: "
@@ -233,10 +267,15 @@ def main(argv):
     p.add_argument("session", nargs="?", help="read only if this session started the newest watcher")
     p.add_argument("--now", action="store_true", help="read whatever the session and the time")
     a, now = p.parse_args(argv), time.time()
-    if not a.now and (a.session != reader() or quiet.is_quiet(now, quiet.last_prompt())):
+    given = json.load(sys.stdin)
+    heard(given.pop("limits"))
+    if not a.now and a.session == reader() and (wake := go_on(a.session, now)):
+        print(json.dumps({"said": "", "wake": wake}))
+        return
+    if not a.now and (a.session != reader() or quiet.is_quiet(now, quiet.last_prompt()) and not asked.going(now)):
         print(json.dumps({"said": ""}))
         return
-    out = step(**json.load(sys.stdin), fresh=a.now)
+    out = step(**given, fresh=a.now)
     if a.now and "said" in out:   # in quiet mode the watcher holds its lines back, and the digest is made from these
         told = store.load(store.REPORTED()).get("timers", [])
         out["said"] = "\n".join([out["said"] or "nothing was read: no part that reads a tracker or a chat is on "
