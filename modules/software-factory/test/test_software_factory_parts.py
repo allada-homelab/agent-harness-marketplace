@@ -127,6 +127,14 @@ def test_a_repo_that_leans_on_a_part_that_is_off_is_named(desk):
     assert desk.parts.wrong(desk.settings("tracker", "runs", more=table)) == []
 
 
+@pytest.mark.parametrize("line, why", [('ask = "tracker"', "the part tracker has no words/ask.md"),
+                                       ('live = "tracker"', "the part tracker has no live check")])
+def test_a_repo_that_leans_on_a_part_that_can_not_do_it_is_named(desk, line, why):
+    desk.write()
+    mistake, = desk.parts.wrong(desk.settings("tracker", more=f'[repo."octocat/hello"]\n{line}\n'))
+    assert mistake.repos == ("octocat/hello",) and f"`{line}` does nothing, because {why}." in mistake.text
+
+
 # --- what a reader is told
 
 def test_a_reader_gets_the_contract_its_own_settings_and_the_question(desk, monkeypatch):
