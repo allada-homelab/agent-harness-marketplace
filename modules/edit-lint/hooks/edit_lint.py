@@ -178,7 +178,11 @@ def caused_by_edit(lines, after, old_lines, before):
 
 def missed_by_tsc(lines, keep, path):
     """Why tsc says nothing about this file although it ran, or None: its settings decide what it checks."""
-    if any(map(keep, lines)):
+    own = [ln for ln in lines if keep(ln)]
+    if own:
+        packages = any(re.search(r"error TS2307: Cannot find module '[^./]|install type definitions for node", ln) for ln in own)
+        if packages and not find_up(os.path.dirname(os.path.realpath(path)), "node_modules"):
+            return "cannot see the packages of this project (no node_modules)"
         return None
     settings = next((ln for ln in lines if re.match(r"([^(]*\.json\(\d+,\d+\): )?error TS", ln)), None)
     if settings:

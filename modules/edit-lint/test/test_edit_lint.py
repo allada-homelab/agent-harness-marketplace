@@ -170,6 +170,17 @@ def test_a_ts_file_that_tsc_did_not_check_is_said_once(tmp_path, stubs):
         assert error in fire(tmp_path, f, stubs, session=f"other{n}")
 
 
+def test_ts_in_a_project_without_its_packages(tmp_path, stubs):
+    write(tmp_path / "wt" / "tsconfig.json", "{}")
+    f = write(tmp_path / "wt" / "a.ts", "import { z } from 'zod'\n")
+    # as in a new worktree; the second error only follows from the first
+    stubs("tsc", out="a.ts(1,19): error TS2307: Cannot find module \\0047zod\\0047\\na.ts(2,9): error TS7006: any", rc=2)
+    assert "cannot see the packages of this project" in fire(tmp_path, f, stubs)
+    assert fire(tmp_path, f, stubs) is None
+    (tmp_path / "wt" / "node_modules").mkdir()
+    assert "TS2307" in fire(tmp_path, f, stubs)  # the others are there, so this one is really missing
+
+
 def test_ts_without_tsconfig_is_skipped(tmp_path, stubs):
     stubs("tsc", out="x", rc=2)
     assert fire(tmp_path, write(tmp_path / "loose.ts", "let a = 1\n"), stubs) is None
