@@ -624,7 +624,7 @@ def test_stopped_with_nobody_there_to_read_it_nothing_more_happens(github):
     github.pr(7, {"c.py": "c\n"})
     p = subprocess.Popen([sys.executable, "-c", WAITS, str(MODULE / "scripts"), "land", str(github.agree(7))],
                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
-    until(lambda: any("reviewThreads(first:50)" in " ".join(asked) for asked in github.asked()))   # land's own
+    until(lambda: any("reviewThreads(first:20)" in " ".join(asked) for asked in github.asked()))   # land's own
     p.stdout.close()
     os.killpg(p.pid, signal.SIGINT)
     assert p.wait(5) == 128 + signal.SIGINT
