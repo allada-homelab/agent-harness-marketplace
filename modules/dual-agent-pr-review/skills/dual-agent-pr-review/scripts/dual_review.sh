@@ -784,10 +784,13 @@ cmd_prepare() {
   [[ -s "$run_dir/diff.patch" ]] || die "PR diff is empty — wrong PR, or no permission to read it"
   git -C "$src_repo" -c core.quotePath=false -c diff.orderFile=/dev/null diff --name-only -M "$merge_base" "$head_oid" > "$run_dir/changed_files.txt"
 
-  # What an unfinished run of this PR left a day ago. Should that run go on, `next` makes it again.
+  # What unfinished runs of this repository left, once no round has started in it for a day; `next` makes it again.
+  # The user may keep worktrees of their own beside them: those have another name or a branch, or git holds them as locked.
   while IFS= read -r old; do
-    git -C "$src_repo" worktree remove --force "$old" 2>/dev/null || rm -rf "${old:?}"
-  done < <(find "${wt%/*}" -maxdepth 1 -name "pr-${num}-*review*" -mmin +1440 2>/dev/null)
+    [[ "${old##*/}" =~ ^pr-[0-9]+(-[0-9]{8}-[0-9]{6})?-review$ ]] || continue
+    ! git -C "$old" symbolic-ref -q HEAD >/dev/null 2>&1 || continue
+    ! git -C "$src_repo" worktree remove --force "$old" 2>/dev/null || rm -rf "${old:?}-linked"
+  done < <(find "${wt%/*}" -mindepth 1 -maxdepth 1 -type d -mmin +1440 2>/dev/null)
   # hooksPath is redirected because repos commonly run a dependency sync on
   # post-checkout; a read-only review worktree does not need one.
   git -C "$src_repo" -c core.hooksPath=/dev/null worktree add -q --detach "$wt" "$head_oid" \
@@ -1087,6 +1090,7 @@ Every other shell command (ls, cat, grep, find, rg, sed) is denied — read and 
     echo "failed (exit $(cat "$dir/$who.exit" 2>/dev/null || echo '?')): $name $cause" > "$dir/$who.status"
   }
 
+  touch -c "$WORKTREE"  # in use, for the clean-up in `prepare`
   # Every check that can refuse the launch is above this line; only now move an
   # earlier attempt of the sides about to run out of the way.
   for who in "${sides[@]}"; do archive_attempt "$dir" "$who"; done

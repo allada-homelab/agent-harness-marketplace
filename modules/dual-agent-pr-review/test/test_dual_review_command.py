@@ -747,14 +747,52 @@ def test_two_runs_of_a_pr_read_their_own_commit(decided):
     assert not old.exists() and new.exists(), "finish takes only its own"
 
 
-def test_what_an_unfinished_run_left_a_day_ago_is_taken_away(decided):
-    checkout = decided.checkout(decided.run)
-    linked = Path(f"{checkout}-linked")
+def leave(world, name, *args):
+    """A worktree of a day ago beside the checkouts of the reviews, with a file that no commit has."""
+    path = world.root / "wt/shop" / name
+    world.git("-C", str(world.root / "work"), "worktree", "add", "-q", *(args or ["--detach"]), str(path))
+    (path / "mine.txt").write_text("not committed")
+    os.utime(path, (0, 0))
+    return path
+
+
+def test_what_unfinished_runs_left_a_day_ago_is_taken_away(decided):
+    """Of every PR of the repository: most PRs are not reviewed a second time."""
+    checkout, linked = decided.checkout(decided.run), Path(f"{decided.checkout(decided.run)}-linked")
     linked.mkdir()
-    for folder in (checkout, linked):
-        os.utime(folder, (0, 0))
-    decided.call("start", URL)
-    assert not checkout.exists() and not linked.exists() and decided.checkout(decided.run).exists()
+    os.utime(checkout, (0, 0))
+    others = [leave(decided, "pr-8-review"), leave(decided, "pr-81-20260101-000000-review")]
+    decided.call("start", URL, "--force")
+    assert not [path for path in (checkout, linked, *others) if path.exists()] and decided.checkout(decided.run).exists()
+
+
+@pytest.mark.parametrize("name", ["pr-7-review-fixes", "pr-7-my-reviewed-idea", "pr-7-20260101-000000-review-2", "xpr-7-review"])
+def test_a_worktree_of_the_user_stays(decided, name):
+    path = leave(decided, name)
+    decided.call("start", URL, "--force")
+    assert (path / "mine.txt").exists()
+
+
+def test_so_does_a_folder_a_locked_worktree_and_one_on_a_branch(decided):
+    folder, branch = decided.root / "wt/shop/pr-7-notes-for-review", leave(decided, "pr-8-review", "-b", "mine")
+    folder.mkdir()
+    (folder / "mine.txt").write_text("a note")
+    os.utime(folder, (0, 0))
+    locked = leave(decided, "pr-7-20260101-000000-review")
+    decided.git("-C", str(decided.root / "work"), "worktree", "lock", str(locked))
+    decided.call("start", URL, "--force")
+    assert [path for path in (folder, branch, locked) if not (path / "mine.txt").exists()] == []
+
+
+def test_an_old_run_that_goes_on_keeps_its_checkout(world):
+    world.found([finding("CC-1")])
+    world.call("start", URL, rc=1)  # nobody answers round 2 yet
+    first, checkout = world.run, world.checkout(world.run)
+    os.utime(checkout, (0, 0))
+    world.argue(2, "peer", verdict("CC-1", "CONFIRM", "blocking"))
+    world.call("next", first)
+    world.call("start", URL, "--force")
+    assert (checkout / "app.txt").exists()
 
 
 @pytest.mark.parametrize("age, newer", [("20200101-000000", False), (None, True)])
