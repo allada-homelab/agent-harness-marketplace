@@ -218,10 +218,11 @@ class Night:
         assert not wrong, wrong
         return said.splitlines()
 
-    def says(self, words, *items):
-        """The user is shown a set of these items, and answers. It is their last prompt of the day."""
+    def says(self, *items):
+        """The user asks for a set of these items, is shown it, and lets it land. It is their last prompt of the day."""
         shown = self.run("set", "notes", *items)
-        self.run("set", "notes", "--said", words, "--land")
+        self.run("set", "notes", "--said", "build these tonight")
+        self.run("set", "notes", "--land", "yes, good night")
         self.store.LAST_PROMPT().touch()
         os.utime(self.store.LAST_PROMPT(), (time.time(),) * 2)
         return shown
@@ -287,7 +288,7 @@ def test_ten_items_a_crash_and_a_new_session(night):
     night.github.pr(40, {".wiki/hello.md": "Hello\n"})      # two of the user's own, green and out of draft: for the
     night.github.pr(50, {"other.py": "?\n"})                # first there is a rule in the settings, for the other none
     night.session_begins("the evening")
-    shown = night.says("build and land, good night", *ITEMS)
+    shown = night.says(*ITEMS)
     assert "The longest chain, one after the other: EX-1, EX-2, EX-3" in shown
     assert "- EX-8 (Work of EX-8): someone outside your team wrote it" in shown
     assert "- octocat/notes: the public blog" in shown
@@ -320,7 +321,7 @@ def test_a_turn_that_breaks_off_in_the_night(night, world, hours, limit):
     night.add("EX-1")
     night.add("EX-2", needs=["EX-1"])
     night.session_begins("the evening")
-    night.says("build and land", "EX-1", "EX-2")
+    night.says("EX-1", "EX-2")
     night.wake()
     night.watcher()
     broke_off = time.time()

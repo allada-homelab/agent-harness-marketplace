@@ -1,4 +1,4 @@
-"""scripts/asked.py: what the user is shown before a set starts, that only their words start one, and how one ends. The
+"""scripts/asked.py: what the user is shown of a set, that only their words start one and let it land, and how one ends. The
 items, claims and pull requests lie in the files of `Board`; whether an item may start is tested with the sidebar."""
 import json
 import re
@@ -57,7 +57,7 @@ def after(lines, heading):
     return [line.removeprefix("- ") for line in lines[at:lines.index("", at)]]
 
 
-# ---- what the user sees before they say yes
+# ---- what the user sees of it
 
 def test_the_items_stand_in_rounds_each_after_what_it_needs(desk):
     desk.board.items(EX_1=picked(title="Read faster", url=URL), EX_2=picked(title="Write faster", blocked_by=["EX-1"]),
@@ -73,12 +73,11 @@ def test_the_items_stand_in_rounds_each_after_what_it_needs(desk):
 
 
 @pytest.mark.parametrize("keys, says", [(["EX-1", "EX-2"], True), (["EX-1", "EX-3"], False)])
-def test_the_question_says_that_build_alone_ends_with_the_first_round(desk, keys, says):
-    """What comes after another starts only when that one has landed, and with "build" each landing waits for a yes."""
+def test_it_says_that_without_landing_by_itself_it_ends_with_the_first_round(desk, keys, says):
+    """What comes after another starts only when that one has landed, and until they let the set land each one waits."""
     desk.board.items(EX_1=picked(), EX_2=picked(blocked_by=["EX-1"]), EX_3=picked())
     lines, _ = desk.run("notes", *keys)
-    build = next(line for line in lines if line.startswith('- "build":'))
-    assert ("starts only when those before it have landed" in build) is says
+    assert ("it gets no further than round 1" in " ".join(lines)) is says
 
 
 def test_what_cannot_start_stands_apart_with_the_reason_and_so_does_what_waits_for_it(desk):
@@ -146,19 +145,19 @@ def test_what_a_landing_deploys_is_said_before(desk):
     assert after(lines, "A merge there deploys") == ["octocat/notes: the public notes (a change in `site/`)"]
     assert ("No repo is named on EX-3: once it is built, it waits for their yes unless it is known what a merge there "
             "deploys.") in lines
-    assert ("Not known whether a merge deploys anything: octocat/hello. If one of them does, say so before your yes."
-            in lines)
+    assert ("Not known whether a merge deploys anything: octocat/hello. If one of them does, say so before "
+            "anything lands." in lines)
 
 
 def test_what_will_not_land_by_itself_is_said_before(desk):
     desk.board.items(EX_1=picked(), EX_2=picked(), EX_3=picked())
     desk.board.prs(hello_7=pr(7, "EX-1", say=FINISHED))
     desk.board.set("afternoon", "EX-2")
-    desk.asked.write({**desk.asked.live()[0], "name": "evening", "land": True, "items": {"EX-3": {}}})
+    desk.asked.write({**desk.asked.live()[0], "name": "evening", "land": "yes", "items": {"EX-3": {}}})
     lines, _ = desk.run("notes", "EX-1", "EX-2", "EX-3")
-    assert after(lines, 'Also with "build and land"') == [
+    assert after(lines, "These wait for your yes, also when") == [
         "EX-1: its pull request hello#7 is older than this set",
-        'EX-2: the set "afternoon", which is only to build, has it too']
+        'EX-2: the set "afternoon", which may not land, has it too']
 
 
 def test_a_repo_that_says_itself_what_it_deploys_counts_too(desk):
@@ -181,14 +180,12 @@ def test_a_folder_that_claude_code_does_not_trust_stops_its_items(desk):
         "octocat/blog (EX-3): `clones` in your settings leads to no clone of it"]
 
 
-def test_the_question_has_two_answers_and_nothing_has_started(desk):
+def test_it_ends_with_what_may_land_by_itself_and_nothing_has_started(desk):
     desk.board.items(EX_1=picked())
     lines, _ = desk.run("my notes", "EX-1")
-    assert lines[-1] == ("On their answer: software-factory set 'my notes' --said '<their own words>', with --land for "
-                         '"build and land"')
-    assert [line.partition(":")[0] for line in lines[-3:-1]] == ['- "build"', '- "build and land"']
-    assert "each change to hooks, workflows, settings of permissions or agents" in lines[-2]
-    assert desk.asked.live() == []
+    assert lines[-1].startswith("If you say so, each one that is finished, green and has the review its repo asks for")
+    assert "change to hooks, workflows, settings of permissions or agents" in lines[-1]
+    assert desk.asked.live() == [] and desk.board()["asks"] == []
 
 
 @pytest.mark.parametrize("argv, says", [
@@ -199,7 +196,11 @@ def test_the_question_has_two_answers_and_nothing_has_started(desk):
     (["old", "EX-1"], '"old" goes on already'),
     (["notes", "EX-1", "--said", "yes"], "one of these at a time"),
     (["old", "EX-1", "--end"], "one of these at a time"),
-    (["notes", "--land"], "--land goes with --said"),
+    (["old", "--said", "build", "--land", "yes"], "one of these at a time"),
+    (["old", "--land", "yes", "--no-land"], "one of these at a time"),
+    (["notes", "--no-land"], 'no set called "notes" goes on'),
+    (["notes", "--land", "build these and land what is good"], 'no set called "notes" goes on'),
+    (["old", "--land", " "], "the user's own words"),
 ])
 def test_what_it_refuses(desk, argv, says):
     desk.board.items(done=["EX-9"], EX_1=picked())
@@ -221,24 +222,55 @@ def test_an_item_may_be_named_as_its_file_writes_it(desk):
     assert "'EX-2' is no open item on your lists" in desk.run("notes", "EX-2")[1], "two are called so"
 
 
-# ---- the yes
+# ---- their words
 
 def test_the_users_words_start_what_they_were_shown(desk):
     desk.board.items(EX_1=picked(title="Read faster"), EX_2=item(title="Rest"))
     desk.run("notes", "EX-1", "EX-2")
-    lines, _ = desk.run("notes", "--said", "build and land, good night", "--land")
-    assert desk.asked.live() == [{"at": NOW, "session": "here", "name": "notes", "said": "build and land, good night",
-                                  "land": True, "items": {"EX-1": {"title": "Read faster", "url": ""},
-                                                          "EX-2": {"title": "Rest", "url": ""}}}]
-    assert lines == ['Understood: build and land the 2 items of "notes".   Your words: "build and land, good night"',
+    lines, _ = desk.run("notes", "--said", "build these and land what is good")
+    assert desk.asked.live() == [{"at": NOW, "session": "here", "name": "notes",
+                                  "said": "build these and land what is good", "land": None, "unknown": [],
+                                  "items": {"EX-1": {"title": "Read faster", "url": ""},
+                                            "EX-2": {"title": "Rest", "url": ""}}}]
+    assert lines == ['Understood: build the 2 items of "notes".   Your words: "build these and land what is good"',
                      "start build: EX-1 Read faster", "start groom: EX-2 Rest"]
 
 
-def test_without_land_it_only_builds(desk):
+def test_a_second_word_of_theirs_lets_it_land_and_it_stays_the_same_set(desk, monkeypatch):
     desk.board.items(EX_1=picked())
-    desk.run("notes", "EX-1")
-    lines, _ = desk.run("notes", "--said", "build")
-    assert lines[0].startswith("Understood: build the 1 item of") and not desk.asked.live()[0]["land"]
+    desk.board.set("notes", "EX-1")
+    began = desk.asked.live()
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "the one of the next morning")
+    lines, _ = desk.run("notes", "--land", "yes, go ahead")
+    assert lines[0] == 'Understood: what is finished of "notes" also lands.   Your words: "yes, go ahead"'
+    assert lines[1].startswith("Now take the mark `asks` off each of its finished drafts")
+    assert desk.asked.live() == [{**began[0], "land": "yes, go ahead"}]
+    assert desk.run()[0][2] == 'build: "build them" · land: "yes, go ahead"'
+
+
+MAY_IT = "may each of it that is finished, green and reviewed as its repo asks also land by itself?"
+
+
+def test_the_list_asks_whether_it_may_land_and_names_the_repos_of_which_nobody_knows_what_deploys(desk):
+    desk.world.settings(user=ON + DEPLOYS)
+    desk.board.items(EX_1=picked(repo="octocat/notes"), EX_2=picked(repo="octocat/hello"))
+    desk.run("tonight", "EX-1", "EX-2")
+    desk.run("tonight", "--said", "build these and land what is good")
+    assert [(row["key"], row["what"]) for row in desk.board()["asks"]] == [
+        ('set "tonight"', f"{MAY_IT} Not known whether a merge deploys anything: octocat/hello")]
+    desk.world.settings(user=ON + DEPLOYS + '[repo."octocat/hello"]\ndeploys = {}\n')
+    assert [row["what"] for row in desk.board()["asks"]] == [MAY_IT]
+
+
+@pytest.mark.parametrize("answer, land", [(("--land", "yes"), "yes"), (("--no-land",), "")])
+def test_an_answer_ends_the_question_and_a_no_can_become_a_yes(desk, answer, land):
+    desk.board.items(EX_1=picked())
+    desk.run("tonight", "EX-1")
+    desk.run("tonight", "--said", "build it")
+    desk.run("tonight", *answer)
+    assert desk.board()["asks"] == [] and desk.asked.live()[0]["land"] == land
+    desk.run("tonight", "--land", "now it may")
+    assert desk.asked.live()[0]["land"] == "now it may"
 
 
 @pytest.mark.parametrize("name, said, says", [

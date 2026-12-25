@@ -769,6 +769,11 @@ def current(now, state=None, also=(), missed=None):
         if tags(record(one), i) == ["needs input"]:
             ask(row(key=one["refs"][0], title=one["title"], what="give your input"), i, 0)
 
+    for one in sets:
+        if one["land"] is None:
+            since = now - one["at"]
+            ask(row(key=f'set "{one["name"]}"', what=asked.question(one, mine), age=age(since)), None, since)
+
     groom = state and state["groom_prompt"]
     if groom and now < items.epoch(groom["shown_until"]):
         since = now - items.epoch(groom["at"])

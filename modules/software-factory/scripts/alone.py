@@ -146,7 +146,7 @@ def landings(prs, mine, now):
             continue
         seen = rows.look(pr, prs, mine, busy[url], aside.get(url, ()))
         packet = store.load(store.PACKETS()).get(url, "")
-        ways = [(Landing(f'They started the set "{one["name"]}" with', one["said"], packet),
+        ways = [(Landing(f'They let the set "{one["name"]}" land with', one["land"], packet),
                  against(seen, mine, about, of_a_set=True) or unfinished(pr, packet, its, one["at"], now, team)
                  or unasked(pr, its, known, mine))
                 for one in to_land]
@@ -203,7 +203,7 @@ def waits(pr, its, known, theirs, team):
         if known[key].get("needs_input"):
             return f"{key} waits for your input"
     if only := [one["name"] for one in theirs if not one["land"]]:
-        return f'the set "{only[0]}", with the same item, is only to build'
+        return f'you have not said that the set "{only[0]}", with the same item, may land'
     full = names.full(pr["url"])   # a worker has kept the name that the lists showed when it began
     keys = [*its, full, full.partition("/")[2], *names.asks(pr["headRefName"])]
     for one in (one for one in team() if one["key"] in keys):

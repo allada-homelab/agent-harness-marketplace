@@ -156,13 +156,13 @@ Each stage can be left out for a group of repos, and has its own page of words, 
 
 ### Several at once, also at night
 
-"Do EX-1 to EX-8 tonight." You first see what would happen: which items can start, in which order, the longest chain, what
-can't start and why, and what a merge would deploy. Then one question with two answers:
+"Do EX-1 to EX-8 tonight." Building starts at once, so you can go to bed: at most five at a time, each one as soon as what it
+waits for has landed, and each comes back as a finished draft for you. You see which items can start, in which order, the
+longest chain, what can't start and why, and what a merge would deploy.
 
-| You say | What happens |
-|---|---|
-| "build" | At most five are built at once, each one as soon as what it waits for has landed. Each comes back as a finished draft for you |
-| "build and land" | The same, and one that is finished, green and reviewed as its repo asks also lands by itself |
+Then one question: may what is finished, green and reviewed as its repo asks also land by itself? It stays in your list until
+you answer. Nothing of the set lands before your yes, also when you said "and land what is good" at the start, because you had
+not seen the plan yet. Until then the items that wait for others stay where they are, unless you land the first ones yourself.
 
 It goes on while you are away, and in the morning you hear what landed, what failed and what waits for you. One that asks you
 something, deploys, was written by somebody you don't work with, or that somebody commented on waits for you all the same. So
@@ -197,10 +197,11 @@ Work you didn't ask for by name, such as the next items of your order, doesn't s
 week or 85% of its five hours, or while 12 finished pull requests wait for your yes.
 
 **Your tickets and chats** come from parts. `linear` and `slack` read through the connectors of claude.ai;
-`github-issues`, and `ticket-files` for tickets that are files in your repos, read with `gh`. For another tracker or
-chat, Claude can write a part of your own: [parts/README.md](parts/README.md) says how. Without one the factory works on
-pull requests and on what you ask for in words. One part is a live check: `github-actions` reads whether a merged change
-runs, from the step of a repo's own workflow that proves it.
+`github-issues`, and `ticket-files` for tickets that are files in your repos, read with `gh`; `plane` reads a Plane that you
+host yourself, and [its first lines](parts/plane/part.toml) say how to set it up. For another tracker or chat, Claude can
+write a part of your own: [parts/README.md](parts/README.md) says how. Without one the factory works on pull requests and on
+what you ask for in words. One part is a live check: `github-actions` reads whether a merged change runs, from the step of a
+repo's own workflow that proves it, and [its first lines](parts/github-actions/part.toml) say how to set it up.
 
 ## Settings
 

@@ -88,7 +88,7 @@
       "name": "okf-wiki",
       "description": "A per-repo, self-healing agent wiki in Open Knowledge Format: a session-start digest, background capture and re-verification on cheap models, and a reflect loop that measures whether it helps.",
       "category": "development",
-      "version": "0.3.15",
+      "version": "0.3.16",
       "source": "./modules/okf-wiki"
     },
     {
@@ -144,7 +144,7 @@
       "name": "software-factory",
       "description": "Every open pull request of yours in one list, with what each one lacks, and one answer lands the ones you pick. It also takes your tickets from an idea to a merged change, with a Claude Code session for each, and comes back only for what needs you. What is special about a repo, an account or a computer is a settings file, and you change it by saying what you want.",
       "category": "development",
-      "version": "0.4.0",
+      "version": "0.6.0",
       "source": "./modules/software-factory"
     }
   ]

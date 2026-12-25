@@ -486,7 +486,7 @@ modules:
     summary: Improve a repo unattended with many parallel subagents until a set time, then stop everything
       and report.
 - name: okf-wiki
-  version: 0.3.15
+  version: 0.3.16
   kinds:
   - skills
   - dsh-plugin
@@ -730,7 +730,7 @@ modules:
     command, or a polling loop without a limit) and name the better way to wait.
   skills: []
 - name: software-factory
-  version: 0.4.0
+  version: 0.6.0
   kinds:
   - skills
   - dsh-plugin

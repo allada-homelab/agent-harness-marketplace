@@ -162,7 +162,7 @@ def many_commits(repo, n):
     return out[-n:]
 
 
-def test_freshness_of_250_concepts_at_distinct_commits_fits_the_session_start_budget(repo):
+def test_freshness_of_250_concepts_at_distinct_commits_starts_git_a_few_times_only(repo, monkeypatch):
     shas = many_commits(repo, 250)
     for i, sha in enumerate(shas):
         concept(repo, f"c{i:03d}", meta=f"type: gotcha\ntitle: T{i}\ndescription: claim {i}\nverified:\n"
@@ -172,10 +172,11 @@ def test_freshness_of_250_concepts_at_distinct_commits_fits_the_session_start_bu
     commit_file.write_text("def f007(x):\n    return -1\n")
     git(repo, "commit", "-qam", "change m007")
     concepts = okf.load(repo / ".wiki")
-    t = time.perf_counter()
-    res = okf.freshness(repo, concepts, timeout=0.3)  # the SessionStart budget
-    # Per-call timeouts never fire on many fast calls; the budget is the total.
-    assert time.perf_counter() - t < 0.3
+    started, start = [], okf.subprocess.run
+    monkeypatch.setattr(okf.subprocess, "run", lambda args, **how: started.append(args) or start(args, **how))
+    res = okf.freshness(repo, concepts)
+    # Its time at session start is that of its git processes: seconds would measure how busy the computer is too.
+    assert len(started) <= 10
     assert [c for c, (s, _) in res.items() if s == "STALE"] == ["c007"]
     assert sum(s == "FRESH" for s, _ in res.values()) == 249
 

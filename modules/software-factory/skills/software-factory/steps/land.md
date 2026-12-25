@@ -18,7 +18,7 @@ and lands the commits that stood there. Yours from `software-factory needs` is s
 yes" is `software-factory yes 1 --said '1 yes'`. Merge in no other way: no `gh pr merge`, no button in a browser.
 
 **What lands without asking.** `software-factory alone` lists each PR that may land now by a rule in their settings, or
-by a set that they told to build and land, and nothing else lands so. Run it when the watcher says `may land without
+by a set that they let land, and nothing else lands so. Run it when the watcher says `may land without
 asking`, and when a draft of such a set is finished. Release your own claim on that one first: what somebody works on is
 not listed. For each PR on it:
 

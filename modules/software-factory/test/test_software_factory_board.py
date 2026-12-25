@@ -257,7 +257,7 @@ def test_its_first_line_says_that_everything_is_paused(board, load):
 
 
 def test_a_set_that_goes_on_stands_above_the_table_in_one_line(board, load):
-    load("asked").write({"at": board.now, "name": "notes", "said": "go", "land": False, "items": {"EX-1": {}, "EX-2": {}}})
+    load("asked").write({"at": board.now, "name": "notes", "said": "go", "land": "", "items": {"EX-1": {}, "EX-2": {}}})
     lines = board.draw({"EX-1": item(groomed=True, picked=True)}, done=["EX-2"])
     assert "Set notes: 1 of 2 done · 1 waits" in lines
 
