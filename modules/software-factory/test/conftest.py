@@ -82,7 +82,8 @@ NODE = {   # what GitHub's GraphQL gives for a pull request that is green and ne
     "headRefName": "feat/hello", "baseRefName": "main", "headRefOid": "a7" * 20, "body": "", "createdAt": "2026-12-24T10:00:00Z",
     "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "reviewDecision": None, "additions": 12, "deletions": 3,
     "author": {"login": "octocat"},
-    "baseRepository": {"nameWithOwner": "octocat/hello", "defaultBranchRef": {"name": "main"}, "marker": None},
+    "baseRepository": {"nameWithOwner": "octocat/hello", "viewerPermission": "ADMIN", "defaultBranchRef": {"name": "main"},
+                       "marker": None},
     "labels": {"nodes": []}, "reviews": {"nodes": []}, "comments": {"nodes": []},
     "reviewThreads": {"pageInfo": {"hasNextPage": False}, "nodes": []},
     "files": {"totalCount": 1, "nodes": [{"path": "hello.py", "additions": 12, "deletions": 3}]},
@@ -117,7 +118,7 @@ def pr(node):
         p = node(number, repo, **raw)
         p.update(repo=repo, ref=f"{repo.split('/')[1]}#{number}", default="main", marker=None, labels=set(), paths=["hello.py"],
                  big=False, shas=[p["headRefOid"]], first_author="Octo Cat", last_author="Octo Cat",
-                 pushed="2026-12-24T10:00:00Z", session=None, onto=None, reviews=[], comments=[])
+                 pushed="2026-12-24T10:00:00Z", session=None, onto=None, reviews=[], comments=[], approval="")
         p.update({k: v for k, v in over.items() if k not in raw})
         return p
     return make

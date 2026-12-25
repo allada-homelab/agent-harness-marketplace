@@ -63,17 +63,17 @@ def chosen(words, listed):
 
 
 def swept(words, listed):
-    """The URLs of finished drafts that only a range names, one that neither begins nor ends among the drafts: the user
-    may not have noticed them, let alone read them."""
+    """The URLs of drafts that only a range names: the user may not have noticed them, let alone read them. Those under
+    "Finished drafts" are meant when the range begins or ends there."""
     section = {pr["row"]: pr["section"] for pr in listed.values()}
-    found, others = set(), []
+    found, meant = set(), set()
     for word in words:
-        if m := re.fullmatch(r"(\d+)-(\d+)", word):
-            if "drafts" not in (section[int(m[1])], section[int(m[2])]):
-                found |= {url for url in chosen([word], listed) if listed[url]["section"] == "drafts"}
-                continue
-        others.append(word)
-    return found - chosen(others, listed)
+        m = re.fullmatch(r"(\d+)-(\d+)", word)
+        among = m and "drafts" in (section[int(m[1])], section[int(m[2])])
+        for url in chosen([word], listed):
+            fine = not m or not listed[url]["draft"] or among and listed[url]["section"] == "drafts"
+            (meant if fine else found).add(url)
+    return found - meant
 
 
 def named(word, repo, number, listed):
@@ -189,11 +189,13 @@ class Check:
         """What the list did not show about this PR, and what a yes to it has to name."""
         pr, seen = self.known[url], self.listed[url]
         if url in self.unsaid:
-            yield "a finished draft, which your range took along: if you have read it, name it by itself"
+            yield "a draft, which your range took along: if you have read it, name it by itself"
         if change := changed(seen, pr):
             yield change
         if pr["isDraft"] and not seen["draft"]:
             yield f"it was made a draft again after you saw it ({ON_A_NEW_LIST})"
+        if pr["approval"] and pr["approval"] != seen["approval"]:
+            yield f"first read {pr['approval']}, which the list did not show ({ON_A_NEW_LIST})"
         merged = {other["headRefName"] for other in self.known.values() if other["state"] == "MERGED"}
         if pr["baseRefName"] == pr["default"] and seen["base"] not in {pr["default"], *merged}:
             yield (f'it aimed at branch "{seen["base"]}" when you saw it, and at {pr["default"]} now, so it lands what that '
@@ -203,9 +205,8 @@ class Check:
             yield f"your settings have a mistake about its repo, mend it first: {wrong[0]}"
         deploys = rows.deploys(pr, its["deploys"])
         if deploys and url not in self.agreed:
-            row = {other: pr for other, pr in self.listed.items() if pr["row"] == seen["row"]}
-            whole = len(row) == 1 or all(other in self.wanted and pr["deploys"] for other, pr in row.items())
-            yield f'its merge deploys: {words_for(deploys)}. Say "deploy {seen["row"] if whole else seen["ref"]}"'
+            # Not its row: a new list may have been shown before they answer, and there another one has that number.
+            yield f'its merge deploys: {words_for(deploys)}. Say "deploy {seen["ref"]}"'
 
     def about_others(self, pr, along, below):
         """The PRs that would land with this one, and the branch it would land in."""
@@ -328,11 +329,13 @@ def text(answer):
     for repo in dict.fromkeys(landing.repo for landing in answer.lands):
         lines.append(f"  {repo}")
         for landing in (one for one in answer.lands if one.repo == repo):
+            indent = "    "
             if landing.after:
-                lines.append(f"    once {words_for(landing.after)} {'have' if landing.after[1:] else 'has'} landed:")
+                lines.append(f"{indent}once {words_for(landing.after)} {'have' if landing.after[1:] else 'has'} landed:")
+                indent += "  "   # only what stands further in waits for it
             if landing.at_work:
-                lines.append(f"    ({landing.at_work}; you named {landing.ref} all the same)")
-            lines.append(f"    pr-flow watch {landing.url} --merge --head {landing.sha}")
+                lines.append(f"{indent}({landing.at_work}; you named {landing.ref} all the same)")
+            lines.append(f"{indent}pr-flow watch {landing.url} --merge --head {landing.sha}")
     for heading, found in (("Asks you first:", answer.asks), ("Can't land now:", answer.cannot)):
         if found:
             lines += [heading, *(f"  {refs}  {why}" for why, refs in by_reason(found))]

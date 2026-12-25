@@ -65,7 +65,7 @@ end([page] if "--slurp" in args else page)
 '''
 PR_FLOW = """#!/bin/sh
 echo "$@" >> "$0.log"
-[ "$1" = --help ] && echo "usage: pr-flow" || exit 97
+[ "$*" = "watch --help" ] && echo "--into BRANCH" || exit 97
 """
 WRITES = r"\bmutation\b|--method|-X |^pr (?!checks|view|diff|list)|^repo (?!view)"
 
@@ -87,7 +87,7 @@ def github(world, monkeypatch):
     yield holds
     assert not [question for question in world.asked() if re.search(WRITES, question)]
     log = world.gh.with_name("pr-flow.log")
-    assert not log.exists() or set(log.read_text().splitlines()) == {"--help"}
+    assert not log.exists() or set(log.read_text().splitlines()) == {"watch --help"}
 
 
 def ago(hours):
@@ -471,7 +471,7 @@ def test_home_old_ones_are_one_line_until_asked_for(world, home, pull):
 
 
 def test_home_yes_to_the_green_ones_but_one(world, pile):
-    assert lands(agreed(world, "green", "--but", "notes#5", "notes#17", "hello#7")) == ["notes#6", "notes#16"]
+    assert lands(agreed(world, "green", "--but", "notes#5", "notes#17", "--but", "hello#7")) == ["notes#6", "notes#16"]
 
 
 def test_home_yes_to_a_deploy_needs_its_own_word(world, home, pull):

@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-Action = namedtuple("Action", "who action step note", defaults=("", ""))
+Action = namedtuple("Action", "who action step", defaults=("",))
 Mistake = namedtuple("Mistake", "text repos")
 MERGE = Action("you", "could merge now", "merge")
 DRAFT = Action("you", "a finished draft", "draft")
@@ -178,7 +178,7 @@ def test_a_shared_row_says_once_what_all_its_prs_say(to_know, pr, settings):
     ("no checks", {"commits": {"nodes": [{"commit": {"statusCheckRollup": None}}]}}),
     ("no review", {"_no_review": True}),
     ('session "blue" is on it', {"_at_work": 'session "blue" is on it'}),
-    ('first read @mona: "rename it"', {"_action": MERGE._replace(note='first read @mona: "rename it"')}),
+    ('first read @mona: "rename it"', {"approval": '@mona: "rename it"'}),
 ])
 def test_a_mark_says_what_to_know_before_the_yes(to_know, pr, mark, of_the_pr):
     assert to_know(pr(**of_the_pr)) == [mark]
@@ -215,10 +215,14 @@ def test_a_left_alone_row_says_how_far_its_pr_is(to_know, pr, say, action):
     assert to_know(pr(_left=True, _action=action, isDraft=action is DRAFT)) == [say]
 
 
-def test_what_an_approval_said_stands_there_once(to_know, pr):
-    said = 'first read @mona: "rename it"'
-    action = Action("you", "approved and green: apply, then merge", note=said)
-    assert to_know(pr(_action=action)) == [f"approved and green: apply, then merge · {said}"]
+def test_what_an_approval_said_stands_there_before_the_pr_is_ready(to_know, pr):
+    assert to_know(pr(_action=RUNNING, approval='@mona: "not before noon"')) == [
+        'still running: test · first read @mona: "not before noon"']
+
+
+@pytest.mark.parametrize("action", [RED, RUNNING])
+def test_a_draft_that_is_not_finished_is_called_one(to_know, pr, action):
+    assert to_know(pr(_action=action, isDraft=True)) == [f"{action.action} · a draft"]
 
 
 # The text
@@ -283,8 +287,8 @@ def test_the_saved_list_holds_what_yes_needs(rows, build, pr, world, settings):
     rows.save(build(pr(8, _brings=["hello#7"], isDraft=True, _action=DRAFT)))
     assert rows.shown() == [{"n": 1, "section": "drafts", "prs": [
         {"url": "https://github.com/octocat/hello/pull/8", "ref": "hello#8", "sha": f"{8:040x}", "base": "main",
-         "deploys": ["the public blog"], "brings": ["hello#7"], "draft": True, "at_work": "", "no_review": False,
-         "ok": False}]}]
+         "deploys": ["the public blog"], "brings": ["hello#7"], "draft": True, "approval": "", "at_work": "",
+         "no_review": False, "ok": False}]}]
 
 
 def test_a_merge_with_nothing_against_it_is_ok(saved, pr):

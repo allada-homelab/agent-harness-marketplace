@@ -23,7 +23,7 @@ SECTIONS = {
     "waits": "Waiting for checks or people",
     "left": "Left alone (not yours to work on, land one by naming it)",
 }
-SAVED = ("url", "ref", "sha", "base", "deploys", "brings", "draft", "at_work", "no_review", "ok")
+SAVED = ("url", "ref", "sha", "base", "deploys", "brings", "draft", "approval", "at_work", "no_review", "ok")
 WEEK = 7 * 24 * 3600
 KEEP = 50
 
@@ -59,9 +59,9 @@ def deploys(pr, folders):
                               if pr["paths"] is None or any(path.startswith(folder) for path in pr["paths"])))
 
 
-def marks(pr, note):
-    """What the user should know about a PR before a yes. `note` is what an approval said."""
-    found = []
+def marks(pr):
+    """What the user should know about a PR before a yes."""
+    found = ["a draft"] if pr["draft"] and not pr["finished"] else []
     if pr["deploys"]:
         found.append(f"DEPLOYS: {' and '.join(pr['deploys'])}")
     if pr["brings"]:
@@ -76,7 +76,11 @@ def marks(pr, note):
         found.append("no review")
     if pr["wrong"]:
         found.append("your settings have a mistake about its repo")
-    return [*found, *filter(None, (pr["at_work"], note))]
+    if pr["at_work"]:
+        found.append(pr["at_work"])
+    if pr["approval"]:
+        found.append(f"first read {pr['approval']}")
+    return found
 
 
 def look(pr, prs, settings, open_sessions, now):
@@ -87,11 +91,12 @@ def look(pr, prs, settings, open_sessions, now):
     section = "left" if sets.left_alone(pr, settings) else would
     say = [] if section in ("merge", "drafts") else [action.action]   # for these two the heading says it
     pr = {**pr, "section": section, "say": say, "could_merge": would == "merge",
+          "finished": would == "drafts",
           "wrong": bool(its["wrong"]) or any(m.repos and fits(pr["repo"], m.repos) for m in settings.mistakes),
           "sha": pr["headRefOid"], "base": pr["baseRefName"], "draft": pr["isDraft"], "deploys": deploys(pr, its["deploys"]),
           "brings": sets.brings(pr, prs), "at_work": sets.at_work(pr, prs, open_sessions, now),
           "no_review": ship.no_review(pr, its)}
-    return {**pr, "marks": marks(pr, action.note)}
+    return {**pr, "marks": marks(pr)}
 
 
 def in_order(shared):

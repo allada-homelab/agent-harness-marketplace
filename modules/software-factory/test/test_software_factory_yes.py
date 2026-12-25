@@ -52,7 +52,8 @@ def desk(load, world, monkeypatch, pr):
         for p in prs:
             d.github[p["url"]] = p
             entry = {"url": p["url"], "ref": p["ref"], "sha": p["headRefOid"], "deploys": [], "base": p["baseRefName"],
-                     "brings": [], "draft": p["isDraft"], "at_work": "", "no_review": False, "ok": section == "merge"}
+                     "brings": [], "draft": p["isDraft"], "approval": p["approval"], "at_work": "", "no_review": False,
+                     "ok": section == "merge"}
             saved.append({**entry, **over})
         d.rows.append({"n": len(d.rows) + 1, "section": section, "prs": saved})
         return prs[0]
@@ -335,8 +336,8 @@ def test_a_deploy_is_asked_about_however_the_pull_request_was_named(desk, what):
     three(desk)
     desk.settings(DEPLOYS)
     assert lands(desk.say(*what)) == ["notes#3"]
-    assert ('Asks you first:\n  hello#7  its merge deploys: the public blog. Say "deploy 1"\n'
-            '  hello#8  its merge deploys: the public blog. Say "deploy 2"') in desk.text
+    assert ('Asks you first:\n  hello#7  its merge deploys: the public blog. Say "deploy hello#7"\n'
+            '  hello#8  its merge deploys: the public blog. Say "deploy hello#8"') in desk.text
 
 
 @pytest.mark.parametrize("deploy, expected", [("2", ["hello#8", "notes#3"]),
@@ -415,13 +416,13 @@ def test_the_ones_brought_along_go_first_and_the_upper_one_waits_for_them(desk):
   octocat/hello
     pr-flow watch {url(7)} --merge --head {lower["headRefOid"]}
     once hello#7 has landed:
-    pr-flow watch {url(8)} --merge --head {upper["headRefOid"]}""" in desk.text
+      pr-flow watch {url(8)} --merge --head {upper["headRefOid"]}""" in desk.text
 
 
 def test_each_of_a_chain_waits_for_all_below_it(desk):
     chain(desk)
     assert [land.after for land in desk.say("1-3").lands] == [(), ("hello#1",), ("hello#1", "hello#2")]
-    assert f"    once hello#1 and hello#2 have landed:\n    pr-flow watch {url(3)} " in desk.text
+    assert f"    once hello#1 and hello#2 have landed:\n      pr-flow watch {url(3)} " in desk.text
 
 
 def test_nothing_lands_that_would_bring_along_one_that_cannot_land(desk):
@@ -514,7 +515,7 @@ def stacked(desk):
 def test_a_stacked_one_lands_after_the_one_below_it(desk):
     stacked(desk)
     assert lands(desk.say("1-2")) == ["hello#7", "hello#8"]
-    assert f"    once hello#7 has landed:\n    pr-flow watch {url(8)} " in desk.text
+    assert f"    once hello#7 has landed:\n      pr-flow watch {url(8)} " in desk.text
 
 
 def test_a_stacked_one_alone_is_asked_about(desk):
@@ -568,7 +569,7 @@ def sections(desk):
 def test_a_range_across_the_drafts_asks_whether_they_were_read(desk):
     sections(desk)
     assert lands(desk.say("1-5")) == ["hello#1", "hello#2"]
-    assert ("hello#3, hello#4  a finished draft, which your range took along: if you have read it, name it by itself"
+    assert ("hello#3, hello#4  a draft, which your range took along: if you have read it, name it by itself"
             in desk.text)
 
 
@@ -577,6 +578,27 @@ def test_a_range_across_the_drafts_asks_whether_they_were_read(desk):
 def test_drafts_that_were_meant_land(desk, what, expected):
     sections(desk)
     assert lands(desk.say(*what)) == expected
+
+
+def test_a_draft_that_was_not_finished_on_the_list_is_no_part_of_a_range(desk):
+    """Its checks have passed since. The list had it under "Waiting", marked as a draft."""
+    desk.put("merge", desk.pr(1))
+    desk.put("waits", desk.pr(2, isDraft=True))
+    assert lands(desk.say("1-2")) == ["hello#1"]
+    assert "hello#2  a draft, which your range took along" in desk.text
+    assert lands(desk.say("1", "2")) == ["hello#1", "hello#2"]
+
+
+# --- an approval that says more than yes ---
+
+def test_what_an_approval_says_only_since_the_list_is_asked_about(desk):
+    late, seen = desk.pr(1), desk.pr(2, approval='@mona: "not before noon"')
+    desk.put("merge", late)
+    desk.put("merge", seen)
+    late["approval"] = '@mona: "rename it"'
+    desk.rows[0]["prs"][0]["approval"] = ""
+    assert lands(desk.say("1-2")) == ["hello#2"]
+    assert 'hello#1  first read @mona: "rename it", which the list did not show' in desk.text
 
 
 # --- somebody took it up since ---
@@ -591,12 +613,10 @@ def test_a_named_one_that_a_session_is_on_lands_and_the_text_says_so(desk, monke
 
 # --- several in one row ---
 
-def test_the_deploy_of_a_whole_row_is_asked_for_once(desk):
+def test_a_number_agrees_to_the_deploys_of_its_whole_row(desk):
     desk.settings(DEPLOYS)
     desk.put("merge", desk.pr(7))
     desk.put("merge", desk.pr(8), desk.pr(9), deploys=["the public blog"])
-    desk.say("2")
-    assert '  hello#8, hello#9  its merge deploys: the public blog. Say "deploy 2"' in desk.text
     assert lands(desk.say("2", deploy=["2"])) == ["hello#8", "hello#9"]
 
 
@@ -655,7 +675,7 @@ Lands now, repos side by side, within a repo one after the other:
   octocat/notes
     pr-flow watch {url(3, NOTES)} --merge --head {third["headRefOid"]}
 Asks you first:
-  blog#4  its merge deploys: the public blog. Say "deploy 4\""""
+  blog#4  its merge deploys: the public blog. Say "deploy blog#4\""""
 
 
 def test_the_text_repeats_an_agreed_deploy_and_says_when_nothing_lands(desk):

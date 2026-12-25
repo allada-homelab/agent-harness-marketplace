@@ -51,8 +51,9 @@ def main():
     c.set_defaults(run=show)
     c = sub.add_parser("yes", help="what the user agreed to, checked, and the commands that land it")
     c.add_argument("what", nargs="+", help="a row (4), a range (1-4), a name (hello#7), a URL, or `green`")
-    c.add_argument("--but", nargs="+", default=[], metavar="WHAT")
-    c.add_argument("--deploy", nargs="+", default=[], metavar="WHAT", help="those whose deploy the user agreed to")
+    c.add_argument("--but", nargs="+", action="extend", default=[], metavar="WHAT")
+    c.add_argument("--deploy", nargs="+", action="extend", default=[], metavar="WHAT",
+                   help="those whose deploy the user agreed to")
     c.add_argument("--said", required=True, help="the user's own words")
     c.set_defaults(run=yes)
     c = sub.add_parser("settings", help="every setting there is, its value now and its file; with a repo, what holds there")

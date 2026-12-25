@@ -2,6 +2,7 @@
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 
@@ -21,6 +22,8 @@ def run(*cmd):
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
     except subprocess.TimeoutExpired:
         return 1, "", f"{cmd[0]} timed out after 60 seconds"
+    except OSError as e:
+        return 1, "", f"{cmd[0]} does not start: {e.strerror}"
     return p.returncode, p.stdout, " ".join(p.stderr.split())
 
 
@@ -33,6 +36,9 @@ def sign_in(names):
     gh = os.environ.get("SOFTWARE_FACTORY_GH", "gh")
     if not shutil.which(gh):
         raise ship.Fail(ship.GONE)
+    version = re.search(r"(\d+)\.(\d+)", run(gh, "--version")[1])
+    if version and tuple(map(int, version.groups())) < ship.GH:
+        raise ship.Fail(ship.TOO_OLD)
     asks = " ".join(f"owner{i}:repositoryOwner(login:{json.dumps(name)}){{{OWNER}}}" for i, name in enumerate(names))
     # The exit code is not read: gh also ends with 1 when GitHub refuses one owner and answers the rest.
     _, out, complaint = run(gh, "api", "graphql", "-f", f"query=query{{viewer{{login}} {asks}}}")
@@ -49,8 +55,12 @@ def sign_in(names):
 def pr_flow():
     if not shutil.which("pr-flow"):
         return False, f"pr-flow is not installed: {LANDING}"
-    code, _, complaint = run("pr-flow", "--help")
-    return (True, "pr-flow is there") if code == 0 else (False, f'pr-flow does not run, "{complaint}": {LANDING}')
+    code, options, complaint = run("pr-flow", "watch", "--help")
+    if code:
+        return False, f'pr-flow does not run, "{complaint}": {LANDING}'
+    if "--into" not in options:
+        return False, "pr-flow is too old, 0.7.0 or newer is needed: update that plugin"
+    return True, "pr-flow is there"
 
 
 def files(mine):

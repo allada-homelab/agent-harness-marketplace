@@ -293,6 +293,12 @@ def test_a_read_that_fails_is_one_line_that_says_what_to_do(load, world, everywh
     assert told in str(e.value) and " ".join(err.split()) in str(e.value) and "\n" not in str(e.value)
 
 
+def test_a_gh_too_old_for_the_list_says_which_one_is_needed(load, world, everywhere):
+    world.answers("", err="unknown flag: --slurp\n\nUsage:  gh api <endpoint> [flags]", rc=1)
+    with pytest.raises(load("ship").Fail, match="^your `gh` is too old, 2.50 or newer is needed: see https"):
+        load("my_prs").search(everywhere)
+
+
 def test_one_failed_search_fails_the_list(load, world, everywhere, node):
     world.answers("", CHANGES, err="gh: HTTP 502", rc=1)
     world.answers(page(node()))
@@ -393,7 +399,8 @@ OK = {"reviewDecision": "APPROVED"}
     (PLAN, {**OK, "commits": checks(status("plan/app", "FAILURE"), job("test", "FAILURE"))},
      ("agent", "red: test", "")),
     # Approved, but.
-    ({}, {**OK, "mergeStateStatus": "UNSTABLE"}, ("you", "could merge now", "merge")),
+    (PLAN, {**OK, "mergeStateStatus": "UNSTABLE", "commits": checks(status("plan/app", "SUCCESS"), status("apply", "PENDING"))},
+     ("you", "approved and green: apply, then merge", "")),
     ({}, {**OK, "mergeStateStatus": "BLOCKED"}, ("you", "GitHub does not let it merge (blocked): look at its page", "")),
     ({}, {**OK, "mergeStateStatus": "BEHIND"}, ("agent", "GitHub wants the newest main in it first", "")),
     ({}, {**OK, "mergeable": "UNKNOWN", "mergeStateStatus": "UNKNOWN"},
@@ -401,17 +408,17 @@ OK = {"reviewDecision": "APPROVED"}
 ])
 def test_the_next_action(act, facts, fields, want):
     found = act(facts, **fields)
-    assert (found.who, found.action, found.step, found.note) == (*want, "")
+    assert (found.who, found.action, found.step) == want
 
 
 @pytest.mark.parametrize("state, run, newest, want", [
-    ("CANCELLED", 8, ("in_progress", 9), "still running: test"),
-    ("CANCELLED", 8, ("completed", 9), "could merge now"),
-    ("CANCELLED", 9, ("completed", 9), "red: test (cancelled)"),
+    ("CANCELLED", 8, (None, 9), "still running: test"),
+    ("CANCELLED", 8, ("success", 9), "could merge now"),
+    ("CANCELLED", 8, ("cancelled", 9), "red: test (cancelled)"),
+    ("CANCELLED", 9, ("cancelled", 9), "red: test (cancelled)"),
 ])
 def test_a_cancelled_check_waits_for_the_newer_run_that_replaced_it(act, world, state, run, newest, want):
-    runs = [{"id": newest[1], "name": "ci", "status": newest[0]},
-            {"id": 7, "name": "ci", "status": "completed"}]
+    runs = [{"id": newest[1], "name": "ci", "conclusion": newest[0]}, {"id": 7, "name": "ci", "conclusion": "success"}]
     world.answers({"workflow_runs": runs}, f"repos/octocat/hello/actions/runs?head_sha={7:040x}")
     assert act(commits=checks(job("lint"), job("test", state, run=run))).action == want
 
@@ -449,13 +456,39 @@ def test_a_person_who_wrote_below_the_code_is_answered_by_name(act):
     assert (found.who, found.action) == ("agent", "answer what @mona and @mona3 wrote on it")
 
 
-def test_what_an_approval_asks_for_is_read_before_the_merge(act):
-    found = act(**OK, reviews=[
+def test_what_an_approval_says_beside_its_yes(load, pr):
+    assert load("ship").approval_notes(pr(reviews=[
         review(person("mona"), "LGTM. The only ask:\nno autofocus | please", "APPROVED"),
         review(person("mona2"), "Lgtm!", "APPROVED"),
         review(person("mona3"), "rename x", "APPROVED"), review(bot("helper"), "Risk: low", "APPROVED")],
         comments=[comment(person("octocat"), "Fixed in abc123 @mona3", "2026-12-24T12:00:00Z")])
-    assert (found.step, found.note) == ("merge", 'first read @mona: "LGTM. The only ask: no autofocus / please"')
+    ) == '@mona: "LGTM. The only ask: no autofocus / please"'
+
+
+def test_who_asked_for_changes_looks_again_once_all_is_answered(act):
+    found = act(reviewDecision="CHANGES_REQUESTED", reviews=[
+        review(person("mona"), "rename x", "CHANGES_REQUESTED"), review(person("hubot"), "", "CHANGES_REQUESTED"),
+        review(person("hubot"), "", "APPROVED", "2026-12-24T12:00:00Z"), review(bot("helper"), "", "CHANGES_REQUESTED")],
+        comments=[comment(person("octocat"), "Fixed in abc123 @mona", "2026-12-24T12:00:00Z")])
+    assert (found.who, found.action) == ("others", "waits for @mona to look again")
+
+
+def test_an_answered_thread_that_is_still_open_holds_back_the_merge(act):
+    found = act(reviewThreads=threads(
+        thread("Fixed in abc123", "t1"), thread("please rename this", "t2", author="octocat"),
+        thread("nit", "t3", isResolved=True)))
+    assert (found.who, found.action) == ("agent", "finish and close 2 review threads: [1](t1) [2](t2)")
+
+
+@pytest.mark.parametrize("permission, who", [("READ", "others"), ("TRIAGE", "others"), ("WRITE", "you")])
+def test_who_may_not_merge_in_a_repo_is_not_asked_to(act, node, permission, who):
+    repo = {**node()["baseRepository"], "viewerPermission": permission}
+    assert act(baseRepository=repo).who == who
+
+
+def test_a_workflow_that_is_in_no_list_of_checks_is_not_green(act):
+    found = act(mergeStateStatus="UNSTABLE", commits=checks(job("docs")))
+    assert (found.who, found.step) == ("you", "") and "may wait for an approval" in found.action
 
 
 # Your own review of the code
