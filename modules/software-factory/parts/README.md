@@ -39,7 +39,8 @@ run may take 60 seconds and sees `PATH`, `HOME`, `LANG` and the variables that s
 
 When it can't read, it prints `{"error": "<one line that says what to do>"}`. Never give an empty list because a read failed: some
 services answer a wrong password or project with one, so ask first whether you are signed in and the project is there. After an
-error the last good answer stays, the user is told, and the other parts go on.
+error the last good answer stays, but no worker starts by itself on one of its items; the user is told, and the other parts go
+on.
 
 ## The reader
 

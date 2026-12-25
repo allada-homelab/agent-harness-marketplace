@@ -13,6 +13,8 @@ and `report` know its worker by the name of the PR too.
   Follow it or tell it to go on, and start nothing else there.
 - One that came back gets the item's next turn too.
 - Another live session holds the claim: leave the item, and say which session has it.
+- The watcher named the item (`start build` or `start groom`): `read` it again first, because the list may be hours old.
+  When it is done, or somebody's open PR is on it, don't start it: ask the user.
 - Nobody holds it, or the claim has run out: take it. When a session had it before, tell that session with
   `switchboard post`, naming the item and its PR, so that it does not go on from an old state.
 

@@ -1235,6 +1235,15 @@ def test_nothing_starts_by_itself_where_a_line_of_the_settings_cannot_be_read(pl
     assert out["focus"][0]["key"] == "settings" and "nothing starts by itself" in out["focus"][0]["what"]
 
 
+def test_no_worker_starts_by_itself_on_an_item_of_a_part_whose_newest_read_failed(places):
+    def read(**failed):
+        places.store.save(places.store.READS(), {"parts": {"my-list": {"read": NOW, **failed}, "other-list": {
+            "read": NOW, "error": "signed out"}}})
+        return keys(places()["start"]["build"])
+
+    assert [read(), read(error="signed out")] == [["EX-11"], []]
+
+
 def test_no_worker_starts_by_itself_on_an_item_of_a_group_that_is_off(places):
     places.items(**{**ELIGIBLE, "EX_11": picked(repo="octocat/hello")})
     places.settings(more='[groups]\nhome = ["mona/*"]\nwork = ["octocat/*"]')

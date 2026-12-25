@@ -24,8 +24,9 @@
   STALL_AFTER; each with a prompt. Not on their `[hold]`: that stays in `next`.
 - `start`: {"build": rows, "groom": rows}, the workers to start now. Each free place (`Target <kind> agents: <n>` less
   the items claimed at that stage) takes the next row of the Focus order that `may_start`. Never an item that a line of
-  "Waiting on you" or "Waiting on others" is about, or whose PR is paused: its row in `next` says so. Empty in quiet
-  mode (quiet.py): workers that run finish, no new one starts.
+  "Waiting on you" or "Waiting on others" is about, or whose PR is paused: its row in `next` says so. Never one of a part
+  whose newest read failed: it may be done or somebody else's by now. Empty in quiet mode (quiet.py): workers that run
+  finish, no new one starts.
 - `next`: the rest of the Focus order, in order: what nobody holds and what waits for the user's go (`[hold]`). Due
   within DUE_SOON days sets `warn`. Then the items that items.py suggests, tagged `suggested`, until the user confirms
   them.
@@ -468,6 +469,7 @@ def current(now, state=None):
     # The repos that a PR without an owner in its name can be in.
     links = names.PULL.findall("\n".join([text, *(said for _, said, _ in sessions), *(queue["prs"] if queue else ())]))
     where = {*repos, *(repo for repo, _ in links), *(repo for repo in mine.patterns() if "*" not in repo)}
+    reads = store.load(store.READS()).get("parts", {})
     paused_all = pauses.load(known, repos, [pr["url"] for pr in prs.values()])
     active = pauses.active(paused_all, now)
     order = focus_order(text, known, repos)
@@ -856,6 +858,7 @@ def current(now, state=None):
         rec = tickets.get(r["key"])
         return bool(rec and r.get("tags") == START_TAGS[kind] and rec["state"] == "open" and rec["trusted"]
                     and rec["mine"] is not False and mine.lists(rec["repo"]) and r["key"] not in taken
+                    and not reads.get(rec["part"], {}).get("error")
                     and not (settings.about(rec["repo"], unread) if rec["repo"] else unread))
 
     hushed, start = quiet.since(now, quiet.last_prompt()), {}
@@ -870,8 +873,8 @@ def current(now, state=None):
     if {key for key, rec in every.items() if rec} - tickets.keys() or (not state and giving(mine, "items")):
         board["tagsNote"] = "tags stale"
     if queue:
-        board["reviews"], last = reviews(queue["prs"], now, repos), store.load(store.READS()).get("parts", {})
-        oldest = min((last.get(name, {}).get("read") or 0 for name in giving(mine, "reviews")), default=now)
+        board["reviews"] = reviews(queue["prs"], now, repos)
+        oldest = min((reads.get(name, {}).get("read") or 0 for name in giving(mine, "reviews")), default=now)
         if now - oldest > items.STALE:
             board["reviewsNote"] = f"read {age(now - oldest)} ago" if oldest else "never read"
     drawn = [*(r for rows in sections for r in rows), *later, *board["coming"], *board.get("reviews", ())]
