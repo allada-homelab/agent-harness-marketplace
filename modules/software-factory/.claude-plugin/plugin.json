@@ -7,5 +7,6 @@
     "email": "davidanilallada@gmail.com"
   },
   "license": "MIT",
+  "optionalDependencies": ["pr-flow", "switchboard"],
   "types": "./types/index.d.ts"
 }

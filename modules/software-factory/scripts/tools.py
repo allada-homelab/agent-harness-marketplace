@@ -18,6 +18,8 @@ import ship
 
 PIDLESS_LIVE = 12 * 3600   # a session without a process id counts as open this long after it was last seen
 QUIET_AFTER = 3600         # a session that says what it does, seen longer ago than this, is not shown
+NO_CLAIMS = ("switchboard is not in use on this computer, so nobody can say which session works on what: "
+             "`/plugin install switchboard@agent-harness-marketplace`, then `/reload-plugins`")
 
 
 def claims(now):
@@ -71,8 +73,7 @@ def _rows(sql, *values):
     """Reads its file, because its commands print sentences, and its own way to open the file may change it."""
     file = Path(os.environ.get("SWITCHBOARD_HOME") or Path.home() / ".switchboard") / "switchboard.db"
     if not file.exists():
-        raise ship.Fail("switchboard is not in use on this computer, so nobody can say which session works on what: "
-                        "`/plugin install switchboard@agent-harness-marketplace`")
+        raise ship.Fail(NO_CLAIMS)
     # mode=ro can't make the -wal and -shm files, and switchboard's last writer deletes them. Without a -wal file every
     # change is in the main file, which `immutable` reads exactly.
     how = "mode=ro" if file.with_name(f"{file.name}-wal").exists() else "immutable=1"

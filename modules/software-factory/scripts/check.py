@@ -12,9 +12,10 @@ import parts
 import settings
 import ship
 import store
+import tools
 
-LANDING = ("landing needs pr-flow, or merge on GitHub yourself. "
-           "To get it: `/plugin install pr-flow@agent-harness-marketplace`")
+LANDING = ("landing needs pr-flow, or merge on GitHub yourself. A worker needs it too. "
+           "To get it: `/plugin install pr-flow@agent-harness-marketplace`, then `/reload-plugins`")
 OWNER = "repositories(first:1,ownerAffiliations:OWNER){totalCount} ... on Organization{viewerIsAMember}"
 
 
@@ -63,6 +64,12 @@ def pr_flow():
     if "--into" not in options:
         return False, "pr-flow is too old, 0.7.0 or newer is needed: update that plugin"
     return True, "pr-flow is there"
+
+
+def switchboard():
+    if not shutil.which("switchboard"):
+        return False, f"{tools.NO_CLAIMS}. Only the list and landing work without it"
+    return True, "switchboard is there"
 
 
 def files(mine):
@@ -146,5 +153,5 @@ def report():
         gh, yours = (True, f"gh is signed in to GitHub as {login}"), groups(mine, login, seen)
     except ship.Fail as e:
         gh, yours = (False, str(e)), []
-    found = [(True, f"Python {platform.python_version()}"), gh, pr_flow(), rule(), *files(mine), *yours]
+    found = [(True, f"Python {platform.python_version()}"), gh, pr_flow(), switchboard(), rule(), *files(mine), *yours]
     return "\n".join(("ok  " if fine else "!   ") + said for fine, said in found), all(fine for fine, _ in found)
