@@ -119,6 +119,20 @@ def test_js_in_a_jsx_project_is_skipped(tmp_path, stubs):
     stubs("node", out="SyntaxError", rc=1)
     write(tmp_path / "web" / "package.json", json.dumps({"dependencies": {"react": "^19"}}))
     assert fire(tmp_path, write(tmp_path / "web" / "src" / "App.js", "const a = <div/>\n"), stubs) is None
+    # a workspace that declares react in its root only
+    write(tmp_path / "web" / "packages" / "ui" / "package.json", json.dumps({"name": "ui"}))
+    assert fire(tmp_path, write(tmp_path / "web" / "packages" / "ui" / "B.js", "const a = <div/>\n"), stubs) is None
+    write(tmp_path / "api" / "package.json", json.dumps({"name": "api"}))
+    assert "SyntaxError" in fire(tmp_path, write(tmp_path / "api" / "a.js", "const = 1\n"), stubs)
+
+
+def test_the_search_for_jsx_ends_at_the_root_of_the_disk(monkeypatch):
+    spec = importlib.util.spec_from_file_location("edit_lint", HOOK)
+    hook = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hook)
+    monkeypatch.setattr(hook, "find_up", lambda start, name: f"/{name}")
+    monkeypatch.setattr(hook, "read", lambda path: "{}")
+    assert hook.uses_jsx("/app/a.js") is False
 
 
 def test_ts_uses_local_tsc_and_reports_only_the_edited_file(tmp_path, stubs):

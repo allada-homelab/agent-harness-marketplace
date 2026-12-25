@@ -75,7 +75,10 @@ def uses_jsx(path):
     except ValueError:
         return False
     deps = {**data.get("dependencies", {}), **data.get("devDependencies", {}), **data.get("peerDependencies", {})}
-    return any(d in deps for d in JSX_DEPS)
+    if any(d in deps for d in JSX_DEPS):
+        return True
+    package = os.path.dirname(pkg)
+    return package != os.sep and uses_jsx(package)  # a workspace can declare it in its root only
 
 
 def pick(path):

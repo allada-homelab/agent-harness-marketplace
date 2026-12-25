@@ -17,7 +17,7 @@ file.
 | `.sh` `.bash` `.ksh`, or no extension with an sh/bash/dash/ksh shebang | `shellcheck -S warning` | zsh is skipped — shellcheck refuses it |
 | `.github/workflows/*.yml` | `actionlint` | runs from the repo root so `.github/actionlint.yaml` applies |
 | YAML with top-level `apiVersion:` and `kind:` | `kubeconform -ignore-missing-schemas` | adds the Datree CRD catalog; skips anything containing `{{` (Helm/Jinja); schemas are cached under `$XDG_CACHE_HOME/edit-lint/` |
-| `.js` `.mjs` `.cjs` | `node --check` | skipped in React/Preact/Solid projects (JSX in `.js`) |
+| `.js` `.mjs` `.cjs` | `node --check` | skipped in React/Preact/Solid projects and their workspaces (JSX in `.js`) |
 | `.ts` `.mts` `.cts` under a `tsconfig.json` | `tsc --noEmit --incremental` | `tsc` of the project or its monorepo root preferred; only errors in the edited file are reported |
 
 It never blocks and always exits 0. A linter that is not installed, takes too long
