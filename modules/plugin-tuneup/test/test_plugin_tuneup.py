@@ -645,6 +645,18 @@ def test_status_lists_what_had_no_run_by_use(machine):
     assert rows() == ["1 helper"]
 
 
+def test_status_tells_what_is_recorded_about_a_plugin_or_skill_that_is_gone(machine):
+    for target in ("demo", "demo:other"):
+        machine("begin", target)
+        machine("add", target, "bug", "go fails")
+    (machine.demo / "skills/other/SKILL.md").unlink()
+    assert "T1 found [bug] go fails" in machine("status", "demo:other")
+    machine.install({"helper@market": machine.cache / "helper/2.0.0"})
+    assert "now not installed" in machine("status")
+    assert "T1 found [bug] go fails" in machine("status", "demo") and "T1 found" in machine("status", "demo@market")
+    assert "not an installed plugin" in machine("status", "nothing", ok=False)
+
+
 def test_a_refused_change_leaves_every_item_as_it_was(machine):
     machine("begin", "demo")
     machine("add", "demo", "bug", "go fails")

@@ -914,11 +914,22 @@ def finish(target):
             print("\nNothing was measured, so the next run cannot say whether it got better.")
 
 
-def status(target):
-    if target:
-        with ledger(target.key, write=False) as data:
+def key_of(text):
+    """The name of a target's ledger, which stays when the plugin or the skill is gone."""
+    try:
+        return Target(text).key
+    except Fail:
+        key = re.sub("@[^/:]*", "", text).replace(":", "/", 1)
+        if (folder(key) / "ledger.json").exists():
+            return key
+        raise
+
+
+def status(key):
+    if key:
+        with ledger(key, write=False) as data:
             if not data:
-                raise Fail(f"{target.key} never had a run")
+                raise Fail(f"{key} never had a run")
             for r in data["runs"]:
                 measures = "".join(f"\n    {k}: {m['value']}  ({m['how']})" for k, m in r["measures"].items())
                 print(f"run {r['n']} {kind_of(r)} {day(r['start'])} {r['version']} -> {r.get('end_version', 'still open')}{measures}")
@@ -1048,7 +1059,10 @@ def main():
     if a.cmd == "around":
         around(a.projects / a.file, a.time, a.rows)
         return
-    target = Target(a.target) if a.target else None
+    if a.cmd == "status":
+        status(a.target and key_of(a.target))
+        return
+    target = Target(a.target)
     if a.cmd == "show":
         show(target)
     elif a.cmd == "evidence":
@@ -1065,8 +1079,6 @@ def main():
         measure(target, a.name, a.value, a.how)
     elif a.cmd == "finish":
         finish(target)
-    else:
-        status(target)
 
 
 if __name__ == "__main__":
