@@ -381,39 +381,78 @@ def ran(command, scripts, commands):
     return found
 
 
-WRONG = r"(?i)error|fail|refus|denied|blocked|cannot|invalid|no such|needs |must |missing|usage:"   # how a line about a failure sounds
+WRONG = r"(?i)error|fail|refus|denied|blocked|cannot|invalid|no such|not found|unbound|needs |must |missing|usage:"   # how a failure sounds
+CODE = r"\$(?:\?|\{(?:PIPESTATUS|pipestatus)\b[^}]*\})"   # the exit code of what ran before
 
 
-def harmless(words, code):
-    """Whether this program cannot be the one that made a call end with this exit code."""
-    name, rest, given = words[0].rsplit("/", 1)[-1], iter(words[1:]), 0
+def plain(words):
+    """The words of a command without what sends its output elsewhere."""
+    rest, kept = iter(words), []
     for word in rest:
         if to := re.fullmatch(r"(?:\d*|&)[<>]{1,2}(.*)", word):
             to[1] or next(rest, None)
         else:
-            given += not re.fullmatch(r"[-+].*|\d+", word)
-    return name in PRINTS or given <= FILTERS.get(name, -1) or name in SEARCHES and code != 1 and given <= 1
+            kept.append(word)
+    return kept
+
+
+def harmless(words, code, silent=True):
+    """Whether this program cannot be the one that made a call end with this exit code. `silent`: the call printed nothing."""
+    name, *rest = plain(words) or [":"]   # after a `)` only the place of the output can follow
+    name, given = name.rsplit("/", 1)[-1], sum(not re.fullmatch(r"[-+].*|\d+", w) for w in rest)
+    if name in SEARCHES:   # one that leaves lines out ends with 1 only when it passed none on
+        return given <= 1 and (code != 1 or not silent and any(re.fullmatch(r"-\w*v\w*", w) for w in rest))
+    return name in PRINTS or given <= FILTERS.get(name, -1)
+
+
+def ended(every, code, silent=True):
+    """The place of the program that made these, one after the other, end with this exit code: the last that can have."""
+    return max((n for n, words in enumerate(every) if not harmless(words, code, silent)), default=-1)
+
+
+def kept(command):
+    """{variable: [how many programs had run when it took their exit code]}, for each `rc=$?`."""
+    found = defaultdict(list)
+    for m in re.finditer(rf'\b(\w+)="?{CODE}', command):
+        found[m[1]].append(len(list(programs(command[:m.start()]))))
+    return found
+
+
+def printed(command, places, said):
+    """Whether an `echo` in a shell command shows that what ran at one of these places in `programs` did not end with 0."""
+    if not re.search(CODE, command):
+        return False
+    codes, every = kept(command), list(programs(command))
+    is_code = "|".join([CODE, *(rf"\$(?:{x}\b|\{{{x}\}})" for x in codes)])
+    for at, words in enumerate(every):
+        parts = re.split(rf"({is_code}|\$\w+|\$\{{[^}}]*\}}|\$\(\))", " ".join(plain(words)[1:])) if words[0] == "echo" else []
+        if shown := [x for x in parts if re.fullmatch(is_code, x)]:
+            line = "".join(r"(\d+)" if x in shown else ".*" if x[:1] == "$" else re.escape(x) for x in parts)
+            lines, same = [m.groups() for m in re.finditer(rf"(?m)^{line}$", said)], [n for n, w in enumerate(every) if w == words]
+            if len(lines) == len(same):   # else it is in a loop, and each line can be the one
+                lines = [lines[same.index(at)]]
+            for name, code in (pair for found in lines for pair in zip(shown, found)):
+                before = max((n for n in codes.get(name.strip("${}"), ()) if n <= at), default=at)
+                if code != "0" and ended(every[:before], int(code)) in places:
+                    return True
+    return False
 
 
 def at_fault(command, places, what, name, error):
     """Whether a failed shell command failed in what it ran of the plugin: these commands, at these places in `programs`. Only when the
     call tells so. Nothing that can fail ran after them, their own exit code was printed, or a line of theirs says what went wrong."""
-    code, every = int(re.match(r"Exit code (\d+)", error)[1]), list(programs(command))
-    for n in places:
-        after = next((words for words in every[n + 1:] if words[0] == "echo" or not harmless(words, 0)), [])
-        if after[:1] == ["echo"] and "$?" in after[-1] and re.search(
-                "(?m)^" + re.escape(" ".join(after[1:])).replace(re.escape("$?"), r"[1-9]\d*") + "$", error):
-            return True
+    if printed(command, places, error):
+        return True
     own = "|".join(re.escape(w.split()[0].rsplit("/", 1)[-1]) for w in what)
     if any(re.search(WRONG, x) for x in re.findall(rf"(?m)^(?:.*/)?(?:{own})(?: [\w-]+)*: .*", error)) or re.search(
             rf"(?m)^ *File \"[^\"]*/(?:{re.escape(name)}/|(?:{own})\")", error):   # a crash in its files
         return True
+    code, every = int(re.match(r"Exit code (\d+)", error)[1]), list(programs(command))
     if code == 141:   # `head` had read enough
         return False
-    if every and every[-1][0] == "exit" and (kept := re.fullmatch(r"\$\{?(\w+)\}?", " ".join(every[-1][1:]))):   # `demo; rc=$?; ...; exit $rc`
-        if at := [m.start() for m in re.finditer(rf"\b{kept[1]}=\"?\$(?:\?|\{{(?:PIPESTATUS|pipestatus)\b)", command)]:
-            every = every[:len(list(programs(command[:at[-1]])))]
-    return max((n for n, words in enumerate(every) if not harmless(words, code)), default=-1) in places
+    if every and every[-1][0] == "exit" and (at := kept(command).get(" ".join(every[-1][1:]).strip("${}"))):   # `demo; rc=$?; ...; exit $rc`
+        every = every[:at[-1]]
+    return ended(every, code, silent=not error.partition("\n")[2].strip()) in places
 
 
 def steps(command, name):
@@ -461,6 +500,7 @@ def text_of(content):
 # How the answer to a call begins that a hook, a permission, the user or Claude Code stopped before it ran.
 STOPPED = re.compile(r"(?:<tool_use_error>)?(?:\w+:\S+ hook error:|This call has not run|The user doesn't want|Permission (?:for|to use) |The server-side auto"
                      r"|This is not a judgement|Concurrent subagent limit|\[Tool call )")
+ENDED = re.compile(r"<tool-use-id>(\S+?)</tool-use-id>(?:(?!</task-notification>).)*?exit code ([1-9]\d*)\)?</summary>", re.S)   # in the background
 HOOK_ERROR = re.compile(r"(\w+(?::\w+)?) hook error: (?:\[[^\]]*\]:?\s*)?")   # a block names the hook's number, a denial does not
 
 
@@ -577,7 +617,7 @@ def scan(job):
     installed_at, theirs = scripts_of([name]), {} if part else dict.fromkeys(commands, name)
     lines, used, stopped = data.splitlines(), False, False   # used: since the user's last message
     for n, line in enumerate(lines):
-        if (b"tool_result" not in line and b'"hook_' not in line and not any(w in line for w in needles)
+        if (b"tool_result" not in line and b"</task-notification>" not in line and b'"hook_' not in line and not any(w in line for w in needles)
                 and not (instead and b'"tool_use"' in line) and not (used and TYPED.search(line))):
             continue
         try:
@@ -602,6 +642,10 @@ def scan(job):
                         seen["runs"][-1][1] = when
         if when < since:
             continue
+        if b"</task-notification>" in line:   # how a call in the background ended
+            for ident, code in ENDED.findall(text_of(content or (row.get("attachment") or {}).get("prompt"))):
+                if c := calls.get(ident):
+                    c["error" if at_fault(c["shell"], c["places"], c["what"], name, f"Exit code {code}") else "beside"] = f"Exit code {code}"
         who, words = message_of(row)
         if kind == "attachment" and not who:
             hook = row.get("attachment") or {}
@@ -650,7 +694,11 @@ def scan(job):
                 calls[block["id"]] = {"when": when, "what": what, "version": named[1] if named else version, "error": None,
                                       "shell": command, "places": [x[3] for x in mine] if command else []}
                 used = True
-            elif block.get("type") == "tool_result" and block.get("is_error"):
+            elif block.get("type") == "tool_result" and not block.get("is_error"):
+                c, said = calls.get(block.get("tool_use_id")), text_of(block.get("content"))
+                if c and c["shell"] and printed(c["shell"], c["places"], said):   # what ran last ended well
+                    c["error"] = said
+            elif block.get("type") == "tool_result":
                 error, ident = text_of(block.get("content")) or "error", block.get("tool_use_id")
                 if c := calls.get(ident):   # what a shell command itself did wrong begins with its exit code
                     code = re.match(r"Exit code (\d+)", error)
@@ -808,9 +856,9 @@ def evidence(target, since, excluded, projects, instead=None):
         print("\nfailures (a non-zero exit can be a normal answer), with the newest one:")
         groups(failed, 25)
     if beside:
-        print("\nfailed calls that ran something else after it, and nothing in them says that the plugin failed, so not counted as failures "
-              f"({sum(map(len, beside.values()))}):")
-        groups(beside, 10)
+        print("\nfailed calls that ran something else after it, which is more likely what failed (read them for one of the plugin's own), "
+              f"so not counted as failures ({sum(map(len, beside.values()))}):")
+        groups(beside, 50)
     if stopped:
         print(f"\nstopped by a hook, a permission, the user or the end of the task, so counted as uses and not as failures ({sum(map(len, stopped.values()))}):")
         groups(stopped, 10)

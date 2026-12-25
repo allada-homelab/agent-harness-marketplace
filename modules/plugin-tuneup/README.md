@@ -75,10 +75,12 @@ A target is an installed plugin's name, `<plugin>/<skill>` or
   That a session was resumed is seen by a hook that runs at its start or by the
   costs that Claude Code writes when it ends. One that was killed, in a setup
   without such a hook, counts for the version it began with.
-- A shell call that failed counts as the plugin's failure when nothing that can
-  fail ran after it, or when the call says so: its exit code printed, a line of
-  its own with an error, a traceback from its files. The others are listed apart,
-  so look there for one that failed without a word.
+- A shell call counts as the plugin's failure when its own exit code is not 0:
+  because nothing that can fail ran after it, because an `echo` printed that code
+  (also when the call itself ended well), or because a call in the background
+  ended with it. A line of its own with an error, or a Python traceback from its
+  files, counts too. The other failed calls are listed apart, so look there for
+  one that failed without a word.
 - It leaves out the work of this skill on the plugin: what a session did from
   `begin` to `finish`, and the subagents that began a run or were started in that
   time with a prompt that names the plugin. Without a `finish` in that session

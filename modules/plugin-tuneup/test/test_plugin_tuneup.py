@@ -175,6 +175,11 @@ def test_evidence_does_not_take_a_call_that_never_ran_for_a_failure(machine):
     ("demo go | grep -v hint | tail -4", "Exit code 2\nthe part is locked", True),            # grep ends with 1 when nothing matches
     ("demo go > log 2>&1; rc=$?; tail -5 log; echo rc=$rc; exit $rc", "Exit code 2\nrc=2", True),
     ("demo go > log 2>&1; echo rc=$?; tail -1 log; ls /x", "Exit code 1\nrc=2\nls: /x: No such file or directory", True),
+    ("(cd /a && demo go) 2>&1 | tail -3", "Exit code 2\nthe part is locked", True),
+    ("demo go 2>&1 | grep -v hint | tail -4", "Exit code 1\nthe part is locked", True),       # grep passed a line on, so the 1 is not its
+    ("demo go | grep -v hint", "Exit code 1\n", False),
+    ("demo go; rc=$?; ls /x; echo rc=$rc; ls /y", "Exit code 1\nrc=2\nls: /y: No such file or directory", True),
+    ("demo go; ls /x", "Exit code 1\n/a/demo: line 3: jq: command not found\nls: /x: No such file or directory", True),
     ("demo go; ls /x", "Exit code 1\ndemo: refusing to go\nls: /x: No such file or directory", True),
     ("demo go; ls /x", 'Exit code 1\nTraceback (most recent call last):\n  File "/a/demo/1.1.0/x.py", line 2, in go\nls: /x: No such file or directory', True),
     ("demo go; ls /x", "Exit code 1\ndemo: went, next one in 60s\nls: /x: No such file or directory", False),
@@ -190,6 +195,34 @@ def test_evidence_counts_a_failure_only_when_the_call_tells_that_it_is_the_plugi
     out = machine("evidence", "demo")
     assert f"  1.1.0?: 1, {int(own)}, 0, 1" in out and ("failures (a non-zero" in out) == own, out
     assert ("not counted as failures (1):\n  1x in 1 session(s) demo" in out) != own, out
+
+
+@pytest.mark.parametrize(("command", "said", "failures"), [
+    ("demo go > log 2>&1; echo rc=$?; tail -1 log", "rc=2\nthe part is locked", 1),
+    ("demo go > log 2>&1; rc=$?; tail -1 log; echo \"rc=$rc\"", "the part is locked\nrc=2", 1),
+    ("demo go | tail -1; echo rc=${PIPESTATUS[0]}", "the part is locked\nrc=2", 1),
+    ('for p in a b; do demo go $p; echo "$p rc=$?"; done', "a rc=0\nb rc=2", 1),
+    ("demo go; a=$?; ls /x; b=$?; echo $a $b", "0 1", 0),
+    ("demo go; echo rc=$?; ls /x; echo rc=$?", "rc=0\nrc=1", 0),
+    ("demo go | grep part; echo rc=$?", "rc=1", 0),                                            # grep found nothing
+    ("demo go; echo rc=$?", "rc=0", 0),
+])
+def test_evidence_counts_a_failure_that_the_end_of_the_call_hides(machine, command, said, failures):
+    machine.session("s", call("1", ago(days=1), command=command), result("1", ago(days=1), said, bad=False))
+    assert f"  1.1.0?: 1, {failures}, 0, 1" in machine("evidence", "demo")
+
+
+@pytest.mark.parametrize(("command", "end", "failures"), [
+    ("demo go", "failed with exit code 2", 1),
+    ("demo go", "completed (exit code 0)", 0),
+    ("demo go; ls /x", "failed with exit code 1", 0),
+])
+def test_evidence_counts_a_failure_in_the_background(machine, command, end, failures):
+    note = f'<task-notification>\n<tool-use-id>1</tool-use-id>\n<summary>Background command "exit code 9" {end}</summary>\n</task-notification>'
+    machine.session("s", call("1", ago(days=1), command=command, run_in_background=True),
+                    result("1", ago(days=1), "Command running in background with ID: b1", bad=False),
+                    {"type": "attachment", "timestamp": ago(hours=1), "attachment": {"type": "queued_command", "prompt": note}})
+    assert f"  1.1.0?: 1, {failures}, 0, 1" in machine("evidence", "demo")
 
 
 def test_evidence_takes_the_version_a_session_names(machine):
@@ -490,7 +523,7 @@ def test_evidence_leaves_out_of_a_session_only_the_time_of_the_run_and_who_helpe
     out = machine("evidence", "demo")
     assert ": 5 uses in 1 sessions" in out and "demo is slow" in out and "demo again" not in out, out   # 1, 5 and the agents 0, 2 and 3
     assert f"excluded: agent-1, s from {ago(hours=8)[:16]} to {ago(hours=6)[:16]}\n" in out, out
-    assert ": 3 uses in 1 sessions" in machine("evidence", "demo", "--since", ago(hours=7, minutes=30)), "a run that began before that time is still one"   # 5, 2 and 3
+    assert ": 3 uses in 1 sessions" in machine("evidence", "demo", "--since", ago(hours=7, minutes=30).replace("Z", "+00:00")), "a run that began before that time is still one"   # 5, 2 and 3
     machine.session("s", call("1", ago(hours=9), **go), call("2", ago(hours=8), command="plugin-tuneup begin demo"), call("3", ago(hours=2), **go))
     assert f"s from {ago(hours=8)[:16]} on\n" in machine("evidence", "demo")
     machine.session("a-continued", call("3", ago(hours=2), **go))   # repeats the end of the other file, without its `begin`
