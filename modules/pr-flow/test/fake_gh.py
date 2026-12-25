@@ -134,6 +134,11 @@ elif argv[0] == "api" and any("/compare/" in a for a in argv):
     print({".status": "behind" if reached else "diverged",
            ".merge_base_commit.sha": in_origin("merge-base", branch, commit).stdout.strip(),
            ".commits[].sha": in_origin("rev-list", f"{branch}..{commit}").stdout.strip()}[asked])
+elif argv[0] == "api" and "/pulls/" in argv[1]:
+    # rebaseable: whether GitHub can rebase the PR, one answer per read; the last repeats. None: not known yet.
+    answers = replay.get("rebaseable", [True])
+    print({True: "true", False: "false", None: ""}[answers[0] if len(answers) == 1 else answers.pop(0)])
+    save()
 elif argv[0] == "api" and "/branches/" in argv[1]:
     # required_checks / ruleset_checks: check names branch protection / a ruleset requires (post --jq).
     if replay.get("required_fail"):
