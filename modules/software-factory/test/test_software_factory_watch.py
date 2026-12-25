@@ -262,6 +262,17 @@ def test_what_needs_no_step_wakes_nobody(desk, old, new, wakes):
     assert len(desk.look()) == wakes
 
 
+@pytest.mark.parametrize("over", [RED, DRAFT])
+def test_what_comes_again_once_the_checks_have_run_is_told_again(desk, over):
+    """The fix did not help, or a finished draft was changed. That they ran wakes nobody."""
+    desk.open = [desk.pr(7, **over)]
+    desk.look()
+    desk.open = [desk.pr(7, **{**over, **RUNS})]
+    assert desk.look() == []
+    desk.open = [desk.pr(7, **over)]
+    assert len(desk.look()) == 1
+
+
 @pytest.mark.parametrize("must_run, over, begins", [
     ('["test"]', RUNS, "still running: "), ('["test"]', {"commits": checks("other")}, "has not run yet: "),
     ("[]", {"commits": checks()}, "pushed just now"),
@@ -414,6 +425,17 @@ def test_a_pause_that_is_over_hushes_nothing_and_is_asked_about(desk):
         "timer due: the pause of EX-10 ended 12-24: resume, extend or clear it",
         "timer due: the pause of EX-9, hello#7 ended 12-24: resume, extend or clear it"]
     assert desk.look("--once") == LOOK
+
+
+def test_what_changed_during_a_pause_is_told_when_the_user_ends_it_early(desk):
+    """Other lines were told meanwhile, and a look that found nothing new."""
+    desk.look()
+    desk.open[0] = desk.pr(7, **RED)
+    desk.paused(hello_7=NOW + HOUR)
+    desk.says["live"] = {"x": "live: hello#6 a fix"}
+    assert [desk.look(), desk.look("--once")] == [["live: hello#6 a fix"], LOOK]
+    desk.paused()
+    assert desk.look() == [f"hello#7 Say hello: agent: answer 1 review comment -> agent: red: test {HELLO}/7"]
 
 
 def test_a_paused_one_that_merged_is_told(desk):
