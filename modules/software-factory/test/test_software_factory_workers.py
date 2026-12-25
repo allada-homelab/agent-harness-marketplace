@@ -80,7 +80,8 @@ def desk(load, world, monkeypatch, capsys):
                 "kind": "background", "cwd": str(clone), "state": state, **more}
 
     def wrote(key, uuid, text, **more):
-        said = {"type": "assistant", "uuid": uuid, "message": {"content": [{"type": "text", "text": text}]}, **more}
+        said = {"type": "assistant", "uuid": uuid, "timestamp": "2026-12-17T10:00:00.000Z",
+                "message": {"content": [{"type": "text", "text": text}]}, **more}
         with open(log / f"{key}-session.jsonl", "a") as f:
             f.write(json.dumps(said) + "\n")
 
@@ -295,10 +296,12 @@ def test_a_turn_that_a_usage_limit_broke_off_has_stopped_and_is_due_when_the_lim
     desk.wrote("EX-12", "u3", limit, **broke_off, quotaLimits={"resetsAt": time.time() - 1})
     assert desk.due() == {f"EX-12-id stopped ({limit}) u3":
                           f"worker EX-12 stopped ({limit}): `software-factory tell EX-12` it to go on"}
+    desk.wrote("EX-12", "n1", "<task-notification>", type="user")   # a command of its own ended, and no turn came of it
+    assert [*desk.due()] == [f"EX-12-id stopped ({limit}) n1"]
     assert desk.run("tell", "EX-12", desk.brief)[0] == 0
     desk.wrote("EX-12", "u4", "Overloaded", isApiErrorMessage=True, error="server_error")   # nothing to wait for
     assert [*desk.due()] == ["EX-12-id stopped (Overloaded) u4"]
-    desk.wrote("EX-12", "u5", "All of it is done")
+    desk.wrote("EX-12", "u5", "")   # it went on, with a call that says nothing
     assert [*desk.due()] == ["EX-12-id returned u5"]
 
 

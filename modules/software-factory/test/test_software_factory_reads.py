@@ -4,12 +4,14 @@ reads, and the lines for the watcher.
 Two small parts of the tests are read: `tracker` lists items and what was said on them, `chat` gives reviews and
 replies. `drive` does what hooks/reads.ts does, and the connectors answer from `desk.tickets` and `desk.posts`. The
 sidebar's rows and the look at teammates' pull requests on GitHub are stand-ins."""
+import fcntl
 import io
 import json
 import os
 import re
 import sys
 import time
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -520,6 +522,45 @@ def test_while_a_set_goes_on_it_reads_at_night_too(desk, load, monkeypatch, caps
     load("asked").write({"at": 0, "name": "notes", "land": False, "items": ["EX-1"]})
     assert "calls" in run(desk, monkeypatch, capsys, "sess-a")
     assert "calls" not in run(desk, monkeypatch, capsys, "sess-b")
+
+
+@pytest.fixture
+def refused(desk, world, monkeypatch, capsys):
+    """A usage limit refused the last turn of the watcher's session, and is over since `ago` seconds. Then what the
+    session wrote, each as (type, seconds ago). Returns what reads.ts is told to submit."""
+    desk.clock.now = time.time()
+    desk.store.LOCK().write_text("123\nsess-a")
+    log = world.claude / "projects" / "-code" / "sess-a.jsonl"
+    log.parent.mkdir(parents=True)
+
+    def go(ago, *after, session="sess-a"):
+        limit = {"isApiErrorMessage": True, "quotaLimits": {"resetsAt": time.time() - ago}}
+        rows = [{"type": kind, "uuid": "u", "message": {"content": [{"type": "text", "text": "hi"}]}, **more,
+                 "timestamp": datetime.fromtimestamp(time.time() - when, UTC).isoformat()}
+                for kind, when, more in [("assistant", 3 * HOUR, limit), *((*said, {}) for said in after)]]
+        log.write_text("\n".join(map(json.dumps, rows)))
+        return run(desk, monkeypatch, capsys, session).get("wake")
+    return go
+
+
+def test_after_a_usage_limit_the_session_without_a_watcher_is_told_to_go_on(refused):
+    assert refused(6 * MINUTE).startswith("The usage limit is over")
+    assert refused(6 * MINUTE, ("user", HOUR)), "a command that ended while the limit held woke nobody"
+    assert refused(-MINUTE) is None, "the limit still holds"
+    assert refused(6 * MINUTE, session="sess-b") is None, "another session is not the watcher's"
+
+
+def test_a_session_that_goes_on_by_itself_is_left_alone(refused):
+    assert refused(4 * MINUTE) is None, "Claude Code may still do it"
+    assert refused(6 * MINUTE, ("user", MINUTE)) is None, "a prompt just came in"
+    assert refused(HOUR, ("user", 40 * MINUTE), ("assistant", 30 * MINUTE)) is None
+
+
+def test_while_a_watcher_runs_it_wakes_the_session_itself(refused, desk):
+    with open(desk.store.LOCK()) as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        assert refused(HOUR) is None
+    assert refused(HOUR)
 
 
 def test_now_ends_with_the_lines_that_the_watcher_has_not_said(desk, world, monkeypatch, capsys):

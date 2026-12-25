@@ -25,6 +25,7 @@ import shlex
 import shutil
 import subprocess
 import time
+from datetime import datetime
 from pathlib import Path
 
 import names
@@ -71,11 +72,12 @@ def workers():
 
 
 def last(session):
-    """From the session's transcript: the id of its newest message (`at`), the newest text it wrote (`said`), and, when
-    its turn broke off, the `error` that Claude Code wrote there and when the usage limit behind it `resets`, else 0.
-    Read from the end: a build's transcript is large, and the watcher asks again and again. A line that can't be read is
-    one that is being written."""
-    found = {"at": "", "said": "", "error": "", "resets": 0}
+    """From the session's transcript: the id of its newest message (`at`) and its `time`, the newest text it wrote
+    (`said`), and, when its last turn broke off, the `error` that Claude Code wrote there and when the usage limit
+    behind it `resets`, else 0. Messages that came in since don't change that: while a limit holds, a command that ends
+    in the background leaves one that starts no turn. Read from the end: a build's transcript is large, and the watcher
+    asks again and again. A line that can't be read is one that is being written."""
+    found, answered = {"at": "", "time": 0, "said": "", "error": "", "resets": 0}, False
     config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
     for path in (config / "projects").glob(f"*/{session}.jsonl"):
         for line in reversed(path.read_text(encoding="utf-8", errors="replace").split("\n")):
@@ -85,14 +87,15 @@ def last(session):
                 continue
             if row.get("type") not in ("user", "assistant"):
                 continue
-            text = ""
-            if row["type"] == "assistant":
-                text = "\n".join(b["text"] for b in row["message"]["content"] if b["type"] == "text").strip()
             if not found["at"]:
-                found["at"] = row["uuid"]
-                if row.get("isApiErrorMessage"):
-                    found["error"] = " ".join(text.split())[:200] or "an error"
-                    found["resets"] = (row.get("quotaLimits") or {}).get("resetsAt") or 0
+                found |= {"at": row["uuid"], "time": datetime.fromisoformat(row["timestamp"]).timestamp()}
+            if row["type"] == "user":
+                continue
+            text = "\n".join(b["text"] for b in row["message"]["content"] if b["type"] == "text").strip()
+            if row.get("isApiErrorMessage") and not answered:
+                found |= {"error": " ".join(text.split())[:200] or "an error",
+                          "resets": (row.get("quotaLimits") or {}).get("resetsAt") or 0}
+            answered = True
             if text:
                 return {**found, "said": text}
     return found

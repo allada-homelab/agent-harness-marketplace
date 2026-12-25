@@ -9,9 +9,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import store  # noqa: E402
 
 # Claude Code runs this also for turns that it starts itself, and no field of the input says who wrote the prompt. So
-# those are known by how they begin; the last one is workers.LEAD, written by the main session.
+# those are known by how they begin; the last two are workers.LEAD, written by the main session, and reads.GO_ON.
 NOT_TYPED = ("<task-notification>", "Another Claude session sent a message", "<agent-message", "<cross-session-message",
-             "[Cross-session idle notice]", "Factory worker ")
+             "[Cross-session idle notice]", "Factory worker ",
+             "The usage limit is over", "The software-factory plugin sent a message")
 
 try:
     prompt = json.load(sys.stdin).get("prompt") or ""

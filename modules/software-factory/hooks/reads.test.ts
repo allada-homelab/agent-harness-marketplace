@@ -15,6 +15,7 @@ const serve = (on: On, answers: unknown[], { exitCode = 0, stderr = '', takes = 
   const seen: { argv: readonly string[]; given: unknown }[] = []
   const called: string[] = []
   const logged: string[] = []
+  const submitted: string[] = []
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('command.register', () => ({ value: { command: 'software-factory-sidebar' } }))
   on('tool.register', () => ({ value: { tool: TOOL } }))
@@ -32,6 +33,10 @@ const serve = (on: On, answers: unknown[], { exitCode = 0, stderr = '', takes = 
     const stdout = JSON.stringify(answers[Math.min(seen.length, answers.length) - 1])
     return { value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false } }
   })
+  on('prompt.submit', (_, e) => {
+    submitted.push(e.text)
+    return { text: e.text }
+  })
   on('mcp.call', (_, e) => {
     called.push(e.tool)
     if (e.server === 'Example Gone') {
@@ -43,7 +48,7 @@ const serve = (on: On, answers: unknown[], { exitCode = 0, stderr = '', takes = 
         : { content: [{ type: 'text', text: '{"tickets": []}' }], isError: false },
     }
   })
-  return { seen, called, logged, clock }
+  return { seen, called, logged, submitted, clock }
 }
 
 test('the tool makes the calls that reads.py names until it names none, and returns what it says', async ($, on) => {
@@ -106,6 +111,15 @@ test('a timer that comes round while a read goes on starts no second one', async
   expect(seen.length).toBe(1)
   await clock.advance(PERIOD)
   expect(seen.length).toBe(2)
+})
+
+test('a session that a usage limit stopped is told to go on, once for each answer that says so', async ($, on) => {
+  const { clock, submitted } = serve(on, [{ said: '', wake: 'The usage limit is over' }, { said: '' }])
+  await $.session.start(START)
+  await clock.advance(PERIOD)
+  expect(submitted).toEqual(['The usage limit is over'])
+  await clock.advance(PERIOD)
+  expect(submitted.length).toBe(1)
 })
 
 test('a read of the timer that fails is logged', async ($, on) => {

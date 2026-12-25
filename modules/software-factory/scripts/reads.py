@@ -12,11 +12,16 @@ and standard output one of
 
   {"calls": [{"part", "server", "tool", "args"}], "may": {<connector>: [<the tools that part.toml names>]}, "so_far"}
   {"said": "<a line for each part: what was read, or what failed>"}
+  {"said": "", "wake": "<what reads.ts submits to this session as a prompt>"}
 
 With a session's id it reads only when that session started the newest watcher (watch.py's lock names it), so one
 session reads however many are open, and in quiet mode only while a set goes on (asked.py). `--now` reads in any session
 and at any time, asks GitHub for the open pull requests (PRs) in place of the watcher's last look, and ends with the
 lines of `due` that the watcher has not said.
+
+**After a usage limit.** The watcher wakes its session by ending. While a usage limit of the plan holds, Claude Code
+refuses that turn, so nobody starts the watcher again, and after the reset it does not always go on by itself. This
+timer needs no turn of Claude's: `go_on` finds such a session, and `wake` gives it one.
 
 What a part gives is saved as soon as it has finished: its items by items.py, the reviews by review_queue.py, the rest
 in reads.json. A part that fails keeps what its last good read gave, and never stops another.
@@ -28,6 +33,7 @@ in reads.json. A part that fails keeps what its last good read gave, and never s
 `due` gives the watcher its lines, each while it holds: what somebody answered, while the PR that it is about is open;
 an entry that was left out; and a part that was not read for FAILING."""
 import argparse
+import fcntl
 import json
 import re
 import sys
@@ -47,10 +53,15 @@ import settings
 import ship
 import sidebar
 import store
+import workers
 
 ROUNDS = 12      # how often a part may ask for calls in one read
 ALL = 120        # seconds after which it may ask for no more
 FAILING = 1800   # a part that was not read for this long is said
+GRACE = 300      # after a usage limit, a session that did nothing for this long does not go on by itself
+# hooks/last-prompt knows how this begins: the user didn't type it.
+GO_ON = ("The usage limit is over, and no software-factory watcher runs. Bring your picture up to date as in a new "
+         "session, act on what came in while the limit held, and start the watcher again.")
 # What Claude Code may give for a very long answer: a notice that names the file which holds it.
 SAVED = re.compile(r"(?:Error: result \(|<persisted-output>).*? saved to:? (/.*?\.txt)\.?\s", re.S)
 
@@ -218,6 +229,17 @@ def reader():
     return store.LOCK().read_text().partition("\n")[2] if store.LOCK().exists() else ""
 
 
+def go_on(session, now):
+    """GO_ON when a usage limit refused the last turn of this session, is over, and no watcher is there to wake it."""
+    with open(store.LOCK()) as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:   # a watcher holds it as long as it runs
+            return ""
+    last = workers.last(session)
+    return GO_ON if last["resets"] and now > max(last["resets"], last["time"]) + GRACE else ""
+
+
 def main(argv):
     p = argparse.ArgumentParser(prog="software-factory reads", description=(
         "Reads your trackers and chats. The plugin runs this itself, because it takes an open session to reach them: "
@@ -225,6 +247,9 @@ def main(argv):
     p.add_argument("session", nargs="?", help="read only if this session started the newest watcher")
     p.add_argument("--now", action="store_true", help="read whatever the session and the time")
     a, now = p.parse_args(argv), time.time()
+    if not a.now and a.session == reader() and (wake := go_on(a.session, now)):
+        print(json.dumps({"said": "", "wake": wake}))
+        return
     if not a.now and (a.session != reader() or quiet.is_quiet(now, quiet.last_prompt()) and not asked.going(now)):
         print(json.dumps({"said": ""}))
         return
