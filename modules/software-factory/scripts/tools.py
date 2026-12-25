@@ -40,18 +40,29 @@ def claim(name, purpose):
 
 
 def branches(now):
-    """{branch: session name} for every open session, so a PR's head branch says who is on it."""
-    return {r["branch"]: r["name"] for r in _rows("SELECT * FROM sessions WHERE branch IS NOT NULL") if _open(r, now)}
+    """{(repo in small letters, branch): session name} for every open session, so a PR's head branch says who has it
+    open. Whether anybody works there it does not say."""
+    return {place: r["name"] for r in _rows("SELECT * FROM sessions") if _open(r, now) for place in _places(r)}
 
 
 def doing_sessions(now):
-    """[(name, what it says it does, branch)] for each open session but this one that has no claim on an item or PR."""
+    """[(name, what it says it does, its places as in `branches`)] for each open session but this one that has no claim
+    on an item or PR."""
     rows = [r for r in _rows("SELECT * FROM sessions s WHERE coalesce(doing, '') != '' AND last_seen > ? AND NOT EXISTS"
                              " (SELECT 1 FROM leases l WHERE l.holder = s.id AND l.expires > ?"
                              " AND (l.resource LIKE 'ticket:%' OR l.resource LIKE 'pr:%'))", now - QUIET_AFTER, now)
             if _open(r, now)]
     mine = _lineage() if rows else set()
-    return [(r["name"], r["doing"], r["branch"]) for r in rows if r["pid"] not in mine]
+    return [(r["name"], r["doing"], _places(r)) for r in rows if r["pid"] not in mine]
+
+
+def _places(session):
+    """[(repo in small letters, branch)] for each GitHub repo that its clone knows, which for a fork are two."""
+    if not session["repo"] or not session["branch"]:
+        return []
+    urls = subprocess.run(["git", "-C", session["repo"], "config", "--get-regexp", r"^remote\..*\.url$"],
+                          capture_output=True, text=True).stdout
+    return [(repo.lower(), session["branch"]) for repo in re.findall(r"([\w.-]+/[\w.-]+?)(?:\.git)?/?$", urls, re.M)]
 
 
 def _rows(sql, *values):

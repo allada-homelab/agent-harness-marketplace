@@ -15,10 +15,11 @@
 - `yours`: the work they do themselves: each `[you]` item of the Focus order that no other part shows, with its next
   step from the soonest line of `## Timers` that names it. It is never tagged `ready` or `not groomed`: no worker
   starts it.
-- `agents`: somebody is on it: a claim at an agent's stage or `factory: checking`, or an open session on the PR's
-  branch. A task's claim, on no item or PR, is a row of its own. A PR whose next step an agent owes, with nobody on it
-  yet, is here too, `queued · <age>`, until STALL_AFTER. So is each other session that says what it does and has no
-  claim: on the first item or PR that it names, else on the PR of its branch, else as a row of its own.
+- `agents`: somebody is on it: a claim at an agent's stage or `factory: checking`, or a session in a clone of the PR's
+  repo that has its branch open. Such a session may be idle, so a PR that waits for the user stays with them. A task's
+  claim, on no item or PR, is a row of its own. A PR whose next step an agent owes, with nobody on it yet, is here too,
+  `queued · <age>`, until STALL_AFTER. So is each other session that says what it does and has no claim: on the first
+  item or PR that it names, else on the PR of its branch, else as a row of its own.
 - `stalled`: an agent owes the PR's next step, or held the item at an agent's stage, and nobody has been on it for
   STALL_AFTER; each with a prompt. Not on their `[hold]`: that stays in `next`.
 - `start`: {"build": rows, "groom": rows}, the workers to start now. Each free place (`Target <kind> agents: <n>` less
@@ -474,6 +475,10 @@ def current(now, state=None):
     blocked_by = {}                      # row key: names that user.md says block it
     deferred, parked = {}, []            # blocked asks' PRs: order index: [(key, row, detail)]; rows of their own
 
+    def branch_of(pr):
+        """Where a PR's branch is, as tools.py writes it."""
+        return names.PULL.match(pr["url"])[1].lower(), pr["branch"]
+
     def is_pull(name):
         return name not in every and re.fullmatch(names.PULL_NAME, name)
 
@@ -593,9 +598,9 @@ def current(now, state=None):
 
     # What another session says it does claims the first item or PR it names, or the PR on its branch, unless a live
     # claim holds that; one that names neither is a row of its own.
-    by_branch, loose = {pr["branch"]: key for key, pr in prs.items()}, []
-    for name, said, branch in sessions:
-        its = next(iter(names.find(said, known, repos)), None) or by_branch.get(branch)
+    by_branch, loose = {branch_of(pr): key for key, pr in prs.items()}, []
+    for name, said, places in sessions:
+        its = next(iter([*names.find(said, known, repos), *(by_branch[at] for at in places if at in by_branch)]), None)
         if not its:
             loose.append(row(title=name, what=said, who=name))
         elif not (its in held and held[its]["alive"]):
@@ -613,7 +618,7 @@ def current(now, state=None):
         claim = its[0] if its else None
         working = next(filter(agent_on, its), None)
         question = next(filter(asking, its), None)
-        session = on_branch.get(pr["branch"])
+        session = on_branch.get(branch_of(pr)) if pr["who"] != "you" else None
         owed = now - pr["since"]
         line = row(key=key, title=title(i) or short(pr["title"]), what=action, age=age(owed), url=pr["url"],
                    why=due_words(order[i]["due"], now)[0] if i is not None else "", detail=pr_detail(pr, claim))

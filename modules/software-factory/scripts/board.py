@@ -3,8 +3,8 @@ PRs without an item. GitHub is read now. The items are those of the last read of
 says so when that is old or failed, and so does each mistake in the settings, which may hide something.
 
 Whose turn: `agent` (the factory's), `you`, `others`, or nobody's, such as an item that was never started or that the
-user paused. Behind it stands the session that is at work there: the one with the claim on the item or its PR, or the
-one on the PR's branch. No second worker starts there.
+user paused. Behind it stands the session that is at work there: the one with the claim on the item or its PR, or one in
+a clone of the PR's repo that has its branch open. No second worker starts there.
 
 Somebody else's item is listed only when a PR of the user's belongs to it."""
 import argparse
@@ -42,7 +42,7 @@ def not_fresh(readers, now):
 
 
 def at_work(now, known, repos):
-    """({item or PR: who has the claim on it}, {branch: the session on it}, why nobody can say, or "")."""
+    """({item or PR: who has the claim on it}, {(repo, branch): the session on it}, why nobody can say, or "")."""
     try:
         claims = sidebar.claims(now, known, repos).items()
         return {name: claim["holder"] for name, claim in claims if claim["alive"]}, tools.branches(now), ""
@@ -117,7 +117,7 @@ def text(now):
     def on(linked, key=""):
         """' · <session>' for the one at work on this item or these PRs, or ''."""
         found = [claims.get(name) for name in (key, *(pr["ref"] for pr in linked))]
-        found += [on_branch.get(pr["headRefName"]) for pr in linked]
+        found += [on_branch.get((pr["repo"].lower(), pr["headRefName"])) for pr in linked]
         return next((f" · {session}" for session in found if session), "")
 
     of_item, without = {}, []

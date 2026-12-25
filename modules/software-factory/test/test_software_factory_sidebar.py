@@ -14,7 +14,7 @@ NOW = 1798127000   # as in conftest.py
 MIN, HOUR, DAY = 60, 3600, 86400
 PARTS = ("ready", "focus", "yours", "stalled", "agents", "waiting", "next")
 TABLES = """CREATE TABLE sessions (id TEXT PRIMARY KEY, name TEXT, pid INTEGER, last_seen REAL, ended_at REAL,
-branch TEXT, doing TEXT);
+branch TEXT, doing TEXT, repo TEXT);
 CREATE TABLE leases (resource TEXT PRIMARY KEY, holder TEXT, holder_name TEXT, purpose TEXT, since REAL,
 expires REAL);"""
 
@@ -54,8 +54,8 @@ def lease(name, purpose, holder="live", since=10 * MIN, left=10 * MIN):
 class Board:
     """The files of one board. Each method writes one of them; calling it gives what the sidebar prints."""
 
-    def __init__(self, load, world, monkeypatch):
-        self.world, self.sidebar, self.store = world, load("sidebar"), load("store")
+    def __init__(self, load, world, clone, monkeypatch):
+        self.world, self.sidebar, self.store, self.hello = world, load("sidebar"), load("store"), clone("octocat/hello")
         world.state.mkdir()
         monkeypatch.setenv("SWITCHBOARD_HOME", str(world.tmp))
         self.settings()
@@ -71,13 +71,15 @@ class Board:
                 f'contract = 1\nabout = "invented"\n[read]\nrun = ["true"]\ngives = {gives}\nkey = "EX-[0-9]+"\n')
 
     def people(self, claims=(), sessions=()):
+        """A session is in a clone of octocat/hello, unless its row ends with another folder."""
         file = self.world.tmp / "switchboard.db"
         file.unlink(missing_ok=True)
         with closing(sqlite3.connect(file)) as db:
             db.executescript(TABLES)
             here = [("live", "hello-1", os.getpid(), NOW, None, "main", ""),
                     ("gone", "hello-2", None, NOW, NOW - MIN, "feat/2", "")]
-            db.executemany("INSERT INTO sessions VALUES (?,?,?,?,?,?,?)", [*here, *sessions])
+            db.executemany("INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?)",
+                           [(*one, self.hello)[:8] for one in (*here, *sessions)])
             db.executemany("INSERT INTO leases VALUES (?,?,?,?,?,?)", claims)
             db.commit()
 
@@ -110,10 +112,10 @@ class Board:
 
 
 @pytest.fixture
-def board(load, world, monkeypatch):
+def board(load, world, clone, monkeypatch):
     monkeypatch.setenv("TZ", "UTC")
     time.tzset()
-    yield Board(load, world, monkeypatch)
+    yield Board(load, world, clone, monkeypatch)
     monkeypatch.undo()
     time.tzset()
 
@@ -1365,6 +1367,21 @@ def test_what_a_session_says_puts_it_on_the_item_or_pr_it_names(wide):
     assert out["links"]["https://github.com/example/tool/pull/3"] == "https://github.com/example/tool/pull/3"
     # Quiet for over an hour, ended, or the one that draws the sidebar.
     assert not any(name in json.dumps(out) for name in ("hello-qt", "hello-en", "EX-62 watch"))
+
+
+@pytest.mark.parametrize("say, part", [(MERGE, "ready"), (DRAFT, "focus"), (REVIEW, "agents")])
+def test_what_waits_for_the_user_stays_theirs_while_a_session_has_the_branch_open(board, say, part):
+    """The terminal may be idle for days."""
+    board.prs(hello_7=pr(7, "", say))
+    board.people(sessions=[("idle", "hello-3", os.getpid(), NOW - 7 * DAY, None, "feat/7", "")])
+    assert where(board(), "hello#7") == [part]
+
+
+@pytest.mark.parametrize("doing", ["", "tidying"])
+def test_a_session_in_another_repo_is_not_on_a_branch_of_that_name(board, clone, doing):
+    board.prs(hello_7=pr(7, "", REVIEW, branch="dev"))
+    board.people(sessions=[("else", "notes-1", os.getpid(), NOW, None, "dev", doing, clone("octocat/notes"))])
+    assert where(board(), "hello#7") == ["waiting"]
 
 
 # ---- names and their links

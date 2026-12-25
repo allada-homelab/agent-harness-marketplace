@@ -9,7 +9,7 @@ from contextlib import closing
 import pytest
 
 TABLES = """CREATE TABLE sessions (id TEXT PRIMARY KEY, name TEXT, pid INTEGER, last_seen REAL, ended_at REAL,
-branch TEXT, doing TEXT);
+branch TEXT, doing TEXT, repo TEXT);
 CREATE TABLE leases (resource TEXT PRIMARY KEY, holder TEXT, holder_name TEXT, purpose TEXT, since REAL,
 expires REAL);"""
 
@@ -23,12 +23,13 @@ def tools(load):
 
 
 @pytest.fixture
-def board(world, monkeypatch):
-    """board(sessions, leases): switchboard's file with these rows. Two sessions are always there: `hello-1`, which runs
-    (this process), and `hello-2`, which has ended."""
+def board(world, clone, monkeypatch):
+    """board(sessions, leases): switchboard's file with these rows. A session is in a clone of octocat/hello, unless its
+    row ends with another folder. Two are always there: `hello-1`, which runs (this process), and `hello-2`, which has
+    ended."""
     monkeypatch.setenv("SWITCHBOARD_HOME", str(world.tmp / "a #board"))
     (world.tmp / "a #board").mkdir()
-    file = world.tmp / "a #board" / "switchboard.db"
+    file, hello = world.tmp / "a #board" / "switchboard.db", clone("Octocat/hello")
 
     def write(sessions=(), leases=()):
         file.unlink(missing_ok=True)
@@ -36,7 +37,8 @@ def board(world, monkeypatch):
             db.executescript(TABLES)
             here = [("live", "hello-1", os.getpid(), world.now, None, "feat/one", ""),
                     ("gone", "hello-2", os.getpid(), world.now, world.now - 60, "feat/two", "")]
-            db.executemany("INSERT INTO sessions VALUES (?,?,?,?,?,?,?)", [*here, *sessions])
+            db.executemany("INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?)",
+                           [(*one, hello)[:8] for one in (*here, *sessions)])
             db.executemany("INSERT INTO leases VALUES (?,?,?,?,?,?)", leases)
             db.commit()
         return file
@@ -77,14 +79,25 @@ def test_only_claims_on_an_item_a_named_pull_request_or_a_task_of_the_factory_co
 
 def test_a_process_of_another_user_counts_as_running(tools, board, world):
     board([("root", "hello-3", 1, world.now, None, "feat/three", None)])
-    assert tools.branches(world.now) == {"feat/one": "hello-1", "feat/three": "hello-3"}
+    assert tools.branches(world.now) == {("octocat/hello", "feat/one"): "hello-1",
+                                         ("octocat/hello", "feat/three"): "hello-3"}
 
 
 def test_a_process_that_ended_without_a_word_does_not(tools, board, world):
     over = subprocess.Popen(["true"])
     over.wait()
     board([("dead", "hello-3", over.pid, world.now, None, "feat/three", None)])
-    assert tools.branches(world.now) == {"feat/one": "hello-1"}
+    assert tools.branches(world.now) == {("octocat/hello", "feat/one"): "hello-1"}
+
+
+def test_a_branch_belongs_to_the_repos_that_the_sessions_folder_is_a_clone_of(tools, board, clone, world):
+    """A fork knows two. A folder that is gone, or that is in no repo, has none."""
+    pid, now = os.getpid(), world.now
+    board([("fork", "hello-3", pid, now, None, "dev", "", clone("mona/hello", "octocat/hello.net")),
+           ("moved", "hello-4", pid, now, None, "feat/4", "", "/nowhere"),
+           ("home", "hello-5", pid, now, None, None, "", None)])
+    assert tools.branches(now) == {("octocat/hello", "feat/one"): "hello-1", ("mona/hello", "dev"): "hello-3",
+                                   ("octocat/hello.net", "dev"): "hello-3"}
 
 
 def test_sessions_that_say_what_they_do_are_named_unless_a_claim_says_it(tools, board, world, monkeypatch):
@@ -95,7 +108,8 @@ def test_sessions_that_say_what_they_do_are_named_unless_a_claim_says_it(tools, 
            ("c", "hello-5", pid, now - 3700, None, None, "long ago"), ("d", "hello-6", pid, now, now, None, "ended"),
            ("e", "hello-7", pid, now, None, None, "a demo")],
           [lease("ticket:EX-1", "b"), lease("ticket:EX-2", "a", left=-1), lease("task:demo", "e")])
-    assert tools.doing_sessions(now) == [("hello-3", "tidying", "dev"), ("hello-7", "a demo", None)]
+    assert tools.doing_sessions(now) == [
+        ("hello-3", "tidying", [("octocat/hello", "dev")]), ("hello-7", "a demo", [])]
 
 
 def test_the_session_that_asks_is_among_the_processes_above_this_one(tools):
