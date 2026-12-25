@@ -42,6 +42,9 @@ def passes(command, **kw):
     "(./serve > serve.log 2>&1 &); sleep 20; tail serve.log",           # only the group is in the background
     "docker start db && \\\n  sleep 20 && docker ps",
     "for s in a b; do ./start $s; done; sleep 60; tail *.log",          # after a loop, not in it
+    "for i in $(seq 100); do sleep 5; done; ls out",                    # a loop that looks at nothing is one sleep
+    "for i in $(seq 1 30)\ndo\n  sleep 1\ndone\ncat log",
+    "for i in {1..4}; do sleep 5; done && cat log",
 ])
 def test_blocks_a_fixed_wait_before_a_command(command):
     p = run(command)
@@ -62,6 +65,9 @@ def test_blocks_a_fixed_wait_before_a_command(command):
     "pgrep -fl 'x; sleep 300; y'",
     "sleepy 60; ls",
     "for i in 1 2 3; do check && break; sleep 30; done; cat log",
+    "for i in $(seq 8); do sleep 1; done; cat log",                     # 8 s in all
+    "for i in 1 2 3; do sleep 100 & done; ps",
+    "(cat calls; for i in $(seq 60); do sleep 1; done) | server --stdin",
     "for i in $(seq 9); do if check; then echo done; exit 0; fi; sleep 10; done; echo late",
     "for i in $(seq 9); do for f in a b; do test -s $f; done && break; sleep 10; done; cat a b",
     "cat > wait.sh <<'EOF'\nsleep 60\ncurl localhost\nEOF\nchmod +x wait.sh",
@@ -71,7 +77,7 @@ def test_allows_what_is_not_a_fixed_wait(command):
     assert passes(command)
 
 
-@pytest.mark.parametrize("command", ["sleep 45", "sleep 14;"])
+@pytest.mark.parametrize("command", ["sleep 45", "sleep 14;", "for i in $(seq 9); do sleep 5; done"])
 def test_a_sleep_alone_is_a_deliberate_delay_on_claude_code(command):
     assert passes(command) and passes(command, agent_id="a")
 

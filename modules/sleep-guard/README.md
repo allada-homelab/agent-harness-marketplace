@@ -5,7 +5,7 @@ The block names a better way to wait.
 
 | Blocked | Example | Why |
 |---|---|---|
-| A fixed `sleep` of 10 s or more before another command | `sleep 60 && kubectl get pods`, `docker start db; sleep 20; docker ps` | It is too short and must be repeated, or too long, and often the thing was ready at once. |
+| A fixed `sleep` of 10 s or more before another command, also as a loop that does nothing else | `sleep 60 && kubectl get pods`, `for i in $(seq 90); do sleep 5; done; cat out.log` | It is too short and must be repeated, or too long, and often the thing was ready at once. |
 | An `until`/`while` loop that sleeps and has no limit | `until grep -q '^rc=' gate.log; do sleep 5; done` | If the condition never comes true, it never ends. |
 
 What it says instead: run the check now; if it is not ready, wait with a limit
