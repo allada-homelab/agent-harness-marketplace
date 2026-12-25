@@ -146,7 +146,7 @@ def main(argv):
                 print(f"   {proof(pr['url'])}")
 
     asks = [*view["ready"], *view["focus"], *view["later"]]
-    paused = pauses.active(pauses.load(known, repos), now)
+    paused = pauses.active(pauses.load(known, repos, [pr["url"] for pr in mine.values()]), now)
     for what in fix_first(view, asks, sidebar.listed(text, "Waiting on you", now, known, repos), paused):
         print(f"FIX FIRST: {what}", file=sys.stderr)
     asks = [r for r in asks if r["key"] not in OURS]

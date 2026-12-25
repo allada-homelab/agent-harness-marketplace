@@ -119,12 +119,23 @@ def test_a_pause_holds_when_a_second_repo_of_that_name_joins_the_lists(desk):
     assert desk.run("octocat/hello#7", "--clear")[0] == ["nothing is paused"]
 
 
+def test_a_pause_of_what_is_over_holds_nothing(desk):
+    """hello#7 is still open; an item that nobody lists may only be out of its reader's sight."""
+    one = {"status": "paused", "until": desk.now + DAY, "note": "", "set": 1}
+    names = ("EX-1", "EX-2", "EX-3", "EX-4", "octocat/hello#7", "octocat/hello#8")
+    desk.store.save(desk.store.PAUSES(), dict.fromkeys(names, one))
+    known = {"EX-1": {"done": False}, "EX-2": {"done": True}, "EX-3": {}}
+    holds = desk.pauses.load(known, {"octocat/hello"}, ["https://github.com/octocat/hello/pull/7"])
+    assert [*holds] == ["EX-1", "EX-4", "hello#7"]
+
+
 def test_a_pause_from_before_owners_were_kept_still_counts(desk):
     old = {"status": "paused", "until": desk.now + DAY, "note": "", "set": 1}
     desk.store.save(desk.store.PAUSES(), {"hello#7": old, "gone#1": old})
     desk.opened("mona/hello", 3)
-    assert desk.pauses.load({}, {"octocat/hello", "mona/hello"}) == dict.fromkeys(
-        ("octocat/hello#7", "mona/hello#7", "gone#1"), old)
+    repos = {"octocat/hello", "mona/hello"}
+    assert desk.pauses.load({}, repos, [f"https://github.com/{repo}/pull/7" for repo in repos]) == dict.fromkeys(
+        ("octocat/hello#7", "mona/hello#7"), old)
     desk.run("octocat/hello#7", "mona/hello#7", "gone#1", "--clear")
     assert desk.saved() == {}
 

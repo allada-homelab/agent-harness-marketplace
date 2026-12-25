@@ -468,7 +468,7 @@ def current(now, state=None):
     # The repos that a PR without an owner in its name can be in.
     links = names.PULL.findall("\n".join([text, *(said for _, said, _ in sessions), *(queue["prs"] if queue else ())]))
     where = {*repos, *(repo for repo, _ in links), *(repo for repo in mine.patterns() if "*" not in repo)}
-    paused_all = pauses.load(known, repos)
+    paused_all = pauses.load(known, repos, [pr["url"] for pr in prs.values()])
     active = pauses.active(paused_all, now)
     order = focus_order(text, known, repos)
     ready, asks, stalled, agents, waiting = [], [], [], [], []   # asks: (rank, order index or None, row)

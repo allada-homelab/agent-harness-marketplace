@@ -400,7 +400,8 @@ def watch(argv, once, parent, same):
         missing = {url: row for url, row in {**seen, **before}.items() if url not in after}
         gone = left(missing, seen)
         every = {*gone, *after}
-        paused = pauses.load(items.known(), {names.PULL.match(url)[1] for url in every})
+        unsure = missing.keys() - gone.keys()
+        paused = pauses.load(items.known(), {names.PULL.match(url)[1] for url in every}, {*after, *unsure})
         aside = pauses.active(paused, now)
         pending, untold = {}, set()   # `untold`: whose change waits for the end of a pause or for the digest
         for url in sorted(every, key=in_order):
@@ -414,7 +415,6 @@ def watch(argv, once, parent, same):
         lines, silent = found(now, marks["awake"])
         holds = {**clock, **ended(paused, now), **lines}
         fired = {i for i in fired if i in holds or i.split(" ")[0] in silent}
-        unsure = missing.keys() - gone.keys()
         due = [i for i, line in holds.items() if line and i not in fired and not (unsure and i.startswith("owed "))]
         told = []
         if quiet.digest_due(now, last, marks.get("quiet"), marks.get("digest", 0)):

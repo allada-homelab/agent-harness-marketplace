@@ -412,6 +412,16 @@ def test_a_pause_that_ended_asks_what_now_and_hides_nothing(busy):
     assert where(out, "hello#2") == ["stalled"]
 
 
+def test_a_pause_of_what_is_over_is_no_row_and_holds_nothing(board):
+    """hello#7 has merged, and EX-1 is done. What waited for the pull request may start, long before the pause ends."""
+    board.items(EX_2=picked(), done=["EX-1"])
+    board.pauses(**{"octocat/hello#7": (DAY, "search work"), "EX-1": (-HOUR, "search work")})
+    board.user("## Focus order\n\n- EX-2 the export [after hello#7]\n")
+    out = board()
+    assert out["focus"] == [] and out["folds"] == []
+    assert of(get(out["next"], "EX-2"), "what", "tags") == ("ready to start", ["ready"])
+
+
 def test_a_mistake_in_user_md_costs_only_its_own_line(board):
     board.items(EX_1=picked(), EX_2=picked(), EX_3=picked(), EX_4=picked(), EX_5=picked(), EX_6=picked(),
                 EX_7=picked(), EX_8=picked(), EX_9=picked())

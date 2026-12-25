@@ -494,6 +494,26 @@ def test_a_pause_that_is_over_hushes_nothing_and_is_asked_about(desk):
     assert desk.look("--once") == LOOK
 
 
+def test_a_pause_of_what_is_over_ends_without_a_word(desk):
+    desk.listed(EX_12={"title": "a"})
+    desk.open[1] = desk.pr(8, body="Fixes EX-12")
+    desk.look()
+    desk.gone = {f"{HELLO}/8": desk.pr(8, body="Fixes EX-12", state="MERGED")}
+    desk.open.pop()
+    desk.paused(hello_8=NOW - MIN, **{"EX-12": NOW - MIN})
+    assert desk.look() == [f"hello#8 merged (EX-12): Say hello {HELLO}/8"]
+
+
+def test_the_end_of_a_pause_is_asked_about_once_also_when_a_look_misses_its_pull_request(desk):
+    desk.look()
+    desk.paused(hello_8=NOW - MIN)
+    assert desk.look() == ["timer due: the pause of hello#8 ended 12-24: resume, extend or clear it"]
+    desk.gone = {f"{HELLO}/8": desk.open.pop()}
+    assert desk.look("--once") == ["nothing new (1 open PRs)"]
+    desk.open.append(desk.pr(8, **DRAFT))
+    assert desk.look("--once") == LOOK
+
+
 def test_what_changed_during_a_pause_is_told_when_the_user_ends_it_early(desk):
     """Other lines were told meanwhile, and a look that found nothing new."""
     desk.look()

@@ -1,12 +1,14 @@
 """Pauses: items and pull requests (PRs) that the user put aside until a date.
 
 While a pause holds, the watcher says nothing about them, the sidebar folds them into one line, and nobody takes a step
-on them. Once its date has come, the user is asked to resume, extend or clear it, until they do.
+on them. Once its date has come, the user is asked to resume, extend or clear it, until they do. A pause of what is
+over, an item that is done or a PR that is open no more, holds nothing and asks nothing.
 
 pauses.json holds {name: {"status": "paused", "until": <epoch seconds>, "note", "set": <when, in epoch seconds>}}. Only
 this file writes it. An item's name is its key. A PR's always has its owner, `octocat/hello#7`: what the lists show as
 `hello#7` today may need it tomorrow. `load` gives the names that they show now."""
 import argparse
+import re
 import time
 from datetime import datetime
 
@@ -30,9 +32,16 @@ def kept(repos):
     return out
 
 
-def load(known, repos):
-    """{name: its pause}, each name as the lists show it now. `known`: the items; `repos`: those of the listed PRs."""
-    return {shown(name, known, repos): pause for name, pause in kept(repos).items()}
+def load(known, repos, urls):
+    """{name: its pause}, each name as the lists show it now, but for what is over. `known`: the items; `repos`: those
+    of the listed PRs; `urls`: the open ones."""
+    still_open = {names.full(url) for url in urls}
+
+    def over(name):
+        if name in known:
+            return not known[name] or known[name].get("done", False)
+        return bool(re.fullmatch(names.PULL_NAME, name)) and name not in still_open
+    return {shown(name, known, repos): pause for name, pause in kept(repos).items() if not over(name)}
 
 
 def shown(name, known, repos):
@@ -94,7 +103,7 @@ def main(argv):
             pauses[name] = {"status": "paused", "until": round(until), "note": a.note, "set": round(now)}
     if a.names:
         store.save(store.PAUSES(), pauses)
-    for name, pause in sorted(load(known, repos).items()):
+    for name, pause in sorted((shown(name, known, repos), pause) for name, pause in pauses.items()):
         state = "active" if pause["until"] > now else "OVER: resume, extend or clear it"
         print(f"{name} {pause['status']} until {ends(pause['until'])} ({state})"
               f"{': ' + pause['note'] if pause['note'] else ''}")

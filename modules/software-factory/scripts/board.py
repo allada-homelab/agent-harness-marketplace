@@ -122,7 +122,7 @@ def text(now):
     repos = {pr["repo"] for pr in prs}
     claims, on_branch, nobody_knows = at_work(now, known, repos)
     on_hold = holds({**known, **{pr["ref"]: pr for pr in prs}}, repos)
-    paused = pauses.load(known, repos)
+    paused = pauses.load(known, repos, [pr["url"] for pr in prs])
 
     def on(linked, key=""):
         """' · <session>' for the one at work on this item or these PRs, or ''."""
