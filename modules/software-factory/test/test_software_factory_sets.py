@@ -1,0 +1,219 @@
+"""scripts/sets.py: the sessions open on this computer, who is at work on a PR, what a merge would bring along."""
+import json
+import os
+import subprocess
+import sys
+from datetime import UTC, datetime
+from types import SimpleNamespace
+
+import pytest
+
+LINK, OTHER = "session_01Example", "session_02Example"
+
+
+@pytest.fixture
+def sets(load):
+    return load("sets")
+
+
+@pytest.fixture
+def session(world):
+    """session("k3s upgrade", status="busy"): writes the file that Claude Code keeps for an open session."""
+    def make(name="k3s upgrade", file="1", **over):
+        noted = {"pid": os.getpid(), "bridgeSessionId": LINK, "name": name, "status": "idle", **over}
+        noted = {k: v for k, v in noted.items() if v is not None}
+        (world.claude / "sessions" / f"{file}.json").write_text(json.dumps(noted))
+    return make
+
+
+@pytest.fixture
+def ago(world):
+    """ago(4): the time four minutes before now, as GitHub writes it."""
+    return lambda minutes: datetime.fromtimestamp(world.now - 60 * minutes, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# --- sessions
+
+def test_an_open_session_is_found_under_its_link_id(sets, session):
+    session("k3s upgrade", status="busy")
+    session("notes", file="2", bridgeSessionId=OTHER)
+    assert sets.sessions() == {LINK: {"name": "k3s upgrade", "busy": True, "here": False},
+                               OTHER: {"name": "notes", "busy": False, "here": False}}
+
+
+@pytest.mark.parametrize("status, busy", [("idle", False), ("busy", True), ("waiting", True), ("shell", True),
+                                          (None, True)])
+def test_only_an_idle_session_is_not_busy(sets, session, status, busy):
+    """`waiting`: for the user's answer in the middle of its work; `shell`: a command it started still runs."""
+    session(status=status)
+    assert sets.sessions()[LINK]["busy"] is busy
+
+
+def test_the_session_the_list_is_shown_in_is_marked(sets, session, monkeypatch):
+    session()
+    session(file="2", bridgeSessionId=OTHER)
+    monkeypatch.setenv("CLAUDE_CODE_BRIDGE_SESSION_ID", LINK)
+    assert {link: one["here"] for link, one in sets.sessions().items()} == {LINK: True, OTHER: False}
+
+
+def test_a_session_whose_program_has_ended_is_not_open(sets, session):
+    ended = subprocess.Popen([sys.executable, "-c", ""])
+    ended.wait()
+    session(status="busy", pid=ended.pid)
+    assert sets.sessions() == {}
+
+
+def test_a_session_without_a_link_can_have_made_no_pr(sets, session):
+    session(bridgeSessionId=None)
+    assert sets.sessions() == {}
+
+
+def test_a_session_without_a_name_is_called_by_its_link(sets, session):
+    session(name=None)
+    assert sets.sessions()[LINK]["name"] == LINK
+
+
+def test_no_claude_code_folder_means_no_open_session(sets, world, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(world.tmp / "nowhere"))
+    assert sets.sessions() == {}
+
+
+def test_claude_codes_folder_is_in_the_home_folder_unless_told_otherwise(sets, session, world, monkeypatch):
+    session()
+    world.claude.rename(world.tmp / ".claude")
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+    assert LINK in sets.sessions()
+
+
+def test_no_other_file_there_is_opened(sets, session, world, monkeypatch):
+    session()
+    (world.claude / "sessions" / "1.abc.key").write_text("secret")
+    opened = []
+    path = type(world.claude)
+    real = path.read_text
+    monkeypatch.setattr(path, "read_text", lambda self, *a, **k: opened.append(self.name) or real(self, *a, **k))
+    sets.sessions()
+    assert opened == ["1.json"]
+
+
+@pytest.mark.parametrize("body", ["{", json.dumps({"bridgeSessionId": LINK, "status": "busy"})])
+def test_a_session_file_that_cant_be_read_is_said_not_skipped(sets, load, world, body):
+    (world.claude / "sessions" / "1.json").write_text(body)
+    with pytest.raises(load("ship").Fail) as e:
+        sets.sessions()
+    assert "sessions/1.json" in str(e.value) and "\n" not in str(e.value)
+
+
+def test_a_session_that_closes_while_the_folder_is_read_is_not_open(sets, session, world):
+    session()
+    (world.claude / "sessions" / "2.json").symlink_to(world.tmp / "gone")
+    assert list(sets.sessions()) == [LINK]
+
+
+# --- at_work
+
+def opened(busy=False, here=False):
+    return {LINK: {"name": "k3s upgrade", "busy": busy, "here": here}}
+
+
+def test_a_busy_session_is_on_its_prs_however_old_their_last_push_is(sets, pr, ago, world):
+    old = pr(session=LINK, pushed=ago(5000), createdAt=ago(5000))
+    assert sets.at_work(old, [old], opened(busy=True), world.now) == 'session "k3s upgrade" is on it'
+    assert sets.at_work(old, [old], opened(), world.now) == ""
+
+
+def test_a_busy_session_is_not_on_the_prs_of_others(sets, pr, ago, world):
+    for link in (OTHER, None):
+        one = pr(session=link, pushed=ago(60), createdAt=ago(60))
+        assert sets.at_work(one, [one], opened(busy=True), world.now) == ""
+
+
+@pytest.mark.parametrize("minutes, said", [
+    (0.5, "pushed less than a minute ago"), (1, "pushed 1 minute ago"), (4, "pushed 4 minutes ago"),
+    (14.9, "pushed 14 minutes ago"), (15, "")])
+def test_a_pr_was_pushed_in_the_last_15_minutes(sets, pr, ago, world, minutes, said):
+    """Also from another computer: its session is not among the open ones here."""
+    one = pr(session=LINK, pushed=ago(minutes), createdAt=ago(5000))
+    assert sets.at_work(one, [one], {}, world.now) == said
+
+
+def test_opening_a_pr_counts_like_a_push(sets, pr, ago, world):
+    one = pr(session=LINK, pushed=ago(300), createdAt=ago(4))
+    assert sets.at_work(one, [one], {}, world.now) == "opened 4 minutes ago"
+
+
+def test_a_push_to_one_pr_of_a_session_counts_for_all_of_them(sets, pr, ago, world):
+    quiet = pr(7, session=LINK, pushed=ago(300), createdAt=ago(300))
+    fresh = pr(8, session=LINK, pushed=ago(4), createdAt=ago(300))
+    other = pr(9, session=OTHER, pushed=ago(300), createdAt=ago(300))
+    prs = [quiet, fresh, other]
+    assert [sets.at_work(p, prs, {}, world.now) for p in prs] == ["hello#8 was pushed 4 minutes ago"] * 2 + [""]
+
+
+def test_a_pr_without_a_link_goes_by_its_own_push_alone(sets, pr, ago, world):
+    pushed = pr(7, pushed=ago(4), createdAt=ago(300))
+    quiet = pr(8, pushed=ago(300), createdAt=ago(4))
+    assert [sets.at_work(p, [pushed, quiet], {}, world.now) for p in (pushed, quiet)] == ["pushed 4 minutes ago", ""]
+
+
+def test_the_session_the_list_is_shown_in_is_never_at_work(sets, pr, ago, world):
+    one = pr(session=LINK, pushed=ago(1), createdAt=ago(1))
+    assert sets.at_work(one, [one], opened(busy=True, here=True), world.now) == ""
+
+
+# --- brings
+
+def test_a_pr_brings_the_open_one_it_is_built_on_and_not_the_other_way_round(sets, pr):
+    below, above = pr(7, shas=["a", "b"]), pr(8, shas=["a", "b", "c"])
+    apart, merged = pr(9, shas=["d"]), pr(6, shas=["a"], state="MERGED")
+    prs = [merged, below, above, apart]
+    assert [sets.brings(p, prs) for p in (below, above, apart)] == [[], ["hello#7"], []]
+
+
+def test_a_pr_brings_a_newer_one_that_was_joined_into_it(sets, pr):
+    train, part = pr(7, shas=["x", "a", "b", "joined"]), pr(8, shas=["a", "b"])
+    assert sets.brings(train, [train, part]) == ["hello#8"] and sets.brings(part, [train, part]) == []
+
+
+def test_a_pr_brings_part_of_one_that_went_on_after_it_was_joined(sets, pr):
+    """Commits alone don't say whose the shared ones are, so each says it lands some of the other's."""
+    train, part = pr(7, shas=["x", "a", "joined"]), pr(8, shas=["a", "b"])
+    assert sets.brings(train, [train, part]) == ["hello#8"] and sets.brings(part, [train, part]) == ["hello#7"]
+
+
+def test_two_prs_built_on_the_same_third_one_bring_that_one_alone(sets, pr):
+    below, one, two = pr(7, shas=["a", "b"]), pr(8, shas=["a", "b", "c"]), pr(9, shas=["a", "b", "d"])
+    assert [sets.brings(p, [below, one, two]) for p in (below, one, two)] == [[], ["hello#7"], ["hello#7"]]
+
+
+def test_a_pr_without_commits_of_its_own_comes_with_nobody(sets, pr):
+    empty, one = pr(7, shas=[]), pr(8, shas=["a"])
+    assert sets.brings(one, [empty, one]) == [] and sets.brings(empty, [empty, one]) == []
+
+
+def test_two_prs_with_the_same_commits_bring_each_other(sets, pr):
+    one, two = pr(7, shas=["a"]), pr(8, shas=["a"])
+    assert sets.brings(one, [one, two]) == ["hello#8"] and sets.brings(two, [one, two]) == ["hello#7"]
+
+
+def test_a_pr_that_aims_at_another_branch_brings_nothing(sets, pr):
+    below = pr(7, shas=["a"])
+    above = pr(8, shas=["a", "b"], baseRefName="feat/7", onto="hello#7")
+    assert sets.brings(above, [below, above]) == []
+
+
+def test_a_copy_of_the_repo_is_another_repo(sets, pr):
+    here, copy = pr(7, shas=["a", "b"]), pr(3, repo="example/hello", shas=["a"])
+    assert sets.brings(here, [here, copy]) == []
+
+
+# --- left_alone and hidden
+
+@pytest.mark.parametrize("which, field", [("left_alone", "leave"), ("hidden", "hide")])
+def test_a_pr_is_named_by_the_end_of_its_first_authors_name_or_by_its_repo(sets, pr, which, field):
+    asked, other = getattr(sets, which), {"leave": "hide", "hide": "leave"}[field]
+    mine = SimpleNamespace(**{field: ("(my-bot)", "octocat/notes"), other: ("Octo Cat", "octocat/hello")})
+    assert asked(pr(first_author="Octo Cat (my-bot)"), mine)
+    assert asked(pr(repo="Octocat/Notes"), mine)
+    assert not asked(pr(first_author="(my-bot) Octo Cat", last_author="Octo Cat (my-bot)"), mine)
+    assert not asked(pr(), SimpleNamespace(leave=(), hide=()))

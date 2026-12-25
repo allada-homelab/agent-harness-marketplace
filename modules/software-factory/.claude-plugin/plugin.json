@@ -1,0 +1,10 @@
+{
+  "name": "software-factory",
+  "version": "0.1.0",
+  "description": "Every open pull request of yours in one list, with what each one lacks, and one answer lands the ones you pick. What is special about a repo, an account or a computer is a settings file, and you change it by saying what you want.",
+  "author": {
+    "name": "David Allada",
+    "email": "davidanilallada@gmail.com"
+  },
+  "license": "MIT"
+}

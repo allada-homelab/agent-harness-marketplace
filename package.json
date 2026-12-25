@@ -19,7 +19,8 @@
       "!modules/dual-agent-pr-review/**",
       "!modules/best-practices-maintainer/**",
       "!modules/local-workers/**",
-      "!modules/mega-run/**"
+      "!modules/mega-run/**",
+      "!modules/software-factory/**"
     ]
   },
   "scripts": {

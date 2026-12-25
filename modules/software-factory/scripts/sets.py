@@ -1,0 +1,93 @@
+"""Which pull requests (PRs) belong together: the Claude Code sessions open on this computer, who is at work on a PR,
+which other PRs its merge would land too, and which PRs the settings leave alone or hide."""
+import json
+import os
+from datetime import datetime
+from pathlib import Path
+
+import ship
+from settings import fits
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except OSError:   # "not permitted" too: that number belongs to another user's program now
+        return False
+    return True
+
+
+def sessions():
+    """{link id: {"name", "busy", "here"}} of the sessions open on this computer. The link id is what Claude Code writes
+    into the text of a PR; `here` is the session this runs in. Raises ship.Fail."""
+    found = {}
+    folder = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "sessions"
+    for path in folder.glob("*.json"):   # keys lie beside them: open nothing else
+        try:
+            one = json.loads(path.read_text())
+            alive = _alive(one["pid"])
+        except FileNotFoundError:   # closed since the folder was read
+            continue
+        except (OSError, ValueError, KeyError) as e:
+            raise ship.Fail(f"can't tell which Claude Code sessions are open: {path} can't be read ({e}). Try again; "
+                            "if that doesn't help, delete that file") from e
+        link = one.get("bridgeSessionId")
+        if link and alive:
+            # Besides `idle` and `busy` there are `waiting` (for the user, in the middle of its work) and `shell` (a
+            # command still runs, such as one that watches a PR).
+            found[link] = {"name": one.get("name") or link, "busy": one.get("status") != "idle",
+                           "here": link == os.environ.get("CLAUDE_CODE_BRIDGE_SESSION_ID")}
+    return found
+
+
+def at_work(pr, prs, open_sessions, now):
+    """Why somebody still seems to be at work on `pr`, in words, or "". `prs` is the whole list, with `pr` in it."""
+    link = pr["session"]
+    its = open_sessions.get(link, {"busy": False, "here": False})
+    if its["here"]:
+        return ""
+    if its["busy"]:
+        return f'session "{its["name"]}" is on it'
+    if link:   # also a session on another computer, which only GitHub shows
+        together = [p for p in prs if p["session"] == link]
+        opened = [(p["createdAt"], "opened", p["ref"]) for p in together]
+        pushed = [(p["pushed"], "pushed", p["ref"]) for p in together]
+        at, what, ref = max(opened + pushed)
+        if len(together) > 1:
+            what = f"{ref} was {what}"
+    else:
+        at, what = pr["pushed"], "pushed"
+    minutes = int((now - datetime.fromisoformat(at).timestamp()) // 60)
+    if minutes >= 15:
+        return ""
+    ago = "less than a minute" if minutes < 1 else "1 minute" if minutes == 1 else f"{minutes} minutes"
+    return f"{what} {ago} ago"
+
+
+def brings(pr, prs):
+    """Refs of the other open PRs whose commits a merge of `pr` would land too, all of them or some. A PR that lies
+    whole inside another one brings nothing of it. When each has commits of its own beside the shared ones, both name
+    the other: nothing here says whose the shared ones are."""
+    if pr["baseRefName"] != pr["default"]:
+        return []
+    mine = set(pr["shas"])
+    others = [(other["ref"], set(other["shas"])) for other in prs if other["url"] != pr["url"]
+              and other["repo"] == pr["repo"] and other["state"] == "OPEN" and other["shas"]]
+    # Two PRs built on the same third one share only the commits of that one, and it is named already.
+    rest = mine.difference(*(theirs for _, theirs in others if theirs <= mine))
+    return [ref for ref, theirs in others if theirs <= mine or (theirs & rest and not mine < theirs)]
+
+
+def _named(pr, entries):
+    """Is `pr` meant by one of `entries`: the end of its first commit's author name, or its repo?"""
+    return pr["first_author"].endswith(entries) or fits(pr["repo"], entries)
+
+
+def left_alone(pr, settings):
+    """Shown, but never offered."""
+    return _named(pr, settings.leave)
+
+
+def hidden(pr, settings):
+    """Not shown, only counted."""
+    return _named(pr, settings.hide)

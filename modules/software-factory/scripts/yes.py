@@ -1,0 +1,351 @@
+"""The user's yes to a list: which pull requests (PRs) their words name, what changed since they saw them, the commands
+that land the rest, and what they have to be asked first.
+
+It lands nothing itself. A yes covers what the list showed and no more: not a deploy, not another PR that comes along,
+not a commit that is newer than the list. What it doesn't cover is asked, and whatever needs that PR waits with it."""
+import json
+import os
+import re
+from typing import NamedTuple
+
+import facts
+import my_prs
+import rows
+import sets
+import settings
+import ship
+
+URL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)(?:[/?#].*)?", re.I)
+NAME = re.compile(r"((?:[\w.-]+/)?[\w.-]+)#(\d+)")
+FORMS = "Name a row (4), rows (1-4), a pull request (hello#7), its URL, or `green`"
+ON_A_NEW_LIST = "to land it as it is now, name it on a new list"
+
+
+class Landing(NamedTuple):
+    url: str
+    ref: str
+    repo: str
+    sha: str                 # the commit the list showed: pr-flow lands no other
+    after: tuple[str, ...]   # refs that must have landed before this one is tried
+    at_work: str             # why somebody still seems to be at work on it, or ""
+
+
+class Answer(NamedTuple):
+    said: str
+    yes: list[str]                 # refs, as `deploy`
+    deploy: list[str]
+    lands: list[Landing]
+    asks: list[tuple[str, str]]    # (ref, what is asked)
+    cannot: list[tuple[str, str]]  # (ref, why not)
+    left: list[tuple[str, str]]    # (ref, why "the green ones" does not cover it)
+
+
+def chosen(words, listed):
+    """The URLs that these words name. A word that names nothing on the list raises ship.Fail: a yes that is understood
+    in part is misunderstood."""
+    found = set()
+    for word in words:
+        if word == "green":
+            found |= {url for url, pr in listed.items() if pr["ok"]}
+        elif m := re.fullmatch(r"(\d+)(?:-(\d+))?", word):
+            first, last = int(m[1]), int(m[2] or m[1])
+            numbers = {pr["row"] for pr in listed.values()}
+            if first > last or not {first, last} <= numbers:
+                raise ship.Fail(f"{word} is not on the list, whose last row is {max(numbers, default=0)}")
+            found |= {url for url, pr in listed.items() if first <= pr["row"] <= last}
+        elif m := URL.fullmatch(word) or NAME.fullmatch(word):
+            found.add(named(word, m[1].lower(), m[2], listed))
+        elif word.startswith("#"):
+            raise ship.Fail(f"{word} alone could be in any repo. {FORMS}")
+        else:
+            raise ship.Fail(f"can't read {word!r}. {FORMS}")
+    return found
+
+
+def swept(words, listed):
+    """The URLs of drafts that only a range names: the user may not have noticed them, let alone read them. Those under
+    "Finished drafts" are meant when the range begins or ends there."""
+    section = {pr["row"]: pr["section"] for pr in listed.values()}
+    found, meant = set(), set()
+    for word in words:
+        m = re.fullmatch(r"(\d+)-(\d+)", word)
+        among = m and "drafts" in (section[int(m[1])], section[int(m[2])])
+        for url in chosen([word], listed):
+            fine = not m or not listed[url]["draft"] or among and listed[url]["section"] == "drafts"
+            (meant if fine else found).add(url)
+    return found - meant
+
+
+def named(word, repo, number, listed):
+    """The URL of the one listed PR with this number in this repo, whose owner may be left out."""
+    fit = [url for url in listed if f"/{url.lower()}".endswith(f"/{repo}/pull/{number}")]
+    if not fit:
+        raise ship.Fail(f"{word} is not on the list. {FORMS}")
+    if len(fit) > 1:
+        raise ship.Fail(f"{word} could be {' or '.join(listed[url]['ref'] for url in fit)}")
+    return fit[0]
+
+
+def sister(url, ref):
+    """The URL of the PR `ref` in the same repo as `url`."""
+    return f"{url.rpartition('/')[0]}/{ref.rpartition('#')[2]}"
+
+
+def words_for(refs):
+    """hello#7, hello#8 and hello#9"""
+    return " and ".join(filter(None, (", ".join(refs[:-1]), refs[-1])))
+
+
+def missing(pr, its):
+    """What stands between a PR and its merge, whatever the user says, or ""."""
+    if pr["state"] != "OPEN":
+        return f"it was {pr['state'].lower()} meanwhile"
+    action = my_prs.next_action(pr, its)
+    if pr["isDraft"] and action.who == "you":
+        # Naming a draft takes it out of draft, so what counts is what it lacks after that.
+        action = my_prs.next_action({**pr, "isDraft": False}, its)
+    return "" if action.step == "merge" else action.action
+
+
+def from_the_default_branch(title, pr):
+    """Is this the title git or GitHub gives a merge of the repo's default branch?"""
+    main, repo = re.escape(pr["default"]), re.escape(pr["repo"])
+    merged = rf"remote-tracking branch '(origin|upstream)/{main}'|branch '{main}'( of \S+[:/]{repo})?"
+    return re.fullmatch(rf"Merge ({merged})( into \S+)?", title)
+
+
+def changed(seen, pr):
+    """What was pushed since the list, in words, or "" when that is at most the default branch. This trusts the titles
+    of the commits. pr-flow doesn't: it gets the commit the list showed, and lands nothing when the files disagree."""
+    if pr["headRefOid"] == seen["sha"]:
+        return ""
+    commits = [node["commit"] for node in pr["history"]["nodes"]]
+    place = next((i for i, c in enumerate(commits) if c["oid"] == seen["sha"]), len(commits))
+    later = commits[place + 1:]
+    own = [c for c in later if not from_the_default_branch(c["messageHeadline"], pr)]
+    if later and not own:
+        return ""
+    what = f"its commits were replaced, the last one is by {pr['last_author']}"
+    if own:
+        authors = dict.fromkeys((c["author"] or {}).get("name") or "somebody" for c in own)
+        what = f"{len(own)} commit{'s' if len(own) > 1 else ''} by {' and '.join(authors)}"
+    compare = f"https://github.com/{pr['repo']}/compare/{seen['sha']}...{pr['headRefOid']}"
+    return f"changed since you saw it: {what}. See {compare} ({ON_A_NEW_LIST})"
+
+
+def in_order(urls, needs):
+    """Those that others need come first. Of two that need each other, the first on the list does."""
+    left, done = list(urls), []
+    while left:
+        ready = [url for url in left if not set(needs[url]) & set(left)] or left
+        done.append(ready[0])
+        left.remove(ready[0])
+    return done
+
+
+class Check:
+    """The PRs of one yes against GitHub now. Each ends in one of `lands` (in their order), `asks` ({url: what is
+    asked}) or `cannot` ({url: why not}). `needs`: which others of this yes have to land before one."""
+
+    def __init__(self, wanted, agreed, unsaid, listed, known, mine):
+        self.wanted, self.agreed, self.unsaid = wanted, agreed, unsaid
+        self.listed, self.known, self.mine = listed, known, mine
+        self.open = still_open(known)
+        self.names = {url: pr["ref"] for prs in (known, listed) for url, pr in prs.items()}
+        self.lands, self.asks, self.cannot, self.needs = [], {}, {}, {}
+        for url in wanted:
+            self.judge(url)
+        self.hold_back()
+        self.lands = in_order(self.lands, self.needs)
+
+    def judge(self, url):
+        pr = self.known.get(url)
+        if not pr:
+            self.cannot[url] = "GitHub no longer shows it"
+            return
+        its = facts.of(pr["repo"], self.mine, pr["marker"])
+        if lacks := missing(pr, its):
+            self.cannot[url] = lacks
+            return
+        along, below = self.along(url), self.below(pr)
+        self.needs[url] = [other for other in (*along, below) if other in self.wanted]
+        if asks := [*self.about_itself(url, its), *self.about_others(pr, along, below)]:
+            self.asks[url] = asks
+        else:
+            self.lands.append(url)
+
+    def along(self, url):
+        """The PRs whose commits this one lands too: those the list named, because its commits are still those even when
+        the other PR was rewritten, and those that come along only now. Not what has merged meanwhile."""
+        urls = {pr["ref"]: other for other, pr in self.open.items()}
+        now = [urls[ref] for ref in sets.brings(self.known[url], list(self.open.values()))]
+        found = dict.fromkeys([*(sister(url, ref) for ref in self.listed[url]["brings"]), *now])
+        return [other for other in found if self.known[other]["state"] != "MERGED"]
+
+    def below(self, pr):
+        """The URL of the open PR whose branch this one aims at, or None."""
+        if pr["baseRefName"] == pr["default"]:
+            return None
+        return next((url for url, other in self.open.items() if other["ref"] == pr["onto"]), None)
+
+    def about_itself(self, url, its):
+        """What the list did not show about this PR, and what a yes to it has to name."""
+        pr, seen = self.known[url], self.listed[url]
+        if url in self.unsaid:
+            yield "a draft, which your range took along: if you have read it, name it by itself"
+        if change := changed(seen, pr):
+            yield change
+        if pr["isDraft"] and not seen["draft"]:
+            yield f"it was made a draft again after you saw it ({ON_A_NEW_LIST})"
+        if new := [note for note in pr["approval"] if note not in seen["approval"]]:
+            yield f"first read {'; '.join(new)}, which the list did not show ({ON_A_NEW_LIST})"
+        merged = {other["headRefName"] for other in self.known.values() if other["state"] == "MERGED"}
+        if pr["baseRefName"] == pr["default"] and seen["base"] not in {pr["default"], *merged}:
+            yield (f'it aimed at branch "{seen["base"]}" when you saw it, and at {pr["default"]} now, so it lands what that '
+                   f"branch holds too ({ON_A_NEW_LIST})")
+        general = [m.text for m in self.mine.mistakes if m.repos is None or settings.fits(pr["repo"], m.repos)]
+        if wrong := general + its["wrong"]:
+            yield f"your settings have a mistake about its repo, mend it first: {wrong[0]}"
+        deploys = rows.deploys(pr, its["deploys"])
+        if deploys and url not in self.agreed:
+            # Not its row: a new list may have been shown before they answer, and there another one has that number.
+            yield f'its merge deploys: {words_for(deploys)}. Say "deploy {seen["ref"]}"'
+
+    def about_others(self, pr, along, below):
+        """The PRs that would land with this one, and the branch it would land in."""
+        closed = [url for url in along if url not in self.open]
+        if closed:
+            yield f"it holds the commits of {self.refs(closed)}, which was closed without a merge ({ON_A_NEW_LIST})"
+        more = [url for url in along if url not in closed and url not in self.wanted]
+        if more:
+            every = {1: "Both", 2: "All three"}.get(len(more), f"All {len(more) + 1}")
+            unseen = [f" ({self.refs([url])} is not on this list, it is old or hidden by your settings: {url})"
+                      for url in more if url not in self.listed]
+            yield f"It brings {self.refs(more)}. {every}?{''.join(unseen)}"
+        if below:
+            if below not in self.wanted:
+                yield f"it can land only after {self.refs([below])}: name both"
+        elif pr["onto"]:
+            yield (f"it can land only after {pr['onto']}, which is not on this list, it is old or hidden by your settings: "
+                   f"{sister(pr['url'], pr['onto'])}")
+        elif pr["baseRefName"] != pr["default"]:
+            yield (f'it aims at branch "{pr["baseRefName"]}", not {pr["default"]}: change that on GitHub and name it '
+                   "on a new list, or merge it on GitHub yourself")
+
+    def hold_back(self):
+        """Takes out what would land another PR of this yes that doesn't land, or would land in that one's branch."""
+        while held := next(((url, other) for url in self.lands for other in self.needs[url]
+                            if other not in self.lands), None):
+            url, other = held
+            self.lands.remove(url)
+            why = f"it brings or builds on {self.refs([other])}"
+            if other in self.asks:
+                self.asks[url] = [f"{why}, which asks you something first"]
+            else:
+                self.cannot[url] = f"{why}, which can't land now"
+
+    def refs(self, urls):
+        return words_for([self.names[url] for url in urls])
+
+
+def still_open(known):
+    return {url: pr for url, pr in known.items() if pr["state"] == "OPEN"}
+
+
+def left_out(listed, known, green, now):
+    """{url: why "the green ones" does not cover it}: what the list did not call green, though it needs nothing but the
+    user, and what somebody has been at work on since."""
+    could = {pr["ref"] for pr in listed.values() if pr["section"] == "merge"}
+    left = {}
+    for url, pr in listed.items():
+        if pr["section"] in ("merge", "drafts") and not pr["ok"]:
+            more = [ref for ref in pr["brings"] if ref not in could]
+            left[url] = ("a draft" if pr["draft"] else pr["at_work"] or ("no review" if pr["no_review"] else "")
+                         or (f"brings {words_for(more)}" if more else "")
+                         or "your settings have a mistake about its repo")
+    others, sessions = still_open(known), sets.sessions()
+    for url in green & others.keys():
+        if busy := sets.at_work(others[url], list(others.values()), sessions, now):
+            left[url] = busy
+    return left
+
+
+def read(words, but, deploy, said, now):
+    """What lands, what is asked first and what can't land. Raises ship.Fail when the answer or GitHub can't be read."""
+    if not said.strip():
+        raise ship.Fail("--said takes the user's own words: without them there is no yes")
+    shown = rows.shown()
+    if shown is None:
+        raise ship.Fail("No list was shown in this session. Run: software-factory list")
+    listed = {pr["url"]: {**pr, "row": row["n"], "section": row["section"]}
+              for row in shown for pr in row["prs"]}
+    one_by_one, out = chosen([word for word in words if word != "green"], listed), chosen(but, listed)
+    green = chosen(["green"] if "green" in words else [], listed)
+    agreed = chosen(deploy, listed)
+    if stray := [pr["ref"] for url, pr in listed.items() if url in agreed - one_by_one - green]:
+        raise ship.Fail(f"{words_for(stray)} is named for its deploy, but not to land")
+
+    # A PR can bring along any other of its repo, also one that the list only named.
+    repos = {url.rpartition("/")[0] for url in (one_by_one | green) - out}
+    near = [url for url in listed if url.rpartition("/")[0] in repos]
+    mine = settings.load()
+    brought = [sister(url, ref) for url in near for ref in listed[url]["brings"]]
+    known = my_prs.reread(list(dict.fromkeys(near + brought))) if near else {}
+    left = left_out(listed, known, green, now) if "green" in words else {}
+    wanted = [url for url in listed if url not in out and (url in one_by_one or url in green and url not in left)]
+
+    unsaid = swept([word for word in words if word != "green"], listed)
+    check = Check(wanted, agreed, unsaid, listed, known, mine)
+    name = {url: pr["ref"] for url, pr in listed.items()}
+    others, sessions = list(check.open.values()), sets.sessions() if check.lands else {}
+    lands = [Landing(url, name[url], known[url]["repo"], listed[url]["sha"],
+                     tuple(name[other] for other in check.lands[:place] if other in check.needs[url]),
+                     sets.at_work(known[url], others, sessions, now))
+             for place, url in enumerate(check.lands)]
+    note({"at": now, "session": os.environ.get("CLAUDE_CODE_SESSION_ID", ""), "said": said,
+          "lands": [{"url": landing.url, "sha": landing.sha} for landing in lands],
+          "deploys": [url for url in check.lands if url in agreed],
+          "asked": [url for url in wanted if url in check.asks]})
+    return Answer(said, [name[url] for url in wanted], [name[url] for url in wanted if url in agreed], lands,
+                  [(name[url], ask) for url in wanted for ask in check.asks.get(url, ())],
+                  [(name[url], check.cannot[url]) for url in wanted if url in check.cannot],
+                  [(name[url], left[url]) for url in listed if url in left.keys() - out - one_by_one])
+
+
+def note(yes):
+    with open(settings.state() / "yes.jsonl", "a") as f:
+        f.write(json.dumps(yes) + "\n")
+
+
+def by_reason(found):
+    """[(why, the refs it is said of)] of (ref, why): what holds for several stands there once."""
+    whose = {}
+    for ref, why in found:
+        whose.setdefault(why, []).append(ref)
+    return [(why, ", ".join(refs)) for why, refs in whose.items()]
+
+
+def text(answer):
+    said = " ".join(answer.said.split())
+    deploy = f"; deploy {', '.join(answer.deploy)}" if answer.deploy else ""
+    lines = [f'Understood: land {", ".join(answer.yes) or "nothing"}{deploy}.   Your words: "{said}"']
+    if answer.lands:
+        lines.append("Lands now, repos side by side, within a repo one after the other:")
+    else:
+        lines.append("Nothing lands now.")
+    for repo in dict.fromkeys(landing.repo for landing in answer.lands):
+        lines.append(f"  {repo}")
+        for landing in (one for one in answer.lands if one.repo == repo):
+            indent = "    "
+            if landing.after:
+                lines.append(f"{indent}once {words_for(landing.after)} {'have' if landing.after[1:] else 'has'} landed:")
+                indent += "  "   # only what stands further in waits for it
+            if landing.at_work:
+                lines.append(f"{indent}({landing.at_work}; you named {landing.ref} all the same)")
+            lines.append(f"{indent}pr-flow watch {landing.url} --merge --head {landing.sha}")
+    for heading, found in (("Asks you first:", answer.asks), ("Can't land now:", answer.cannot)):
+        if found:
+            lines += [heading, *(f"  {refs}  {why}" for why, refs in by_reason(found))]
+    if answer.left:
+        lines.append(f'Left out of "the green ones": {"; ".join(f"{refs} ({why})" for why, refs in by_reason(answer.left))}')
+    return "\n".join(lines)
