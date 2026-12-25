@@ -141,16 +141,28 @@ GROUP BY 1 ORDER BY chat DESC
 
 ### Where the tokens go: cost by session, model and tool
 
-Token kinds are not priced alike, so a raw sum ranks the wrong things first. Weigh them in
-**input-equivalent units**: `input + 5 × output + rate × cache_read + 2 × cache_write`. These
-are the published price ratios between token kinds. The rate of a cache read differs per model
-(0.025 for Fable 5.1 and 5.2, 0.05 for Opus and Sonnet 5.5 and 5.6, 0.1 for the others, seen
-2026-12-25): `query.py` adds it to SQL as `cache_read_rate(model)`. For a model newer than
-that, check the [price list](https://platform.claude.com/docs/en/about-claude/pricing) and the
-table at the top of `query.py`. Claude Code writes the one-hour cache
-(2×; the five-minute cache is 1.25×), and the index does not split the two. The units rank
-and compare within one model; they are not dollars, because the input price differs per model
-and per mode: a Fable 5.2 unit costs four times a Sonnet 5.6 unit.
+Token kinds and models are not priced alike, so a raw sum ranks the wrong things first. The
+recipes count in **dollars at list price**. `query.py` adds the SQL function
+`dollars(model, input, output, cache_read, cache_write)` for the tokens of one API call. Its
+prices stand in one table at the top of `query.py`, with the date they were read on the
+[price list](https://platform.claude.com/docs/en/about-claude/pricing). Give it one call at a
+time and sum the results: Haiku 5.5 costs more in a call with a prompt over 100,000 tokens.
+
+**A model that is not in the table has no price, not a price of 0.** `dollars` gives `NULL`
+for it, and `sum` skips a `NULL` without a word. So the recipes show `unknown` where nothing in
+a row has a price, and sort that first. Where a row can mix models, its `no_price` column says
+what the sum leaves out. Tell the user about both. For a new Claude model, read the price list
+and add a row to the table.
+
+What the dollars are not:
+
+- Not a bill. A subscription is not billed per token, and a discount does not show. Use them to
+  compare.
+- Not the price of the day of the call: the table holds one price per model.
+- Every cache write counts as a one-hour write (2× the input price), which is what Claude Code
+  does. The five-minute cache is 1.25×, and the index does not split the two.
+- Fast mode (twice the price) and US-only inference (1.1×) are not in the index, so such calls
+  come out too low.
 
 The index does not hold every token Claude Code spends. Background calls (titles,
 classifiers, compaction) write no message row. In one index, the message rows held 87% of
@@ -165,16 +177,16 @@ The costliest sessions, with each subagent rolled into the session that started 
 ```sql
 WITH u AS (
   SELECT s.harness, coalesce(s.parent_native_id, s.native_id) AS root, s.kind = 'subagent' AS sub,
-         coalesce(m.input_tokens, 0) + 5 * coalesce(m.output_tokens, 0)
-         + cache_read_rate(m.model) * coalesce(m.cache_read_tokens, 0)
-         + 2 * coalesce(m.cache_write_tokens, 0) AS units
+         m.model, dollars(m.model, m.input_tokens, m.output_tokens, m.cache_read_tokens,
+                          m.cache_write_tokens) AS usd
   FROM messages m JOIN sessions s ON s.id = m.session_id
   WHERE m.output_tokens IS NOT NULL AND m.ts >= ?
 )
-SELECT u.root, p.project_key, p.started_at, round(sum(units) / 1e6, 1) AS m_units,
-       round(100.0 * sum(CASE WHEN sub THEN units END) / sum(units)) AS pct_subagent
+SELECT u.root, p.project_key, p.started_at, coalesce(round(sum(usd), 2), 'unknown') AS usd,
+       round(100.0 * sum(CASE WHEN sub THEN usd END) / sum(usd)) AS pct_subagent,
+       group_concat(DISTINCT CASE WHEN usd IS NULL THEN coalesce(u.model, 'unnamed') END) AS no_price
 FROM u LEFT JOIN sessions p ON p.native_id = u.root AND p.harness = u.harness AND p.kind <> 'subagent'
-GROUP BY u.harness, u.root ORDER BY m_units DESC
+GROUP BY u.harness, u.root ORDER BY usd DESC
 ```
 
 A session's cost by model, main thread against subagents (the place to see whether
@@ -182,20 +194,20 @@ subagents run on a cheaper model):
 
 ```sql
 SELECT s.kind, m.model, count(*) AS api_calls,
-       round(sum(coalesce(m.input_tokens, 0) + 5 * coalesce(m.output_tokens, 0)
-           + cache_read_rate(m.model) * coalesce(m.cache_read_tokens, 0)
-           + 2 * coalesce(m.cache_write_tokens, 0)) / 1e6, 1)
-         AS m_units
+       coalesce(round(sum(dollars(m.model, m.input_tokens, m.output_tokens, m.cache_read_tokens,
+                                  m.cache_write_tokens)), 2), 'unknown') AS usd
 FROM messages m JOIN sessions s ON s.id = m.session_id
 WHERE m.output_tokens IS NOT NULL AND m.ts >= ?
-GROUP BY 1, 2 ORDER BY m_units DESC
+GROUP BY 1, 2 ORDER BY usd DESC
 ```
 
 **What a tool costs is not its output size.** A tool result enters the context once, as a
 cache write. After that, every API call in the session reads it from the cache again,
 until a compaction removes it. So a 4,000-token result read again by 200 later Opus 5.6 calls
-costs about 40,000 more units, on top of the 8,000-unit write. The next recipe charges each
-result as `tokens × (2 + the rate of each later call)`. The token count is an estimate of
+costs $0.16 for the reads, on top of $0.03 for the write. The next recipe charges each result
+the write at the price of the model that made the call, and a cache read at the price of each
+later call. A result with a call in that chain that has no price is not in `usd`; `no_price`
+counts them. The token count is an estimate of
 characters ÷ 4 (of an output Claude cut, only the preview: the `<full-output>` that ingest
 appended never entered the context), and the result's context ends at the next compaction
 summary (Claude only; other harnesses mark compaction differently). Each result row belongs to exactly one call
@@ -203,45 +215,56 @@ summary (Claude only; other harnesses mark compaction differently). Each result 
 
 ```sql
 -- recipe: tool-residency
-WITH seq AS (
-  SELECT m.id, m.session_id,
+WITH priced AS (  -- read_usd, write_usd: one token read from, or written to, the cache
+  SELECT *, CASE WHEN output_tokens IS NOT NULL THEN dollars(model, 0, 0, 1, 0, prompt) END AS read_usd,
+         dollars(model, 0, 0, 0, 1, prompt) AS write_usd
+  FROM (SELECT *, coalesce(input_tokens, 0) + coalesce(cache_read_tokens, 0)
+                  + coalesce(cache_write_tokens, 0) AS prompt
+        FROM messages
+        WHERE harness = 'claude'
+          AND session_id IN (SELECT session_id FROM messages WHERE ts >= ?))
+),
+seq AS (
+  SELECT m.id, m.session_id, m.write_usd,
          coalesce(nullif(instr(m.text, char(10) || char(10) || '<full-output>'), 0) - 1,
                   length(m.text)) AS chars,
          sum(m.output_tokens IS NOT NULL) OVER w AS calls_before,
-         total(CASE WHEN m.output_tokens IS NOT NULL THEN cache_read_rate(m.model) END)
-           OVER w AS rate_before,
+         total(m.read_usd) OVER w AS read_before,
+         sum(m.output_tokens IS NOT NULL AND m.read_usd IS NULL) OVER w AS unpriced_before,
          sum(m.role = 'system' AND m.text LIKE 'This session is being continued from a previous%')
            OVER w AS epoch
-  FROM messages m
-  WHERE m.harness = 'claude'
-    AND m.session_id IN (SELECT session_id FROM messages WHERE ts >= ?)
+  FROM priced m
   WINDOW w AS (PARTITION BY m.session_id ORDER BY m.ord)
 ),
-span AS (SELECT session_id, epoch, max(calls_before) AS calls_end, max(rate_before) AS rate_end
-         FROM seq GROUP BY 1, 2)
-SELECT t.name, count(*) AS calls, round(avg(r.chars) / 4) AS avg_tokens,
-       round(avg(sp.calls_end - r.calls_before)) AS avg_later_calls,
-       round(sum(r.chars / 4.0 * (2 + sp.rate_end - r.rate_before)) / 1e6, 2) AS m_units
-FROM tool_calls t
-JOIN seq r ON r.id = t.result_message_id
-JOIN span sp ON sp.session_id = r.session_id AND sp.epoch = r.epoch
-GROUP BY 1 ORDER BY m_units DESC
+span AS (SELECT session_id, epoch, max(calls_before) AS calls_end, max(read_before) AS read_end,
+                max(unpriced_before) AS unpriced_end
+         FROM seq GROUP BY 1, 2),
+result AS (
+  SELECT t.name, t.arguments, r.chars, sp.calls_end - r.calls_before AS later_calls,
+         CASE WHEN sp.unpriced_end = r.unpriced_before
+              THEN r.chars / 4.0 * (c.write_usd + sp.read_end - r.read_before) END AS usd
+  FROM tool_calls t
+  JOIN seq r ON r.id = t.result_message_id
+  JOIN seq c ON c.id = t.message_id
+  JOIN span sp ON sp.session_id = r.session_id AND sp.epoch = r.epoch
+)
+SELECT name, count(*) AS calls, round(avg(chars) / 4) AS avg_tokens,
+       round(avg(later_calls)) AS avg_later_calls,
+       coalesce(round(sum(usd), 2), 'unknown') AS usd, sum(usd IS NULL) AS no_price
+FROM result GROUP BY 1 ORDER BY usd DESC
 ```
 
 To see which targets of one tool cost the most (the files `Read` loads, the commands
-`Bash` runs, the URLs `WebFetch` gets), keep the `seq` and `span` steps above. Then
+`Bash` runs, the URLs `WebFetch` gets), keep the `WITH` steps above. Then
 replace the final `SELECT` with this one, and pass the tool name as a second parameter:
 
 ```sql
-SELECT coalesce(json_extract(t.arguments, '$.file_path'), json_extract(t.arguments, '$.url'),
-                substr(json_extract(t.arguments, '$.command'), 1, 40),
-                substr(t.arguments, 1, 60)) AS target,
-       count(*) AS calls, round(avg(r.chars) / 4) AS avg_tokens,
-       round(sum(r.chars / 4.0 * (2 + sp.rate_end - r.rate_before)) / 1e6, 2) AS m_units
-FROM tool_calls t
-JOIN seq r ON r.id = t.result_message_id
-JOIN span sp ON sp.session_id = r.session_id AND sp.epoch = r.epoch
-WHERE t.name = ? GROUP BY 1 ORDER BY m_units DESC
+SELECT coalesce(json_extract(arguments, '$.file_path'), json_extract(arguments, '$.url'),
+                substr(json_extract(arguments, '$.command'), 1, 40),
+                substr(arguments, 1, 60)) AS target,
+       count(*) AS calls, round(avg(chars) / 4) AS avg_tokens,
+       coalesce(round(sum(usd), 2), 'unknown') AS usd, sum(usd IS NULL) AS no_price
+FROM result WHERE name = ? GROUP BY 1 ORDER BY usd DESC
 ```
 
 Cost by Claude subagent type (`Explore`, `implementer`, …) and model. The type is in the
@@ -260,18 +283,17 @@ WITH spawn AS (
 ),
 cost AS (
   SELECT s.native_id, m.model,
-         coalesce(m.input_tokens, 0) + 5 * coalesce(m.output_tokens, 0)
-         + cache_read_rate(m.model) * coalesce(m.cache_read_tokens, 0)
-         + 2 * coalesce(m.cache_write_tokens, 0) AS units
+         dollars(m.model, m.input_tokens, m.output_tokens, m.cache_read_tokens,
+                 m.cache_write_tokens) AS usd
   FROM messages m JOIN sessions s ON s.id = m.session_id
   WHERE s.harness = 'claude' AND s.kind = 'subagent' AND m.output_tokens IS NOT NULL
     AND m.ts >= ?
 )
 SELECT sp.agent_type, c.model, count(DISTINCT c.native_id) AS agents,
-       round(sum(c.units) / 1e6, 1) AS m_units,
-       round(sum(c.units) / count(DISTINCT c.native_id) / 1e3) AS k_units_per_agent
+       coalesce(round(sum(c.usd), 2), 'unknown') AS usd,
+       round(sum(c.usd) / count(DISTINCT c.native_id), 2) AS usd_per_agent
 FROM cost c JOIN spawn sp ON sp.native_id = c.native_id
-GROUP BY 1, 2 ORDER BY m_units DESC
+GROUP BY 1, 2 ORDER BY usd DESC
 ```
 
 ## Schema facts that change answers

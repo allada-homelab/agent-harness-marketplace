@@ -149,6 +149,7 @@ def costed(tmp_path):
             (4, "c2", "Agent", '{"subagent_type": "Explore"}', 5),
         ],
     )
+    conn.execute("UPDATE messages SET model = 'claude-opus-5' WHERE output_tokens IS NOT NULL")
     conn.commit()
     conn.close()
     return tmp_path
@@ -163,46 +164,104 @@ def test_cost_section_has_every_recipe():
     assert len(_cost_recipes()) == 5
 
 
+def _update(dest, *statements):
+    conn = sqlite3.connect(dest / "transcripts.db")
+    for statement in statements:
+        conn.execute(statement)
+    conn.commit()
+    conn.close()
+
+
 def test_session_and_model_recipes_roll_up_subagents(costed):
     top, by_model, *_ = _cost_recipes()
-    # 4 main calls × 10 output × 5 + subagent 1M output × 5, all under the main session
-    assert _run(costed, top, "2026-01-01") == [("main-1", "proj", "2026-01-01", 5.0, 100.0)]
+    # subagent 1M output tokens at $25 + 4 main calls of 10 each, all under the main session
+    assert _run(costed, top, "2026-01-01") == [
+        ("main-1", "proj", "2026-01-01", 25.0, 100.0, None)]
     assert {r[0] for r in _run(costed, by_model, "2026-01-01")} == {"main", "subagent"}
 
 
 def test_residency_ends_at_compaction(costed):
     residency = _cost_recipes()[2]
     rows = {r[0]: r for r in _run(costed, residency, "2026-01-01")}
-    # Read result: 1M tokens × (2 write + 0.1 × 2 later calls before the compaction)
-    assert rows["Read"][3] == 2 and rows["Read"][4] == 2.2
+    # Read result: 1M tokens × ($10 write + $0.50 × 2 later calls before the compaction)
+    assert rows["Read"][3:] == (2, 11.0, 0)
 
 
-@pytest.mark.parametrize("model,rate", [
-    ("claude-fable-5-2", 0.025), ("claude-mythos-5-1", 0.025),
-    ("claude-opus-5-6", 0.05), ("us.anthropic.claude-sonnet-5-5-20260701-v1:0", 0.05),
-    ("claude-fable-5", 0.1), ("claude-opus-5-20260501", 0.1), ("claude-haiku-5-5", 0.1),
-    ("claude-sonnet-4-5", 0.1), ("other-model", 0.1), (None, 0.1),
+# One row of the price list of 2026-12-25 per expected tuple: input, output, cache hit, 1h write.
+@pytest.mark.parametrize("model,prices", [
+    ("claude-fable-5-2", (8, 40, 0.20, 16)),
+    ("claude-mythos-5-1", (10, 50, 0.25, 20)),
+    ("claude-fable-5", (10, 50, 1, 20)),
+    ("claude-opus-5-6", (4, 20, 0.20, 8)),
+    ("claude-opus-5-6[1m]", (4, 20, 0.20, 8)),
+    ("claude-opus-5-20260501", (5, 25, 0.50, 10)),
+    ("claude-opus-4-20250514", (15, 75, 1.50, 30)),
+    ("us.anthropic.claude-sonnet-5-5-20260701-v1:0", (2, 10, 0.10, 4)),
+    ("claude-sonnet-5", (2, 10, 0.20, 4)),
+    ("claude-sonnet-4-6", (3, 15, 0.30, 6)),
+    ("claude-haiku-4-5-20251001", (1, 5, 0.10, 2)),
 ])
-def test_a_cache_read_weighs_what_the_price_list_says(model, rate):
-    assert q.cache_read_rate(model) == rate
+def test_a_token_costs_what_the_price_list_says(model, prices):
+    million = 1_000_000
+    assert (q.dollars(model, million, 0, 0, 0), q.dollars(model, 0, million, 0, 0),
+            q.dollars(model, 0, 0, million, 0), q.dollars(model, 0, 0, 0, million),
+            ) == pytest.approx(prices)
 
 
-def test_every_recipe_weighs_a_cache_read_by_its_model(costed):
-    """2M cached tokens of Opus 5.5 are 0.1M units; the same of an older model 0.2M."""
-    conn = sqlite3.connect(costed / "transcripts.db")
-    conn.execute("UPDATE messages SET output_tokens = 0 WHERE output_tokens IS NOT NULL")
-    conn.execute("UPDATE messages SET cache_read_tokens = 2000000, model = 'claude-opus-5-5'"
-                 " WHERE id IN (2, 9)")
-    conn.execute("UPDATE messages SET model = 'claude-opus-5-5' WHERE id = 4")  # a later call
-    conn.commit()
-    conn.close()
+@pytest.mark.parametrize("model", [
+    "claude-opus-5-7", "claude-opus-5-6-fast", "claude-opus-50", "claude-3-5-sonnet-20241022",
+    "large-default:agent", "", None,
+])
+def test_a_model_without_a_known_price_has_none(model):
+    assert q.dollars(model, 1, 1, 1, 1) is None
+
+
+def test_a_message_claude_code_wrote_itself_is_free():
+    assert q.dollars("<synthetic>", 0, 0, 0, 0) == 0
+
+
+def test_a_long_prompt_raises_the_price_of_haiku_5_5():
+    assert q.dollars("claude-haiku-5-5", 0, 1_000_000, 100_000, 0) == pytest.approx(0.501)
+    assert q.dollars("claude-haiku-5-5", 0, 1_000_000, 100_001, 0) == pytest.approx(2.505, abs=1e-6)
+
+
+def test_every_recipe_prices_a_call_by_its_model(costed):
+    """2M cached tokens cost $0.40 on Opus 5.5 and $1 on Opus 5."""
+    _update(costed,
+            "UPDATE messages SET output_tokens = 0 WHERE output_tokens IS NOT NULL",
+            "UPDATE messages SET cache_read_tokens = 2000000 WHERE id IN (2, 9)",
+            "UPDATE messages SET model = 'claude-opus-5-5' WHERE id IN (4, 9)")
     top, by_model, residency, _, by_type = _cost_recipes()
 
-    assert _run(costed, top, "2026-01-01")[0][3] == 0.2
-    assert ("main", "claude-opus-5-5", 2, 0.1) in _run(costed, by_model, "2026-01-01")
-    assert _run(costed, by_type, "2026-01-01") == [("Explore", "claude-opus-5-5", 1, 0.1, 100.0)]
-    # Read result: 1M tokens × (2 write + one later call at 0.05 + one at 0.1)
-    assert {r[0]: r[4] for r in _run(costed, residency, "2026-01-01")}["Read"] == 2.15
+    assert _run(costed, top, "2026-01-01")[0][3] == 1.4
+    assert ("main", "claude-opus-5", 3, 1.0) in _run(costed, by_model, "2026-01-01")
+    assert _run(costed, by_type, "2026-01-01") == [("Explore", "claude-opus-5-5", 1, 0.4, 0.4)]
+    # Read result: 1M tokens × ($10 write + a later call at $0.20 + one at $0.50)
+    assert {r[0]: r[4] for r in _run(costed, residency, "2026-01-01")}["Read"] == 10.7
+
+
+def test_every_recipe_shows_a_model_without_a_price_as_unknown(costed):
+    _update(costed, "UPDATE messages SET model = 'new-model' WHERE output_tokens IS NOT NULL")
+    top, by_model, residency, drill, by_type = _cost_recipes()
+    drill = residency[: residency.index("SELECT name")] + drill
+
+    assert _run(costed, top, "2026-01-01")[0][3:] == ("unknown", None, "new-model")
+    assert [r[3] for r in _run(costed, by_model, "2026-01-01")] == ["unknown", "unknown"]
+    assert [r[4:] for r in _run(costed, residency, "2026-01-01")] == [("unknown", 1)] * 2
+    assert _run(costed, drill, "2026-01-01", "Read")[0][3:] == ("unknown", 1)
+    assert _run(costed, by_type, "2026-01-01") == [("Explore", "new-model", 1, "unknown", None)]
+
+
+def test_a_session_names_the_model_its_sum_leaves_out(costed):
+    _update(costed, "UPDATE messages SET model = 'new-model' WHERE id = 2")
+    top = _cost_recipes()[0]
+    assert _run(costed, top, "2026-01-01")[0][3:] == (25.0, 100.0, "new-model")
+
+
+def test_residency_leaves_out_a_result_that_a_model_without_a_price_read(costed):
+    _update(costed, "UPDATE messages SET model = 'new-model' WHERE id = 6")  # after both results
+    residency = _cost_recipes()[2]
+    assert [r[4:] for r in _run(costed, residency, "2026-01-01")] == [("unknown", 1)] * 2
 
 
 def test_residency_counts_only_the_preview_of_a_cut_output(costed):
@@ -221,10 +280,10 @@ def test_residency_counts_only_the_preview_of_a_cut_output(costed):
 
 def test_drill_down_reuses_the_residency_steps(costed):
     _, _, residency, drill, _ = _cost_recipes()
-    sql = residency[: residency.index("SELECT t.name")] + drill
-    assert _run(costed, sql, "2026-01-01", "Read") == [("/big.txt", 1, 1_000_000.0, 2.2)]
+    sql = residency[: residency.index("SELECT name")] + drill
+    assert _run(costed, sql, "2026-01-01", "Read") == [("/big.txt", 1, 1_000_000.0, 11.0, 0)]
 
 
 def test_agent_type_recipe_links_call_to_subagent(costed):
     by_type = _cost_recipes()[4]
-    assert _run(costed, by_type, "2026-01-01") == [("Explore", None, 1, 5.0, 5000.0)]
+    assert _run(costed, by_type, "2026-01-01") == [("Explore", "claude-opus-5", 1, 25.0, 25.0)]
