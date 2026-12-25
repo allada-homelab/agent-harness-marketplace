@@ -33,7 +33,7 @@ def factory(load, world, monkeypatch):
                  "hold": "[hold]" in line, "you": "[you]" in line} for line in lines]
 
     def current(now, state):
-        known, view = items.known(state), {**dict.fromkeys(("focus", "later", "agents", "stalled"), []),
+        known, view = items.known(state), {**dict.fromkeys(("focus", "asks", "agents", "stalled"), []),
                                               "next": [], **watched}
         for one in focus_order(store.user(), known):
             key = one["refs"][0] if one["refs"] else ""
@@ -369,9 +369,10 @@ def test_what_is_paused_is_not_proposed(factory, world):
 
 
 def test_what_somebody_is_on_is_not_proposed(factory):
-    factory.watched.update(agents=[{"key": "EX-21"}], stalled=[{"key": "EX-22"}])
+    assert factory.read(MINE + POOL, FOUR[:2])[0]["pool"] == ["EX-21", "EX-22", "EX-23", "EX-26"]
+    factory.watched.update(agents=[{"key": "EX-21"}], stalled=[{"key": "EX-22"}], asks=[{"key": "EX-26"}])
     factory.store.save(factory.store.WATCH(), {"hello#7": {"tickets": ["EX-23"]}})
-    assert factory.read(MINE + POOL, FOUR[:2])[0]["pool"] == ["EX-26"]
+    assert factory.read(MINE + POOL, FOUR[:2])[0]["pool"] == []
 
 
 def test_what_is_in_a_group_that_is_off_is_neither_proposed_nor_counted_for_grooming(factory):

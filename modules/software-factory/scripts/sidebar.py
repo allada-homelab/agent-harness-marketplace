@@ -6,14 +6,15 @@
   is in `start`.
 - `ready`: a PR that only the user's last step keeps from landing: approved and green, or green but for a check that
   only a person can clear.
-- `focus`: what only the user can do, in their Focus order, then the rest by age: a PR's part for them, a "Waiting on
-  you" line, a worker's question (a claim whose purpose is `factory: question · <q>`), a pause that ended, an item in
-  their order tagged `needs input` ("give your input"). Past the first FOCUS, an ask in their order shows on its line in
-  `next` ("your turn: …"); one off their order, or whose item another row shows, stays here, so no ask is hidden. Before
-  all that come a watcher that stopped and the lines of user.md that can't be read. With no ask and nothing in `next`
-  that can start, one row names the ends of the chains of blockers that are the user's:
-  `nothing can start · EX-32: needs input · EX-29: not groomed`.
-- `later`: the asks that moved to `next`, whole, for needs.py.
+- `focus`: what only the user can do. First what holds up a finished PR (`is_finished`): their part of it, or a question
+  about it. Then the other asks: a "Waiting on you" line, a worker's question (a claim whose purpose is `factory:
+  question · <q>`), a pause that ended, an item in their order tagged `needs input` ("give your input"). Last the offer
+  to groom the backlog. Each of these in their Focus order, then the rest by age. Past the first FOCUS, an ask in their
+  order shows on its line in `next` ("your turn: …"); one off their order, or whose item another row shows, stays here,
+  so no ask is hidden. Before all that come a watcher that stopped and the lines of user.md and the settings that can't
+  be read. With no ask and nothing in `next` that can start, one row names the ends of the chains of blockers that are
+  the user's: `nothing can start · EX-32: needs input · EX-29: not groomed`.
+- `asks`: those of `focus` and those that moved to `next`, whole and in the same order, for needs.py and items.py.
 - `yours`: the work they do themselves: each `[you]` item of the Focus order that no other part shows, with its next
   step from the soonest line of `## Timers` that names it. It is never tagged `ready` or `not groomed`: no worker
   starts it.
@@ -97,6 +98,8 @@ MOST = 5                    # workers at once for what the user asked for, where
 LIMITS = {"seven_day": (90, "the week"), "five_hour": (85, "the five hours")}   # of the user's plan: the percent used
 MANY = 12                   # finished PRs that wait for the user's yes
 SHIP = ("merge", "before_merge", "person_checks")             # my_prs.Action's steps with only the user's own left
+FAULT, FINISHED, OTHER, OFFER = range(4)                      # the asks in `focus`: these kinds in this order
+GROOM = "groom the backlog"                                   # how the words of the one OFFER begin
 FOCUS = 3                   # asks in `focus` before those in the user's order move to their line in `next`
 DUE_SOON = 2                # days
 STALE_WATCHER = 20 * 60     # the watcher asks GitHub every 5 minutes, every 15 in quiet mode
@@ -199,6 +202,11 @@ def pr_detail(pr, claim):
     decision = "approved" if pr["approved"] else "" if pr["decision"] == "APPROVED" else pr["decision"] or ""
     return joined("draft" if pr["draft"] else "ready", decision.lower().replace("_", " "), " ".join(pr["tickets"]),
                   f"{claim['holder']}: {claim['purpose']}" if claim else "")
+
+
+def is_finished(pr):
+    """Whether nobody builds on a PR any more: it is no draft, or one that waits for the user."""
+    return pr["who"] == "you" or not pr["draft"]
 
 
 def part_of_user(pr):
@@ -527,6 +535,7 @@ def current(now, state=None, also=(), missed=None):
     own = [one for one in focus_order(text, known, repos) if not is_over(one)]
     order = with_sets(own, sets, known)   # from len(own) on they have no line of their own in `next`
     ready, asks, stalled, agents, waiting = [], [], [], [], []   # asks: (rank, order index or None, row)
+    holds_up = {name for key, pr in prs.items() if is_finished(pr) for name in (key, *pr["tickets"])}
     folds = {"low": [], "paused": []}
     words_of = {}                        # order index: [what its line in `next` says]
     placed = set()                       # order indices shown in a part other than `next`
@@ -566,11 +575,12 @@ def current(now, state=None, also=(), missed=None):
         one = order[i] if i is not None else {}
         return items.tags(rec, hold and one.get("hold", False), one.get("you", False))
 
-    def ask(line, i, owed, first=False):
-        asks.append(((not first, len(order) if i is None else i, -owed), i, line))
+    def ask(line, i, owed, kind=OTHER):
+        asks.append(((kind, len(order) if i is None else i, -owed), i, line))
 
-    def answer(line, claim, i):
-        ask({**line, "what": f"answer: {claim['title']}", "age": age(now - claim["since"])}, i, now - claim["since"])
+    def answer(line, claim, i, kind=OTHER):
+        waited = now - claim["since"]
+        ask({**line, "what": f"answer: {claim['title']}", "age": age(waited)}, i, waited, kind)
 
     def show(rows, i, line):
         rows.append(line)
@@ -595,16 +605,16 @@ def current(now, state=None, also=(), missed=None):
                for key, until in store.load(store.STOPPED()).items() if until > now}
     looked = now - store.WATCH().stat().st_mtime if watched else None
     if not watched:
-        ask(row(key="PR watcher", what="has not run: no PR rows"), None, 0, first=True)
+        ask(row(key="PR watcher", what="has not run: no PR rows"), None, 0, FAULT)
     elif looked > STALE_WATCHER:
         ask(row(key="PR watcher", what="stopped: PR rows may be out of date", age=age(looked)), None, looked,
-            first=True)
+            FAULT)
     if wrong := mistakes(text, order):
-        ask(row(key="user.md", what="; ".join(wrong)), None, 0, first=True)
+        ask(row(key="user.md", what="; ".join(wrong)), None, 0, FAULT)
     if unread := parts.mistakes(mine):
         some = "" if any(m.repos is None for m in unread) else " in some repos"
         ask(row(key="settings", what=f"nothing starts by itself{some} until this is mended: "
-                                     f"{'; '.join(m.text for m in unread)}"), None, 0, first=True)
+                                     f"{'; '.join(m.text for m in unread)}"), None, 0, FAULT)
     for (why_paused, until), its in pauses.ended(paused_all, now).items():
         ask(row(key=its[0] if len(its) == 1 else f"{its[0]} +{len(its) - 1}", title=why_paused,
                 what=f"paused ended {pauses.ends(until)}: resume, extend or clear", age=age(now - until),
@@ -628,7 +638,10 @@ def current(now, state=None, also=(), missed=None):
                 *(key for key, claim in held.items() if claim["alive"] and line["what"].startswith(f"{key}:"))]
 
     # A wait on others is not about what its text names: that blocks it, and its link may lead to a PR of theirs.
-    on_user = [(refs, line, owed) for its, line, owed, named in listed(text, "Waiting on you", now, known, repos)
+    # Which of them hold up a finished PR: those that name it or its item, or whose link leads to that item.
+    on_user = [(refs, line, owed, OTHER if holds_up.isdisjoint([*named, *names.find(line["url"], known, repos)])
+                else FINISHED)
+               for its, line, owed, named in listed(text, "Waiting on you", now, known, repos)
                if still_open(refs := about(its, line, named))]
     on_others = [(refs, line, named) for refs, line, _, named in listed(text, "Waiting on others", now, known, repos)
                  if still_open(line["key"].split())]
@@ -660,9 +673,9 @@ def current(now, state=None, also=(), missed=None):
 
     # What waits on the user wins: their line goes to `focus`, and an agent's claim on the same item draws no other row.
     waited_for = set()
-    for refs, line, owed in on_user:
+    for refs, line, owed, kind in on_user:
         if not set(refs) & covered:
-            ask({**line, "title": title(i := place(refs)) or line["title"]}, i, owed)
+            ask({**line, "title": title(i := place(refs)) or line["title"]}, i, owed, kind)
             waited_for.update(refs)
 
     # What another session says it does claims the first item or PR it names, or the PR on its branch, unless a live
@@ -696,7 +709,7 @@ def current(now, state=None, also=(), missed=None):
             put_off(i, line, action)
         elif question:
             asked_on.add(id(question))
-            answer(line, question, i)
+            answer(line, question, i, FINISHED if is_finished(pr) else OTHER)
         elif working or session:
             show(agents, i, agent(working, session, line, pr["tickets"]))
         elif shipping := shippable(pr):
@@ -715,7 +728,7 @@ def current(now, state=None, also=(), missed=None):
             show(agents, i, {**line, "what": f"queued · {age(owed) or '<1m'} · {action}"})
         elif part := part_of_user(pr):
             if not stopped(i, refs):
-                ask({**line, "what": part}, i, owed)
+                ask({**line, "what": part}, i, owed, FINISHED)
             else:   # no ask while its item is blocked: the item's one row, where a blocked item goes
                 put_off(i, line, part)
         else:
@@ -725,7 +738,7 @@ def current(now, state=None, also=(), missed=None):
     waits_for = {ref: f"{key} is paused" for key, pr in prs.items() if key not in line_of
                  for ref in pr["tickets"] if ref not in pr_of}
     waits_for |= {ref: f"waiting on {line['what']}" for refs, line, _ in on_others for ref in refs}
-    waits_for |= {ref: f"your turn: {line['what']}" for refs, line, _ in on_user for ref in refs}
+    waits_for |= {ref: f"your turn: {line['what']}" for refs, line, *_ in on_user for ref in refs}
 
     for key, claim in sorted(held.items()):
         # A PR's claim drew with its PR above; one on a PR that is not open draws nothing, but a session's.
@@ -755,7 +768,7 @@ def current(now, state=None, also=(), missed=None):
     groom = state and state["groom_prompt"]
     if groom and now < items.epoch(groom["shown_until"]):
         since = now - items.epoch(groom["at"])
-        ask(row(what=f"groom the backlog: {groom['not_groomed']} not groomed", age=age(since)), None, since)
+        ask(row(what=f"{GROOM}: {groom['not_groomed']} not groomed", age=age(since)), None, since, OFFER)
 
     def drawn_next(i, key):
         """Whether an ask's item has a line in `next` that shows it: in the order, not low, in no other part, and for a
@@ -764,16 +777,17 @@ def current(now, state=None, also=(), missed=None):
                 and (not is_pull(key) or key == item_key(order[i])))
 
     # Past FOCUS, an ask that its line in `next` shows moves there; any other stays, so none is hidden.
-    focus, later, later_at = [], [], {}
+    focus, later, later_at, in_order = [], [], {}, []
     for n, (_, i, line) in enumerate(sorted(asks, key=lambda one: one[0])):
         if n >= FOCUS and drawn_next(i, line["key"]):
             later.append(line)
             later_at[id(line)] = i
             words_of.setdefault(i, []).insert(0, f"your turn: {line['what']}")
         else:
-            focus.append(tagged(line, tags(tickets.get(line["key"]), i, hold=False)))
+            focus.append(line := tagged(line, tags(tickets.get(line["key"]), i, hold=False)))
             if n < FOCUS:   # one past it leaves the item's line to the ask already there
                 placed.add(i)
+        in_order.append(line)
 
     # A blocked PR's part rides as detail on its item's row in `next` when that row is the PR's; any other (its item
     # shown elsewhere, or a second PR of the item) is a row of its own.
@@ -915,6 +929,7 @@ def current(now, state=None, also=(), missed=None):
                 ends.setdefault(r["key"], "say go" if "on hold" in r["tags"] else "needs input")
         if theirs := [f"{name}: {part}" for name, part in ends.items() if part]:
             focus.append(row(what=" · ".join(["nothing can start", *theirs])))
+            in_order.append(focus[-1])
 
     taken = {name for name, claim in held.items() if claim["alive"]} | waits_for.keys()
     taken |= {ref for one in order if taken & set(one["refs"]) for ref in one["refs"]}   # one line, one piece of work
@@ -991,7 +1006,7 @@ def current(now, state=None, also=(), missed=None):
     shown_there = {key for one in order[len(own):] for key in one["refs"] if not known[key]["landed"]}
     board = {"paused": everything,
              "sets": [asked.row(one, [stands(key) for key in one["items"]], age(now - one["at"])) for one in sets],
-             "ready": ready, "focus": focus, "later": later, "yours": yours, "stalled": stalled, "start": start,
+             "ready": ready, "focus": focus, "asks": in_order, "yours": yours, "stalled": stalled, "start": start,
              "next": [r for r in upcoming if r["key"] not in shown_there], "agents": agents, "waiting": waiting,
              "coming": times[:COMING],
              "pulse": [*pulse(looked, text, held, mine.clones, hushed, full)],

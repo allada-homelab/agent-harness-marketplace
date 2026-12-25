@@ -244,7 +244,7 @@ def write(answers, now):
     paused = pauses.active(store.load(store.PAUSES()), now) | {key for one in asked.live() for key in one["items"]}
     up = up_now(tickets, setup)
     # A worker is on it, asks the user something or is gone; or it has an open PR.
-    at_work = [row["key"].split() for part in ("agents", "focus", "later", "stalled") for row in view[part]]
+    at_work = [row["key"].split() for part in ("agents", "asks", "stalled") for row in view[part]]
     at_work += [pr["tickets"] for pr in store.load(store.WATCH()).values()]
     taken = {*paused, *(key for keys in (*at_work, *(one["refs"] for one in order)) for key in keys)}
     pool, suggested, unclear = suggest(up, taken, NEXT_UP - len(view["next"]))

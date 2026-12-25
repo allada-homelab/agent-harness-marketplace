@@ -1,6 +1,7 @@
 """The end of a reply, to paste as it is printed: `### Needs you now (<n>)` holds only what waits for the user, numbered
-so that they can answer by number. That is the sidebar's `ready`, `focus` and `later`, in its order, then each
-teammate's pull request (PR) whose drafted review is theirs to send.
+so that they can answer by number. First what holds up a finished pull request (PR): to merge, to deploy, to approve, a
+question about it. Then every other ask, and each teammate's PR whose drafted review is theirs to send. Last the offer
+to groom the backlog. These are the sidebar's `ready` and `asks`, and sidebar.py says how each kind is ordered.
 
 - Every item and PR stands there with what it is in words, also one that an ask only mentions.
 - The numbers of its merges answer to `software-factory yes`, as those of `software-factory list` do: at the commit that
@@ -93,7 +94,7 @@ def others(view, merged):
     """[(heading, rows)] of the user's open work that does not wait for them, and what merged today."""
     return [("Sets", view["sets"]), ("Moving", [*view["agents"], *view["stalled"]]),
             ("Waiting on others", view["waiting"]), ("In your hands", view["yours"]),
-            ("Not started", [r for r in view["next"] if not r["what"].startswith("your turn: ")]),   # in `later` too
+            ("Not started", [r for r in view["next"] if not r["what"].startswith("your turn: ")]),   # in `asks` too
             ("Set aside", [sidebar.row(what=NOTE.sub("", fold["label"])) for fold in view["folds"]]),
             ("Merged today, in repos with a live check", merged)]
 
@@ -145,7 +146,7 @@ def main(argv):
 
     def show(heading, rows, numbered=False):
         prs = [mine.get(r["key"]) for r in rows]
-        urls = [pr["url"] for pr in prs if pr and (pr["who"] == "you" or not pr["draft"])]
+        urls = [pr["url"] for pr in prs if pr and sidebar.is_finished(pr)]
         proofs = dict(zip(urls, evidence.each(proof, urls)))
         print(f"### {heading} ({len(rows)})")
         for n, (r, pr) in enumerate(zip(rows, prs), 1):
@@ -153,12 +154,13 @@ def main(argv):
             if pr and pr["url"] in proofs:
                 print(f"   {proofs[pr['url']]}")
 
-    asks = [*view["ready"], *view["focus"], *view["later"]]
+    asks = [*view["ready"], *view["asks"]]
     paused = pauses.active(pauses.load(known, repos, [pr["url"] for pr in mine.values()]), now)
     for what in fix_first(view, asks, sidebar.listed(text, "Waiting on you", now, known, repos), paused):
         print(f"FIX FIRST: {what}", file=sys.stderr)
     asks = [r for r in asks if r["key"] not in OURS]
     asks += [to_send(r) for r in view.get("reviews", ()) if r.get("drafted") or r.get("approvable")]
+    asks.sort(key=lambda r: r["what"].startswith(sidebar.GROOM))
     if asks:   # without a number of its own, those of the last list still count
         keep(asks, view["ready"], mine, now)
     if view["paused"]:

@@ -85,7 +85,7 @@ def row(n, *could_tie, repo="octocat/hello"):
 @pytest.fixture
 def desk(load, world, monkeypatch):
     reads, items, store, sidebar = load("reads"), load("items"), load("store"), load("sidebar")
-    nothing = dict.fromkeys(("next", "ready", "focus", "later", "agents", "stalled"), [])
+    nothing = dict.fromkeys(("next", "ready", "focus", "asks", "agents", "stalled"), [])
     monkeypatch.setattr(sidebar, "current", lambda now, state: nothing)
     clock = SimpleNamespace(now=float(world.now), time=lambda: clock.now)
     monkeypatch.setattr(reads, "time", clock)
