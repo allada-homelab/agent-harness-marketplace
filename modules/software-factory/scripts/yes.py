@@ -66,17 +66,29 @@ def chosen(words, listed):
 
 
 def swept(words, listed):
-    """The URLs of drafts that only a range names: the user may not have noticed them, let alone read them. Those under
-    "Finished drafts" are meant when the range begins or ends there."""
+    """{url: what is asked} of what only a range names, and the user may not have noticed in it: a draft, or one that
+    their settings leave alone. Finished drafts are meant when the range begins or ends among them. What is left alone
+    comes last on the list, so there the whole range has to stand."""
     section = {pr["row"]: pr["section"] for pr in listed.values()}
-    found, meant = set(), set()
+    found, meant = {}, set()
     for word in words:
         m = re.fullmatch(r"(\d+)-(\d+)", word)
-        among = m and "drafts" in (section[int(m[1])], section[int(m[2])])
+        ends = {section[int(m[1])], section[int(m[2])]} if m else set()
         for url in chosen([word], listed):
-            fine = not m or not listed[url]["draft"] or among and listed[url]["section"] == "drafts"
-            (meant if fine else found).add(url)
-    return found - meant
+            pr = listed[url]
+            if m and pr["draft"] and not (pr["section"] == "drafts" and "drafts" in ends):
+                found[url] = "a draft, which your range took along: if you have read it, name it by itself"
+            elif m and pr["section"] == "left" and ends != {"left"}:
+                found[url] = "one that your settings leave alone, which your range took along: name it by itself"
+            else:
+                meant.add(url)
+    return {url: ask for url, ask in found.items() if url not in meant}
+
+
+def mistake(repo, its, mine):
+    """What is wrong in the settings about this repo, or "": nobody knows what such a line should have said."""
+    wrong = [m.text for m in settings.about(repo, mine.mistakes) if not m.lands] + its["wrong"]
+    return f"your settings have a mistake about its repo, mend it first: {wrong[0]}" if wrong else ""
 
 
 def named(word, repo, number, listed):
@@ -202,7 +214,7 @@ class Check:
         """What the list did not show about this PR, and what a yes to it has to name."""
         pr, seen = self.known[url], self.listed[url]
         if url in self.unsaid:
-            yield "a draft, which your range took along: if you have read it, name it by itself"
+            yield self.unsaid[url]
         if change := changed(seen, pr):
             yield change
         if pr["isDraft"] and not seen["draft"]:
@@ -213,9 +225,8 @@ class Check:
         if pr["baseRefName"] == pr["default"] and seen["base"] not in {pr["default"], *merged}:
             yield (f'it aimed at branch "{seen["base"]}" when you saw it, and at {pr["default"]} now, so it lands what that '
                    f"branch holds too ({ON_A_NEW_LIST})")
-        general = [m.text for m in settings.about(pr["repo"], self.mine.mistakes) if not m.lands]
-        if wrong := general + its["wrong"]:
-            yield f"your settings have a mistake about its repo, mend it first: {wrong[0]}"
+        if wrong := mistake(pr["repo"], its, self.mine):
+            yield wrong
         deploys = rows.deploys(pr, its["deploys"])
         if deploys and url not in self.agreed:
             # Not its row: a new list may have been shown before they answer, and there another one has that number.

@@ -65,6 +65,9 @@ by side, and several of one repo joined and checked once where that works. Land 
   nothing twice.
 - The last line about each repo says what landed, and what did not and why. The command ends without an error only when all of it
   has landed.
+- "On the one that joins them": somebody wrote on the pull request that joins several, or closed it, and that is about all of
+  them. Show the user what it says, and wait. Once it is settled, the same line goes on; when the joined one is closed, they go one
+  by one.
 - It says that landing needs pr-flow: tell the user, and give the links for their own click on GitHub.
 
 When it has ended, report once, one line for each with its link: landed, or why not in plain words. One that somebody pushed to

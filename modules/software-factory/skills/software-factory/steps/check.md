@@ -5,8 +5,8 @@ With the draft open, make each of these true. Each needs an answer in your last 
 - [ ] **The pushed change had a review of its own,** where `review` above asks for one (`each`: whenever code that runs
   changed; `big`: only over 100 changed lines): run `/dual-agent-pr-review <PR url>` once, while the checks run; a round
   takes 5 to 20 minutes. Not when every changed file is docs or tests; a changed comment in code that runs still gets
-  it. One that this branch had before counts, also when it was rebased since and the changed lines are the same. When
-  they are not, it needs a new one.
+  it. One that this branch had before counts, also after a rebase that left the reviewed lines and those right around
+  them as they were. After any other, as most conflicts are, it needs a new one.
 - [ ] **Everything it found, each red check and each open review thread is fixed in one pass,** or declined with the
   proof. A check that `person_checks` or `not_ci` above names is the user's: name it in your last message.
 - [ ] **`.local-dev/ship/dispositions.md` answers each finding of that review.** First line: `run: <folder of the run>`,
