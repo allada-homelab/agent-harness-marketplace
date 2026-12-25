@@ -163,6 +163,11 @@ class Run:
 
     def launch(self, rounds):
         """Runs the given sides of each round, the rounds side by side, and prints what went wrong."""
+        if not Path(self.worktree).is_dir():  # tidied away since the last step
+            add = subprocess.run(["git", "-C", self.repo, "-c", "core.hooksPath=/dev/null", "worktree", "add", "-q", "--force", "--detach",
+                                  self.worktree, self.pr["headRefOid"]], check=False, capture_output=True, text=True)
+            if add.returncode:
+                stop(f"The checkout {self.worktree} is gone, and git did not make it again: {add.stderr.strip()}")
         print(f"running {' and '.join(rounds)}: usually 1 to 6 minutes", flush=True)
         processes = []
         for name, sides in rounds.items():

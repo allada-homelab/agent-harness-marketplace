@@ -667,6 +667,18 @@ def test_an_unfinished_run_is_found_and_taken_over(decided):
     assert "Posted: PENDING" in decided.call("next", decided.run)
 
 
+def test_a_checkout_that_was_tidied_away_is_made_again(world):
+    world.found([finding("CC-1")], [finding("SN-1", line=2)])
+    world.call("start", URL)
+    checkout = next((world.root / "wt").rglob("app.txt")).parent
+    shutil.rmtree(checkout)
+    world.pairs()
+    world.argue(2, "claude", verdict("SN-1", "CONFIRM", "blocking"))
+    world.argue(2, "peer", verdict("CC-1", "CONFIRM", "blocking"))
+    assert "Your step: decide" in world.call("next", world.run)
+    assert (checkout / "app.txt").read_text().startswith("one\n")
+
+
 @pytest.mark.parametrize("age, newer", [("20200101-000000", False), (None, True)])
 def test_an_old_or_replaced_run_is_not_open(decided, age, newer):
     if newer:
