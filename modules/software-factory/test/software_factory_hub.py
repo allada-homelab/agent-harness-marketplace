@@ -23,6 +23,13 @@ class Refused(Exception):
     """What gh prints when GitHub says no."""
 
 
+def put(file, value):
+    """Writes it in one go: another process may read the file at this moment."""
+    new = Path(f"{file}.new")
+    new.write_text(json.dumps(value))
+    new.replace(file)
+
+
 class Hub:
     """One repo. As a context it is locked, and what changed in `st` is written at the end."""
 
@@ -39,7 +46,7 @@ class Hub:
 
     def __exit__(self, *_):
         self.sync()
-        self.file.write_text(json.dumps(self.st))
+        put(self.file, self.st)
         self.lock.close()
         if self.dead:
             for process in {os.getppid(), os.getpgrp()}:   # pr-flow, and `land`, which leads the group
@@ -386,7 +393,7 @@ def lost(root, asked):
             return ""
         one["skip"] -= 1
         one["times"] -= one["skip"] < 0
-        place.write_text(json.dumps(one))
+        put(place, one)
     return one["when"] if one["skip"] < 0 else ""
 
 
