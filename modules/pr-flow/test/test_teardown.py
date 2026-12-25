@@ -755,19 +755,19 @@ def test_a_merge_that_github_cannot_place_is_asked_about_again_and_never_called_
 
 
 def train(repo, **view):
-    """A PR that holds feat/a, the branch of the open PR 8; 9 is apart from it, 10 takes the same commit to another branch,
-    and 11 is stacked on it. Return (worktree, what the fake gh answers)."""
+    """A PR that holds feat/a, the branch of the open PR 8, and that GitHub still lists at its commit before that. 9 is apart
+    from it, 10 is at the same commit, as a backport is, and 11 is stacked on it. Return (worktree, what the fake gh answers)."""
     root, _ = repo
     _, below = pushed_pr_branch(repo, "a", ["a.py"])
     _, apart = pushed_pr_branch(repo, "c", ["c.py"])
-    wt, _ = pushed_pr_branch(repo, "w", ["w.py"])
+    wt, old = pushed_pr_branch(repo, "w", ["w.py"])
     git("merge", "-q", "--no-edit", "feat/a", cwd=wt)
     git("push", "-q", "origin", "HEAD", cwd=wt)
     head = git("rev-parse", "HEAD", cwd=wt)
     above = git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "above", cwd=wt)
     git("push", "-q", "origin", f"{above}:refs/heads/feat/above", cwd=wt)
-    opened = [{"number": n, "url": f"https://github.com/o/r/pull/{n}", "title": f"t{n}", "headRefOid": sha, "baseRefName": on}
-              for n, sha, on in ((7, head, "main"), (8, below, "main"), (9, apart, "main"), (10, head, "release"), (11, above, "feat/w"))]
+    opened = [{"number": n, "url": f"https://github.com/o/r/pull/{n}", "title": f"t{n}", "headRefOid": sha}
+              for n, sha in ((7, old), (8, below), (9, apart), (10, head), (11, above))]
     return wt, {"pr_view": [pr(checks=[check("SUCCESS")], head=head, **view)], "open_prs": opened}
 
 
@@ -781,21 +781,25 @@ def test_merge_stops_at_open_prs_that_it_would_bring_along(repo, flags):
     assert merge_calls(wt) == [] and not any(c[:2] == ["pr", "ready"] for c in gh_calls(wt)) and wt.exists()
 
 
-@pytest.mark.parametrize("named", ["8", "https://github.com/o/r/pull/8"])
+@pytest.mark.parametrize("named", [["--with", "8", "9"], ["--with", "https://github.com/o/r/pull/8", "--with", "9"]])
 def test_merge_brings_along_the_open_prs_that_with_names(repo, named):
     wt, replay = train(repo, isDraft=True)
-    r = run("watch", "--merge", "--with", named, "--with", "9", cwd=wt, replay=replay)
+    r = run("watch", "--merge", *named, cwd=wt, replay=replay)
     assert last(r).startswith("pr-flow: watch merged") and "also lands https://github.com/o/r/pull/8" in r.stdout, r.stdout + r.stderr
+    assert not any(c[:3] == ["pr", "view", "9"] for c in gh_calls(wt))   # 9 is no PR to watch
 
 
-def test_merge_asks_what_it_brings_along_when_it_merges_and_not_when_the_watch_began(repo):
-    # A PR can be opened, or its branch merged into this one, while CI runs.
+def test_merge_stops_at_what_it_would_bring_along_before_ci_is_done(repo):
     wt, replay = train(repo)
     running = dict(replay["pr_view"][0], statusCheckRollup=[check("", "IN_PROGRESS")])
-    r = run("watch", "--merge", "--interval", "0", cwd=wt, replay={**replay, "pr_view": [running] + replay["pr_view"]})
-    calls = gh_calls(wt)
+    r = run("watch", "--merge", "--timeout", "1", cwd=wt, replay={**replay, "pr_view": [running]})
+    assert r.returncode == 19 and "next poll" not in r.stderr, r.stdout + r.stderr
+
+
+def test_merge_looks_again_for_prs_that_were_opened_while_ci_ran(repo):
+    wt, replay = train(repo)
+    r = run("watch", "--merge", cwd=wt, replay={**replay, "open_prs": [[replay["open_prs"][0]], replay["open_prs"]]})
     assert r.returncode == 19 and merge_calls(wt) == [], r.stdout + r.stderr
-    assert [c[:2] for c in calls].index(["pr", "list"]) > max(i for i, c in enumerate(calls) if c[:2] == ["pr", "view"])
 
 
 def test_merge_does_not_go_on_without_knowing_what_it_would_bring_along(repo):

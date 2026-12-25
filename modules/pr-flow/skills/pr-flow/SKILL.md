@@ -156,13 +156,13 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
      than the repo's default one. If that is another PR's branch, merge that PR first,
      then retarget this one with the command in the output. Add `--into <branch>` only
      when the user means the change to go there.
-   - `not-landed` (18): GitHub calls the PR merged, but the branch does not have its
+   - `not-landed` (18): GitHub calls the PR merged, but the target branch does not have its
      commit, or GitHub did not say. Never report it as merged: the worktree is kept, and
      the output says whether to run it again or how to bring the change over.
-   - `brings-others` (19): `--merge` merged nothing, because the branch holds the newest
-     commit of other open PRs, so their change would land with it. The output lists them.
-     Add `--with <number>` for each one that the user's go covers; for the others ask, or
-     merge them first.
+   - `brings-others` (19): `--merge` merged nothing, because this PR's branch holds the
+     newest commit of other open PRs, so their change would land with it. The output lists
+     them. Add `--with <number>...` with the ones that the user's go covers; for the others
+     ask, or merge them first.
    `green` needs every check finished: the newest run of each check counts (a
    cancelled or failed run that a newer run replaced does not), a workflow run
    that has not ended and a check the base branch requires count as

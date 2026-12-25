@@ -7,7 +7,6 @@ import signal
 import subprocess
 import sys
 import time
-from urllib.parse import unquote
 
 argv = sys.argv[1:]
 if argv[0] == "event":
@@ -130,7 +129,7 @@ elif argv[0] == "api" and any("/compare/" in a for a in argv):
 
     def in_origin(*args):
         return subprocess.run(["git", "-C", origin, *args], capture_output=True, text=True)
-    known, branch = in_origin("cat-file", "-e", f"{commit}^{{commit}}").returncode == 0, f"refs/heads/{unquote(branch)}"
+    known, branch = in_origin("cat-file", "-e", f"{commit}^{{commit}}").returncode == 0, f"refs/heads/{branch}"
     reached = not known or in_origin("merge-base", "--is-ancestor", commit, branch).returncode == 0
     print({".status": "behind" if reached else "diverged",
            ".merge_base_commit.sha": in_origin("merge-base", branch, commit).stdout.strip(),
@@ -267,8 +266,12 @@ elif argv[:2] == ["pr", "list"] and "author,isCrossRepository" in argv:
     # pr_authors: who opened the PRs that have the branch as their head.
     print(json.dumps([{"author": {"login": who}, "isCrossRepository": False} for who in replay.get("pr_authors", [])]))
 elif argv[:2] == ["pr", "list"] and ("-R" in argv or not {"--author", "--base", "--head"} & set(argv)):
-    # open_prs: every open PR of the repo.
-    print(json.dumps(replay.get("open_prs", [])))
+    # open_prs: every open PR of the repo, or a list of such answers, one per read; the last repeats.
+    rows = replay.get("open_prs", [])
+    if rows and isinstance(rows[0], list):
+        rows = rows.pop(0) if len(rows) > 1 else rows[0]
+        save()
+    print(json.dumps(rows))
 elif argv[:2] == ["pr", "list"] and "--author" in argv:
     print("\n".join(replay.get("my_prs", [])))
 elif argv[:2] == ["pr", "list"] and "--base" in argv:

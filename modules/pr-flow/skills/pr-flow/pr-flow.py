@@ -26,7 +26,6 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import quote
 
 GH = os.environ.get("PR_FLOW_GH", "gh")
 GIT = os.environ.get("PR_FLOW_GIT", "git")
@@ -1210,19 +1209,18 @@ def default_branch(cwd, pr):
 def compare(cwd, pr, branch, commit, jq):
     """What GitHub says of `commit` beside `branch` in `pr`'s own repo; origin here can be a fork, or another repo."""
     owner, repo = pr_owner_repo(pr)
-    return gh("api", "--paginate", f"repos/{owner}/{repo}/compare/{quote(branch)}...{commit}?per_page=100", "--jq", jq, cwd=cwd)
+    return gh("api", "--paginate", f"repos/{owner}/{repo}/compare/{branch}...{commit}?per_page=100", "--jq", jq, cwd=cwd)
 
 
 def brought_along(cwd, pr, base):
     """The other open PRs whose newest commit a merge of `pr` into `base` lands, so that their change goes in with it."""
     owner, repo = pr_owner_repo(pr)
-    head = pr["headRefOid"]
-    lands = set(compare(cwd, pr, base, head, ".commits[].sha").split())
+    # A PR at this very commit, as a backport is, makes the same change and not another one.
+    lands = set(compare(cwd, pr, base, pr["headRefOid"], ".commits[].sha").split()) - {pr["headRefOid"]}
     rows = json.loads(gh("pr", "list", "-R", f"{owner}/{repo}", "--state", "open", "--limit", "1000", "--json",
-                         "number,url,title,headRefOid,baseRefName", cwd=cwd))
-    # A PR that takes this very commit to another branch, as a backport does, is the same change and not another one.
-    return [r for r in rows if r["number"] != pr["number"] and r["headRefOid"] in lands
-            and (r["headRefOid"] != head or r["baseRefName"] == base)]
+                         "number,url,title,headRefOid", cwd=cwd))
+    # By number too: right after a push the list can still have this PR at its commit before that.
+    return [r for r in rows if r["headRefOid"] in lands and r["number"] != pr["number"]]
 
 
 def landed(cwd, pr, branch):
@@ -2261,6 +2259,9 @@ def watch(a, events):
                 no_checks_since = None
                 grace_expired = False
                 fail_since = None
+                if into and pr.get("state") == "OPEN" and brings_others(base):
+                    verdict = "brings-others"
+                    break
             expected = pushed_head(cwd, ctx.branch) if pr.get("state") not in ("MERGED", "CLOSED") else None
             if a.head and pr.get("state") == "OPEN" and not any(agreed(sha, base) for sha in (expected, pr["headRefOid"]) if sha):
                 raise Fail(f"{pr['url']} is at {pr['headRefOid'][:12]}, and something else changed since the approved {a.head} than "
@@ -2296,9 +2297,6 @@ def watch(a, events):
             readied = bool(pr.get("isDraft") and pr.get("state") == "OPEN" and (a.merge or (
                 a.merge_if_only and paths_outside(ctx, cwd, pr.get("headRefOid"), base, a.merge_if_only) == []
                 and deploys_on_merge(cwd, base, pr.get("headRefOid")) is None)))
-            if readied and brings_others(base):
-                verdict = "brings-others"
-                break
             if readied:
                 gh("pr", "ready", pr.get("url") or str(pr["number"]), cwd=cwd)
                 print(f"marked draft PR {pr.get('url', '')} ready for review: its merge is authorized")
@@ -2991,9 +2989,9 @@ def main(argv=None):
                                                  "any other push ends the watch unmerged")
     w.add_argument("--into", metavar="BRANCH", help="with --merge: the branch the PR may merge into (default: the repo's default "
                                                     "branch); a PR that targets another one ends the watch unmerged")
-    w.add_argument("--with", dest="with_prs", metavar="PR", action="append", default=[],
-                   help="with --merge: another open PR (number or URL) that this merge may bring along, because the branch holds "
-                        "its commits; repeat for several. One that is not named ends the watch unmerged")
+    w.add_argument("--with", dest="with_prs", metavar="PR", nargs="+", action="extend", default=[],
+                   help="with --merge: other open PRs (numbers or URLs) that this merge may bring along, because the branch holds "
+                        "their commits. One that is not named ends the watch unmerged")
     w.add_argument("--await-approval", action="store_true",
                    help="with --merge: once CI is green, wait for a person's approval and then merge, even in a repo that "
                         "does not require one")

@@ -173,13 +173,14 @@ number or URL (`pr-flow watch 42`). On main without a PR named, it refuses and n
   asked (`compare/<branch>...<commit>`, so it works from a fork's or another repo's checkout) whether the branch
   has the commit the PR became. If not after five reads, or if GitHub does not say, the verdict is `not-landed`
   (18) and the worktree stays; `watch --merge` run again asks again. A PR that merged into another branch
-  before the watch began ends there too.
+  before the watch began ends there too. A plain `watch` ends `merged` for it, prints the branch it went into and
+  removes the worktree.
 - **What comes along**: a branch that had another PR's branch merged into it, or was built on one, lands that PR's
-  change too. Before a merge, and before a draft is marked ready for one, `watch` looks for other open PRs whose
-  newest commit is among the commits that would land, and ends `brings-others` (19) unless `--with <number|url>`
-  names each of them. A mention in the PR's text is no permission: "stacked on #8" names #8 as well. If GitHub cannot be
-  asked, it exits 2 and merges nothing. A plain `green` lists the same PRs. Not seen: a PR that got more commits
-  since its branch was merged in, of which only the older ones land.
+  change too. With a merge flag, `watch` looks for other open PRs whose newest commit is among the commits that would
+  land, at the first look at each head and again before the merge, and ends `brings-others` (19) unless
+  `--with <number|url>...` names each of them. A PR at the very same commit is the same change and does not count. If
+  GitHub cannot be asked, it exits 2 and merges nothing. A plain `green` lists the same PRs. Not seen: a PR that got more
+  commits since its branch was merged in, of which only the older ones land.
 - **Sync hints**: conflict and behind-base hints name the `pr-flow sync` command, with `--rebase` (and the
   user's go) on rebase-only repos and stacked branches.
 - **A named commit**: `--merge --head <sha>` merges only the commit that was reviewed or approved, or a newer one
