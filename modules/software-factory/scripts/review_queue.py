@@ -133,7 +133,9 @@ def ingest(reviews, now):
 
 def refresh(now):
     q = load()
-    merge(look(q["prs"], q["checked"], now), checked=now)
+    found, meanwhile = look(q["prs"], q["checked"], now), load()["prs"]
+    # An entry that somebody changed while GitHub was asked, such as by `announced`, stays as they left it.
+    merge({url: entry for url, entry in found.items() if meanwhile.get(url) == q["prs"][url]}, checked=now)
 
 
 def approvals():

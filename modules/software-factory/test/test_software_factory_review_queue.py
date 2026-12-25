@@ -160,6 +160,19 @@ def test_a_read_and_a_look_at_the_same_time(queue):
     assert set(queue.prs()) == {1, 2}
 
 
+def test_an_announcement_during_a_look_stands(queue):
+    approvals(queue, reviews=[review("octocat", "APPROVED", RECENT)])
+    looked = queue.script.look
+
+    def meanwhile(*args):
+        queue.script.main(["announced", f"{URL}21"])
+        return looked(*args)
+
+    queue.script.look = meanwhile
+    queue.refresh()
+    assert queue.script.approvals() == {} and queue.prs()[21]["announced"] is True
+
+
 def test_a_group_that_leaves_the_step_out(queue):
     queue.github |= {1: pull()}
     queue.ingest(1)
