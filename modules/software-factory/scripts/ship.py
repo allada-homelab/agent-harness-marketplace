@@ -55,6 +55,11 @@ def run(*args):
     return p.stdout
 
 
+def login():
+    """The account that `gh` is signed in to, or Fail."""
+    return run("api", "user", "--jq", ".login").strip()
+
+
 def read(*args):
     """The JSON that `gh` prints, or Fail."""
     out = run(*args)

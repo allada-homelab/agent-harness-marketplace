@@ -115,7 +115,7 @@ def begin(mine, readers, fresh):
     prs = {pr["url"]: pr["could_tie"] for pr in store.load(store.WATCH()).values()}
     try:
         if readers:
-            me = {"github": ship.run("api", "user", "--jq", ".login").strip()}
+            me = {"github": ship.login()}
         if readers and fresh:
             prs = {pr["url"]: names.could_tie(pr, keys.values()) for pr in my_prs.search(mine)}
     except ship.Fail as e:

@@ -1,8 +1,8 @@
 """What is still to do after a merge: the steps `Then:` in the text of your merged pull requests (lines.py). A step is
 owed until it is ticked off in that text, so every session on every computer sees the same. Nothing here runs a step.
 
-owed.json keeps down what GitHub is asked: when it was last asked for merged ones, and the `urls` of those with a step
-that is still to do."""
+owed.json keeps down what GitHub is asked: `looked`, when each account that `gh` was signed in to last asked for its
+merged ones, and the `urls` of those with a step that is still to do."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 
@@ -18,7 +18,7 @@ from settings import fits
 
 FIELDS = "url title createdAt additions deletions body"
 WEEK = 7 * 24 * 3600   # what one search is about: GitHub shows a thousand PRs of it, and `ship.run` waits a minute
-FIRST = 4 * WEEK       # how far back a computer looks that has no owed.json yet
+FIRST = 4 * WEEK       # how far back the first look of an account goes on a computer
 LATE = 3600            # a search finds a change only some time after it
 
 
@@ -29,8 +29,9 @@ def steps(pr):
 def read(now, patterns):
     """Your merged PRs with a step to do, `then`, in the repos that fit `patterns` (none: in all), oldest first. Raises
     ship.Fail."""
-    before = {"read": 0, "urls": [], **store.load(store.OWED())}
-    since, end, spans = max(before["read"] - LATE, now - FIRST), now, []
+    before, me = {"looked": {}, "urls": [], **store.load(store.OWED())}, ship.login()
+    last, end, spans = before["looked"].get(me), now, []
+    since = last - LATE if last else now - FIRST
     while end > since:
         spans.append(f"{iso(max(since, end - WEEK))}..{iso(end)}")
         end -= WEEK
@@ -43,7 +44,7 @@ def read(now, patterns):
             every |= some
     owing = [{**pr, "then": to_do} for pr in every.values() if pr and (to_do := steps(pr))]
     hidden = [url for url in before["urls"] if not every.get(url)]   # `gh` may be signed in to another account today
-    store.save(store.OWED(), {"read": now, "urls": [*(pr["url"] for pr in owing), *hidden]})
+    store.save(store.OWED(), {"looked": {**before["looked"], me: now}, "urls": [*(pr["url"] for pr in owing), *hidden]})
     return sorted((pr for pr in owing if not patterns or fits(repo_of(pr["url"]), patterns)),
                   key=lambda pr: pr["createdAt"])
 

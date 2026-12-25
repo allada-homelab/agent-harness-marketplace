@@ -10,7 +10,8 @@ GitHub and changes nothing there.
 One that may land without another question (alone.py) is an agent's turn: its action is MAY_LAND, so it is told, shown
 and called stalled like every other step of an agent.
 Of a PR that the settings leave alone, and of one that is paused or whose item is, only that it merged or closed. A PR
-that finishes an item and has merged also makes that item count as landed (items.py).
+that finishes an item and has merged also makes that item count as landed (items.py). One that merged is told with its
+steps `Then:` that are still to do (lines.py).
 
 **What the other sources have for the main session**, each line once for as long as it holds:
 - `timer due:` a line of `## Timers` in user.md whose time has come, or a pause that is over;
@@ -79,7 +80,8 @@ import ship
 import sidebar
 import store
 import workers
-from lines import before
+from lines import before, code
+from owed import steps
 
 POLL = 300
 AWAY = 2 * POLL
@@ -198,9 +200,11 @@ def left(rows, seen):
         pr = found.get(url)
         if url in seen and (url not in found or pr and pr["state"] == "OPEN"):
             continue
-        its, what = row["tickets"], "is on the list of open PRs no more"
+        its, what, still = row["tickets"], "is on the list of open PRs no more", ""
         if pr:
             its, what = names.tied(pr, known), pr["state"].lower()
+            if what == "merged" and (to_do := steps(pr)):
+                still = f"; still to do: {', '.join(map(code, to_do))}"
             base, default = pr["baseRefName"], pr["baseRepository"]["defaultBranchRef"]["name"]
             if what == "open":
                 what = "is still open, but not on your list any more"
@@ -209,7 +213,7 @@ def left(rows, seen):
             elif what == "merged":
                 items.landed(names.finishes(pr, known))
         belongs = f" ({' '.join(its)})" if its else ""
-        out[url] = f"{what}{belongs}: {row['title']}"
+        out[url] = f"{what}{belongs}: {row['title']}{still}"
     return out
 
 

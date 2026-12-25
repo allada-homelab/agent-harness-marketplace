@@ -405,6 +405,13 @@ def test_what_became_of_it_and_of_its_items(desk, over, says, over_items):
     assert items["tickets"]["EX-14"]["blocked_by"] == ([] if over_items else ["EX-12"])
 
 
+def test_a_merged_one_names_what_is_still_to_do_after_it(desk):
+    desk.look()
+    desk.gone = {f"{HELLO}/8": desk.pr(8, body="Then: make seed\n- [x] Then: rest\nThen: tell mona", state="MERGED")}
+    desk.open.pop()
+    assert desk.look() == [f"hello#8 merged: Say hello; still to do: `make seed`, `tell mona` {HELLO}/8"]
+
+
 @pytest.fixture
 def missing(desk):
     """hello#8, which finishes EX-12, is on the list no more; GitHub shows nothing of it."""

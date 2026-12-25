@@ -19,9 +19,11 @@ def merged(world, node):
 @pytest.fixture
 def github(world):
     """`github(node, …)`: what the search for merged ones finds from now on. `known`: those that the last list had, as
-    they are now, None for one that GitHub does not show. `fails`: the question that gets no answer."""
-    def answers(*found, known=(), fails=None):
+    they are now, None for one that GitHub does not show. `fails`: the question that gets no answer. `me`: who is
+    signed in."""
+    def answers(*found, known=(), fails=None, me="octocat"):
         world.forget()
+        world.answers(f"{me}\n", "api user")
         if fails:
             world.answers("", fails, err="gh: HTTP 502", rc=1)
         world.answers([{"data": {"search": {"nodes": found}}}], SEARCH)
@@ -69,6 +71,27 @@ def test_the_first_look_goes_four_weeks_back_and_the_next_only_to_the_last_one(g
     assert weeks == [(28, 21), (21, 14), (14, 7), (7, 0)]
     read(later=DAY)
     assert times(world)[len(weeks):] == [(0.04, -1)]   # an hour more: a search finds a change only some time later
+
+
+def test_after_a_long_time_away_it_looks_back_to_the_last_look(github, read, world):
+    github()
+    read()
+    first = len(times(world))
+    read(later=31 * DAY)
+    weeks = times(world)[first:]
+    assert (len(weeks), weeks[0][0]) == (5, 0.04)
+
+
+def test_each_account_is_looked_back_for_to_its_own_last_look(github, read, world):
+    """A search finds only what the one who is signed in wrote."""
+    github()
+    read()
+    github(me="mona")
+    read(later=DAY)
+    asked = len(times(world))
+    github()
+    read(later=2 * DAY)
+    assert times(world)[asked:] == [(0.04, -2)]
 
 
 def test_a_look_that_fails_forgets_nothing(github, merged, read, world, load):

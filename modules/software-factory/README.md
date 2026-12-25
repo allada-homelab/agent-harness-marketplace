@@ -96,7 +96,7 @@ line or until something else begins:
 - A step after the merge is shown as it is written. Claude does it only when you say so, such as "merge 4 and do its then".
 - "Done" ticks the step off in that text: `- [x] Then: make seed`. A question that is settled is ticked off the same way.
 - Which of your changes run, a live check has to know: see `live` under [Settings](#settings). Without one you are asked.
-- The first list on a computer looks four weeks back for such steps, which can take half a minute.
+- The first list of an account on a computer looks four weeks back for such steps, which can take half a minute.
 
 ### What Claude Code asks you
 
