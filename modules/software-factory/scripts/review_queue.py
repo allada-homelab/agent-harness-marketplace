@@ -13,7 +13,7 @@ reviews it. One that can't be read is `unchecked`, and the next look decides.
 
 - `approved`: the user's last verdict is an approval, given since the last look (one from before the PR was on the list
   is old news). `comments` counts the threads that they started and nobody has resolved. `approvals` gives the watcher a
-  line for it until `announced`.
+  line for it until `announced`, or until it is taken back.
 - `again`: the newest commit, when its author pushed after the user's last review and that was no approval: it waits
   for the user once more. `rereviews` gives the watcher a line for each such push.
 - `pending`: the user has a review there that is not sent, with so many `comments`. GitHub shows it to nobody else.
@@ -87,6 +87,7 @@ def fresh(pr, entry, after, no_reply):
             if r["viewerDidAuthor"] and r["state"] in ("COMMENTED", "CHANGES_REQUESTED", "APPROVED")]
     verdict = next((r for r in reversed(mine) if r["state"] != "COMMENTED"), {})
     if verdict.get("state") != "APPROVED":
+        entry.pop("approved", None)
         if mine and (mine[-1]["commit"] or {}).get("oid") != pr["headRefOid"]:
             entry["again"] = pr["headRefOid"]
     elif not entry.keys() & {"approved", "announced"} and items.epoch(verdict["submittedAt"]) > after:

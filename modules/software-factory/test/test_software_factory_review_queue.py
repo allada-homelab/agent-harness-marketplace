@@ -230,6 +230,15 @@ def test_what_is_no_new_approval(queue, reviews):
     assert approvals(queue, reviews=reviews) == []
 
 
+@pytest.mark.parametrize("since", [[review("octocat", "DISMISSED", RECENT)], [
+    review("octocat", "APPROVED", RECENT), review("octocat", "CHANGES_REQUESTED", RECENT)]])
+def test_an_approval_that_was_taken_back_is_said_no_more(queue, since):
+    assert len(approvals(queue, reviews=[review("octocat", "APPROVED", RECENT)])) == 1
+    queue.github[21] = pull(reviews=since)
+    queue.refresh()
+    assert queue.script.approvals() == {}
+
+
 def test_an_approval_while_the_last_look_was_under_way(queue):
     assert len(approvals(queue, reviews=[review("octocat", "APPROVED", NOW - 60)])) == 1
 
