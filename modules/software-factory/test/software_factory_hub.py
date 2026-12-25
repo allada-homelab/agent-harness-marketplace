@@ -50,14 +50,18 @@ class Hub:
         until it has passed; in the last of them it runs, before that it is not there}. `strict`: takes only what is
         up to date. `tidy`: deletes the branch of what it merged. `kill`: `land`, and the pr-flow it runs, die with
         their n-th write from now. `unknown`: how many reads until GitHub knows whether a PR can be merged. `deaf`:
-        never calls a PR merged by itself. `pushed`: files somebody pushes right after an update."""
+        never calls a PR merged by itself. `pushed`: files somebody pushes right after an update, `instead`: right
+        before it, so that GitHub gives it up. `runs`: the check `slow` runs until this is changed. `then`: {number:
+        what somebody does with that PR while the joined one is checked}. `fails_after`: the first read after a write
+        that begins like this fails."""
         self.dir.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(["git", "init", "-q", "--bare", str(self.dir)], check=True)
         for key in ("uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"):   # as GitHub does
             self.git("config", key, "true")
         self.file.write_text(json.dumps({
             "default": "main", "methods": ["merge", "squash", "rebase"], "fails": [], "late": {}, "strict": False,
-            "tidy": False, "kill": 0, "unknown": 0, "deaf": False, "pushed": None, "prs": {}, "log": [], **over}))
+            "tidy": False, "kill": 0, "unknown": 0, "deaf": False, "pushed": None, "instead": None,
+            "runs": False, "then": {}, "fails_after": "", "prs": {}, "log": [], **over}))
         return self
 
     # git
@@ -119,7 +123,8 @@ class Hub:
 
     def open(self, number, head, base="main", **over):
         pr = {"head": head, "base": base, "state": "OPEN", "title": f"Work {number}", "body": "", "draft": False,
-              "author": "octocat", "fork": False, "decision": None, "merged": None, "was": [], **over}
+              "author": "octocat", "fork": False, "decision": None, "merged": None, "was": [], "threads": [],
+              **over}
         self.st["prs"][str(number)] = pr
         self.sync()
         return self.url(number)
@@ -143,6 +148,7 @@ class Hub:
             elif reading:
                 self.st["late"][name] -= 1
                 found += [(name, None)] if reads == 1 else []
+        found += [("slow", None)] if self.st["runs"] else []
         return found
 
     def standing(self, pr):
@@ -153,7 +159,16 @@ class Hub:
             return "MERGEABLE", "BEHIND"
         return "MERGEABLE", "BLOCKED" if pr["decision"] == "REVIEW_REQUIRED" else "CLEAN"
 
-    def node(self, number, reading=False):
+    def commits(self, pr, contexts, last):
+        """The `last` commits of a PR, with the checks of the newest one."""
+        below = [f"^{base}"] if (base := self.tip(pr["base"])) and not self.holds(base, pr["sha"]) else []
+        newest = self.fixed("rev-list", "--topo-order", "--parents", "-n", str(last if below else 1), pr["sha"], *below)
+        found = [line.split() for line in reversed(newest.splitlines())]
+        rollup = {"contexts": {"pageInfo": {"hasNextPage": False}, "nodes": contexts}}
+        return {"nodes": [{"commit": {"oid": oid, "parents": {"nodes": [{"oid": parent} for parent in parents[:2]]},
+                                      "statusCheckRollup": rollup}} for oid, *parents in found]}
+
+    def node(self, number, reading=False, last=1):
         """One PR with every field that GraphQL is asked for."""
         pr, sha = self.st["prs"][number], self.st["prs"][number]["sha"]
         mergeable, state = self.standing(pr)
@@ -173,12 +188,10 @@ class Hub:
             "labels": {"nodes": []}, "reviews": {"nodes": []}, "comments": {"nodes": []},
             "baseRepository": {"nameWithOwner": self.name, "viewerPermission": "ADMIN", "marker": None,
                                "defaultBranchRef": {"name": self.st["default"]}},
-            "reviewThreads": {"pageInfo": {"hasNextPage": False}, "nodes": []},
+            "reviewThreads": {"pageInfo": {"hasNextPage": False}, "nodes": pr["threads"]},
             "files": {"totalCount": len(changed),
                       "nodes": [{"path": path, "additions": 1, "deletions": 0} for path in changed]},
-            "commits": {"nodes": [{"commit": {
-                "parents": {"nodes": [{"oid": oid} for oid in parents[:1]]},
-                "statusCheckRollup": {"contexts": {"pageInfo": {"hasNextPage": False}, "nodes": contexts}}}}]},
+            "commits": self.commits(pr, contexts, last),
             "history": {"totalCount": 1, "nodes": [{"commit": {
                 "oid": sha, "committedDate": HOUR_AGO, "messageHeadline": "Work", "author": {"name": "Octo Cat"},
                 "parents": {"totalCount": len(parents)}}}]},
@@ -245,12 +258,17 @@ class Hub:
         if path == "pulls":
             number = str(max(map(int, self.st["prs"]), default=0) + 1)
             url = self.open(number, given["head"], given["base"], title=given["title"], body=given["body"])
+            for other, change in self.st["then"].items():
+                self.st["prs"][other].update(change)
             self.write("open", number, given["title"])
             return {"html_url": url}
         if (m := re.fullmatch(r"pulls/(\d+)/update-branch", path)) and method == "PUT":
             pr = self.st["prs"][m[1]]
             if given["expected_head_sha"] != pr["sha"]:
                 raise Refused("gh: expected head sha didn’t match current head ref. (HTTP 422)")
+            if self.st["instead"]:
+                self.commit(pr["head"], self.st["instead"])
+                return {"message": "Updating pull request branch."}
             made = self.join(pr["sha"], self.tip(pr["base"]), f"Merge branch '{pr['base']}' into {pr['head']}")
             if not made:
                 raise Refused("gh: merge conflict between base and head (HTTP 422)")
@@ -286,7 +304,11 @@ def graphql(root, given):
         data = {}
         for key, name, number in re.findall(r'(p\d+):resource\(url:"https://github\.com/([^"]+)/pull/(\d+)"', query):
             with Hub(root, name) as hub:
-                data[key] = hub.node(number) if number in hub.st["prs"] else None
+                if hub.st["fails_after"] and any(line.startswith(hub.st["fails_after"]) for line in hub.st["log"]):
+                    hub.st["fails_after"] = ""
+                    raise Refused("HTTP 502")
+                last = 20 if "commits(last:20)" in query else 1
+                data[key] = hub.node(number, last=last) if number in hub.st["prs"] else None
                 if data[key] and hub.st["unknown"] > 0 and "mergeStateStatus" in query:
                     data[key]["mergeStateStatus"] = "UNKNOWN"
                     hub.st["unknown"] -= 1
@@ -309,8 +331,11 @@ def graphql(root, given):
             prs = [hub.node(n) for n, pr in hub.st["prs"].items() if pr["head"] == given["branch"]]
         return {"data": {"repository": {"ref": ref, "pullRequests": {"nodes": prs}}}}
     if "reviewThreads(" in query:   # pr-flow's
-        none = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": []}
-        return {"data": {"repository": {"pullRequest": {"reviewThreads": none}}}}
+        with Hub(root, f"{given['o']}/{given['r']}") as hub:
+            threads = [{"id": "T", "path": "a.py", "line": 1, "originalLine": 1, **thread}
+                       for thread in hub.st["prs"][given["n"]]["threads"]]
+        there = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": threads}
+        return {"data": {"repository": {"pullRequest": {"reviewThreads": there}}}}
     if "isInMergeQueue" in query:
         with Hub(root, f"{given['o']}/{given['r']}") as hub:
             state = hub.st["prs"][given["n"]]["state"]

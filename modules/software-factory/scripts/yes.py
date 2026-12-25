@@ -110,6 +110,13 @@ def missing(pr, its):
     return "" if action.step == "merge" else action.action
 
 
+def against(pr, its):
+    """What is against a PR but for its own checks and conflicts, or "". It lands joined with others, which are checked
+    together: what somebody wrote on it, or did with it, still holds."""
+    return missing({**pr, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "pushed": "2000-01-01T00:00:00+00:00",
+                    "commits": {"nodes": []}, "listed": None}, {**its, "must_run": []})
+
+
 def from_the_default_branch(title, pr):
     """Is this the title git or GitHub gives a merge of the repo's default branch?"""
     main, repo = re.escape(pr["default"]), re.escape(pr["repo"])
