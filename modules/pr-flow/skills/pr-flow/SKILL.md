@@ -12,7 +12,7 @@ The main checkout of every repo stays on its default branch. Work that changes
 files happens on a branch in a worktree, goes up as a PR, and the PR is watched
 until green. `pr-flow` is on `PATH` in Claude Code, pi, and dsh. Every
 non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
-[<url-or-path>]` (including non-zero verdicts 10–16); a refusal exits 2 with
+[<url-or-path>]` (including non-zero verdicts 10–19); a refusal exits 2 with
 `pr-flow: <reason>` on stderr. Act on the verdict.
 
 ## Procedure
@@ -22,7 +22,7 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
 2. **Start** — `pr-flow start <slug>` from the main checkout (`<slug>` becomes
    `feat/<slug>`, and `fix-<x>`, `docs-<x>` or `chore-<x>` become `fix/<x>` and so on; `--base
    <branch>` builds off a non-default branch and is remembered for
-   `open`/`watch`/`teardown`). It prints the worktree path under
+   `open`/`watch`/`teardown`; a merge into it also needs `--into`). It prints the worktree path under
    `.claude/worktrees/` (use that printed path, never a guessed one) and
    maintains the `.agents/worktrees` symlink. To keep working on an existing
    PR's branch, run `pr-flow start --pr <number>`: the worktree starts at the
@@ -120,7 +120,10 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
    - `green` (0): report the URL; stop unless merge was authorized. A
      behind-the-base hint means sync as for `conflict` if branch protection
      requires up-to-date branches.
-   - `merged` (0): already merged and torn down.
+   - `merged` (0): already merged and torn down. After `--merge` the output names the
+     commit it became, which GitHub found on the target branch. Without it, the output names
+     the branch the PR merged into: if that is not the repo's default one, say so, because
+     the default branch may not have the change yet.
    - `checks-failed` (10): every failed check is named (the others get 3 minutes to
      finish) with its log. For one that `also fails on <base>`, compare the two
      logs: the same failure is not this PR's, so say so instead of changing the PR. Else fix in the worktree, commit, push, watch again.
@@ -151,6 +154,17 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
      head's mergeability `UNKNOWN`; watch again.
    - `attempts-exhausted` (15): five fix rounds used and the next verdict is
      still fix-class. Stop and report what is still red — the user decides.
+   - `other-base` (17): `--merge` merged nothing, because the PR targets another branch
+     than the repo's default one. If that is another PR's branch, merge that PR first,
+     then retarget this one with the command in the output. Add `--into <branch>` only
+     when the user means the change to go there.
+   - `not-landed` (18): GitHub calls the PR merged, but the target branch does not have its
+     commit, or GitHub did not say. Never report it as merged: the worktree is kept, and
+     the output says whether to run it again or how to bring the change over.
+   - `brings-others` (19): `--merge` merged nothing, because this PR's branch holds the
+     newest commit of other open PRs, so their change would land with it. The output lists
+     them. Add `--with <number>...` with the ones that the user's go covers; for the others
+     ask, or merge them first.
    `green` needs every check finished: the newest run of each check counts (a
    cancelled or failed run that a newer run replaced does not), a workflow run
    that has not ended and a check the base branch requires count as
@@ -159,15 +173,20 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
    after a `timeout`), a run that
    was cancelled or failed counts as failed even if the PR lists no job of it, and a draft, a
    conflict (`DIRTY`) or `UNKNOWN` mergeability is never green.
-   When the go was for one commit (a reviewed or approved one), add `--head <sha>`:
-   a newer push then ends the watch unmerged.
+   When the go was for one commit (a reviewed or approved one), add `--head <sha>`, the
+   whole id. The go still holds once only the base was merged in or the same change was
+   rebased, as `sync` does. After any other change, the watch ends unmerged (exit 2): ask
+   again. That includes a stacked PR that would now also bring in something of the PR below
+   it. Only the files are compared: a commit that was pushed and then reverted does not end
+   the go, and both land.
    `--merge` binds to the exact green commit (`--match-head-commit`) and refuses
    (exit 2) if the head moved. A PR GitHub holds in a merge queue (or for
    auto-merge) after the merge call is waited on within `--timeout`. A `green` reached only because a wait timed out
    (no check ever reported) still exits 0 with `watch green`, but `--merge` does
    not merge it and says so: run it again once checks report; with no CI for the change, the merge is the user's by hand.
 6. **Merge only when told.** Use `pr-flow watch --merge` only when the user
-   explicitly authorized merging this task ahead of time; silence means no. For
+   explicitly authorized merging this task ahead of time; silence means no. When you ask,
+   name the other open PRs that a `green` lists as landing too. For
    a standing approval on specific paths (e.g. wiki-only PRs), use repeatable
    `pr-flow watch --merge-if-only <prefix>` (matches an exact file or directory
    prefix); any changed file outside those prefixes leaves the PR `green` and
