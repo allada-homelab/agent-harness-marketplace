@@ -89,7 +89,7 @@ def candidates(text, patterns):
 def could_tie(pr, patterns):
     """The candidates that tie a PR (`tied`) if they are items. Not every one in its text: what a reader is asked about,
     it lists."""
-    lines = re.findall(r"^\s*(?:[-*] )?(?:[^\W\d]+ ){1,3}(\S+)\s*$", pr["body"], re.M)
+    lines = re.findall(r"^\s*(?:[-*] )?(?:[^\W\d]+ ){1,3}(\S+)\s*$", _body(pr), re.M)
     branch = pr["headRefName"]
     return candidates("\n".join([*lines, *BRACKETS.findall(pr["title"]), branch, branch.upper()]), patterns)
 
@@ -120,12 +120,17 @@ def asks(branch):
     return [key, key.removeprefix("feat-")]
 
 
+def _body(pr):
+    """A PR's text, with each `#12` as GitHub reads it: an issue of the same repo."""
+    return re.sub(r"(?<!\S)(?=#\d+(?!\w))", PULL.match(pr["url"])[1], pr["body"])
+
+
 def _on_a_line(pr, tickets, lines=()):
     """The items with one of these lines in the PR's text, alone or as a list item, in capitals or not. Without `lines`
     those that it finishes: `closes` in a record is the line that its part wants."""
     keys = {line.replace("{key}", key).lower(): key for key, ticket in tickets.items()
             for line in lines or (*FINISH, ticket.get("closes") or FINISH[0])}
-    said = (re.sub(r"^[-*] ", "", line.strip()).lower() for line in pr["body"].splitlines())
+    said = (re.sub(r"^[-*] ", "", line.strip()).lower() for line in _body(pr).splitlines())
     return [keys[line] for line in said if line in keys]
 
 

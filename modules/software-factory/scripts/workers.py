@@ -467,8 +467,9 @@ def tell(w, message):
 
 
 def whole(key):
-    """hello#12 is the item octocat/hello#12, when a part has listed that one."""
-    return next((name for name in names.find(key, items.known()) if name.endswith(key)), key)
+    """hello#12 is the item octocat/hello#12, and EX-41b is hello#EX-41b, when a part has listed that one."""
+    known = items.known()
+    return names.short(known).get(key) or next((name for name in names.find(key, known) if name.endswith(key)), key)
 
 
 def text(file):

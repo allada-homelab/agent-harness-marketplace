@@ -215,6 +215,7 @@ def test_a_key_is_quoted_in_the_first_commands(desk):
     ("octocat/hello#7", [], "'pr:octocat/hello#7'", "--pr https://github.com/octocat/hello/pull/7"),
     ("octocat/hello#12", ["octocat/hello#12"], "'ticket:octocat/hello#12'", "--item 'octocat/hello#12'"),
     ("hello#12", ["octocat/hello#12"], "'ticket:octocat/hello#12'", "--item 'octocat/hello#12'"),
+    ("EX-41b", ["hello#EX-41b"], "'ticket:hello#EX-41b'", "--item 'hello#EX-41b'"),
     ("dark-mode", [], "ticket:dark-mode", "--item dark-mode"),
 ])
 def test_an_item_a_pull_request_and_an_ask_have_each_their_claim_and_words(desk, load, key, listed, claim, about):

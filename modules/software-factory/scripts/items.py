@@ -214,7 +214,8 @@ def write(answers, now):
                 answer["left_out"][item["key"]] = f"the part {other} lists it too"
                 continue
             was = prev["tickets"].get(item["key"], {})
-            if was.get("landed") and item["state"] not in OVER and ("merged" in was or was["status"] == item["word"]):
+            if (was.get("state") in ("landed", "done") and item["state"] not in OVER
+                    and ("merged" in was or was["status"] == item["word"])):
                 item = {**item, "state": "landed",   # see `merged`
                         "marks": [mark for mark in item.get("marks") or () if mark != "asks"]}
             listed[item["key"]] = part, item
@@ -274,9 +275,10 @@ def _end(state, key, how):
         t["blocked_by"] = [other for other in t["blocked_by"] if other != key]
     state["done"] = sorted({*state["done"], key})
     if key in state["tickets"]:
-        state["tickets"][key].update(done=True, landed=how == "landed", state=how, needs_input=False)
-        if how == "done":
-            state["tickets"][key]["status"] = "Done"
+        ticket = state["tickets"][key]
+        if how == "done" and ticket.get("state") != "landed":   # one that landed keeps its word: see `merged`
+            ticket["status"] = "Done"
+        ticket.update(done=True, landed=how == "landed", state=how, needs_input=False)
     store.save(store.ITEMS(), state)
     return freed
 
@@ -341,8 +343,8 @@ def main(argv):
     if a.cmd == "dismiss":
         print(dismiss())
     else:
-        every = known()   # hello#12 is the item octocat/hello#12 there, and ex-12 is EX-12
-        key = next(iter(names.find(a.key, every)), None)
+        every = known()   # hello#12 is the item octocat/hello#12 there, EX-41b is hello#EX-41b, and ex-12 is EX-12
+        key = names.short(every).get(a.key) or next(iter(names.find(a.key, every)), None)
         key = key or {one.lower(): one for one in every}.get(a.key.lower(), a.key)
         if a.cmd == "done" and key not in every and not words.trackers_of(key, None, settings.load()):
             raise ship.Fail(f"{key} is no item of a tracker: when an ask is over, delete its file, its lines in user.md "

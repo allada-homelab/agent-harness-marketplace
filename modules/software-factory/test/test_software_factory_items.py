@@ -516,6 +516,18 @@ def test_a_merged_closing_pull_request_lands_its_item_whatever_the_tracker_says(
     assert state["tickets"]["EX-2"]["blocked_by"] == ["EX-1"]
 
 
+def test_an_item_that_landed_and_was_called_done_does_not_start_again(factory, capsys):
+    """Its tracker may say so only later, such as a ticket's file, which changes with a pull request of its own."""
+    listed = [item("EX-1"), item("EX-2", needs=[("EX-1", "open")])]
+    factory.read(listed)
+    factory.landed("EX-1")
+    factory.read(listed)
+    factory.cli(capsys, "done", "EX-1")
+    assert factory.items.finished(factory.items.read()["tickets"]["EX-1"])
+    for state in (factory.read(listed)[0], factory.read(listed)[0]):
+        assert state["tickets"]["EX-1"]["state"] == "landed" and state["tickets"]["EX-2"]["blocked_by"] == []
+
+
 def test_what_it_asked_before_the_merge_is_asked_no_more(factory):
     listed = [item("EX-1", marks=ASKS)]
     factory.read(listed)
@@ -597,7 +609,8 @@ def test_what_is_noted_needs_a_first_read(factory, capsys, what):
 
 
 def test_a_key_may_be_written_short_and_in_any_capitals(factory, capsys):
-    factory.read([item("octocat/hello#12"), item("EX-1")])
+    factory.read([item("octocat/hello#12"), item("EX-1"), item("hello#EX-41b", marks=["asks"])])
+    assert factory.cli(capsys, "picked", "EX-41b") == "hello#EX-41b picked"
     assert factory.cli(capsys, "groomed", "hello#12") == "octocat/hello#12 groomed"
     assert factory.cli(capsys, "groomed", "ex-1") == "EX-1 groomed"
     assert factory.cli(capsys, "done", "EX-404") == "EX-404 done; no longer blocks: none"

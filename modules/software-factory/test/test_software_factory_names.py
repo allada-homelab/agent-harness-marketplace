@@ -161,6 +161,15 @@ def test_the_tracker_can_tie_a_pull_request_itself(names, pr):
     assert names.finishes(pr(7), known) == []
 
 
+@pytest.mark.parametrize("line", ["Closes #12", "- refs #12", "Part of #12\r"])
+def test_a_number_alone_is_an_issue_of_the_same_repo(names, pr, line):
+    """As GitHub reads it. `octocat/hello#12` is the issue, whose tracker does not list a pull request that says Refs."""
+    one, known = pr(7, body=f"Why.\n\n{line}\n"), tickets("octocat/hello#12", "example/hello#12", "EX-1")
+    assert names.tied(one, known) == ["octocat/hello#12"]
+    assert names.could_tie(one, [r"[\w.-]+/[\w.-]+#\d+"]) == ["octocat/hello#12"]
+    assert names.finishes(one, known) == (["octocat/hello#12"] if "Closes" in line else [])
+
+
 def test_a_key_that_no_part_listed_ties_nothing(names, pr):
     """One such key once kept the whole board from being drawn."""
     one = pr(body="Fixes EX-404", title="hello (EX-404) (again)", headRefName="feat/phase-2-dns")
