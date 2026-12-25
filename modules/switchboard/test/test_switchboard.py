@@ -1386,6 +1386,18 @@ class Switchboard(unittest.TestCase):
         self.assertIn("3 older", got)
         self.assertLess(got.index("direct ping for B"), got.index("broadcast 9"))
 
+    def test_a_short_feed_does_not_mark_a_direct_post_it_left_out_as_read(self):
+        for s in "AB":
+            self.hook(s, "session-start")
+        self.cli("A", "post", "stop your server", "--to", self.cli("B", "whoami").stdout.split()[0])
+        for i in range(3):
+            self.cli("A", "post", f"broadcast {i}")
+        self.assertNotIn("stop your server", self.cli("B", "feed", "-n", "2").stdout)
+        self.assertIn("stop your server", self.hook("B", "prompt", prompt="?"))
+        self.cli("A", "post", "seen in the feed")
+        self.cli("B", "feed", "-n", "1")
+        self.assertEqual(self.hook("B", "prompt", prompt="?"), "", "what the feed showed is read")
+
     def test_expired_lease_warning_throttled_and_multiple_leases_shown(self):
         self.hook("A", "session-start")
         self.cli("A", "lease", "box1", "acquire")

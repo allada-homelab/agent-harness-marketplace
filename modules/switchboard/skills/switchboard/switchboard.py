@@ -1835,7 +1835,8 @@ def cmd_feed(args) -> None:
     ).fetchall()
     for p in posts:
         print(fmt_post(p, 1000, me_id=row["id"], names=names))
-    if posts:
+    # A post to this session that `-n` cut off stays unread, so that a hook delivers it.
+    if posts and not any(p["to_session"] and p["id"] < posts[0]["id"] for p in unread(db, row)):
         db.execute("UPDATE sessions SET feed_cursor = max(feed_cursor, ?) WHERE id = ?", (posts[-1]["id"], row["id"]))
 
 
