@@ -93,7 +93,7 @@ Run it now, never answer from memory or an earlier reply: the state has moved.
 | They ask | Run | Say |
 |---|---|---|
 | "what needs me?", "status?" | `software-factory needs`; `software-factory needs --all` for all their open work | [its list](#every-reply-ends-with-what-waits-on-them), and above it only what is new |
-| "is it reviewed, simplified, tested?" | `software-factory evidence <PR>` | its table, each proof finished as below |
+| "is it reviewed, tested?", "what came back?" | `software-factory evidence <PR>` | each proof, finished as below; its lists |
 | "is it live?", "is X in this deploy?" | `software-factory live <PR>` | its lines |
 | "which PRs are open?", "what do I merge next?" | the skill `/software-factory:prs` | its list; then, if asked, the order: a stack from the bottom, then what unblocks most, and why |
 | "review these PRs", "review the open ones" | `review-others` | one table they answer in a line |
@@ -169,7 +169,7 @@ as `checking`, as `start` says. A line of `check` without an answer goes back to
   others". The same worker goes on when that is over.
 - **A gap,** something that goes wrong for a user in code outside the change: `software-factory words gap`, for each
   one.
-- **A push:** workers do not wait for the checks, the watcher does. Red: the same worker, with the names of the checks.
+- **A push:** the watcher waits for the checks, a worker only beside its review. Red: the same worker, with their names.
   A green draft: `ready`. Out of draft: read its row on the board.
 - Only then `note` the result. When the tracker moved an item by itself that the user wanted to stay, put it back and
   say so.
@@ -256,4 +256,4 @@ start a new watcher (it replaces the old one) and run `software-factory reviews 
 in one line that nothing changed.
 
 Asked about one item with a PR, say two things more without being asked: its proofs (`software-factory evidence <PR>`),
-finished as above, and how many findings its last review had, from that run's `final.md`.
+finished as above, and how many findings its last review had.

@@ -125,6 +125,22 @@ def rewritten(run, base, head):
             return commit
 
 
+def answers(folder):
+    """{finding: its answer} from what the worker wrote about the review in `folder`, or None when that is about another
+    one: every review numbers its findings from 1 again, so the file names the run that its lines answer."""
+    text = ANSWERS.read_text(encoding="utf-8").splitlines() if ANSWERS.exists() else []
+    if text[:1] != [f"run: {folder.name}"]:
+        return None
+    return {name.strip(): said.strip() for name, _, said in (line.partition("|") for line in text[1:])}
+
+
+def label(finding):
+    """`CC-1 (blocking) a.py:3 <title>`, or its id alone when no reviewer's file has it."""
+    if "title" not in finding:
+        return finding["id"]
+    return f"{finding['id']} ({finding['severity']}) {finding['file']}:{finding['line']} {finding['title']}"
+
+
 def review(pr, its, head):
     """(the proof, the findings declined, those fixed, and the commits after the review that no finding explains)."""
     if not ship.asks_review(pr, its):
@@ -141,24 +157,21 @@ def review(pr, its, head):
     if not run["finished"]:
         raise ship.Fail(f"the review in {folder} has not ended. Fix: finish it")
 
-    text = ANSWERS.read_text(encoding="utf-8").splitlines() if ANSWERS.exists() else []
-    # Every review numbers its findings from 1 again, so the file names the one that its lines answer.
-    if text[:1] != [f"run: {folder.name}"]:
+    if (said := answers(folder)) is None:
         raise ship.Fail(f"{ANSWERS} does not start with `run: {folder.name}`, the last review. "
                         "Fix: answer the findings of that one below this line")
-    answers = {name.strip(): said.strip() for name, _, said in (line.partition("|") for line in text[1:])}
     # Without the commits of the base, but with its merges: one can undo code that was reviewed.
     later = git("log", "--format=%H %s", f"{read}..{head}", f"^{base}").splitlines()
     problems, fixed, declined = [], [], []
     for f in tools.findings(folder):
-        label, answer = f"{f['id']} ({f['severity']}) {f['file']}:{f['line']} {f['title']}", answers.get(f["id"], "")
+        answer = said.get(f["id"], "")
         if m := re.fullmatch(r"fixed (\S+)", answer):
             if is_ancestor(m[1], head) and not is_ancestor(m[1], read):
-                fixed.append((label, m[1]))
+                fixed.append((label(f), m[1]))
             else:
                 problems.append(f"{f['id']}: {m[1]} is no commit of this branch after the reviewed {read[:12]}")
         elif m := re.fullmatch(r"declined\s*\|\s*(.+)", answer):
-            declined.append(f"{label}: {m[1]}")
+            declined.append(f"{label(f)}: {m[1]}")
         else:
             problems.append(f"{f['id']}: no answer that can be read")
     if problems:
@@ -167,14 +180,19 @@ def review(pr, its, head):
     unseen = [f"{commit[:12]}{commit[40:]}" for commit in later if not any(commit.startswith(sha) for _, sha in fixed)]
     proof = (f"{folder} (read {read[:12]}, second reviewer: {run['peer'] or 'not recorded'}): "
              f"{len(fixed)} fixed, {len(declined)} declined")
-    return proof, declined, [f"{label} → {sha}" for label, sha in fixed], unseen
+    return proof, declined, [f"{what} → {sha}" for what, sha in fixed], unseen
+
+
+def unanswered(pr, its):
+    """A line for each open review thread, and each person, that waits for an answer."""
+    threads = ship.unanswered(pr["reviewThreads"]["nodes"], pr["author"]["login"])
+    return [*(f"no answer in the review thread {url}" for url in threads),
+            *(f"no answer to what {who} wrote on the pull request" for who in ship.unanswered_top_level(pr, its))]
 
 
 def threads(pr, its):
     nodes = pr["reviewThreads"]["nodes"]
-    left = [f"no answer in the review thread {url}" for url in ship.unanswered(nodes, pr["author"]["login"])]
-    left += [f"no answer to what {who} wrote on the pull request" for who in ship.unanswered_top_level(pr, its)]
-    if left:
+    if left := unanswered(pr, its):
         raise ship.Fail(f"{'; '.join(left)}. Fix: answer with `Fixed in <sha>` or `Not acting: <reason>`; what a "
                         "person wrote outside a thread, in a comment that names them with `@`")
     return (f"{sum(not node['isResolved'] for node in nodes)} of {len(nodes)} threads are open, and each has its "
@@ -190,11 +208,15 @@ def bots(pr, its, comments):
     return f"called: {', '.join(calls) or 'none has to be'}"
 
 
+def wrote(bot, comments):
+    """The bot's own among these comments."""
+    return [c for c in comments if c["author"]["login"] == bot["by"] and c["body"].startswith(bot.get("starts", ""))]
+
+
 def last_word(bot, comments):
     """The link of the bot's last comment."""
-    its = [c["url"] for c in comments
-           if c["author"]["login"] == bot["by"] and c["body"].startswith(bot.get("starts", ""))]
-    return its[-1] if its else "no comment yet"
+    its = wrote(bot, comments)
+    return its[-1]["url"] if its else "no comment yet"
 
 
 def main(argv):

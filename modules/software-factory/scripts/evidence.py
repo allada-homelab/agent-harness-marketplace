@@ -2,7 +2,8 @@
 no record on this computer shows it, never a guess.
 
   software-factory evidence             each open PR of yours
-  software-factory evidence hello#7     this one, also somebody else's: a name or a link, one or more
+  software-factory evidence hello#7     this one, also somebody else's: a name or a link, one or more; and what came
+                                        back on it, what still runs, and what is to fix
 
 - Dual review: its newest finished run is `at the head`, `code same as the head` (only rebased, or docs and tests
   changed since), or `<n> file(s) changed since`. `not needed` when no code that runs changed.
@@ -13,18 +14,25 @@ no record on this computer shows it, never a guess.
   That is where to look and no result: the file may hold failures, steps that were not run or another PR's runs, so read
   it before saying what was tested.
 - Live: the line `Live:` of the PR's text, as its author wrote it: `NOT run` and why, or what was tried for real. It may
-  be about an older commit."""
+  be about an older commit.
+
+Below the table, for a PR that was named, three lists put together what its checks, the user's own review, the review
+bots and people say. A finding of the review is to fix until dispositions.md answers it. That file lies in the PR's
+worktree: from another folder the findings are listed only as long as the code is what the review read."""
 import argparse
 import glob
 import re
 import textwrap
+import time
 from concurrent.futures import ThreadPoolExecutor
 from functools import cache
 from pathlib import Path
 
+import facts
 import items
 import my_prs
 import names
+import packet
 import sets
 import settings
 import ship
@@ -38,6 +46,7 @@ NO_CODE = "not needed (no code that runs)"
 LIVE = re.compile(r"^(?:[ \t>*_-]*Live:[*_]*|#+[ \t]+Live:?)\s*((?!#+ )\S.*)$", re.M)
 REMOTE = re.compile(r"^\s*url = .*?([\w.-]+/[\w.-]+?)(?:\.git)?/?$", re.M)
 FIELDS = "number,url,title,body,headRefName,headRefOid,commits,files,changedFiles"
+COMMENTS = "comments(last:100){nodes{author{login} body url createdAt updatedAt}}"
 
 
 def all_files(pr):
@@ -147,6 +156,58 @@ def each(ask, urls):
         return list(pool.map(ask, urls))
 
 
+def silent(bot, pr, comments):
+    """Whether a bot that the PR's author called has written nothing since. Some only edit the comment they have."""
+    calls = [c["createdAt"] for c in comments if c["author"]["login"] == pr["author"]["login"]
+             and "call" in bot and bot["call"] in c["body"]]
+    said = [c["updatedAt"] for c in packet.wrote(bot, comments)]
+    said += [r["submittedAt"] or "" for r in pr["reviews"] if r["author"]["login"] == bot["by"]]
+    return max(said, default="") < max(calls, default="")
+
+
+def came_back(url):
+    """What came back on this PR, what still runs, and what is to fix or to answer, as lines."""
+    [pr] = my_prs.reread_alone([url]).values()
+    its = facts.of(pr["repo"], settings.load(), pr["marker"])
+    found, failed, pending, missing = ship.checks(pr, its)
+    logs = {ship.ended(c): c["link"] for c in found}
+    back = [f"checks: {sum(c['bucket'] == 'pass' for c in found)} passed, {len(failed)} failed"]
+    runs = [*pending, *(f"{name}, which has not started" for name in missing)]
+    fix = [" · ".join(filter(None, (f"{name} is red", ship.aside(its, name), logs[name]))) for name in failed]
+    if pr["mergeable"] == "CONFLICTING":
+        fix.append(f"{my_prs.CONFLICT} {pr['baseRefName']}")
+
+    reviews = tools.runs(pr)
+    if last := tools.review_of(pr):
+        said = packet.answers(last["folder"])
+        unsure = said is None and last["changed"]   # a push may have fixed them, and nothing here says which
+        if not unsure:
+            fix += [packet.label(finding) for finding in last["open"] if not (said or {}).get(finding["id"])]
+        back.append(f"your review of {last['sha'][:9]}, {len(last['open'])} of {len(tools.findings(last['folder']))} "
+                    f"findings to act on{', but the code has changed since' if unsure else ''}: "
+                    f"{last['folder']}/final.md")
+    if reviews and not reviews[-1]["finished"]:
+        folder = reviews[-1]["folder"]
+        if tools.stopped(reviews[-1], time.time()):
+            fix.append(f"your review stopped halfway: `dual-review next {folder}` goes on with it")
+        else:
+            runs.append(f"your review in {folder}")
+    # One that a later push outdated is no gap yet: before the merge my_prs.next_action asks for a new one.
+    if not reviews and ship.asks_review(pr, its):
+        fix.append(" · ".join(filter(None, ("no review of yours, and this repo asks for one", tools.no_reviewer()))))
+
+    fix += packet.unanswered(pr, its)
+    nodes = my_prs.ask_for([url], COMMENTS)[url]["comments"]["nodes"] if its["bots"] else []
+    comments = [{**c, "author": c["author"] or my_prs.GHOST} for c in nodes]
+    for name, bot in its["bots"].items():
+        if silent(bot, pr, comments):
+            runs.append(f"{name}, which has written nothing since it was called")
+        elif packet.wrote(bot, comments):
+            back.append(f"{name}: {packet.last_word(bot, comments)}")
+    return [line for title, those in (("Came back", back), ("Still running", runs), ("To fix or to answer", fix))
+            for line in (f"{title} ({len(those)}):" if those else f"{title}: nothing", *(f"- {one}" for one in those))]
+
+
 def link(said):
     """The address of the PR that `said` is or names. A name without its owner must be one that the watcher follows."""
     if pull := names.PULL.match(said):
@@ -169,10 +230,12 @@ def main(argv):
     p = argparse.ArgumentParser(prog="software-factory evidence", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("prs", nargs="*", metavar="PR")
-    urls = [link(said) for said in p.parse_args(argv).prs]
+    urls = named = [link(said) for said in p.parse_args(argv).prs]
     if not urls:
         setup = settings.load()
         urls = [pr["url"] for pr in my_prs.search(setup) if not sets.hidden(pr, setup)]
     among = [names.PULL.match(url)[1] for url in urls]
     print("\n".join(["| PR | Dual review | /simplify | Local test | Live |", "|---|---|---|---|---|",
                      *each(lambda url: row(url, among), urls)]))
+    for url, lines in zip(named, each(came_back, named)):
+        print("\n".join(["", names.ref(url, among), *lines]))

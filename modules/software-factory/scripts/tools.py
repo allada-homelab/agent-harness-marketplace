@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import sqlite3
 import subprocess
 from contextlib import closing
@@ -111,14 +112,37 @@ def _lineage():
 # The dual review. Each run has a folder `<repo>-pr7-YYYYmmdd-HHMMSS`; one that somebody renamed counts no more.
 
 STAYS_OPEN = ("blocking", "unresolved", "needs-check", "non-blocking")   # what its judge writes for a finding to act on
+STOPPED_AFTER = 3600   # a reviewer has 40 minutes for a round, and writes nothing before its end
+NO_REVIEWER = ("the plugin dual-agent-pr-review is not there: "
+               "`/plugin install dual-agent-pr-review@agent-harness-marketplace`")
+
+
+def stopped(run, now):
+    """Whether an unfinished review goes on no more: nothing has been written in its folder for STOPPED_AFTER."""
+    return now - max(file.stat().st_mtime for file in run["folder"].rglob("*")) > STOPPED_AFTER
+
+
+def no_reviewer():
+    """NO_REVIEWER when nobody can run a dual review here, else "", also when Claude Code does not say. A session keeps
+    the PATH that it began with, so a missing command alone does not show it."""
+    if shutil.which("dual-review"):
+        return ""
+    try:
+        said = subprocess.run(["claude", "plugin", "list", "--json"], stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, timeout=60).stdout
+        there = [one["id"].partition("@")[0] for one in json.loads(said) if one["enabled"]]
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return ""
+    return "" if "dual-agent-pr-review" in there else NO_REVIEWER
 
 
 def review_of(pr):
-    """The newest finished review of the PR, or None without one: the `sha` it read, its `open` findings, and the files
-    that `changed` since."""
+    """The newest finished review of the PR, or None without one: its `folder`, the `sha` it read, its `open` findings,
+    and the files that `changed` since."""
     if not (last := _newest(pr)):
         return None
-    return {"sha": last["sha"], "open": _still_open(last["folder"]), "changed": _changed(pr, last)}
+    return {"folder": last["folder"], "sha": last["sha"], "open": _still_open(last["folder"]),
+            "changed": _changed(pr, last)}
 
 
 def unreviewed(pr):
