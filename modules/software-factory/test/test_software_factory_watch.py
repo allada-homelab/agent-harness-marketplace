@@ -424,6 +424,25 @@ def test_one_that_is_open_and_off_the_list_twice_is_told_once(missing):
     assert missing.look("--once") == ["nothing new (1 open PRs)"]
 
 
+def test_no_agent_is_sent_out_in_the_look_that_missed_one(missing):
+    """The sidebar takes its item for free then, and what comes after it."""
+    missing.gone = {f"{HELLO}/8": missing.pr(8)}
+    missing.says.update(start={"build": [{"key": "EX-12", "title": "a"}]},
+                        stalled=[{"key": "EX-12", "title": "a", "what": "finishing", "url": ""}])
+    assert missing.look("--once") == ["nothing new (1 open PRs)"]
+    assert missing.look()[1:] == ["stalled: EX-12 a: finishing", "start build: EX-12 a"]
+
+
+def test_a_look_that_missed_one_repeats_no_start(missing):
+    missing.open.append(missing.pr(8))
+    missing.says["start"] = {"build": [{"key": "EX-14", "title": "c"}]}
+    assert missing.look() == ["start build: EX-14 c"]
+    missing.gone = {missing.open.pop()["url"]: missing.pr(8)}
+    assert missing.look("--once") == ["nothing new (1 open PRs)"]
+    missing.open.append(missing.pr(8))
+    assert missing.look("--once") == LOOK
+
+
 def test_one_without_an_answer_does_not_keep_the_others_from_being_told(missing):
     missing.refused, missing.gone = [f"{HELLO}/8"], {f"{HELLO}/7": missing.pr(7, state="MERGED")}
     missing.open.clear()
