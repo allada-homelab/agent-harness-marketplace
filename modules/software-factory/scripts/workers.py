@@ -39,7 +39,7 @@ import tools
 
 NAME = "software-factory "
 GUARD = Path(__file__).resolve().parent.parent / "hooks" / "worker-guard.py"
-SHELL_TOOLS = "^(Bash|Monitor|PowerShell)$"
+HELD_TOOLS = "^(Bash|Monitor|PowerShell|RemoteTrigger)$"
 BRIEF = re.compile(r"Work: \S.*?^Repo: (\S+), clone: ([^\n]+)", re.S | re.M)
 # Claude Code tells a session once that another one's turn has ended, but only one that asks for it itself.
 NOTICE = 'now ask to be told when its turn ends: SendMessage({to: "%s", message: "", notify_when_idle: true})'
@@ -219,7 +219,7 @@ def own_settings():
     shutil.copyfile(GUARD, guard)
     hook = {"type": "command", "command": "python3", "args": [str(guard), json.dumps(held)], "onFailure": "block"}
     return json.dumps({"worktree": {"bgIsolation": "none"},
-                       "hooks": {"PreToolUse": [{"matcher": "|".join([SHELL_TOOLS, *held]), "hooks": [hook]}]}})
+                       "hooks": {"PreToolUse": [{"matcher": "|".join([HELD_TOOLS, *held]), "hooks": [hook]}]}})
 
 
 def tell(w, message):

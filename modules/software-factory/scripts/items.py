@@ -315,4 +315,6 @@ def main(argv):
         every = known()   # hello#12 is the item octocat/hello#12 there, and ex-12 is EX-12
         key = next(iter(names.find(a.key, every)), None)
         key = key or {one.lower(): one for one in every}.get(a.key.lower(), a.key)
+        if key not in every and not words.trackers_of(key, None, settings.load()):
+            raise ship.Fail(f"{key} is no item of a tracker: when an ask is over, delete its file and its lines in user.md")
         print(done(key) if a.cmd == "done" else mark_groomed(key))

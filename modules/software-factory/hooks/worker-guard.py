@@ -3,14 +3,15 @@ make a pull request that is no draft, ask people for a review, push to the defau
 and steer other sessions: all of it is for the main session, after the user's yes. scripts/workers.py puts the guard
 into the worker's own settings, where it holds for its agents too; no other session runs it.
 
-It sees each command of the tools that run a shell, and each call of a connector that a part of the factory reads. Exit
-code 2 refuses the call, with the reason for the worker; a crash refuses it too ("onFailure": "block"). Its one argument
-is {"<how the names of a connector's tools start>": ["<the rest of the name of each tool that only reads>"]}.
+It sees each command of the tools that run a shell, each cloud task, and each call of a connector that a part of the
+factory reads. Exit code 2 refuses the call, with the reason for the worker; a crash refuses it too ("onFailure":
+"block"). Its one argument is {"<how the names of a connector's tools start>": ["<the rest of the name of each tool that
+only reads>"]}.
 
 It knows the plain ways to do these things, not every one. It can't see what a script or another file holds, what comes
 into a shell through a pipe unless `echo` or `printf` wrote it, a deploy command, a connector that no part names, or a
-message or a cloud task that reaches another session. There the text that the worker follows has to hold. It runs as a
-copy, with whatever `python3` is there: so it needs no other file, and nothing newer than Python 3.8."""
+message that reaches another session. There the text that the worker follows has to hold. It runs as a copy, with
+whatever `python3` is there: so it needs no other file, and nothing newer than Python 3.8."""
 import json
 import os
 import re
@@ -232,6 +233,8 @@ def main():
     tool, why = event["tool_name"], ""
     if tool in ("Bash", "Monitor", "PowerShell"):
         why = refused(event["tool_input"].get("command", ""), event["cwd"])
+    elif tool == "RemoteTrigger":
+        why = SESSION
     for start, reads in json.loads(sys.argv[1]).items():
         if tool.startswith(start) and tool[len(start):] not in reads:
             why = TOOL.format(tool[len(start):])

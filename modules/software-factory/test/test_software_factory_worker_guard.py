@@ -203,6 +203,10 @@ def test_the_other_tools_that_run_a_shell_command_are_held_too(ask, tool):
     assert MERGE in ask("gh pr merge 7", tool)[1] and ask("gh pr checks 7 --watch", tool) == (0, "")
 
 
+def test_a_worker_starts_no_cloud_task(ask):
+    assert "another Claude session" in ask(tool="RemoteTrigger", action="run", trigger_id="t")[1]
+
+
 def test_a_monitor_that_reads_a_web_socket_runs_no_command(ask):
     assert ask(tool="Monitor", ws={"url": "wss://example.com/events"}) == (0, "")
 

@@ -45,7 +45,8 @@ def factory(load, world, monkeypatch):
     for name, stand_in in {
             "sidebar": SimpleNamespace(focus_order=focus_order, current=current),
             "pauses": SimpleNamespace(active=lambda pauses, now: {t for t, p in pauses.items() if p["until"] > now}),
-            "words": SimpleNamespace(off=lambda step, repo, settings: (step, repo) in off)}.items():
+            "words": SimpleNamespace(off=lambda step, repo, settings: (step, repo) in off,
+                                     trackers_of=lambda key, item, setup: re.fullmatch(r"(EX|DOC)-\d+", key))}.items():
         monkeypatch.setitem(sys.modules, name, stand_in)
     items = load("items")
 
@@ -174,6 +175,13 @@ def test_an_item_without_a_needed_field_is_refused_and_nothing_is_written(factor
     with pytest.raises(KeyError):
         factory.read([half])
     assert factory.store.ITEMS().read_text() == was
+
+
+def test_an_ask_that_no_tracker_holds_is_not_marked_done(factory, capsys):
+    factory.read([item("EX-1")])
+    with pytest.raises(factory.ship.Fail, match="dark-mode is no item of a tracker"):
+        factory.cli(capsys, "done", "dark-mode")
+    assert factory.items.read()["done"] == []
 
 
 def test_a_landed_item_holds_up_nobody_and_stays_until_it_is_done(factory):
