@@ -217,10 +217,22 @@ def test_the_worker_of_an_item_or_an_ask_is_the_one_of_its_pull_request_too(desk
     assert desk.run("tell", key, desk.brief)[1].startswith(f"worker {worker} goes on: ")
 
 
+PULLS = {"hello#8": {"url": "https://github.com/octocat/hello/pull/8", "tickets": ["EX-12"], "branch": "x"}}
+
+
+@pytest.mark.parametrize("file, holds", [("watch-state.json", PULLS), ("watch-state-reported.json", {"prs": PULLS})])
+def test_an_item_with_an_open_pull_request_goes_on_under_the_name_of_that_one(desk, file, holds):
+    """Also one that the last look missed: it is still among those that the watcher told of."""
+    desk.world.state.mkdir(exist_ok=True)
+    (desk.world.state / file).write_text(json.dumps(holds))
+    code, said = desk.run("start", "EX-12", "Say hello", desk.brief)
+    assert code == 1 and "EX-12 has an open pull request: hello#8." in said and not desk.ran("--bg")
+    assert desk.run("start", "hello#8", "Say hello", desk.brief)[0] == 0
+
+
 def test_a_pull_request_with_a_worker_of_its_own_and_one_on_its_item_means_its_own(desk):
     desk.world.state.mkdir(exist_ok=True)
-    (desk.world.state / "watch-state.json").write_text(json.dumps({"hello#8": {
-        "url": "https://github.com/octocat/hello/pull/8", "tickets": ["EX-12"], "branch": "x"}}))
+    (desk.world.state / "watch-state.json").write_text(json.dumps(PULLS))
     desk.rows(desk.row("EX-12"), desk.row("hello#8"))
     assert desk.run("tell", "hello#8", desk.brief)[1].startswith("worker hello#8 goes on: ")
 

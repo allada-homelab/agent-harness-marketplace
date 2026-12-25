@@ -102,9 +102,15 @@ def last(session):
     return found
 
 
+def open_prs():
+    """{name: its row} of the user's open pull requests, as the watcher has them. One that its last look missed is among
+    those that it told of."""
+    return {**(store.load(store.REPORTED()).get("prs") or {}), **store.load(store.WATCH())}
+
+
 def on(key):
     """The workers of an item, a pull request or an ask. That of an item or ask is also that of its pull requests."""
-    known, prs = items.known(), store.load(store.WATCH())
+    known, prs = items.known(), open_prs()
     repos = {names.PULL.match(pr["url"])[1] for pr in prs.values()}
     key = pauses.shown(key, known, repos)
     found = [(pauses.shown(w["key"], known, repos), w) for w in workers()]
@@ -186,6 +192,9 @@ def start(key, title, brief):
     if had := on(key):
         raise ship.Fail(f"{key} has a worker already, {had[0]['key']} ({had[0]['id']} {state(had[0])}): tell it, or rm "
                         "it first")
+    if its := [name for name, pr in open_prs().items() if key in pr["tickets"]]:
+        raise ship.Fail(f"{key} has an open pull request: {', '.join(its)}. Start a worker for its next step under "
+                        f"that name; for more of {key}, wait until it has merged")
     if not (m := BRIEF.match(brief)):
         raise ship.Fail("the brief starts with `Work: <what the user agreed to>` and has a line "
                         "`Repo: <owner/repo>, clone: <its folder>`: the worker starts there")
