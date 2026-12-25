@@ -23,9 +23,8 @@ PARTS = (
     additions deletions mergeable mergeStateStatus reviewDecision labels(first:100){nodes{name}}
     baseRepository{nameWithOwner viewerPermission mergeCommitAllowed defaultBranchRef{name}
     marker:object(expression:"HEAD:.agents/deploys-on-merge"){... on Blob{text}}}""",
-    """url commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} nodes{__typename
-    ... on StatusContext{context state description}
-    ... on CheckRun{name status conclusion startedAt detailsUrl checkSuite{workflowRun{event workflow{name}}}}}}}}}}""",
+    """url commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100){pageInfo{hasNextPage endCursor}
+    nodes{CHECK}}}}}}""".replace("CHECK", ship.CHECK),
     """url files(first:100){totalCount nodes{path additions deletions changeType}}
     history:commits(last:100){totalCount nodes{commit{oid committedDate messageHeadline author{name} parents{totalCount}}}}
     first:commits(first:1){nodes{commit{author{name}}}}
@@ -120,7 +119,7 @@ def read_the_rest(pr):
     if pr["reviewThreads"]["pageInfo"]["hasNextPage"]:
         pr["reviewThreads"]["nodes"] = ship.review_threads(pr)
     if ship.contexts(pr)["pageInfo"]["hasNextPage"]:
-        pr["listed"] = ship.listed_checks(pr)
+        ship.contexts(pr)["nodes"] += ship.more_checks(pr)
 
 
 def finish(prs):
@@ -233,7 +232,7 @@ def next_action(pr, facts):
         return Action("others", f"{PUSHED}, its checks have not started")
     state = pr["mergeStateStatus"]
     # GitHub also counts a cancelled check that a newer run replaced, which `checks` has no more.
-    if state == "UNSTABLE" and all(c["bucket"] in ("pass", "skipping") for c in ship.every_check(pr)):
+    if state == "UNSTABLE" and all(c["bucket"] in ("pass", "skipping") for c in ship.rollup_checks(pr)):
         return Action("you", "a workflow that GitHub leaves out of the checks has not passed, it may wait for an approval: "
                              "look at its page")
     if pr["isDraft"]:

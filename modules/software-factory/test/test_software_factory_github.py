@@ -30,8 +30,8 @@ def status(name, state, description=""):
 
 
 def checks(*contexts, more=False):
-    found = {"pageInfo": {"hasNextPage": more}, "nodes": list(contexts)}
-    return {"nodes": [{"commit": {"statusCheckRollup": {"contexts": found}}}]}
+    found = {"pageInfo": {"hasNextPage": more, "endCursor": "c100"}, "nodes": list(contexts)}
+    return {"nodes": [{"commit": {"oid": "a8", "statusCheckRollup": {"contexts": found}}}]}
 
 
 def thread(body, url, author="mona", **over):
@@ -246,10 +246,8 @@ def test_threads_and_checks_that_a_search_cuts_off_are_read(search, world, node,
     pages = [{"data": {"repository": {"pullRequest": {"reviewThreads": threads(one)}}}}
              for one in (thread("Fixed in abc", "t1"), thread("why?", "t2"))]
     world.answers(pages, "number=7")
-    rest = {"description": "", "link": "", "workflow": "ci"}
-    world.answers([{"name": "test", "state": "SUCCESS", "bucket": "pass", **rest},
-                   {"name": "e2e", "state": "FAILURE", "bucket": "fail", **rest}],
-                  "pr checks https://github.com/octocat/hello/pull/8")
+    world.answers([{"data": {"repository": {"object": checks(one)["nodes"][0]["commit"]}}}
+                   for one in (job("lint"), job("e2e", "FAILURE"))], "sha=a8 -f endCursor=c100")
     seven, eight = search(node(7, reviewThreads=threads(thread("Fixed in abc", "t1"), more=True)),
                           node(8, commits=checks(job("test"), more=True)))
     next_action = load("my_prs").next_action

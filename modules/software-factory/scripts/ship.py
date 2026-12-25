@@ -25,6 +25,12 @@ RUN_ID = re.compile(r"/actions/runs/(\d+)")
 THREADS = """query($owner:String!,$name:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$name){
 pullRequest(number:$number){reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor}
 nodes{isResolved isOutdated comments(last:1){nodes{author{login} body url}}}}}}}"""
+# What `rollup_checks` needs of each check.
+CHECK = """__typename ... on StatusContext{context state description}
+... on CheckRun{name status conclusion startedAt detailsUrl checkSuite{workflowRun{event workflow{name}}}}"""
+CHECKS = """query($owner:String!,$name:String!,$sha:GitObjectID!,$endCursor:String){repository(owner:$owner,name:$name){
+object(oid:$sha){... on Commit{statusCheckRollup{contexts(first:100,after:$endCursor){pageInfo{hasNextPage endCursor}
+nodes{CHECK}}}}}}}""".replace("CHECK", CHECK)
 # What to do about a failed call, by what gh says; the first that fits.
 ADVICE = (("rate limit", "GitHub's limit is used up; it lets you read again within the hour"),
           ("auth login|Bad credentials", "run `gh auth login`"),
@@ -67,14 +73,15 @@ def read(*args):
 # Checks
 
 def contexts(pr):
-    """What the search gave of the checks on the PR's last commit: at most 100, also older runs of the same check."""
+    """What GitHub has of the checks on the PR's last commit, also older runs of the same check. A search gives at most
+    100, and `more_checks` the rest."""
     commit = pr["commits"]["nodes"]
     rollup = commit and commit[0]["commit"]["statusCheckRollup"]
     return rollup["contexts"] if rollup else {"pageInfo": {"hasNextPage": False}, "nodes": []}
 
 
 def rollup_checks(pr):
-    """The checks on the PR's last commit, as `gh pr checks` lists them, from the fields of the search."""
+    """The checks on the PR's last commit, as `gh pr checks` lists them, those that were cancelled and repeated too."""
     # Like gh, keep the newest per status name, and per check name, workflow and event.
     seen, found = set(), []
     for c in sorted(contexts(pr)["nodes"], key=lambda c: c.get("startedAt") or "", reverse=True):
@@ -91,14 +98,14 @@ def rollup_checks(pr):
     return found
 
 
-def listed_checks(pr):
-    """The same from `gh pr checks`, for a PR with more checks than a search gives."""
-    return read("pr", "checks", pr["url"], "--json", "name,state,bucket,description,link,workflow")
-
-
-def every_check(pr):
-    """The checks on the PR's last commit, those that were cancelled and repeated too."""
-    return pr.get("listed") or rollup_checks(pr)
+def more_checks(pr):
+    """What `contexts` lacks, for a PR with more checks than a search gives."""
+    (owner, name), sha = pr["repo"].split("/"), pr["commits"]["nodes"][0]["commit"]["oid"]
+    pages = read("api", "graphql", "--paginate", "--slurp", "-f", f"owner={owner}", "-f", f"name={name}",
+                 "-f", f"sha={sha}", "-f", f"endCursor={contexts(pr)['pageInfo']['endCursor']}",
+                 "-f", f"query={CHECKS}")
+    return [node for page in pages
+            for node in page["data"]["repository"]["object"]["statusCheckRollup"]["contexts"]["nodes"]]
 
 
 def newest_runs(pr):
@@ -115,7 +122,7 @@ def aside(facts, name):
 
 def checks(pr, facts):
     """The checks on the last commit, and those that keep CI from green: failed, pending, missing (of `must_run`)."""
-    found = [dict(c) for c in every_check(pr)]
+    found = rollup_checks(pr)
     # A newer run of the workflow (a label or an edited text starts one) cancels the one before it. Its checks may not
     # be listed yet, so the cancelled one is pending until that run ends, then nothing. When that run was cancelled too
     # or has no such check, nobody ran it.

@@ -143,12 +143,14 @@ def main(argv):
                     {**store.load(store.REVIEWS()).get("prs", {}), **merged, **{pr["url"]: pr for pr in mine.values()}})
 
     def show(heading, rows, numbered=False):
+        prs = [mine.get(r["key"]) for r in rows]
+        urls = [pr["url"] for pr in prs if pr and (pr["who"] == "you" or not pr["draft"])]
+        proofs = dict(zip(urls, evidence.each(proof, urls)))
         print(f"### {heading} ({len(rows)})")
-        for n, r in enumerate(rows, 1):
+        for n, (r, pr) in enumerate(zip(rows, prs), 1):
             print(f"{n}." if numbered else "-", line(r, said, repos))
-            pr = mine.get(r["key"])
-            if pr and (pr["who"] == "you" or not pr["draft"]):
-                print(f"   {proof(pr['url'])}")
+            if pr and pr["url"] in proofs:
+                print(f"   {proofs[pr['url']]}")
 
     asks = [*view["ready"], *view["focus"], *view["later"]]
     paused = pauses.active(pauses.load(known, repos, [pr["url"] for pr in mine.values()]), now)

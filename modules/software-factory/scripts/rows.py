@@ -7,6 +7,7 @@ green ones"."""
 import json
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import NamedTuple
 
@@ -123,11 +124,12 @@ def build(prs, settings, open_sessions, now, old=False):
     """The rows of `prs`, numbered through all sections. `old`: also those not pushed for a week."""
     rows, found = Rows(), {section: [] for section in SECTIONS}
     claimed, aside = sets.claimed(prs, now), pauses.set_aside(prs, now)
-    for pr in prs:
-        if sets.hidden(pr, settings):
-            rows.hidden += 1
-            continue
-        pr = look(pr, prs, settings, open_sessions, claimed.get(pr["url"]), aside.get(pr["url"], ()), now)
+    shown = [pr for pr in prs if not sets.hidden(pr, settings)]
+    rows.hidden = len(prs) - len(shown)
+    with ThreadPoolExecutor() as pool:   # GitHub is asked for the diff of each one that was reviewed
+        looked = pool.map(lambda pr: look(pr, prs, settings, open_sessions, claimed.get(pr["url"]),
+                                          aside.get(pr["url"], ()), now), shown)
+    for pr in looked:
         if pr["section"] != "merge" and not old and now - datetime.fromisoformat(pr["pushed"]).timestamp() > WEEK:
             rows.old += 1
         else:
