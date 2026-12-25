@@ -13,7 +13,8 @@ for: where a branch lands later than that, its own PR stands for those that went
 
   {"parts": {"my-deploys": {
       "read", "keep",              when it last answered, and what it wants to be told again
-      "error", "since", "at"}},    only while it fails, or can't read some repos: why, and when it first and last did
+      "failing": {id: {            only while there is any. One is the part's name: it gives no answer at all. One is a
+        "error", "since", "at"}}}},   text of what it can't read, beside its answers. When it first and last was so
    "prs": {"https://github.com/octocat/hello/pull/7": {
       "title", "url", "files",     its first 100 files
       "sha", "merged",             the commit of the default branch's own line that brought it in, and when
@@ -194,11 +195,13 @@ def refresh(now):
         try:
             if its:
                 said, keep, error = ask(part, its, keep, mine, now)
-            asked[part] = {"read": now, "keep": keep}
+            asked[part], which = {"read": now, "keep": keep}, error
         except ship.Fail as e:
-            asked[part], error = was, str(e)
+            asked[part], which, error = was, part, str(e)
         if error:
-            asked[part] = {**asked[part], "error": error, "since": was.get("since", now), "at": now}
+            since = was.get("failing", {}).get(which, {}).get("since", now)
+            asked[part] = {**asked[part], "failing": {**asked[part].get("failing", {}), which: {
+                "error": error, "since": since, "at": now}}}
         told = {}
         for pr in (pr for pr in its if pr["url"] in said):   # one that it could not read stays as it was
             word = changed(pr, said[pr["url"]])
@@ -227,9 +230,10 @@ def changed(was, now):
 def due():
     """{id: line} for the watcher: the news, and each check that has not answered for FAILING."""
     data = store.load(store.LIVE())
-    failing = {f"failing {part}": f"reads failing: whether merged changes run, no answer since "
-                                  f"{datetime.fromtimestamp(one['since']):%m-%d %H:%M} from {one['error']}"
-               for part, one in data.get("parts", {}).items() if "error" in one and one["at"] - one["since"] >= FAILING}
+    failing = {f"failing {which}": f"reads failing: whether merged changes run, no answer since "
+                                   f"{datetime.fromtimestamp(one['since']):%m-%d %H:%M} from {one['error']}"
+               for part in data.get("parts", {}).values() for which, one in part.get("failing", {}).items()
+               if one["at"] - one["since"] >= FAILING}
     return {**failing, **{i: one["line"] for i, one in data.get("news", {}).items()}}
 
 
@@ -316,7 +320,7 @@ def main(argv):
     repos = listed(data["prs"])
     lines = [f"{names.ref(pr['url'], repos)} {pr['title']}: merged {pr['merged'][:16]}Z, {words(pr)}"
              for pr in waiting()]
-    errors = [one["error"] for one in data["parts"].values() if "error" in one]
+    errors = [one["error"] for part in data["parts"].values() for one in part.get("failing", {}).values()]
     if lines or not errors:
         print("\n".join(lines) or "nothing you merged waits for a deploy")
     if errors:

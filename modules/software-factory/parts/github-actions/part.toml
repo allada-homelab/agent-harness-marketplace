@@ -7,7 +7,8 @@
 #   live = "github-actions"
 # It reads a workflow with `push:` on a line of its own below `on:`, and the default branch itself among its `branches`
 # if there are any. A deploy by hand counts too when the workflow takes no `inputs`, else run the failed one again.
-# The step belongs in every job that deploys. A job that its own `if:` leaves out is not noticed.
+# The step belongs in every job that deploys, and the run has to succeed as a whole. Not noticed is a job that its own
+# `if:` leaves out, or an older deploy that ends after a newer one: `concurrency` keeps those in order.
 # A merge whose files start no deploy stays `waiting` until the next one, which brings it too.
 # Leave `live` out of the table of any other repo: nobody proves there that a change runs.
 contract = 1

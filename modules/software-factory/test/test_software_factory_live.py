@@ -372,7 +372,7 @@ def test_a_check_that_fails_leaves_what_it_said_last_and_is_told_after_half_an_h
     factory.later(5 * MINUTE)
     assert factory.poll() == []
     factory.says({1: ("live", "live")})
-    assert factory.poll() == ["live: hello#1 PR 1 · live"] and "error" not in factory.state()["parts"]["my-deploys"]
+    assert factory.poll() == ["live: hello#1 PR 1 · live"] and "failing" not in factory.state()["parts"]["my-deploys"]
     factory.answer({"error": "production does not answer"})
     factory.later(5 * MINUTE)
     assert factory.poll() == []
@@ -422,6 +422,35 @@ def test_what_a_check_can_not_read_is_told_after_half_an_hour_and_goes_when_it_c
                               f"my-deploys: {PARTLY['error']}"]
     factory.says({})
     assert factory.poll() == [] and factory.state()["parts"]["my-deploys"].keys() == {"read", "keep"}
+
+
+def test_another_thing_that_a_check_can_not_read_is_told_too(factory, hub):
+    hub.land(1)
+    factory.says({1: ("waiting", "not live")}, **PARTLY)
+    factory.poll()
+    factory.later(HOUR)
+    factory.poll()
+    both = f"{PARTLY['error']}; octocat/blog: GitHub does not show it"
+    factory.says({}, error=both)
+    assert factory.poll() == []
+    factory.later(30 * MINUTE)
+    line, = factory.poll()
+    assert line.endswith(f"from my-deploys: {both}")
+
+
+def test_a_check_that_gives_no_answer_is_told_also_while_it_could_not_read_all_before(factory, hub):
+    hub.land(1)
+    factory.says({1: ("waiting", "not live")}, **PARTLY)
+    factory.poll()
+    factory.later(HOUR)
+    factory.poll()
+    factory.answer({"error": "production does not answer"})
+    assert factory.poll() == []
+    factory.later(30 * MINUTE)
+    line, = factory.poll()
+    assert line.endswith("from my-deploys: production does not answer")
+    factory.says({}, **PARTLY)
+    assert factory.poll() == []   # that one is not new
 
 
 def test_a_check_that_is_off_or_wants_a_connector_says_so(factory, hub, world):

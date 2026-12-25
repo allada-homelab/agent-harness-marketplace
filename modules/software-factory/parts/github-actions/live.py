@@ -10,7 +10,8 @@ What runs once is not asked about again. So a server that goes back to an older 
 somebody runs an old run again.
 
 `keep` is what was read for this `step`: {"step", "prs": {address: what was said of one that runs}, "repos":
-{"octocat/hello": {"at": when it was last read, "runs": {"<id>.<attempt>": how it ended}, "wrong": what is, or ""}}}"""
+{"octocat/hello": {"at": when it was last read, "runs": {"<id>.<attempt>": how it ended}, "said": {address: what was
+said of it last}, "wrong": what is, or ""}}}"""
 import json
 import re
 import subprocess
@@ -51,7 +52,9 @@ def github(*args):
         raise Fail("`gh` is not installed: see https://cli.github.com, then run `gh auth login`") from None
     if ran.returncode:
         said = " ".join(ran.stderr.split())[:200]
-        if re.search("resolve to a Repository|HTTP 404|SAML", said):
+        # Any other that GitHub gives for one repo, but not for all: those of ADVICE, or when it is down.
+        if re.search("resolve to a Repository|HTTP 4|SAML|IP allow list", said) and not re.search(
+                "HTTP 401|HTTP 429|rate limit", said):
             raise Mistake(f'GitHub said "{said}": sign in with an account that may read it, `gh auth login`')
         raise Fail(f'GitHub said "{said}": {next(do for words, do in ADVICE if re.search(words, said))}')
     return json.loads(ran.stdout)
@@ -152,7 +155,7 @@ def check(merged, now, step, keep):
             said[pr["pr"]] = "live", keep["prs"][pr["pr"]]
         else:
             by_repo.setdefault("/".join(pr["pr"].split("/")[3:5]), []).append(pr)
-    repos = {repo: keep["repos"].get(repo, {"at": 0, "runs": {}, "wrong": ""}) for repo in by_repo}
+    repos = {repo: keep["repos"].get(repo, {"at": 0, "runs": {}, "said": {}, "wrong": ""}) for repo in by_repo}
     for repo in sorted(repos, key=lambda one: repos[one]["at"]):   # so each has its turn, however little fits in
         its, kept = {}, repos[repo]
         if not late():
@@ -162,7 +165,8 @@ def check(merged, now, step, keep):
             except Mistake as e:
                 kept["wrong"] = f"{e}"
         if not kept["wrong"]:
-            said |= {pr["pr"]: its.get(pr["pr"], UNREAD) for pr in by_repo[repo]}
+            kept["said"] = {pr["pr"]: its.get(pr["pr"]) or kept["said"].get(pr["pr"], UNREAD) for pr in by_repo[repo]}
+            said |= kept["said"]
     wrong = "; ".join(f"{repo}: {kept['wrong']}" for repo, kept in repos.items() if kept["wrong"])
     return {"live": [{"pr": pr, "state": state, "say": say} for pr, (state, say) in said.items()],
             "keep": {"step": step, "prs": {pr: say for pr, (state, say) in said.items() if state == "live"},

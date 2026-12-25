@@ -292,7 +292,8 @@ def test_what_it_keeps_is_only_about_what_it_is_asked_for(github):
     github.look(*runs, merged=[A, B], notes=[C])
     github.look(*runs, merged=[B])
     assert github.keep == {"step": STEP, "prs": {}, "repos": {
-        "octocat/hello": {"at": NOW, "runs": {"8.1": "failed"}, "wrong": ""}}}
+        "octocat/hello": {"at": NOW, "runs": {"8.1": "failed"}, "wrong": "", "said": {
+            "https://github.com/octocat/hello/pull/2": ["failed", f"its last deploy failed: {link(8)}"]}}}}
 
 
 def test_with_another_step_in_the_settings_everything_is_read_again(github):
@@ -314,8 +315,15 @@ def test_what_does_not_fit_into_one_look_is_read_in_the_next(github):
 def test_a_look_that_ends_early_forgets_nothing_that_was_read(github):
     unproven = run(7, A, steps=["skipped"])
     github.look(unproven)
-    assert github.look(unproven, run(8, B, steps=["skipped"]), slow=21) == {1: UNREAD}
+    github.look(unproven, run(8, B, steps=["skipped"]), slow=21)
     assert github.keep["repos"]["octocat/hello"]["runs"] == {"7.1": "unproven"}
+
+
+def test_what_a_look_does_not_come_to_stays_as_it_was(github):
+    """Else a failed deploy would be told again after each look that ends early."""
+    failed = run(7, A, "failure", ["failure"])
+    first = github.look(failed)
+    assert states(first) == {1: "failed"} and github.look(failed, run(8, B), slow=21) == first
 
 
 def test_the_repo_that_was_read_longest_ago_goes_first(github):
@@ -323,7 +331,8 @@ def test_the_repo_that_was_read_longest_ago_goes_first(github):
     runs = [run(7, A, status="queued"), run(8, C, status="queued", repo="octocat/notes")]
     looks = [github.look(*runs, notes=[C], slow=21, now=NOW + n) for n in range(3)]
     mine, other = ("waiting", f"its deploy is queued: {link(7)}"), ("waiting", f"its deploy is queued: {link(8)}")
-    assert looks == [{1: mine, 3: UNREAD}, {1: UNREAD, 3: other}, {1: mine, 3: UNREAD}]
+    assert looks == [{1: mine, 3: UNREAD}, {1: mine, 3: other}, {1: mine, 3: other}]
+    assert [one["at"] for one in github.keep["repos"].values()] == [NOW + 2, NOW + 1]
 
 
 def test_each_repo_is_asked_for_itself(github):
@@ -345,7 +354,11 @@ WRONG = [
                  "`gh auth login`", id="nobody finds it"),
     pytest.param({"notes_files": "gh: Resource protected by organization SAML enforcement."}, "`gh auth login`",
                  id="its organization wants a sign-in of its own"),
-    pytest.param({"no_notes_runs": "gh: Not Found (HTTP 404)"}, "`gh auth login`", id="its runs can't be seen")]
+    pytest.param({"notes_files": "gh: the `octocat` organization has an IP allow list enabled"}, "`gh auth login`",
+                 id="its organization lets in only some addresses"),
+    pytest.param({"no_notes_runs": "gh: Not Found (HTTP 404)"}, "`gh auth login`", id="its runs can't be seen"),
+    pytest.param({"no_notes_runs": "gh: Resource not accessible by personal access token (HTTP 403)"},
+                 "`gh auth login`", id="the token may not read its runs")]
 
 
 @pytest.mark.parametrize("notes, told", WRONG)
