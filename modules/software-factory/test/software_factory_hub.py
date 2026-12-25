@@ -363,6 +363,8 @@ def graphql(root, given):
 
 
 def api(root, args):
+    if args[1:] == ["user", "--jq", ".login"]:
+        return "octocat"
     fields = [args[i + 1] for i, word in enumerate(args) if word in ("-f", "-F")]
     given, jq = dict(field.split("=", 1) for field in fields), option(args, "--jq")
     path = next(word for word in args[1:] if word == "graphql" or word.startswith("repos/"))
