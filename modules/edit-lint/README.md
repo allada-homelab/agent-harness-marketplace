@@ -34,7 +34,7 @@ Ansible files: ansible-lint runs the rules that the edited repo names.
 `node_modules` of the repo or of a folder above it, so it runs code from there. kubeconform asks GitHub for the
 schema of each kind, so the names of private resource kinds leave the machine.
 
-**JS/TS on Claude Code.** When `CLAUDECODE=1` the JS and TS rows are skipped:
+**JS/TS on Claude Code.** There the JS and TS rows are skipped:
 Claude gets those diagnostics from the official `typescript-lsp` plugin, so this
 hook would only repeat them more slowly. pi and dsh have no LSP, so they get the
 `node --check` / `tsc` pass instead.

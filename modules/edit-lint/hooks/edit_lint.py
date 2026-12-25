@@ -81,14 +81,13 @@ def uses_jsx(path):
     return package != os.sep and uses_jsx(package)  # a workspace can declare it in its root only
 
 
-def pick(path):
+def pick(path, in_claude):
     """(label, argv, cwd, finding_codes, output_filter, old_argv) for the edited file, or None.
     old_argv lints the text from before the edit, given on stdin; None when the linter cannot."""
     name = os.path.basename(path)
     ext = os.path.splitext(name)[1].lower()
     parts = path.split(os.sep)
     d = os.path.dirname(path)
-    in_claude = os.environ.get("CLAUDECODE") == "1"
 
     if ext in SHELL_EXTS or (ext == "" and shebang(path) in SHELLS):
         if shebang(path) not in (None, *SHELLS):
@@ -216,7 +215,8 @@ def lint(ev):
     fp = os.path.abspath(fp)
     if not os.path.isfile(fp):
         return None
-    choice = pick(fp)
+    # the result is an object on Claude; CLAUDECODE is also set in a pi or dsh that a Claude session started
+    choice = pick(fp, in_claude=isinstance(ev.get("tool_response"), dict))
     if not choice:
         return None
     label, argv, cwd, finding_codes, keep, old_argv = choice

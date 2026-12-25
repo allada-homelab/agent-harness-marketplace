@@ -39,9 +39,10 @@ def fire(tmp_path, file_path, stubs=None, tool="Edit", cwd=None, claude=False, p
     ev = {"session_id": session, "cwd": str(cwd or tmp_path), "hook_event_name": "PostToolUse", "tool_name": tool,
           "tool_input": {"file_path": str(file_path), **(tool_input or {})}, "tool_response": response}
     env = {"PATH": path if path is not None else str(stubs.bindir), "HOME": str(tmp_path),
-           "XDG_CACHE_HOME": str(tmp_path / "cache")}
+           "XDG_CACHE_HOME": str(tmp_path / "cache"),
+           "CLAUDECODE": "1"}  # also set in a pi or dsh that a Claude session started
     if claude:
-        env["CLAUDECODE"] = "1"
+        ev["tool_response"] = {"originalFile": None}
     p = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(ev), env=env, text=True, capture_output=True)
     assert p.returncode == 0, p.stderr
     return json.loads(p.stdout)["hookSpecificOutput"]["additionalContext"] if p.stdout.strip() else None
