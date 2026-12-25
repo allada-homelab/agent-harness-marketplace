@@ -22,12 +22,12 @@ whole brief, then the pick, then the summary that `ready` asks for. Its link goe
 the PR's text. Only the user can open it, so the PR and the notes must make sense without it. Without the tool, show the
 same here and say so.
 
-**A small item needs no pick.** That is one that the user named or a target chose, whose brief says `single approach`,
-`Needs you: nothing` and `Risk areas: none`. Check the last one against the files the brief wants to touch; when it is
-wrong, correct the brief and ask. Note it as `Picked: A (<date>, no pick needed: single approach, no risk area)`. One
-they named starts now; one from the Focus order is `ready`, and their target starts it. Tell them in one line what is
-being built, so that they can stop it. A migration, or a change to auth, data or a public API, waits for their pick
-whatever its size. They still approve the result.
+**A small item needs no pick.** That is one that the user named, also in a set, or a target chose, whose brief says
+`single approach`, `Needs you: nothing` and `Risk areas: none`. Check the last one against the files the brief wants to
+touch; when it is wrong, correct the brief and ask. Note it as `Picked: A (<date>, no pick needed: single approach, no
+risk area)`. One they named starts now; one from the Focus order is `ready`, and their target starts it, as their set
+does its own. Tell them in one line what is being built, so that they can stop it. A migration, or a change to auth,
+data or a public API, waits for their pick whatever its size. They still approve the result.
 
 **`Groom prompt`** offers to study what is coming up. When they do it or put it off, run
 `software-factory items dismiss`.

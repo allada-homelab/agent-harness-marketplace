@@ -37,7 +37,7 @@ It is at the first stage whose "done when" is not met. The board reads the state
 | 5 | finish | out of draft, no next step for you, nobody at work on it, green but for the approval | yours | `start` a worker for each next step |
 | 6 | ask | the request for review exists | yours | `ask` |
 | 7 | review | approved, and nothing is left but the merge | others | a new thread sends it back to 5 |
-| 8 | merge | merged | the user's | `land` |
+| 8 | merge | merged | the user's, but for what `software-factory alone` lists | `land` |
 | 9 | close | the item is done, its worktree gone, its claim released | yours | `close`, and `live` once it runs |
 
 At any stage: `read` an item in full before you act on it, `note` on it each change of its state, `file` a new one, and
@@ -59,8 +59,9 @@ for itself:
 - after they approved the draft, `gh pr ready` and the request for review;
 - `close`, once it is merged.
 
-An item in their Focus order counts as named when a target starts a worker on it. With nothing named, show the board and
-stop. A repo that the settings don't list, or have under `leave`, stays untouched until they name something in it.
+An item in their Focus order counts as named when a target starts a worker on it, and so does each item of a set that
+they started with one yes. With nothing named, show the board and stop. A repo that the settings don't list, or have
+under `leave`, stays untouched until they name something in it.
 
 **Never without their yes to exactly that:** a PR leaves draft; a merge; a deploy, a second run of one too; closing a PR
 that did not land; stopping or resetting something shared on this computer; a check or step that the repo's settings
@@ -96,6 +97,7 @@ Run it now, never answer from memory or an earlier reply: the state has moved.
 | "is it reviewed, simplified, tested?" | `software-factory evidence <PR>` | its table, each proof finished as below |
 | "is it live?", "is X in this deploy?" | `software-factory live <PR>` | its lines |
 | "which PRs are open?", "what do I merge next?" | the skill `/software-factory:prs` | its list; then, if asked, the order: a stack from the bottom, then what unblocks most, and why |
+| "do these eight tonight", several items at once | `software-factory words set` | what would happen, and one question |
 | "review these PRs", "review the open ones" | `review-others` | one table they answer in a line |
 | "ask X to review", "tell them it is fixed" | `ask` | the message, ready to send on their yes |
 | "what is EX-12?" | `read` | what somebody using the product would notice, in one or two sentences |
@@ -124,6 +126,9 @@ Make the `notify_when_idle` call of `start` for each one that is working.
 | What woke you | What you do |
 |---|---|
 | a changed PR | find its stage above and take its next step now |
+| `may land without asking` | `software-factory alone`, then as `land` says |
+| `the set … is over` | what became of it, as `software-factory words set` says |
+| `The usage limit is over` | your turns were refused, and no watcher runs. Start it again, and look at what came in meanwhile |
 | `worker <key> returned`, an idle notice, an agent that finished | [a hand-back](#who-does-the-work) |
 | `worker <key> stopped` or `failed` | the computer, the session or a usage limit ended it: `software-factory tell` it to go on |
 | `worker <key> waits` | a dialog that only the user can answer: an ask with its `claude attach <id>`; never answer it another way |
@@ -137,11 +142,11 @@ Make the `notify_when_idle` call of `start` for each one that is working.
 | `Suggest`, `Unclear`, `Groom prompt` | an offer: a line in your reply. A suggested item joins the Focus order only on their yes; with candidates, ask which is next, never guess |
 | `start build:`, `start groom:` | a free place under their targets: `start` a builder, or a groom as `pick` says, within the limit of tasks |
 | `stalled:` | a step of yours that nobody has been on for 15 minutes. Allowed above: claim it and `start` a worker. Else it is the user's ask |
-| `morning` | they were away, and the watcher held back what could wait. Refresh, take each line that follows as a wake, and tell them all of it in one reply that ends with `software-factory needs --all` |
+| `morning` | they were away, and the watcher held back what could wait. Refresh, take each line that follows as a wake, and tell them all of it in one reply that ends with `software-factory needs --all`. A line `set …`: `software-factory words set` |
 
 The last two kinds are in `software-factory sidebar` at any time: pipe it through `jq '{stalled,start}'` on each wake,
-and read only that. While the user is away the watcher wakes you only for what can't wait: act on that as usual, but
-start no worker that a target would start. The rest comes with `morning`.
+and read only that. While the user is away the watcher wakes you only for what can't wait, and for all that a set of
+theirs needs: act on that as usual. The rest comes with `morning`.
 
 Never end a turn with only "still running": say what each worker is doing. A wake that changes nothing for the user gets
 one line that says so, without list or recap.

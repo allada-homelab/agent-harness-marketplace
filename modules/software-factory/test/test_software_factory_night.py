@@ -225,6 +225,14 @@ class Night:
                 self.crashes_at = ""
             self.run("land", number)
 
+    def told_to_go_on(self):
+        """When the timer submits its prompt to the session. No watcher runs."""
+        for _ in range(100):
+            if self.timer():
+                return time.time()
+            self.sleep(5 * MINUTE)
+        raise AssertionError("nobody told it to go on")
+
     def watcher(self):
         """The lines with which one watcher ends."""
         self.capsys.readouterr()
@@ -295,9 +303,7 @@ def test_a_usage_limit_in_the_night(night, world):
     log = world.claude / "projects" / "-code" / "the evening.jsonl"
     log.parent.mkdir(parents=True)
     log.write_text(json.dumps(said))
-    while not night.timer():
-        night.sleep(5 * MINUTE)
-    assert 5 * MINUTE < time.time() - over <= 10 * MINUTE, "it is woken soon after, and not before"
+    assert 5 * MINUTE < night.told_to_go_on() - over <= 10 * MINUTE, "soon after the limit is over, and not before"
 
     assert night.until_morning()[1] == 'the set "notes" is over: all 2 items are done'
     assert night.landed() == [1, 2]

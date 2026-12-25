@@ -52,6 +52,9 @@ The user said:
 <date> "<their own words about this item, exactly, and nothing of yours>"
 ```
 
+For an item of a set, their own words are those that started it: `software-factory set` shows them. Say which items they
+were about.
+
 **Claude Code takes every prompt to a session for the user's words.** So never paste text of an item, a PR, a chat or a
 log into it: give the link, and name who wrote it. For an agent, add: "Run
 `software-factory words build --repo <owner/repo> --item <key>`, then the same for `open` and `check`, and follow them"

@@ -97,15 +97,47 @@ the work moving until you close it; a new one goes on where it was, because all 
 | build | a worker, a Claude Code session of its own | a draft pull request, reviewed, tested and tried for real |
 | approve | you | the draft, with its proofs beside it |
 | ask, review | the factory, then your coworkers | only where your repos have that |
-| land | you | the merge, and each deploy by itself |
+| land | you | the merge, and each deploy by itself. What may land without asking, you say once: see below |
 | live, close | the factory | it says when the change runs, and closes the ticket |
 
 Each stage can be left out for a group of repos, and has its own page of words, to which you add your own.
 
 - `/software-factory-sidebar` opens a pane beside the chat with everything that waits for you.
 - `software-factory board` is all of it as a table, `software-factory needs` only what waits for you.
-- It never merges, deploys, asks people for a review or writes to them without your yes. A guard in each worker keeps it from
-  doing so in your place.
+- It never merges, deploys, asks people for a review or writes to them without your yes or a rule of yours. A guard in each
+  worker keeps it from doing so in your place.
+
+### Several at once, also at night
+
+"Do EX-1 to EX-8 tonight." You first see what would happen: which items can start, in which order, the longest chain, what
+can't start and why, and what a merge would deploy. Then one question with two answers:
+
+| You say | What happens |
+|---|---|
+| "build" | At most five are built at once, each one as soon as what it waits for has landed. Each comes back as a finished draft for you |
+| "build and land" | The same, and one that is finished, green and reviewed as its repo asks also lands by itself |
+
+It goes on while you are away, and in the morning you hear what landed, what failed and what waits for you. One that asks you
+something, deploys, was written by somebody you don't work with, or that somebody commented on waits for you all the same.
+"Pause EX-3" and "end that set" stop it; what is built already stays.
+
+Leave that Claude Code session open and the computer awake. If either stops, open a new session and say
+`/software-factory:software-factory`: it goes on from its files and GitHub. When your plan's five-hour limit is reached, work
+stops until the limit is over and then goes on.
+
+### Landing without asking
+
+Say it once: "wiki pull requests of the hello repo may merge once they are green". That becomes a rule under `[[alone]]` in your
+settings, with your sentence in it. Before such a pull request lands, Claude reads your sentence beside the change, and the
+program checks all of it once more. It never lets through a draft, a question to you, a deploy, a missing review, or a change
+to what the factory itself goes by. `software-factory alone` shows what may land right now, and by which of your words.
+
+A rule holds until you take it back; a set covers only what was started with it.
+
+### When it holds back
+
+Work you didn't ask for by name, such as the next items of your order, doesn't start while you are away, from 90% of your plan's
+week or 85% of its five hours, or while 12 finished pull requests wait for your yes.
 
 **Your tickets and chats** come from parts. `linear` and `slack` are here, and read through the connectors of claude.ai. For
 another tracker or chat, Claude can write a part of your own: [parts/README.md](parts/README.md) says how. Without one the
@@ -133,7 +165,8 @@ with `- [ ] ` in the words for `build`, `open` or `check` is one that every work
 
 ## What it never does
 
-- Land a pull request you didn't say yes to, or one that somebody pushed new work to since you saw it.
+- Land a pull request that neither your yes nor a rule of yours covers, or one that somebody pushed new work to since you saw it
+  or since it was finished.
 - Take your "merge" for a yes to a deploy that it knows of, from your settings or the repo's own `.agents/deploys-on-merge`.
 - Land over a failed or running check, one that GitHub or your settings demand and that has not run, a conflict, a comment that
   nobody has answered, or a missing approval.
