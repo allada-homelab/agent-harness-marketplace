@@ -2,6 +2,7 @@ import os
 import shutil
 import subprocess
 import time
+from pathlib import Path
 
 import pytest
 from pr_flow_testlib import gh_calls, git, run
@@ -44,26 +45,29 @@ def alive(pid):
     return True
 
 
+def cut_loose(name, **env):
+    """A `sleep` called `name` whose parent has ended, started with these variables."""
+    spawn = 'exec -a "$1" sleep 300 >/dev/null 2>&1 & echo $!'
+    clean = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "PI_SESSION_ID", "DSH_SESSION_ID")}
+    return int(subprocess.run(["bash", "-c", spawn, "_", name], capture_output=True, text=True, check=True,
+                              env={**clean, **env}).stdout)
+
+
 def test_teardown_stops_detached_processes_running_from_the_worktree(repo):
     root, wt = merged_branch(repo)
-    spawn = 'exec -a "$1/.direnv/bin/inv" sleep 300'
-    detached = int(subprocess.run(["bash", "-c", spawn + ' >/dev/null 2>&1 & echo $!', "_", str(wt)],
-                                  capture_output=True, text=True, check=True).stdout)
-    owned = subprocess.Popen(["bash", "-c", spawn, "_", str(wt)])
+    detached = cut_loose(f"{wt}/.direnv/bin/inv", CLAUDECODE="1")
+    editor = cut_loose(f"/usr/share/code/code {wt}")
+    owned = subprocess.Popen(["bash", "-c", 'exec -a "$1" sleep 300', "_", f"{wt}/.direnv/bin/inv"])
     try:
-        deadline = time.monotonic() + 5
-        while (ppid := subprocess.run(["ps", "-o", "ppid=", "-p", str(detached)], capture_output=True,
-                                      text=True).stdout.strip()) != "1" and time.monotonic() < deadline:
-            time.sleep(0.05)
-        if ppid != "1":
-            pytest.skip("orphans are not reparented to pid 1 on this host")
         r = run("teardown", "feat/w", cwd=root)
         assert r.returncode == 0, r.stderr
         assert not alive(detached)
         assert f"stopping {detached}" in r.stderr
         assert owned.poll() is None
+        if Path("/proc/self/environ").exists():   # only Linux shows who started it
+            assert alive(editor)
     finally:
-        for pid in (detached, owned.pid):
+        for pid in (detached, editor, owned.pid):
             try:
                 os.kill(pid, 9)
             except ProcessLookupError:

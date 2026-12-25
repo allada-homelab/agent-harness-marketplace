@@ -1984,11 +1984,24 @@ def devc_down(wt):
         warn(f"devc down {wt} failed (rc {p.returncode}): {err.strip()}; continuing")
 
 
+def an_agents(pid):
+    """Whether an agent's command started this process, by a variable of its harness. Only Linux shows
+    that; on macOS nothing speaks against it."""
+    try:
+        env = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return any(var.startswith((b"CLAUDECODE=", b"PI_SESSION_ID=", b"DSH_SESSION_ID=")) for var in env)
+
+
 def stop_worktree_procs(wt):
     # A dev server or watcher started from the worktree and detached from its shell (parent pid
     # 1) outlives the worktree, holding its ports, with nothing left to find it by. Stop each such
     # tree. A process with a live parent (an editor, a terminal) belongs to someone; a macOS .app
-    # opened on the worktree has parent pid 1 too, so it is spared by name.
+    # opened on the worktree has parent pid 1 too, so it is spared by name, and on Linux an editor
+    # is, because no agent's command started it.
     try:
         out = subprocess.run(["ps", "-axww", "-o", "pid=,ppid=,command="],
                              capture_output=True, text=True, timeout=10).stdout
@@ -2009,8 +2022,11 @@ def stop_worktree_procs(wt):
     while p in procs and p not in own:
         own.add(p)
         p = procs[p][0]
-    tops = [pid for pid, (ppid, cmd) in procs.items() if ppid == 1 and pid != os.getpid() and pid not in own
-            and here.search(cmd) and ".app/Contents/" not in cmd]
+    # A Linux desktop gives them to the user's systemd and not to pid 1. After an update of systemd its
+    # command goes on with ` --deserialize=22`.
+    adopts = {1, *(pid for pid, (_, cmd) in procs.items() if re.search(r"systemd --user( |$)", cmd))}
+    tops = [pid for pid, (ppid, cmd) in procs.items() if ppid in adopts and pid != os.getpid() and pid not in own
+            and here.search(cmd) and ".app/Contents/" not in cmd and an_agents(pid)]
     if not tops:
         return
     tree = []
