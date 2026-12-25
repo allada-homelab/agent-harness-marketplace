@@ -18,7 +18,8 @@ Not blocked:
 - sleeps under 10 s: a block costs a model call, which takes about as long;
 - calls with `run_in_background`, `sleep N &`, `(…) &`, and Claude Code's `Monitor`;
 - a `sleep` that holds a server's input open: `(cmd; sleep 60) | server`;
-- a loop with a counter, a clock (`$SECONDS`, `date +%s`) or a `for` list, and `while read`;
+- a loop with a counter, a clock (`$SECONDS`, `date +%s`) or a `for` list, and `while read`. Only a `for` loop over a
+  list that ends in a number, with nothing but a `sleep` in it, counts as one sleep: that number times its length;
 - text that the shell does not run here: heredoc bodies, quoted strings, comments;
 - on Claude Code, a `sleep` with nothing after it: there it is a deliberate delay, such as for a rate
   limit or one that the user asked for. On pi and dsh it is blocked, because dsh agents poll for a subagent that way.
