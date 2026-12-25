@@ -15,20 +15,25 @@ REDIRECTS = r"(?:\s*\d*[<>]+&?\s*[^\s;&|<>]+(?![^\s;&|<>]))*"  # the lookahead k
 BACKGROUND = REDIRECTS + r"\s*(&(?!&))?"
 HEREDOC = re.compile(r"(?<!<)<<-?[ \t]*(['\"]?)([\w-]+)(?![\w-])\1([^\n]*)\n(?:.*?\n)??[ \t]*\2[ \t]*(?=\n|$)", re.S)
 LITERAL = re.compile(r"\\.|'[^']*'|\"(?:\\.|[^\"\\])*\"|(?:^|(?<=\s))#[^\n]*", re.S)
+# A clock or arithmetic that a test compares keeps its meaning in quotes: `[ "$(date +%s)" -ge "$end" ]`.
+CLOCK = re.compile(r"(\[[^\]\n]*?)\"\$(?:SECONDS|\(date [^\"()]*\)|\(\([^\"]*\)\))\"")
 DETACHED = re.compile(r"\((?:[^()]|\([^()]*\))*\)" + REDIRECTS + r"\s*&(?!&)")
-DO, DONE = r"[;\n]\s*do\b", r"[;&\n]\s*done\b"
+DO, DONE = r"[;\n]\s*do\b", r"[;&\n]\s*done\b(?!=)"  # `done=1` is a variable
 # A loop with no other loop in its body.
 LOOP = re.compile(r"(^|[;&|({\n]|\b(?:then|do|else)\s)\s*(for|until|while)\b((?:(?!" + DO + ").)*" + DO +
                   "(?:(?!" + DO + "|" + DONE + ").)*)" + DONE + BACKGROUND, re.S)
+# `for i in $(seq 50); do sleep 5; done` looks at nothing in between: it is one sleep. The list ends with its count.
+ONLY_SLEEP = re.compile(r"\s+\w+\s+in\b[^;\n]*?\b(\d+)\s*[)}]?\s*" + DO + r"\s+sleep\s+(\d+(?:\.\d+)?)([smhd]?)\s*")
 # Arithmetic or a clock in a loop is its limit; `while read` ends with its input.
-LIMIT = re.compile(r"\(\(|SECONDS|date \+%s|^\s*(?:IFS=\S*\s+)?read\b")
+LIMIT = re.compile(r"\(\(|SECONDS|date (?:-u )?\+%s|^\s*(?:IFS=\S*\s+)?read\b")
 # A sleep that feeds a pipe, as in `(cmd; sleep 60) | server`, holds the server's input open.
 SLEEP = re.compile(r"(?:^|[;&|{\n])\s*sleep\s+(\d+(?:\.\d+)?)([smhd]?)(?=[\s;&|)]|$)(?!\s*\)?\s*\|(?!\|))" + BACKGROUND)
 
 
 def shell_only(cmd):
     """The command without the text this shell does not run or wait for: heredoc bodies, quotes, comments, `(…) &`."""
-    text = LITERAL.sub(lambda m: " " if m[0][0] == "#" or m[0] == "\\\n" else "x", HEREDOC.sub(r"\3", cmd))
+    text = CLOCK.sub(r"\1$SECONDS", HEREDOC.sub(r"\3", cmd))
+    text = LITERAL.sub(lambda m: " " if m[0][0] == "#" or m[0] == "\\\n" else "x", text)
     return DETACHED.sub("x;", re.sub(r"\n\s+", "\n", text))
 
 
@@ -42,7 +47,10 @@ def blocked_wait(cmd, alone_ok):
         if polls and m[2] != "for" and not LIMIT.search(m[3]):
             return "loop"
         # The sleep of a loop with a limit is its interval, but a loop around it still sleeps.
-        text = text[:m.start()] + m[1] + (" sleep $x" if polls else " x") + ";" + text[m.end():]
+        left = " sleep $x" if polls else " x"
+        if polls and text[m.end(3)] != "&" and (only := ONLY_SLEEP.fullmatch(m[3])):
+            left = f" sleep {int(only[1]) * float(only[2]) * UNITS[only[3]]:.0f}"
+        text = text[:m.start()] + m[1] + left + "\n" + text[m.end():]
     for m in SLEEP.finditer(text):
         last = not text[m.end():].strip(" \n;)}")
         if float(m[1]) * UNITS[m[2]] >= THRESHOLD and not m[3] and not (last and alone_ok):
@@ -81,7 +89,8 @@ def reason(ev):
         lines.append("Longer than a few minutes: the same with `run_in_background: true`, then end your turn. "
                      "You are told when it ends, as with every background task you started: never poll one.")
     if claude and wait != "loop":
-        lines.append("Only for a rate limit: a `sleep` as its own call is allowed.")
+        lines.append("Only when the delay itself is meant (a rate limit, or the user asked for it): a `sleep` as its own "
+                     "call is allowed.")
     return "sleep-guard: " + "\n".join(lines)
 
 
