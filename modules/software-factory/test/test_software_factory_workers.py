@@ -155,6 +155,25 @@ def test_a_worker_starts_in_the_clone_and_is_told_who_writes_what_to_read_and_it
     assert brief == desk.brief.read_text()
 
 
+def test_one_that_only_studies_its_work_reads_the_step_groom_and_gives_its_claim_back(desk):
+    code, said = desk.run("start", "EX-12", "Say hello", desk.brief, "--groom")
+    assert (code, said) == (0, f"worker EX-12 started: claude attach new1\n{NOTICE}")
+    first = desk.ran("--bg")[8].split("\n\n")[1].splitlines()
+    assert "switchboard lease ticket:EX-12 acquire --ttl 72h --purpose 'factory: 1 groom · Say hello'" in first
+    assert [line for line in first if line.startswith("software-factory")] == [
+        "software-factory words groom --repo octocat/hello --item EX-12"]
+    assert first[-1] == ("switchboard lease ticket:EX-12 release --result 'pass: the brief is done' "
+                         "--state 'NOT checked'")
+
+
+@pytest.mark.parametrize("draft, stage", [(True, "3 build"), (False, "5 finish")])
+def test_work_on_a_pull_request_out_of_draft_is_no_build(desk, draft, stage):
+    """A target counts the builds that run: a conflict on a finished one takes no place of theirs."""
+    open_pulls(desk, draft, hello_8=["EX-12"])
+    assert desk.run("start", "hello#8", "Say hello", desk.brief)[0] == 0
+    assert f"--purpose 'factory: {stage} · Say hello'" in desk.ran("--bg")[8]
+
+
 def test_its_settings_hold_the_guard_and_no_second_worktree(desk):
     desk.run("start", "EX-12", "Say hello", desk.brief)
     its = json.loads(desk.ran("--bg")[7])
@@ -237,15 +256,16 @@ def test_the_worker_of_an_item_or_an_ask_is_the_one_of_its_pull_request_too(desk
     assert desk.run("tell", key, desk.brief)[1].startswith(f"worker {worker} goes on: ")
 
 
-PULLS = {"hello#8": {"url": "https://github.com/octocat/hello/pull/8", "tickets": ["EX-12"], "branch": "x"}}
+PULLS = {"hello#8": {"url": "https://github.com/octocat/hello/pull/8", "tickets": ["EX-12"], "branch": "x",
+                     "draft": True}}
 
 
-def open_pulls(desk, **rows):
+def open_pulls(desk, draft=True, **rows):
     """open_pulls(desk, hello_8=["EX-12"]): the watcher has hello#8, of EX-12. A branch in place of items: of none."""
     desk.world.state.mkdir(exist_ok=True)
     (desk.world.state / "watch-state.json").write_text(json.dumps({name.replace("_", "#"): {
         "url": f"https://github.com/octocat/hello/pull/{name[6:]}", "tickets": its if isinstance(its, list) else [],
-        "branch": "x" if isinstance(its, list) else its} for name, its in rows.items()}))
+        "branch": "x" if isinstance(its, list) else its, "draft": draft} for name, its in rows.items()}))
 
 
 def test_all_pull_requests_of_an_item_have_one_worker(desk):
@@ -684,12 +704,22 @@ def test_while_everything_is_paused_nobody_starts_and_nobody_goes_on(desk, load)
                                       ("start", "hello#7")])
 def test_a_new_instruction_ends_that_its_pull_request_is_finished(desk, load, how, key):
     store, hello = load("store"), "https://github.com/octocat/hello/pull"
-    store.save(store.WATCH(), {"hello#7": {"url": f"{hello}/7", "branch": "feat/dark-mode", "tickets": ["EX-12"]},
-                               "hello#8": {"url": f"{hello}/8", "branch": "feat/more", "tickets": ["EX-13"]}})
+    store.save(store.WATCH(), {"hello#7": {"url": f"{hello}/7", "branch": "feat/dark-mode", "tickets": ["EX-12"],
+                                           "draft": True},
+                               "hello#8": {"url": f"{hello}/8", "branch": "feat/more", "tickets": ["EX-13"],
+                                           "draft": True}})
     store.save(store.PACKETS(), {f"{hello}/7": "a7", f"{hello}/8": "a8"})
     desk.rows(*([desk.row(key)] if how == "tell" else []))
     assert desk.run(how, key, *(["Say more"] if how == "start" else []), desk.brief)[0] == 0
     assert store.load(store.PACKETS()) == {f"{hello}/8": "a8"}
+
+
+def test_a_study_of_a_finished_pull_request_leaves_it_finished(desk, load):
+    store = load("store")
+    open_pulls(desk, hello_7=["EX-12"])
+    store.save(store.PACKETS(), {"https://github.com/octocat/hello/pull/7": "a7"})
+    assert desk.run("start", "hello#7", "Look again", desk.brief, "--groom")[0] == 0
+    assert store.load(store.PACKETS()) == {"https://github.com/octocat/hello/pull/7": "a7"}
 
 
 def test_rm_takes_it_off_the_list(desk):

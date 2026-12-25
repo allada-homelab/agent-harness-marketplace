@@ -137,7 +137,7 @@ the work moving until you close it; a new one goes on where it was, because all 
 
 | Stage | Who | |
 |---|---|---|
-| study | an agent | it reads the code, compares approaches, tries the best one and has it attacked |
+| study | a worker, a Claude Code session of its own | it reads the code, compares approaches, tries the best one and has it attacked |
 | pick | you | which approach |
 | build | a worker, a Claude Code session of its own | a draft pull request, reviewed, tested and tried for real |
 | approve | you | the draft, with its proofs beside it |
