@@ -271,21 +271,35 @@ def detached(w, every):
     """(the processes that were cut loose from this worker, such as with `nohup`, those that may be somebody else's), by
     the folder they work in: a worktree that it was in. Its own are in the one of its own work, are younger than the
     worker, and none of them has a terminal, as the user's tmux has. The clone is everybody's. One with a living parent
-    is somebody's, and so is an app of macOS that has the folder open."""
+    is somebody's, and so is an app of macOS that has the folder open. On Linux an app has no such name, but there the
+    process itself shows who started it."""
     trees, age = worktrees(w)
-    # A Linux desktop gives them to the user's systemd and not to process 1.
-    adopts = {1, *(pid for pid, its in every.items() if its["command"].endswith("systemd --user"))}
+    # A Linux desktop gives them to the user's systemd and not to process 1. After an update of systemd its command goes
+    # on with ` --deserialize=22`.
+    adopts = {1, *(pid for pid, its in every.items() if re.search(r"systemd --user( |$)", its["command"]))}
     loose = [pid for pid, its in every.items()
              if its["parent"] in adopts and ".app/Contents/" not in its["command"]]
     its_own, others = set(), set()
     for pid, folder in (folders(loose) if trees else {}).items():
         if tree := next((tree for tree in trees if folder.is_relative_to(tree)), None):
             whole = under([pid], every)
-            if every[pid]["age"] <= age and is_own(tree, w["key"]) and not any(every[p]["terminal"] for p in whole):
+            if (every[pid]["age"] <= age and is_own(tree, w["key"]) and started_in(w["sessionId"], pid)
+                    and not any(every[p]["terminal"] for p in whole)):
                 its_own |= whole
             else:
                 others.add(pid)
     return its_own, others
+
+
+def started_in(session, pid):
+    """Whether a command of this session started the process: Claude Code gives each one the session's id, and what that
+    starts has it too. Only Linux shows it; on macOS nothing speaks against it."""
+    try:
+        return f"CLAUDE_CODE_SESSION_ID={session}".encode() in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
 
 
 def is_own(tree, key):

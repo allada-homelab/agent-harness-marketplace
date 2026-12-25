@@ -1,6 +1,7 @@
 """scripts/workers.py against a stand-in `claude` that does what Claude Code 2.1.358 was seen doing: `--resume --bg`
 starts a copy of a session whose process still runs, else wakes it; `stop` returns before the process has ended."""
 import json
+import os
 import subprocess
 import sys
 import time
@@ -362,9 +363,10 @@ def leaves(desk):
     its parent, so once it has ended it is gone. What still runs in the end is ended."""
     left = []
 
-    def run(command):
-        """`command` starts one in the background."""
-        its = subprocess.run(["sh", "-c", f"{command} >/dev/null 2>&1 & echo $!"], capture_output=True, text=True)
+    def run(command, session="EX-12-session"):
+        """`command` starts one in the background, as a command of this session."""
+        its = subprocess.run(["sh", "-c", f"{command} >/dev/null 2>&1 & echo $!"], capture_output=True, text=True,
+                             env={**os.environ, "CLAUDE_CODE_SESSION_ID": session})
         left.append(int(its.stdout))
         return left[-1]
     yield run
@@ -432,7 +434,7 @@ def test_what_was_cut_loose_in_the_worktree_of_its_own_work_is_ended(desk, leave
     load("store").save(load("store").WATCH(), {"hello#7": {**PULL, "branch": "fix/typo"}})
     own = tree(branch, spec)
     desk.wrote(key, "a", "Here now.", cwd=str(own))
-    loose = leaves(f"cd '{own}' && exec sleep 302")
+    loose = leaves(f"cd '{own}' && exec sleep 302", f"{key}-session")
     desk.rows(desk.row(key, state="working", status="busy", pid=True))
     assert stop_all() == [(True, f"stopped: worker {key}, and what it left running: sleep 302")]
     assert not runs(loose)
@@ -495,12 +497,27 @@ def test_one_that_is_older_than_the_worker_stays(desk, leaves, tree, stop_all):
     assert runs(older)
 
 
-def test_on_a_linux_desktop_the_users_systemd_is_the_parent_of_what_was_cut_loose(desk, leaves, tree, load):
+ON_LINUX = pytest.mark.skipif(not Path("/proc/self/environ").exists(), reason="only Linux shows it")
+
+
+@ON_LINUX
+def test_an_editor_that_the_user_opened_there_stays(desk, leaves, tree, stop_all):
+    """`code .` in the worktree: on Linux its command says nothing about an app."""
+    own = tree("fix/greeting", "Ticket: EX-12")
+    desk.wrote("EX-12", "a", "Here now.", cwd=str(own))
+    editor = leaves(f"cd '{own}' && exec sleep 312", "")
+    desk.rows(desk.row(state="working", status="busy", pid=True))
+    assert stop_all() == [(True, f"{MAYBE}{editor} sleep 312")]
+    assert runs(editor)
+
+
+@pytest.mark.parametrize("more", ["", " --deserialize=22"], ids=["as it began", "after its update"])
+def test_on_a_linux_desktop_the_users_systemd_is_the_parent_of_what_was_cut_loose(desk, leaves, tree, load, more):
     own, workers, every = tree("fix/greeting", "Ticket: EX-12"), load("workers"), load("tools").processes
     desk.wrote("EX-12", "a", "Here now.", cwd=str(own))
     loose = leaves(f"cd '{own}' && exec sleep 310")
     now = every()
-    now |= {loose: {**now[loose], "parent": 900}, 900: {**now[1], "command": "/usr/lib/systemd/systemd --user"}}
+    now |= {loose: {**now[loose], "parent": 900}, 900: {**now[1], "command": f"/usr/lib/systemd/systemd --user{more}"}}
     desk.rows(desk.row())
     assert workers.detached(*workers.workers(), now) == ({loose}, set())
 
