@@ -1583,6 +1583,20 @@ class InProcess(unittest.TestCase):
         direct = self.db.execute("SELECT body FROM posts WHERE to_session = 'sid-A'").fetchone()
         self.assertIn("which you left running", direct["body"])
 
+    def test_a_wait_ends_when_its_session_left_the_queue(self):
+        def lease(action):
+            self.sb.cmd_lease(type("Args", (), {"resource": "box", "action": action, "est": 5, "purpose": "x", "timeout": 1})())
+        def meanwhile(_seconds):
+            lease("leave")
+            self.db.execute("DELETE FROM leases")  # and B is done with it
+        self.sb.try_acquire(self.db, "box", self.b, "b", None)
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "sid-A"}), mock.patch.object(time, "sleep", meanwhile):
+            lease("join")
+            with self.assertRaises(SystemExit) as end:
+                lease("wait")
+        self.assertEqual(end.exception.code, 2)
+        self.assertIsNone(self.sb.lease_row(self.db, "box"))
+
     def test_a_post_reaches_only_one_of_two_hooks_that_run_at_once(self):
         for text in ("one", "two"):
             self.sb.post(self.db, self.b, text, to="sid-A")

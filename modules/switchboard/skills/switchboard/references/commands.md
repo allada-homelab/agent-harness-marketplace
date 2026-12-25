@@ -21,7 +21,7 @@ it acts as `<user>-terminal`, which can hold leases and post like any session.
 | `stack <verb>` | `lease <resource> <verb>` for the one installed adapter's resource. |
 | `lease <resource> status` | Holder, queue with estimated start times, what the adapter observes running, mismatches, last ledger entries. |
 | `lease <resource> join --est <dur> --purpose "<p>"` | Queue (FIFO). Re-joining updates your estimate and purpose. |
-| `lease <resource> leave` | Leave the queue. |
+| `lease <resource> leave` | Leave the queue. A `wait` that still runs stops, exit 2. |
 | `lease <resource> wait [--timeout <dur>]` | Block until you hold it (polls every 15 s); exit 3 at the timeout (default 240m). Run it in the background. |
 | `lease <resource> acquire [--purpose P] [--ttl <dur>]` | Take it now if it is free and it is your turn (nobody is queued before you, or each of them let 12 minutes pass). Exit 1 otherwise, with the reason. |
 | `lease <resource> acquire --for-user [--purpose P] [--ttl <dur>]` | The user holds it, not you: for 2h unless `--ttl` says otherwise. From your own lease it goes to them at once, ahead of the queue; that ends your lease and records no result, so `post` yours. When they already hold it, this extends it and never shortens it. |

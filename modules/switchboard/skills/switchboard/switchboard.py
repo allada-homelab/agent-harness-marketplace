@@ -1929,13 +1929,15 @@ def cmd_lease(args) -> None:
                   "that showed it> | NOT checked\"`.")
         raise SystemExit(0 if ok else 1)
     if act == "wait":
-        if not db.execute("SELECT 1 FROM queue WHERE resource = ? AND session = ?", (resource, row["id"])).fetchone():
-            cur_lease = lease_row(db, resource)
-            if not (cur_lease and cur_lease["holder"] in (row["id"], row["parent"]) and holder_live(db, cur_lease)):
-                die(f"join the {resource} queue first: `switchboard lease {resource} join --est <min> --purpose ...`")
         deadline = now() + args.timeout * 60
         last = ""
         while True:
+            # Looked at each time: after `leave`, `/clear` or the end of its session nobody would use what this took.
+            if not any(q["session"] == row["id"] for q in prune_queue(db, resource)):
+                cur_lease = lease_row(db, resource)
+                if not (cur_lease and cur_lease["holder"] in (row["id"], row["parent"]) and holder_live(db, cur_lease)):
+                    die(f"stopped waiting: you are not in the {resource} queue any more" if last else
+                        f"join the {resource} queue first: `switchboard lease {resource} join --est <min> --purpose ...`")
             ok, msg = try_acquire(db, resource, row, None, None)
             if ok:
                 print(msg)
