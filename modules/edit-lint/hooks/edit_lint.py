@@ -116,7 +116,8 @@ def pick(path):
             return None
         return "node --check", ["node", "--check", path], d, {1}, None, None
     if ext in TS_EXTS:
-        tsconfig = find_up(d, "tsconfig.json")
+        path = os.path.realpath(path)  # tsc names files by their real path
+        tsconfig = find_up(os.path.dirname(path), "tsconfig.json")
         if not tsconfig:
             return None
         root = os.path.dirname(tsconfig)

@@ -141,6 +141,18 @@ def test_ts_uses_the_tsc_of_the_monorepo_root(tmp_path, stubs):
     assert "TS2322" in fire(tmp_path, f, stubs)
 
 
+def test_ts_in_a_project_behind_a_symlink(tmp_path, stubs):
+    write(tmp_path / "proj" / "tsconfig.json", "{}")
+    f = write(tmp_path / "proj" / "a.ts", "const x: number = 's'\n")
+    (tmp_path / "link").symlink_to(tmp_path / "proj")
+    # like the real one: the path is relative to the real folder, from the folder of the tsconfig that it was given
+    write(stubs.bindir / "tsc", f"""#!/bin/sh
+case "$*" in *{tmp_path}/link/*) echo "../link/a.ts(1,7): error TS2322: bad";; *) echo "a.ts(1,7): error TS2322: bad";; esac
+exit 2
+""").chmod(0o755)
+    assert "TS2322" in fire(tmp_path, tmp_path / "link" / "a.ts", stubs)
+
+
 def test_ts_without_tsconfig_is_skipped(tmp_path, stubs):
     stubs("tsc", out="x", rc=2)
     assert fire(tmp_path, write(tmp_path / "loose.ts", "let a = 1\n"), stubs) is None
