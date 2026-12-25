@@ -197,13 +197,15 @@ choose_peer() {
   PEER=codex PEER_WHY="first review of $lines changed lines; Codex limit: ${limit:-could not be read}"
 }
 
+out_of_time() { echo "timed out after ${AGENT_TIMEOUT:-?}s — a run keeps its limit, so start the review again with a longer --timeout or a narrower --task"; }
+
 # Names why a codex round failed, from its own output. Every cause listed here
 # reached the old status line as "read no files" or "exit ?", and each one has a
 # different remedy, so the orchestrator should not have to grep the log for it.
 codex_failure_cause() {
   local dir="$1"
   if [[ "$(cat "$dir/codex.exit" 2>/dev/null)" == 124 ]]; then
-    echo "codex timed out after ${AGENT_TIMEOUT:-?}s — raise --timeout or narrow the review"; return
+    echo "codex $(out_of_time)"; return
   fi
   # Only codex's own error lines (`ERROR:` / `<ts> ERROR <target>:` / a panic):
   # the log also carries command output, and a PR whose code says
@@ -214,7 +216,7 @@ codex_failure_cause() {
     echo "codex account is out of credits/quota — refill it"; return
   fi
   if grep -qiE '401 Unauthorized|not logged in|please (log|sign) in' <<<"$errs"; then
-    echo "codex is not logged in (401) — run 'codex login', then re-run this round with --only codex"; return
+    echo "codex is not logged in (401) — run 'codex login', then \`dual-review next\`"; return
   fi
   # A sandbox that cannot start fails each command, not codex itself; the clearest
   # trace is codex's own final answer, echoed into the log as a {"summary": line.
@@ -222,7 +224,12 @@ codex_failure_cause() {
   answer=$( { grep -h '^{"summary"' "$dir/codex.log" "$dir/codex.stdout"; cat "$dir/codex.raw.json"; } 2>/dev/null || true)
   if grep -qiE 'bubblewrap|use_legacy_landlock|panicked' <<<"$errs" \
      || grep -qiE 'requires bubblewrap|bubblewrap.*(unavailable|not available)' <<<"$answer"; then
-    echo "codex could not start its sandbox (bubblewrap) — run preflight; it picks the right mode for this machine"; return
+    echo "codex could not start its sandbox (bubblewrap); see codex.log"; return
+  fi
+  # When it gave up by itself, its last word says why: a model that the account has not, for one.
+  if [[ "$(cat "$dir/codex.exit" 2>/dev/null)" != 0 ]]; then
+    errs=$(grep '^ERROR: ' <<<"$errs" | tail -1) || true
+    [[ -z "$errs" ]] || echo "codex says ${errs:0:300}"
   fi
 }
 
@@ -283,13 +290,13 @@ agy_worktree_execs() {
 agy_failure_cause() {
   local dir="$1"
   if [[ "$(cat "$dir/agy.exit" 2>/dev/null)" == 124 ]]; then
-    echo "agy timed out after ${AGENT_TIMEOUT:-?}s — raise --timeout or narrow the review"; return
+    echo "agy $(out_of_time)"; return
   fi
   if grep -qiE 'quota|RESOURCE_EXHAUSTED|rate limit' "$dir/agy.log" 2>/dev/null; then
     echo "agy account is out of quota (see 'agy usage') — wait or refill"; return
   fi
   if grep -qiE 'not logged in|unauthenticated|401|agy login' "$dir/agy.log" 2>/dev/null; then
-    echo "agy is not logged in — run 'agy login', then re-run this round with --only agy"; return
+    echo "agy is not logged in — run 'agy login', then \`dual-review next\`"; return
   fi
   local status
   status=$(jq -r 'select(.event == "result") | .result.status' "$dir/agy.stream.jsonl" 2>/dev/null | tail -1)
@@ -433,7 +440,7 @@ read_pr_comments() {
     rc=1
     local note
     note="COMMENTS NOT READ — this PR may have some. GitHub answered: $(tail -1 "$run_dir/comments.json.err")
-Read them with: dual_review.sh comments $run_dir"
+\`dual-review next $run_dir\` asks again."
     info "WARNING: $note"
     [[ -f "$run_dir/comments.json" ]] || tee "$run_dir/comments.md" > "$run_dir/comments.live.md" <<<"$note"
   fi
@@ -678,6 +685,7 @@ cmd_prepare() {
   # A model or an effort needs a peer to belong to.
   [[ -n "$PEER" || -z "$peer_model$peer_effort" ]] || die "--peer-model and --peer-effort need --peer"
   if [[ -n "$since" ]]; then
+    [[ -d "$since" ]] || since="$RUNS_ROOT/$since"  # `dual-review runs` prints names
     [[ -f "$since/config.env" && -f "$since/pr.json" ]] || die "--since: $since is not a dual-review run dir"
   fi
   require_tools
@@ -727,7 +735,8 @@ cmd_prepare() {
     || die "the two Claude reviewers are the same model ($claude_model, $second). Take another one for the first (--claude-model, or claude_model in the settings) or for the second (--peer sonnet --peer-model, or sonnet_model in the settings)"
 
   local run_dir="$RUNS_ROOT/$slug"
-  local wt="$WORKTREE_ROOT/${owner_repo##*/}/pr-${num}-review"
+  # A checkout of its own: another run of this PR may still be reading in its one.
+  local wt="$WORKTREE_ROOT/${owner_repo##*/}/pr-${num}-${slug: -15}-review" old
   mkdir -p "$run_dir"
   # A prepare that dies halfway leaves a run dir that looks like a run; config.env
   # is written last, so its absence marks the dir as a stub to remove.
@@ -777,7 +786,13 @@ cmd_prepare() {
   [[ -s "$run_dir/diff.patch" ]] || die "PR diff is empty — wrong PR, or no permission to read it"
   git -C "$src_repo" -c core.quotePath=false -c diff.orderFile=/dev/null diff --name-only -M "$merge_base" "$head_oid" > "$run_dir/changed_files.txt"
 
-  git -C "$src_repo" worktree remove --force "$wt" 2>/dev/null || true
+  # What unfinished runs of this repository left, once no round has started in it for a day; `next` makes it again.
+  # The user may keep worktrees of their own beside them: those have another name or a branch, or git holds them as locked.
+  while IFS= read -r old; do
+    [[ "${old##*/}" =~ ^pr-[0-9]+(-[0-9]{8}-[0-9]{6})?-review$ ]] || continue
+    ! git -C "$old" symbolic-ref -q HEAD >/dev/null 2>&1 || continue
+    ! git -C "$src_repo" worktree remove --force "$old" 2>/dev/null || rm -rf "${old:?}-linked"
+  done < <(find "${wt%/*}" -mindepth 1 -maxdepth 1 -type d -mmin +1440 2>/dev/null)
   # hooksPath is redirected because repos commonly run a dependency sync on
   # post-checkout; a read-only review worktree does not need one.
   git -C "$src_repo" -c core.hooksPath=/dev/null worktree add -q --detach "$wt" "$head_oid" \
@@ -844,7 +859,6 @@ $above
   fi
 
   local context_note="" linked
-  rm -rf "${wt:?}-linked"
   linked=$(checkout_linked "$owner_repo" "$src_repo" "$wt-linked" "$meta")
   if [[ -n "$linked" ]]; then
     find "$wt-linked" -mindepth 1 -maxdepth 1 >> "$run_dir/context_repos.txt"
@@ -862,11 +876,13 @@ They are NOT at a revision matched to this PR; say which revision you read when 
 repository is tagged \`INFERRED:\` in \`evidence\`, which keeps its finding non-blocking."
   fi
 
+  # The run may outlive a worktree it was started in, so it goes on from the main checkout.
+  local main_repo; main_repo=$(git -C "$src_repo" worktree list --porcelain | sed -n '1s/^worktree //p')
   # The other commands source this file, and a branch name may hold `$(…)`.
   local kv
   for kv in \
     "RUN_DIR=$run_dir" \
-    "SRC_REPO=$src_repo" \
+    "SRC_REPO=$main_repo" \
     "WORKTREE=$wt" \
     "OWNER_REPO=$owner_repo" \
     "PR_NUM=$num" \
@@ -1045,7 +1061,7 @@ Every other shell command (ls, cat, grep, find, rg, sed) is denied — read and 
     --add-dir "$RUN_DIR")
   local context_dirs=()
   if [[ -f "$run_dir/context_repos.txt" ]]; then
-    local d; while IFS= read -r d; do [[ -n "$d" ]] && context_dirs+=(--add-dir "$d"); done < "$run_dir/context_repos.txt"
+    local d; while IFS= read -r d; do [[ ! -d "$d" ]] || context_dirs+=(--add-dir "$d"); done < "$run_dir/context_repos.txt"
   fi
   # A Claude reviewer on <who>'s prompt, answering into <who>.raw.json; an optional
   # fourth argument is a path pattern its Read is denied.
@@ -1063,7 +1079,11 @@ Every other shell command (ls, cat, grep, find, rg, sed) is denied — read and 
   # num_turns is its tool calls plus one, and the answer itself is one call, so two
   # turns or fewer, not counting denied calls, means it opened nothing.
   settle_claude() {
-    local who="$1" name="$2" ok="$3" cause="gave no valid answer; see $1.log"
+    local who="$1" name="$2" ok="$3" cause="gave no valid answer; see $1.log" said
+    # Its own error, such as a limit that is reached, stands in the envelope and not in the log.
+    said=$(jq -r 'select(.is_error) | .result // .subtype' "$dir/$who.raw.json" 2>/dev/null | head -1) || true
+    [[ -z "$said" ]] || cause="gave no valid answer: ${said:0:300}"
+    [[ "$(cat "$dir/$who.exit" 2>/dev/null)" != 124 ]] || cause=$(out_of_time)
     if jq -e '.structured_output // (.result | fromjson) | objects' "$dir/$who.raw.json" > "$dir/$who.json" 2>/dev/null \
         && [[ -s "$dir/$who.json" ]]; then  # jq 1.6 exits 0 on an empty file
       if jq -e '.num_turns - (.permission_denials // [] | length) > 2' "$dir/$who.raw.json" >/dev/null 2>&1; then echo "$ok" > "$dir/$who.status"; return; fi
@@ -1073,6 +1093,7 @@ Every other shell command (ls, cat, grep, find, rg, sed) is denied — read and 
     echo "failed (exit $(cat "$dir/$who.exit" 2>/dev/null || echo '?')): $name $cause" > "$dir/$who.status"
   }
 
+  touch -c "$WORKTREE"  # in use, for the clean-up in `prepare`
   # Every check that can refuse the launch is above this line; only now move an
   # earlier attempt of the sides about to run out of the way.
   for who in "${sides[@]}"; do archive_attempt "$dir" "$who"; done
@@ -1244,7 +1265,7 @@ cmd_anchors() {
     # An added line that starts with `++ ` looks like a file header, so only the
     # lines before the first hunk are one. git ends a path with a space in a tab.
     /^diff --git / { header = 1; next }
-    header && /^\+\+\+ / { path = substr($0, 5); sub(/\t$/, "", path); path = (path == "/dev/null") ? "" : substr(path, 3); next }
+    header && /^\+\+\+ / { path = substr($0, 5); sub(/\t$/, "", path); path = (path == "/dev/null") ? "" : (path ~ /^"/) ? "\"" substr(path, 4) : substr(path, 3); next }
     /^@@ / {
       header = 0
       split($3, h, ","); start = substr(h[1], 2) + 0; len = (h[2] == "") ? 1 : h[2] + 0

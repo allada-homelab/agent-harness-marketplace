@@ -163,6 +163,16 @@ class Run:
 
     def launch(self, rounds):
         """Runs the given sides of each round, the rounds side by side, and prints what went wrong."""
+        if not Path(self.worktree).is_dir():  # tidied away since the last step
+            add = subprocess.run(["git", "-C", self.repo, "-c", "core.hooksPath=/dev/null", "worktree", "add", "-q", "--force", "--detach",
+                                  self.worktree, self.pr["headRefOid"]], check=False, capture_output=True, text=True)
+            if add.returncode:
+                stop(f"The checkout {self.worktree} is gone, and git did not make it again: {add.stderr.strip()}")
+        # A pull request of another repository may have moved since, so its checkout is not made again.
+        others = self.dir / "context_repos.txt"
+        gone = [path for path in (others.read_text().splitlines() if others.exists() else []) if path and not Path(path).is_dir()]
+        if gone:
+            print(f"WARNING: tidied away since the start, so the reviewers go on without it: {', '.join(gone)}", flush=True)
         print(f"running {' and '.join(rounds)}: usually 1 to 6 minutes", flush=True)
         processes = []
         for name, sides in rounds.items():
@@ -417,6 +427,8 @@ def draft(run, decided, body, login):
     ranges, comments, index, labels, lost = [], [], [], [], []
     for line in script("anchors", run.dir, capture_output=True).stdout.splitlines():
         path, _, span = line.rpartition(":")
+        if path.startswith('"'):  # git writes a name that is not ASCII as "caf\303\251.md"
+            path = path[1:-1].encode().decode("unicode_escape").encode("latin-1").decode(errors="replace")
         ranges.append((path, *map(int, span.split("-"))))
     for row, decision in decided:
         if not posted(decision):
@@ -475,7 +487,7 @@ def commit_for(run, new, decided, checked):
     # A commit that a force-push took off the PR cannot carry a review, and its line numbers fit only files that stayed the same.
     on_pr = subprocess.run([*git, "merge-base", "--is-ancestor", old, new], check=False).returncode == 0
     if hit and not on_pr:
-        return None, f"a force-push replaced the reviewed commit and changed {', '.join(hit)}: review the new one with `dual-review start`"
+        return None, f"a force-push replaced the reviewed commit and changed {', '.join(hit)}: review the new one with `dual-review start {run.pr['url']} --force`"
     if hit and new != checked:
         stop(f"The PR moved to {new[:9]} and files with findings changed: look at `git -C {run.repo} diff {old[:9]} {new[:9]} -- {' '.join(hit)}`, "
              f"correct {run.dir}/decisions.json, add \"head\": \"{new}\" to it and run finish again.")
@@ -551,7 +563,7 @@ def finish(run, post):
     print(final.read_text())
     if own:
         fixes = [f"- **{LABELS[d['as']]}** {place(row.lead())}: {title(row, d)}\n  {d.get('comment') or row.lead().get('suggested_fix') or d['why']}"
-                 for row, d in decided if posted(d)]
+                 for row, d in decided if d["as"] in LABELS and not d.get("left_out")]  # also what a comment on the PR says already
         print("\n".join([f"Offer the user this fix list; {SKILL}/references/own-pr.md says what to do when they say fix.", *fixes]) if fixes else "Nothing to fix.")
     elif reason:
         print("The draft:\n" + drafts.text(review["body"], review["comments"]))

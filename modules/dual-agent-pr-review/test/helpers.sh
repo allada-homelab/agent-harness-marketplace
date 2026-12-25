@@ -26,7 +26,7 @@ check() { local name="$1" want="$2" got="$3"; [[ "$got" == *"$want"* ]] && pass 
 echo "── dual_review.sh helpers ──"
 
 FN="$SANDBOX/fn.sh"
-for f in die info pr_diff write_prior codex_failure_cause codex_worktree_execs cmd_anchors; do
+for f in die info pr_diff write_prior out_of_time codex_failure_cause codex_worktree_execs cmd_anchors; do
   sed -n "/^$f() {/,/^}/p" "$SCRIPT" >> "$FN"
 done
 # Run a helper the way the script does: under set -euo pipefail, in a subshell.
@@ -111,12 +111,12 @@ check "nor is its final answer" "0" "$(one_exec "ls" "exited 1" '{"summary":"Eve
 D="$SANDBOX/cause"; mkdir -p "$D"
 printf 'exec\n/bin/bash -lc "grep 401 src/auth.py" in /wt\n succeeded in 3ms:\n12: raise HTTPError("401 Unauthorized")\n' > "$D/codex.log"
 echo 124 > "$D/codex.exit"
-check "a timeout is named as a timeout even when the log quotes 401" "timed out" "$(run codex_failure_cause "$D")"
+check "a timeout is named as a timeout even when the log quotes 401, with what helps" "codex timed out after ?s — a run keeps its limit, so start the review again with a longer --timeout" "$(run codex_failure_cause "$D")"
 echo 1 > "$D/codex.exit"
 got=$(run codex_failure_cause "$D")
 [[ -z "$got" ]] && pass "quoted code alone is not read as an auth failure" || fail "quoted code alone is not read as an auth failure" "got: $got"
 echo "2026-10-12T20:25:23Z ERROR codex_api: HTTP error: 401 Unauthorized" >> "$D/codex.log"
-check "codex's own 401 error line is named" "not logged in" "$(run codex_failure_cause "$D")"
+check "codex's own 401 error line is named, with a command that is there" "not logged in (401) — run 'codex login', then \`dual-review next\`" "$(run codex_failure_cause "$D")"
 S="$SANDBOX/sbx"; mkdir -p "$S"; echo 0 > "$S/codex.exit"
 printf '%s\n' 'exec' "/bin/bash -lc 'ls' in /wt" ' exited 1 in 2ms:' \
   '{"summary":"Every file-read command failed: the sandbox requires bubblewrap, which is unavailable.","findings":[]}' > "$S/codex.log"

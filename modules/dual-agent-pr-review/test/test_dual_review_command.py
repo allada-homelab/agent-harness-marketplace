@@ -180,14 +180,18 @@ class World:
         self.write("gh/reviews.json", [{"state": s, "html_url": f"https://example.test/r{i}", "submitted_at": at, "user": {"login": who}}
                                        for i, (who, s, at) in enumerate(reviews)])
 
-    def call(self, *args, rc=0, **env):
-        done = subprocess.run(["dual-review", *map(str, args)], env={**self.env, **env}, cwd=self.root / "work", capture_output=True, text=True, check=False)
+    def call(self, *args, rc=0, cwd="work", **env):
+        done = subprocess.run(["dual-review", *map(str, args)], env={**self.env, **env}, cwd=self.root / cwd, capture_output=True, text=True, check=False)
         assert done.returncode == rc, done.stdout + done.stderr
         return done.stdout + done.stderr
 
     @property
     def run(self):
         return max((self.root / "runs").iterdir())
+
+    def checkout(self, run):
+        """Where the reviewers of a run read the code."""
+        return Path(re.search(r"^WORKTREE=(.+)$", (run / "config.env").read_text(), re.M)[1])
 
     def pairs(self, *same, **more):
         (self.run / "pairs.json").write_text(json.dumps({"same": same, **more}))
@@ -516,6 +520,24 @@ def test_the_users_own_pr_gets_a_fix_list(decided):
     assert decided.posted is None and "Posted: nothing: it is the user's own PR" in decided.ledger
 
 
+def test_the_fix_list_holds_what_a_comment_says_already(decided):
+    decided.pull(author={"login": "me"})
+    shutil.copy(decided.root / "gh/pr.json", decided.run / "pr.json")
+    decided.decide(**{"CC-1": blocking(thread="https://example.test/c1")})
+    out = decided.call("finish", decided.run)
+    assert "- **Blocking** app.txt:1: title CC-1" in out and "Nothing to fix" not in out
+
+
+def test_the_fix_list_leaves_out_what_the_user_did(world):
+    world.pull(author={"login": "me"})
+    world.found([finding("CC-1"), finding("CC-2", line=2)])
+    world.argue(2, "peer", verdict("CC-1", "CONFIRM", "blocking"), verdict("CC-2", "CONFIRM", "blocking"))
+    world.call("start", URL)
+    world.decide(**{"CC-1": blocking(), "CC-2": blocking()})
+    fixes = world.call("finish", world.run, "--post", "CC-1").partition("Offer the user")[2]
+    assert "title CC-1" in fixes and "title CC-2" not in fixes and "Not posted: the user left it out." in world.ledger
+
+
 def test_no_post_shows_the_draft_until_the_user_asks_for_it(world):
     world.found([finding("CC-1"), finding("CC-2", line=2)])
     world.argue(2, "peer", verdict("CC-1", "CONFIRM", "blocking"), verdict("CC-2", "CONFIRM", "blocking"))
@@ -651,6 +673,22 @@ def test_after_a_force_push_that_changed_the_file_its_line_numbers_are_not_used(
     assert decided.posted is None and "Posted: nothing: a force-push replaced the reviewed commit and changed app.txt" in decided.ledger
 
 
+def test_the_review_it_names_after_a_rebase_starts(decided):
+    """`start` alone takes a mere rebase for reviewed, though the base has moved the lines of a finding."""
+    origin, lines = str(decided.root / "origin"), [str(n) for n in range(1, 41)]
+    decided.git("-C", origin, "checkout", "-q", "main")
+    decided.commit("\n".join([*lines[:20], "from the base", *lines[20:]]) + "\n")
+    decided.git("-C", origin, "checkout", "-q", "feature")
+    decided.git("-C", origin, "rebase", "-q", "main")
+    head = decided.git("-C", origin, "rev-parse", "HEAD")
+    decided.git("-C", origin, "update-ref", "refs/pull/7/head", head)
+    decided.pull(headRefOid=head)
+    decided.call("finish", decided.run)
+    assert "ALREADY REVIEWED" in decided.call("start", URL, rc=3)
+    named = re.search(r"`dual-review (start [^`]+)`", decided.ledger)[1]
+    decided.call(*named.split())
+
+
 # ── another session takes over ──
 def test_an_unfinished_run_is_found_and_taken_over(decided):
     listed = decided.call("runs", "--open")
@@ -665,6 +703,106 @@ def test_an_unfinished_run_is_found_and_taken_over(decided):
     piped = subprocess.run(["bash", "-c", "dual-review runs | true"], env=decided.env, capture_output=True, text=True, check=True)
     assert piped.stderr == ""
     assert "Posted: PENDING" in decided.call("next", decided.run)
+
+
+def test_a_checkout_that_was_tidied_away_is_made_again(world):
+    world.found([finding("CC-1")], [finding("SN-1", line=2)])
+    world.call("start", URL)
+    checkout = world.checkout(world.run)
+    shutil.rmtree(checkout)
+    world.pairs()
+    world.argue(2, "claude", verdict("SN-1", "CONFIRM", "blocking"))
+    world.argue(2, "peer", verdict("CC-1", "CONFIRM", "blocking"))
+    assert "Your step: decide" in world.call("next", world.run)
+    assert (checkout / "app.txt").read_text().startswith("one\n")
+
+
+def test_a_review_outlives_the_worktree_it_was_started_in(world):
+    work, aside = str(world.root / "work"), str(world.root / "aside")
+    world.git("-C", work, "worktree", "add", "-q", "--detach", aside)
+    world.found([finding("CC-1")])
+    world.argue(2, "peer", verdict("CC-1", "CONFIRM", "blocking"))
+    world.call("start", URL, cwd="aside")
+    world.git("-C", work, "worktree", "remove", "--force", aside)
+    world.decide(**{"CC-1": blocking()})
+    world.push("x\n", "other.txt")
+    world.call("finish", world.run)
+    assert world.posted and not world.checkout(world.run).exists()
+
+
+def test_a_finding_goes_on_a_file_whose_name_is_not_ascii(world):
+    world.push("a\nb\n", 'caf\u00e9 "1".md')
+    world.found([finding("CC-1", file='caf\u00e9 "1".md', line=2)])
+    world.argue(2, "peer", verdict("CC-1", "CONFIRM", "blocking"))
+    world.call("start", URL)
+    world.decide(**{"CC-1": blocking()})
+    world.call("finish", world.run)
+    assert [(c["path"], c["line"]) for c in world.posted["comments"]] == [('caf\u00e9 "1".md', 2)]
+
+
+def test_since_takes_the_name_of_a_run(decided):
+    first = decided.run
+    decided.call("start", URL, "--since", first.name)
+    assert f"PRIOR_RUN={first}\n" in (decided.run / "config.env").read_text()
+    assert "is not a dual-review run dir" in decided.call("start", URL, "--since", "nothing", rc=1)
+
+
+def test_two_runs_of_a_pr_read_their_own_commit(decided):
+    first = decided.run
+    decided.push("zero\n" + "".join(f"{n}\n" for n in range(2, 41)))
+    decided.call("start", URL)
+    old, new = decided.checkout(first), decided.checkout(decided.run)
+    assert (old / "app.txt").read_text().startswith("one\n") and (new / "app.txt").read_text().startswith("zero\n")
+    decided.call("finish", first, "--no-post")
+    assert not old.exists() and new.exists(), "finish takes only its own"
+
+
+def leave(world, name, *args):
+    """A worktree of a day ago beside the checkouts of the reviews, with a file that no commit has."""
+    path = world.root / "wt/shop" / name
+    world.git("-C", str(world.root / "work"), "worktree", "add", "-q", *(args or ["--detach"]), str(path))
+    (path / "mine.txt").write_text("not committed")
+    os.utime(path, (0, 0))
+    return path
+
+
+def test_what_unfinished_runs_left_a_day_ago_is_taken_away(decided):
+    """Of every PR of the repository: most PRs are not reviewed a second time."""
+    checkout, linked = decided.checkout(decided.run), Path(f"{decided.checkout(decided.run)}-linked")
+    linked.mkdir()
+    os.utime(checkout, (0, 0))
+    others = [leave(decided, "pr-8-review"), leave(decided, "pr-81-20260101-000000-review")]
+    decided.call("start", URL, "--force")
+    assert not [path for path in (checkout, linked, *others) if path.exists()] and decided.checkout(decided.run).exists()
+
+
+@pytest.mark.parametrize("name", ["pr-7-review-fixes", "pr-7-my-reviewed-idea", "pr-7-20260101-000000-review-2", "xpr-7-review"])
+def test_a_worktree_of_the_user_stays(decided, name):
+    path = leave(decided, name)
+    decided.call("start", URL, "--force")
+    assert (path / "mine.txt").exists()
+
+
+def test_so_does_a_folder_a_locked_worktree_and_one_on_a_branch(decided):
+    folder, branch = decided.root / "wt/shop/pr-7-notes-for-review", leave(decided, "pr-8-review", "-b", "mine")
+    folder.mkdir()
+    (folder / "mine.txt").write_text("a note")
+    os.utime(folder, (0, 0))
+    locked = leave(decided, "pr-7-20260101-000000-review")
+    decided.git("-C", str(decided.root / "work"), "worktree", "lock", str(locked))
+    decided.call("start", URL, "--force")
+    assert [path for path in (folder, branch, locked) if not (path / "mine.txt").exists()] == []
+
+
+def test_an_old_run_that_goes_on_keeps_its_checkout(world):
+    world.found([finding("CC-1")])
+    world.call("start", URL, rc=1)  # nobody answers round 2 yet
+    first, checkout = world.run, world.checkout(world.run)
+    os.utime(checkout, (0, 0))
+    world.argue(2, "peer", verdict("CC-1", "CONFIRM", "blocking"))
+    world.call("next", first)
+    world.call("start", URL, "--force")
+    assert (checkout / "app.txt").exists()
 
 
 @pytest.mark.parametrize("age, newer", [("20200101-000000", False), (None, True)])

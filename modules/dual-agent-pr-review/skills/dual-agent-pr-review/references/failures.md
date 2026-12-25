@@ -4,6 +4,7 @@
 
 1. The status names the cause; when another session is running the round, wait for it. Give the user the one-line fix (`codex login`, `agy login`), then `dual-review next <run>`: it runs only the
    side that is missing. An empty Codex or agy account needs nothing: Sonnet takes that slot in the same round, and the status says so.
+   A run keeps its models, so when the peer's model is refused, `next` fails again: start anew with `--peer sonnet`, or with `--peer-model` and its `--peer`.
 2. Never work around a denied launch: no hand-built `codex exec` or `agy -p`, no patched script, no `danger-full-access` you chose. If a permission
    check denies the command, tell the user what to allow. Never rename or write a run file for a reviewer.
 3. Only when the user chooses to go on without the peer: `dual-review next <run> --single-reviewer`. Label the report **SINGLE-REVIEWER**. What

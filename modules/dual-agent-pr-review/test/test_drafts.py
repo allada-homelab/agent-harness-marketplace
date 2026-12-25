@@ -240,7 +240,7 @@ def test_nothing_is_sent_to_a_pr_that_is_over(left, state):
 def test_nothing_is_sent_after_a_push(left):
     left.push("x\n", "other.txt")
     out = left.call("submit", LINK, "approve", rc=1)
-    assert "Nothing was sent: the author pushed since the review" in out and f"`dual-review start {URL}` reviews the new commit" in out
+    assert "Nothing was sent: the author pushed since the review" in out and f"`dual-review start {URL} --force` reviews the new commit" in out
     assert left.calls == ["posted"]
 
 

@@ -183,7 +183,7 @@ def submit(link, word):
         stop(f"Nothing was sent: the PR is {draft.state.lower()}. When a comment still matters, {by_hand}")
     folder, commit = reviewed(draft)
     if draft.head != commit and not same_change(draft.pr, folder):
-        stop(f"Nothing was sent: the author pushed since the review, {commit[:9]} to {draft.head[:9]}. `dual-review start {draft.pr}` reviews the new commit, "
+        stop(f"Nothing was sent: the author pushed since the review, {commit[:9]} to {draft.head[:9]}. `dual-review start {draft.pr} --force` reviews the new commit, "
              f"and its `finish` replaces this draft. Or {by_hand}")
     event, state = WORDS[word]
     print(f"Public on {draft.pr} now, as {event}:\n\n{text(draft.body, draft.comments)}\n", flush=True)

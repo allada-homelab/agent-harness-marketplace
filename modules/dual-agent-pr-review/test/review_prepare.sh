@@ -99,7 +99,7 @@ pr_json() {
 prepare() {
   local n="$1"; shift
   rm -f "$GH_DIR/graphql.calls"
-  RD=$(cd "$WORK" && DUAL_REVIEW_RUNS="$SANDBOX/runs$n" DUAL_REVIEW_WORKTREES="$SANDBOX/wt" \
+  RD=$(cd "$WORK" && DUAL_REVIEW_RUNS="$SANDBOX/runs$n" DUAL_REVIEW_WORKTREES="$SANDBOX/wt$n" \
     "$BASH" "$SCRIPT" prepare --pr https://example.test/acme/shop/pull/7 "$@" 2>"$SANDBOX/err"); rc=$?
   ERR=$(cat "$SANDBOX/err")
 }
@@ -116,7 +116,7 @@ check "the diff has GitHub's a/ and b/ prefixes, whatever the user's config" "di
 check "nor does it join two hunks" "3" "$(grep -c '^@@' "$RD/diff.patch")"
 "$BASH" "$SCRIPT" anchors "$RD" "my file.txt" 1 && pass "a new file with a space in its name is anchorable" || fail "a new file with a space in its name is anchorable"
 check "the run folder is named after the PR's repository, not the checkout" "/shop-pr7-" "$RD"
-check "so is the worktree" "/shop/pr-7-review" "$(grep '^WORKTREE=' "$RD/config.env")"
+check "so is the worktree" "/shop/pr-7-${RD: -15}-review" "$(grep '^WORKTREE=' "$RD/config.env")"
 [[ ! -e "$RD/diff_scope_mismatch.txt" ]] && pass "no scope mismatch" || fail "no scope mismatch" "$(cat "$RD/diff_scope_mismatch.txt")"
 
 GH_REFUSALS=1 prepare 2
@@ -126,6 +126,7 @@ GH_REFUSALS=9 prepare 3
 refuse "refused comments are not reported as none" "No existing comments" "$(cat "$RD/comments.md" "$RD/comments.live.md")"
 check "the run says the comments were not read, with GitHub's answer" "rate limit already exceeded" "$(cat "$RD/comments.md")"
 check "prepare warns about it" "COMMENTS NOT READ" "$ERR"
+check "and names the command that asks again" "\`dual-review next $RD\` asks again" "$(cat "$RD/comments.md")"
 rm -f "$GH_DIR/graphql.calls"; "$BASH" "$SCRIPT" comments "$RD" >/dev/null 2>&1
 check "the comments command reads them later" "please rename" "$(cat "$RD/comments.md")"
 rm -f "$GH_DIR/graphql.calls"; out=$(GH_REFUSALS=9 "$BASH" "$SCRIPT" comments "$RD" 2>&1); rc=$?
