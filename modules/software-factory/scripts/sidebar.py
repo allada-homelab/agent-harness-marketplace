@@ -529,8 +529,8 @@ def current(now, state=None):
     if wrong := mistakes(text, order):
         ask(row(key="user.md", what="; ".join(wrong)), None, 0, first=True)
     if unread := [*mine.mistakes, *facts.mistakes(mine), *parts.wrong(mine)]:
-        where = "" if any(m.repos is None for m in unread) else " in some repos"
-        ask(row(key="settings", what=f"nothing starts by itself{where} until this is mended: "
+        some = "" if any(m.repos is None for m in unread) else " in some repos"
+        ask(row(key="settings", what=f"nothing starts by itself{some} until this is mended: "
                                      f"{'; '.join(m.text for m in unread)}"), None, 0, first=True)
     ended = {}
     for name, pause in sorted(paused_all.items()):

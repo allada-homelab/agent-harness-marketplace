@@ -1373,6 +1373,15 @@ def test_links_lead_to_each_item_and_pr_that_a_row_names(board):
     assert board()["links"]["app#12"] == "https://github.com/example/app/pull/12"
 
 
+def test_a_line_of_the_settings_that_cannot_be_read_costs_no_link(board):
+    board.items(EX_1=item())
+    board.user("## Focus order\n\n- EX-1 after app#12\n")
+    board.settings(more='[groups]\nmine = ["example/app"]\n[repo."octocat/hello"]\nreview = "huge"')
+    out = board()
+    assert keys(out["focus"]) == ["settings"]
+    assert out["links"] == {"app#12": "https://github.com/example/app/pull/12"}
+
+
 def test_two_repos_of_one_name_keep_their_owners_apart(board):
     board.items(EX_1=item())
     board.rows({"octocat/hello#7": pr(7, "", DRAFT), "example/hello#7": pr(7, "", MERGE, repo="example/hello")})
