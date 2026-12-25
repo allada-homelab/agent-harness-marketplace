@@ -304,6 +304,17 @@ def test_while_github_works_out_whether_it_can_merge_its_last_answer_stands(desk
     assert line.startswith("hello#8 opened (ready): "), "a new one has no last answer"
 
 
+def test_what_github_does_not_work_out_anew_counts_at_once(desk):
+    desk.open = [desk.pr(7)]
+    desk.look()
+    unknown = {"mergeable": "UNKNOWN", "mergeStateStatus": "UNKNOWN"}
+    desk.open = [desk.pr(7, **unknown)]
+    assert desk.look("--once") == ["nothing new (1 open PRs)"] and desk.row()["step"] == "merge"
+    desk.open = [desk.pr(7, **unknown, **RUNS)]
+    desk.look("--once")
+    assert desk.row()["step"] == "" and desk.row()["action"].startswith("still running")
+
+
 def test_two_repos_of_one_name(desk):
     """The name of #7 gets its owner when the other repo comes, and loses it again; neither is news about #7."""
     desk.look()

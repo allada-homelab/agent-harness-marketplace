@@ -253,6 +253,17 @@ def test_known_is_what_the_user_wrote_what_a_pull_request_names_and_what_was_lis
     assert desk.told("tracker")[-1]["known"] == ["EX-1", "EX-3", "EX-7"]
 
 
+def test_what_was_listed_in_a_repo_that_is_off_the_list_now_is_not_asked_about_again(desk):
+    """Unless the user or an open pull request names it."""
+    desk.tickets = [[ticket("EX-3", repo="octocat/hello"), ticket("EX-4", repo="octocat/notes"),
+                     ticket("EX-5", repo="octocat/notes")], [ticket("EX-6")]]
+    desk.drive()
+    desk.on("tracker", more='groups = ["home"]\n[groups]\nhome = ["octocat/hello"]\n')
+    desk.user("## Focus order\n- EX-5 the notes\n")
+    desk.drive(at=5 * MINUTE)
+    assert set(desk.told("tracker")[-1]["known"]) == {"EX-1", "EX-3", "EX-5", "EX-6", "EX-7"}
+
+
 def test_what_is_over_is_not_asked_about_again_but_what_only_landed_is(desk):
     desk.user("## Focus order\n- EX-9 the old one\n")
     desk.drive()
@@ -425,7 +436,7 @@ def test_an_entry_that_was_left_out_is_named(desk):
     desk.drive()
     why = '(its `state` is "paused")'
     assert desk.due() == {"left out tracker EX-31":
-                          f"left out, because tracker gave it in a wrong form: EX-31 {why}"}
+                          f"left out of the items of tracker: EX-31 {why}"}
     desk.tickets = [[ticket("EX-1")], bad]
     desk.drive()
     line, = desk.due().values()

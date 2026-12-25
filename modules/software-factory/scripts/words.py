@@ -16,7 +16,7 @@ import parts
 import settings
 import ship
 import table
-from settings import fits
+from settings import about, fits
 
 OURS = Path(__file__).resolve().parent.parent / "skills" / "software-factory" / "steps"
 LAST = "<!-- last -->"                # what follows it in a text stands below everybody's words
@@ -64,8 +64,7 @@ def of(step, repo, setup, key=None, url=None):
     groups = [name for name, repos in setup.groups.items() if fits(repo, repos)]
     steps = WORKER if step == WORKER[-1] else (step,)
     words = {one: words_for(one, theirs, groups, setup) for one in steps}
-    wrong = [*(m.text for m in (*setup.mistakes, *parts.wrong(setup)) if m.repos is None or fits(repo, m.repos)),
-             *its["wrong"]]
+    wrong = [*(m.text for m in about(repo, (*setup.mistakes, *parts.wrong(setup)))), *its["wrong"]]
 
     blocks = []
     if off(step, repo, setup):

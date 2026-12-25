@@ -115,8 +115,9 @@ def snapshot(prev):
         act = my_prs.next_action(pr, its)
         # Without the links to review threads at its end: they change with every reply.
         turn = {**act._asdict(), "action": act.action.partition(": [1](")[0]}
-        if pr["mergeable"] == "UNKNOWN" and was:
-            # GitHub is working out anew whether it can be merged, which hides a conflict: its last answer stands.
+        if was and (act.action == my_prs.UNSURE
+                    or pr["mergeable"] == "UNKNOWN" and was["action"].startswith(my_prs.CONFLICT)):
+            # GitHub is working out anew whether it can be merged: what it said of that last stands.
             turn.update({name: was[name] for name in turn if name in was})
         elif sets.left_alone(pr, setup):
             turn = {**dict.fromkeys(turn, ""), "action": f"left alone, as your settings say ({turn['action']})"}

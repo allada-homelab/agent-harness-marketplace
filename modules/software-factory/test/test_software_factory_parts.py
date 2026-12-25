@@ -129,12 +129,14 @@ def test_a_repo_that_leans_on_a_part_that_is_off_is_named(desk):
 
 def test_a_reader_gets_the_contract_its_own_settings_and_the_question(desk, monkeypatch):
     monkeypatch.setenv("SECRET", "hunter2")
+    monkeypatch.setenv("GH_TOKEN", "for gh")
     desk.step({"items": [], "whole": True}, known=["EX-1"], keep={"page": 3})
     told = desk.told()
     assert told["ask"] == {"contract": 1, "now": 1798127000, "answers": [], "known": ["EX-1"], "keep": {"page": 3},
                            "settings": {"team": "EX"}}
     # macOS and Python add names of their own.
     assert "SECRET" not in told["env"] and "SOFTWARE_FACTORY_STATE" not in told["env"]
+    assert told["env"]["GH_TOKEN"] == "for gh"   # else gh is signed out in the part, though not in the core
     assert told["env"]["HOME"] == os.environ["HOME"] and told["env"]["PATH"] == os.environ["PATH"]
 
 

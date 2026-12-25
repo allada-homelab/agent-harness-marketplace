@@ -24,6 +24,8 @@ from settings import Mistake, part_folders, toml_of
 CONTRACT = 1
 SECONDS = 60           # what one run of a program may take
 KEEP = 1_000_000       # how many characters a part may keep until its next read
+# The variables that a program of a part gets: what it needs to start, and to be signed in to GitHub as you are.
+SEES = ("PATH", "HOME", "LANG", "GH_TOKEN", "GITHUB_TOKEN", "GH_CONFIG_DIR")
 SPEAKS = {"read": "reader", "live": "live check"}   # a heading of part.toml: what its program is
 
 
@@ -274,7 +276,7 @@ def _run(part, what, ask):
     try:
         ran = subprocess.Popen([program, *rest], cwd=part.folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, encoding="utf-8", errors="replace", start_new_session=True,
-                               env={name: os.environ[name] for name in ("PATH", "HOME", "LANG") if name in os.environ})
+                               env={name: os.environ[name] for name in SEES if name in os.environ})
     except OSError as e:
         raise ship.Fail(f"its {its} does not start: {e}") from e
     with ran:

@@ -213,8 +213,7 @@ class Check:
         if pr["baseRefName"] == pr["default"] and seen["base"] not in {pr["default"], *merged}:
             yield (f'it aimed at branch "{seen["base"]}" when you saw it, and at {pr["default"]} now, so it lands what that '
                    f"branch holds too ({ON_A_NEW_LIST})")
-        general = [m.text for m in self.mine.mistakes
-                   if not m.lands and (m.repos is None or settings.fits(pr["repo"], m.repos))]
+        general = [m.text for m in settings.about(pr["repo"], self.mine.mistakes) if not m.lands]
         if wrong := general + its["wrong"]:
             yield f"your settings have a mistake about its repo, mend it first: {wrong[0]}"
         deploys = rows.deploys(pr, its["deploys"])

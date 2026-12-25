@@ -416,7 +416,7 @@ def text(settings, repo=None):
     """For `software-factory settings`: all there is to know to write a correct line. With a repo: what holds there."""
     import facts   # facts.py and settings.py need the table above, so they can't be loaded before it
     import parts
-    from settings import FILES, fits, folder, part_folders
+    from settings import FILES, about, folder, part_folders
     if repo and (not is_repo(repo) or "*" in repo):
         return f"{repo} is not the name of a repo: write owner/name, such as octocat/hello"
     paths = {file: folder() / file for file in FILES}
@@ -424,7 +424,7 @@ def text(settings, repo=None):
     link = {file: _link(path) for file, path in (paths | facts_of).items()}
     mistakes = [*settings.mistakes, *parts.wrong(settings)]
     if repo:
-        mistakes = [m for m in mistakes if m.repos is None or fits(repo, m.repos)]
+        mistakes = about(repo, mistakes)
         held, wrong = facts.held(repo, settings)
         blocks = ["\n".join(_repo(repo, settings, held, link))]
     else:

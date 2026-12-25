@@ -223,8 +223,7 @@ def main(argv):
     ok |= {"spec": f"{len(criteria)} acceptance criteria in {SPEC}", "review": proof}
     print(f"# Packet: {pr['url']}\n\n{work()}\n\nHead: `{head}`\n\n| Gate | Proof |\n|---|---|")
     print("\n".join(f"| {name} | {said} |" for name, said in ok.items()))
-    wrong = [m.text for m in (*mine.mistakes, *parts.wrong(mine))
-             if m.repos is None or settings.fits(pr["repo"], m.repos)]
+    wrong = [m.text for m in settings.about(pr["repo"], (*mine.mistakes, *parts.wrong(mine)))]
     if wrong := [*wrong, *its["wrong"]]:
         print("\n## Mistakes in the settings\n\nUntil they are mended, a gate above may have asked for too little.\n\n"
               + "\n".join(f"- {said}" for said in wrong))

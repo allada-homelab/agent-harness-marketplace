@@ -1,15 +1,15 @@
-"""The guard in the session of a build worker of the factory. Whatever its brief says, a worker does not merge, take a
-pull request out of draft, push to the default branch, write to a tracker, or start and steer other sessions: all of it
-is for the main session, after the user's yes. scripts/workers.py puts the guard into the worker's own settings, where
-it holds for its agents too; no other session runs it.
+"""The guard in the session of a build worker of the factory. Whatever its brief says, a worker does not merge, open or
+make a pull request that is no draft, ask people for a review, push to the default branch, write to a tracker, or start
+and steer other sessions: all of it is for the main session, after the user's yes. scripts/workers.py puts the guard
+into the worker's own settings, where it holds for its agents too; no other session runs it.
 
 It sees each shell command, and each call of a connector that a part of the factory reads. Exit code 2 refuses the call,
 with the reason for the worker; a crash refuses it too ("onFailure": "block"). Its one argument is
 {"<how the names of a connector's tools start>": ["<the rest of the name of each tool that only reads>"]}.
 
-It can't see what a script file does, a deploy command, a connector that no part names, or an issue written with
-`gh api`. There the text that the worker follows has to hold. It runs as a copy, with whatever `python3` is there: so it
-needs no other file, and nothing newer than Python 3.8."""
+It can't see what a script file does, a deploy command, or a connector that no part names. There the text that the
+worker follows has to hold. It runs as a copy, with whatever `python3` is there: so it needs no other file, and nothing
+newer than Python 3.8."""
 import json
 import os
 import re
@@ -19,21 +19,30 @@ SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
 PROGRAMS = {"gh", "git", "claude", "pr-flow", "software-factory", "eval"} | SHELLS
 # What can stand before the program that runs.
 BEFORE = {"if", "then", "elif", "else", "while", "until", "do", "!", "{", "time", "command", "builtin", "exec", "env",
-          "nohup", "timeout", "nice", "sudo", "xargs", "find"}
+          "nohup", "timeout", "nice", "sudo", "xargs", "find", "devc", "npx"}
 HEREDOC = re.compile(r"""<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\([\w.-]+)|([\w.-]+))""")
-TO_A_SHELL = re.compile(r"(?:^|[\s;|&(/])(?:ba|z|da|k)?sh(?=\s|$)")
-MERGE_PATH = re.compile(r"pulls/[^/]+/merge$|/merges$")
-MUTATION = re.compile(r"\b(mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|mergeBranch"
-                      r"|markPullRequestReadyForReview)\b")
+# Options with a value behind them.
+VALUED = {"-R", "--repo", "-X", "--method", "-f", "--raw-field", "-F", "--field", "-H", "--header", "-q", "--jq", "-t",
+          "--template", "-p", "--preview", "--input", "--cache", "--hostname"}
 CLAUDE_READS = {"--version", "-v", "--help", "-h", "agents", "logs", "doctor", "mcp", "plugin", "plugins"}
 
 MERGE = "A worker never merges. The main session lands a pull request, once the user has agreed."
 READY = "A worker never takes a pull request out of draft. The main session does, once it has checked the work."
+DRAFT = "A worker opens a pull request only as a draft: add `--draft`."
+REVIEW = "A worker never asks people for a review. The main session does, once the user has agreed."
+JUDGE = "A worker never closes a pull request and never writes a review of one. The main session does."
 ISSUE = "A worker never writes to a tracker. The main session does. `gh issue list`, `view` and `status` work here."
 PUSH = "A worker never pushes to the default branch, only to a branch of its own."
 SESSION = ("A worker never starts, wakes or stops another Claude session: that one would run without the rules that "
            "hold here. An agent of your own is fine.")
 TOOL = "A worker only reads with this connector, and {} is not one of the tools that only read."
+# What a call of GitHub's API is that writes to such a path, or that sends such a mutation.
+PATHS = {r"/pulls/[^/]+/merge$|/merges$": MERGE, r"/requested_reviewers$": REVIEW, r"/pulls/[^/]+/reviews": JUDGE,
+         r"/issues(/\d+)?$": ISSUE}
+MUTATIONS = {r"\b(mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|mergeBranch)\b": MERGE,
+             r"\bmarkPullRequestReadyForReview\b": READY, r"\brequestReviews\b": REVIEW,
+             r"\b(closePullRequest|addPullRequestReview|submitPullRequestReview)\b": JUDGE,
+             r"\b(createIssue|updateIssue|closeIssue)\b": ISSUE}
 THEN = "Nothing ran. Don't do it another way: go on with the rest, and name this step in your last message."
 
 
@@ -52,7 +61,8 @@ class Level:
 
 def commands(line):
     """The commands that a shell runs for this line, each as its words. Text in quotes or in a heredoc is no command;
-    what stands in `$(…)` is one, inside quotes too."""
+    what stands in `$(…)` is one, inside quotes too. `(` and `)` as the only word begin and end a shell of its own: a
+    `cd` in there moves nothing outside."""
     found, levels, heredocs, i = [], [Level()], [], 0
 
     def end(level):
@@ -70,12 +80,14 @@ def commands(line):
                 at.add(after)
         elif char == at.closer and not at.quoted:
             end(levels.pop())
+            found.append([")"])
         elif char == '"':
             at.quoted = not at.quoted
             at.add("")
         elif char == "`" or char + after == "$(":
             i += char == "$"
             at.add("$()")
+            found.append(["("])
             levels.append(Level("`" if char == "`" else ")"))
         elif at.quoted:
             at.add(char)
@@ -85,19 +97,21 @@ def commands(line):
             i = stop + 1
         elif char == "(":
             end(at)
+            found.append(["("])
             levels.append(Level(")"))
         elif char == "#" and at.word is None:
             i = (line + "\n").index("\n", i)
         elif char in ";&|\n)":
             end(at)
             if char == "\n" and heredocs:
-                opening = line[line.rfind("\n", 0, i - 1) + 1:i - 1]
+                opening = commands(line[line.rfind("\n", 0, i - 1) + 1:i - 1])
+                to_a_shell = SHELLS.intersection(os.path.basename(word) for words in opening for word in words)
                 for tabs, word, plain in heredocs:
                     last = re.compile("^%s%s$" % ("\t*" if tabs else "", re.escape(word)), re.M).search(line, i)
                     if not last:   # then it was none, such as `1<<4`
                         continue
                     body, i = line[i:last.start()], last.end() + 1
-                    if TO_A_SHELL.search(opening):
+                    if to_a_shell:
                         found += commands(body)
                     elif plain:   # the shell still runs the `$(…)` in it
                         found += commands('"%s"' % body.replace('"', ""))
@@ -123,44 +137,69 @@ def calls(line):
         name, args = os.path.basename((words or [""])[0]), words[1:]
         if name in SHELLS:
             script = next((n for n, w in enumerate(args) if re.match(r"-\w*c", w)), len(args)) + 1
-            yield from calls("".join(args[script:script + 1]))
+            yield from (("(", []), *calls("".join(args[script:script + 1])), (")", []))
         elif name == "eval":
             yield from calls(" ".join(args))
         else:
             yield name, args
 
 
-def refused(line, folder):
-    """Why this shell command may not run in a worker's session, or ""."""
+def refused(line, start):
+    """Why this shell command may not run in a worker's session, or "". `start`: the folder it runs in."""
+    folder, outside = start, []
     for name, args in calls(line):
-        plain = [w for w, before in zip(args, ["", *args]) if w[:1] != "-" and before not in ("-R", "--repo")]
-        if name == "cd":
+        plain = [w for w, before in zip(args, ["", *args]) if w[:1] != "-" and before not in VALUED]
+        if name == "(":
+            outside.append(folder)
+        elif name == ")":
+            folder = outside.pop()
+        elif args[-1:] in (["--help"], ["-h"]):
+            continue
+        elif name == "cd":
             folder = os.path.join(folder, os.path.expanduser((args or ["~"])[0]))
-        elif name == "gh" and plain[:1] == ["api"]:
-            mutation = MUTATION.search(line) if "graphql" in plain else None
-            if mutation or any(map(MERGE_PATH.search, args)):
-                return READY if mutation and mutation[1].startswith("mark") else MERGE
-        elif name == "gh" and plain[:2] == ["pr", "merge"]:
-            return MERGE
-        elif name == "gh" and plain[:2] == ["pr", "ready"]:
-            return READY
-        elif name == "gh" and plain[:1] == ["issue"] and plain[1:2] not in ([], ["list"], ["view"], ["status"]):
-            return ISSUE
+        elif name == "gh" and (why := by_gh(plain, args, line)):
+            return why
+        elif name == "pr-flow" and "open" in plain and "--draft" not in args:
+            return DRAFT
         elif name == "pr-flow" and "watch" in plain and any(w.startswith("--merge") for w in args):
             return MERGE
         elif name == "software-factory" and plain[:1] in (["land"], ["yes"]):
             return MERGE
-        elif name == "software-factory" and (plain[:1] in (["start"], ["tell"]) or plain[:2] == ["workers", "rm"]):
+        elif name == "software-factory" and {"start", "tell", "rm"}.intersection([w for w in plain if w != "workers"][:1]):
             return SESSION
         elif name == "claude" and not CLAUDE_READS.intersection(args[:1]):
             return SESSION
-        elif name == "git" and to_default(args, folder):
+        elif name == "git" and to_default(args, folder, start):
             return PUSH
     return ""
 
 
-def to_default(args, folder):
-    """Whether this git command pushes to the default branch."""
+def by_gh(plain, args, line):
+    """The same for a call of `gh`. `plain`: its arguments without the options and their values."""
+    what, verb = (*plain, "", "")[:2]
+    if what == "api":
+        known = MUTATIONS if verb == "graphql" else PATHS if writes(args) else {}
+        return next((why for form, why in known.items() if re.search(form, line if verb == "graphql" else verb)), "")
+    if what == "issue":
+        return "" if verb in ("", "list", "view", "status") else ISSUE
+    if what != "pr":
+        return ""
+    if verb in ("create", "new", "edit") and any(re.match(r"--(add-)?reviewer|-r", w) for w in args):
+        return REVIEW
+    if verb in ("create", "new") and not any(re.match(r"--draft$|-[a-zA-Z]*d", w) for w in args):
+        return DRAFT
+    return {"merge": MERGE, "ready": READY, "close": JUDGE, "review": JUDGE}.get(verb, "")
+
+
+def writes(args):
+    """Whether this `gh api` call is no GET: gh sends a POST as soon as there is a field, unless a method is named."""
+    named = re.search(r"(?:^|\0)(?:-X|--method)[=\0]?(\w+)", "\0".join(args))
+    return named[1].upper() != "GET" if named else any(re.match(r"-[fF]|--(raw-)?field|--input", w) for w in args)
+
+
+def to_default(args, folder, start):
+    """Whether this git command pushes to the default branch. `start` counts too, where `folder` is no folder, because a
+    variable names it: a worker starts in the clone of its repo."""
     while args and args[0].startswith("-"):
         if args[0] == "-C":
             folder = os.path.join(folder, *args[1:2])
@@ -173,6 +212,8 @@ def to_default(args, folder):
         return subprocess.run(["git", "-C", folder, *asks], capture_output=True, text=True, timeout=10).stdout.strip()
 
     here = git("rev-parse", "--abbrev-ref", "HEAD")
+    if not here:
+        folder = start
     default = {"main", "master", git("symbolic-ref", "--short", "refs/remotes/origin/HEAD").partition("/")[2] or "main"}
     named = [w for w, before in zip(args[1:], args) if w[:1] != "-" and before not in ("-o", "--push-option")]
     targets = [re.sub(r"^\+?(.*:)?(refs/heads/)?", "", w) for w in named[1:]] or [here]
@@ -189,7 +230,7 @@ def main():
         if tool.startswith(start) and tool[len(start):] not in reads:
             why = TOOL.format(tool[len(start):])
     if why:
-        print(why, THEN, file=sys.stderr)
+        print(why, "Nothing ran." if why == DRAFT else THEN, file=sys.stderr)
         sys.exit(2)
 
 

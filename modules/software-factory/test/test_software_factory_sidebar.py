@@ -38,7 +38,7 @@ def pr(n, its=(), say=RED, since=0, repo="octocat/hello", **more):
 
 def item(**more):
     """A record of items.json: open, theirs, not groomed."""
-    return {"title": "t", "url": None, "part": "my-list", "due": None, "priority": 0, "groomed": False, "picked": False,
+    return {"title": "t", "url": None, "part": "my-list", "repo": None, "due": None, "priority": 0, "groomed": False, "picked": False,
             "needs_input": False, "blocked_by": [], "cycle": "now", "mine": True, "trusted": True, "state": "open",
             "status": "Todo", "done": False, "landed": False, "prs": [], **more}
 
@@ -1188,6 +1188,17 @@ def test_each_free_place_takes_the_next_row_of_the_order(places):
 def test_no_worker_starts_by_itself_on_what_is_not_open_trusted_and_theirs(places, more):
     places.items(**{**ELIGIBLE, "EX_11": picked(**more)})
     assert places()["start"]["build"] == []
+
+
+@pytest.mark.parametrize("line, starts", [
+    ('[steps]\nhome = { off = "none" }', []), ('[repo."octocat/hello"]\nreview = "huge"', []),
+    ('[repo."octocat/notes"]\nreview = "huge"', ["EX-11"])])
+def test_nothing_starts_by_itself_where_a_line_of_the_settings_cannot_be_read(places, line, starts):
+    places.items(**{**ELIGIBLE, "EX_11": picked(repo="octocat/hello")})
+    places.settings(more=f'[groups]\nhome = ["octocat/*"]\n{line}')
+    out = places()
+    assert keys(out["start"]["build"]) == starts
+    assert out["focus"][0]["key"] == "settings" and "nothing starts by itself" in out["focus"][0]["what"]
 
 
 def test_an_item_that_nobody_is_assigned_to_may_start(places):

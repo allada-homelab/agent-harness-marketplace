@@ -111,27 +111,29 @@ def record(item, part, groomed, setup):
 
 
 def rank(t):
-    """The user's rule for what comes next: due date first, then priority."""
-    return t["due"] or "9999", t["priority"] or 5
+    """The user's rule for what comes next: due date first, then priority. What a stranger or a bot wrote comes last."""
+    return not t["trusted"], t["due"] or "9999", t["priority"] or 5
 
 
 def up_now(tickets):
-    """The user's items to go on with: those of the group that is now, or every open one of a part that has none."""
+    """The items to go on with, the user's own or nobody's: those of the group that is now, or every open one of a part
+    that has none."""
     grouped = {t["part"] for t in tickets.values() if t["cycle"] == "now"}
     return {key: t for key, t in tickets.items()
-            if t["mine"] and not t["done"] and (t["cycle"] == "now" or t["part"] not in grouped)}
+            if t["mine"] is not False and not t["done"] and (t["cycle"] == "now" or t["part"] not in grouped)}
 
 
 def suggest(tickets, order, paused, need):
-    """(pool, suggested, unclear): the user's items that are up now and not in their order, by due date, then priority,
-    and the first `need` of them; all unclear when nothing ranks them or a tie straddles the cut."""
+    """(pool, suggested, unclear): the items that are up now, wait for no other one and are not in the user's order, by
+    `rank`, and the first `need` of them; all unclear when nothing ranks them or a tie straddles the cut."""
     named = {ref for one in order for ref in one["refs"]}
-    pool = sorted(up_now(tickets).keys() - named - paused, key=lambda key: (rank(tickets[key]), key))
+    free = {key for key, t in up_now(tickets).items() if not t["blocked_by"]}
+    pool = sorted(free - named - paused, key=lambda key: (rank(tickets[key]), key))
     if need <= 0:
         return pool, [], []
     picks = pool[:need]
     tie = len(pool) > need and rank(tickets[pool[need - 1]]) == rank(tickets[pool[need]])
-    if tie or any(rank(tickets[key]) == ("9999", 5) for key in picks):
+    if tie or any(rank(tickets[key])[1:] == ("9999", 5) for key in picks):
         return pool, [], pool[:need + 2]
     return pool, picks, []
 
