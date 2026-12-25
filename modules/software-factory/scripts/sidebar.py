@@ -22,8 +22,9 @@
 - `stalled`: an agent owes the PR's next step, or held the item at an agent's stage, and nobody has been on it for
   STALL_AFTER; each with a prompt. Not on their `[hold]`: that stays in `next`.
 - `start`: {"build": rows, "groom": rows}, the workers to start now. Each free place (`Target <kind> agents: <n>` less
-  the items claimed at that stage) takes the next row of the Focus order that `may_start`. Empty in quiet mode
-  (quiet.py): workers that run finish, no new one starts.
+  the items claimed at that stage) takes the next row of the Focus order that `may_start`. Never an item that a line of
+  "Waiting on you" or "Waiting on others" is about, or whose PR is paused: its row in `next` says so. Empty in quiet
+  mode (quiet.py): workers that run finish, no new one starts.
 - `next`: the rest of the Focus order, in order: what nobody holds and what waits for the user's go (`[hold]`). Due
   within DUE_SOON days sets `warn`. Then the items that items.py suggests, tagged `suggested`, until the user confirms
   them.
@@ -646,6 +647,12 @@ def current(now, state=None):
         else:
             show(waiting, i, line)
 
+    # What each item waits for that no worker may start: its PR is paused, or a line of either section is about it.
+    waits_for = {ref: f"{key} is paused" for key, pr in prs.items() if key not in line_of
+                 for ref in pr["tickets"] if ref not in pr_of}
+    waits_for |= {ref: f"waiting on {line['what']}" for refs, line, _ in on_others for ref in refs}
+    waits_for |= {ref: f"your turn: {line['what']}" for refs, line, _ in on_user for ref in refs}
+
     for key, claim in sorted(held.items()):
         # A PR's claim drew with its PR above; one on a PR that is not open draws nothing, but a session's.
         if key in active or key in pr_of or key in asked or key in prs or claim["kind"] == "pr":
@@ -750,7 +757,8 @@ def current(now, state=None):
         else:
             rows, words = upcoming, words_of.get(i) or (
                 ["its line in user.md can't be read"] if one["wrong"] else ["say go"] if one["hold"] else
-                [] if after else [tail(one, rec, bool(state))])
+                [waits_for[ref] for ref in one["refs"] if ref in waits_for][:1] or
+                ([] if after else [tail(one, rec, bool(state))]))
         due, soon = due_words(one["due"] or (rec["due"] if rec else None) or "", now)
         key = item_key(one)
         if after:
@@ -831,7 +839,8 @@ def current(now, state=None):
         if theirs := [f"{name}: {part}" for name, part in ends.items() if part]:
             focus.append(row(what=" · ".join(["nothing can start", *theirs])))
 
-    taken = {name for name, claim in held.items() if claim["alive"]} | {line["key"] for line in later}
+    taken = {name for name, claim in held.items() if claim["alive"]} | waits_for.keys()
+    taken |= {ref for one in order if taken & set(one["refs"]) for ref in one["refs"]}   # one line, one piece of work
 
     def may_start(r, kind):
         """Whether a worker takes this row by itself. The row of an item that has a PR has the PR's key."""

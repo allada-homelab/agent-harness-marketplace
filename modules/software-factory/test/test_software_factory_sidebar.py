@@ -1224,6 +1224,39 @@ def test_an_item_whose_ask_waits_on_its_line_does_not_start(places):
     assert keys(out["start"]["groom"]) == ["EX-15", "EX-3"]
 
 
+@pytest.mark.parametrize("line, said", [
+    ("## Waiting on you\n\n- EX-1 EX-11: one change or two?", "your turn: one change or two?"),
+    ("## Waiting on others\n\n- EX-1 EX-11: mona picks the limit", "waiting on mona picks the limit")])
+def test_no_item_that_a_waiting_line_is_about_starts(places, line, said):
+    places.people()
+    places.user(f"{TARGETS}\n{line}\n")
+    out = places()
+    assert get(out["next"], "EX-11")["what"] == said and out["start"]["build"] == []
+
+
+def test_no_item_of_an_ask_past_the_third_starts(places):
+    places.people()
+    places.user("Target build agents: 3\n\n## Focus order\n\n- EX-3 a\n- EX-13 b\n- EX-15 c\n- EX-1 d\n- EX-11 e\n\n"
+                "## Waiting on you\n\n- EX-3: a\n- EX-13: b\n- EX-15: c\n- EX-1 EX-11: which limit?\n")
+    out = places()
+    assert keys(out["later"]) == ["EX-1 EX-11"] and out["start"]["build"] == []
+    assert get(out["next"], "EX-11")["what"] == "your turn: which limit?"
+
+
+def test_the_items_of_one_line_of_the_order_start_together_or_not_at_all(places):
+    places.people([lease("ticket:EX-16", "factory: 2 pick")])
+    places.user("Target build agents: 3\n\n## Focus order\n\n- EX-11 EX-16 pair\n")
+    out = places()
+    assert get(out["next"], "EX-11")["what"] == "waiting on your pick" and out["start"]["build"] == []
+
+
+def test_an_item_whose_pr_is_paused_gets_no_second_worker(places):
+    places.prs(hello_7=pr(7, "EX-11", RED, HOUR))
+    places.pauses(**{"hello#7": (DAY, "")})
+    out = places()
+    assert get(out["next"], "EX-11")["what"] == "hello#7 is paused" and out["start"]["build"] == []
+
+
 def test_an_item_that_has_a_pr_does_not_start(places):
     places.people()
     drafts = {f"hello_{n}": pr(n, f"EX-{n}", DRAFT) for n in (1, 11, 12)}
