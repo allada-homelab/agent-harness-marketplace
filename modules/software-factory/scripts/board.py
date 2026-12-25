@@ -3,8 +3,9 @@ PRs without an item. GitHub is read now. The items are those of the last read of
 says so when that is old or failed, and so does each mistake in the settings, which may hide something.
 
 Whose turn: `agent` (the factory's), `you`, `others`, or nobody's, such as an item that was never started or that the
-user paused. Behind it stands the session that is at work there: the one with the claim on the item or its PR, or one in
-a clone of the PR's repo that has its branch open. No second worker starts there.
+user paused. What an agent would do is the user's turn while a line of their Focus order holds it (`[hold]`). Behind it
+stands the session that is at work there: the one with the claim on the item or its PR, or one in a clone of the PR's
+repo that has its branch open. No second worker starts there.
 
 Somebody else's item is listed only when a PR of the user's belongs to it."""
 import argparse
@@ -76,8 +77,14 @@ def heading(group):
     return ({"now": 0, "next": 1}.get(when, 2), ends, text), text
 
 
-def step(ticket, linked):
-    """(who, what comes next) for an item. `linked`: its PRs."""
+def holds(known, repos):
+    """{item or PR: what the board says of it} for each that the user holds in their Focus order."""
+    return {ref: "its line in user.md can't be read" if one["wrong"] else "on hold: say go"
+            for one in sidebar.focus_order(store.user(), known, repos) if one["hold"] for ref in one["refs"]}
+
+
+def step(ticket, linked, needs):
+    """(who, what comes next) for an item. `linked`: its PRs; `needs`: what still has to land first."""
     if linked:
         said = [f"{pr['ref']}: {pr['action']}" if linked[1:] else pr["action"] for pr in linked]
         return next((who for who in WHO if any(pr["who"] == who for pr in linked)), ""), "; ".join(said)
@@ -88,7 +95,7 @@ def step(ticket, linked):
         return "you", "in progress, no open PR: link its PR or say where the work is"
     # A picked approach is the user's go to build; before that an item waits on nobody.
     if ticket["picked"]:
-        return "agent", "ready to build"
+        return ("others", f"blocked by {', '.join(needs)}") if needs else ("agent", "ready to build")
     return ("you", "groomed: pick an approach") if ticket["groomed"] else ("", "not started")
 
 
@@ -112,13 +119,22 @@ def text(now):
     tickets = {key: t for key, t in state["tickets"].items() if t["state"] not in ("done", "dropped")}
     readers = [part for part in parts.active(setup) if "items" in part.toml.get("read", {}).get("gives", ())]
     prs = my_prs.search(setup)
-    claims, on_branch, nobody_knows = at_work(now, known, {pr["repo"] for pr in prs})
+    repos = {pr["repo"] for pr in prs}
+    claims, on_branch, nobody_knows = at_work(now, known, repos)
+    on_hold = holds({**known, **{pr["ref"]: pr for pr in prs}}, repos)
 
     def on(linked, key=""):
         """' · <session>' for the one at work on this item or these PRs, or ''."""
         found = [claims.get(name) for name in (key, *(pr["ref"] for pr in linked))]
         found += [on_branch.get((pr["repo"].lower(), pr["headRefName"])) for pr in linked]
         return next((f" · {session}" for session in found if session), "")
+
+    def turn(targets, who, action, nobody_is_on_it=False):
+        """(who, action) after what the user said of the item or its PRs: a hold, then a pause."""
+        said = next((on_hold[name] for name in targets if name in on_hold), None)
+        if said and (who == "agent" or nobody_is_on_it):
+            who, action = "you", said
+        return held(paused, targets, who, action, now)
 
     of_item, without = {}, []
     for pr in prs:
@@ -137,13 +153,14 @@ def text(now):
     shown = {key: t for key, t in tickets.items() if key in of_item or t["mine"] is not False}
     for key, t in sorted(shown.items(), key=lambda item: by_rank(*item)):
         linked = of_item.get(key, [])
-        who, action = step(t, linked)
-        stops = [*blockers(t, tickets), *(["your input"] if t["needs_input"] else [])]
+        needs = [*blockers(t, tickets)]
+        who, action = step(t, linked, needs)
+        stops = [*needs, *(["your input"] if t["needs_input"] else [])]
         if t["needs_input"]:
             who = "you"
         elif stops and who != "agent":
             who = "others"
-        who, action = held(paused, [key, *(pr["ref"] for pr in linked)], who, action, now)
+        who, action = turn([key, *(pr["ref"] for pr in linked)], who, action, nobody_is_on_it=not linked)
         counts[who] += 1
         behind = " → mark it as started" if linked and t["state"] == "open" else ""
         groups.setdefault(heading(t["group"]), []).append([
@@ -161,7 +178,7 @@ def text(now):
     if without:
         lines = []
         for pr in without:
-            who, action = held(paused, [pr["ref"]], pr["who"], pr["action"], now)
+            who, action = turn([pr["ref"]], pr["who"], pr["action"])
             lines.append([f"[{pr['ref']}]({pr['url']}) {cell(pr['title'][:60])}", ready(pr), cell(action),
                           f"{who}{on([pr])}"])
         blocks += ["## PRs without an item", table(("PR", "State", "Next", "Who"), lines)]

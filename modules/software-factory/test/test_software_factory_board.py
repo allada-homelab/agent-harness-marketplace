@@ -121,7 +121,8 @@ def test_two_repos_of_one_name_are_told_apart(board, node):
     (item(groomed=True, needs_input=True), ["Todo", "", "", "", "groomed: pick an approach", "you", "your input"]),
     (item(needs=[("EX-5", "open"), ("EX-6", "started"), ("its needs could not be read", "unknown")]),
      ["Todo", "", "", "", "not started", "others", "EX-5 (Todo), EX-6 (started), its needs could not be read"]),
-    (item(picked=True, needs=[("EX-6", "open")]), ["Todo", "", "", "", "ready to build", "agent", "EX-6 (open)"])])
+    (item(picked=True, needs=[("EX-6", "open")]),
+     ["Todo", "", "", "", "blocked by EX-6 (open)", "others", "EX-6 (open)"])])
 def test_an_item_without_a_pull_request(board, it, following):
     assert cells(board.draw({"EX-1": it, "EX-5": item()}), "EX-1")[1:] == following
 
@@ -216,6 +217,38 @@ def test_a_pause_makes_it_nobodys_turn_until_it_ends(board, node):
     assert cells(lines, "hello#8")[2:] == ["paused until 12-26", ""]
     assert lines[-1] == ("3 items: 1 for an agent, 1 for you, 0 waiting on others, 1 not started, paused or left "
                          "alone; 1 PRs without an item")
+
+
+# --- what the user holds
+
+RED = {"mergeable": "CONFLICTING"}   # an agent's turn
+
+
+@pytest.fixture
+def order(load):
+    """order("- EX-1 [hold]"): the user's Focus order."""
+    store = load("store")
+
+    def write(*lines):
+        store.USER().parent.mkdir(exist_ok=True)
+        store.USER().write_text("\n".join(["## Focus order", "", *lines]))
+    return write
+
+
+def test_what_the_user_holds_waits_for_their_go(board, node, order):
+    order("- EX-1 the ramp [hold]", "- EX-2 the export [hold]", "- hello#8 [hold]", "- EX-3 more [hold until May]")
+    lines = board.draw({"EX-1": item(picked=True), "EX-2": item("started", "Doing"), "EX-3": item(picked=True)},
+                       node(7, body="Fixes EX-2", **RED), node(8, **RED))
+    assert [cells(lines, key)[5:7] for key in ("EX-1", "EX-2", "EX-3")] == [
+        ["on hold: say go", "you"], ["on hold: say go", "you"], ["its line in user.md can't be read", "you"]]
+    assert cells(lines, "hello#8")[2:] == ["on hold: say go", "you"]
+
+
+def test_a_hold_leaves_the_users_own_step_and_a_pause_as_they_are(board, node, order):
+    order("- EX-1 [hold]", "- EX-2 [hold]")
+    lines = board.draw({"EX-1": item("started", "Doing"), "EX-2": item(picked=True)}, node(7, body="Part of EX-1"),
+                       pauses={"EX-2": {"status": "paused", "until": board.now + DAY, "note": "", "set": 0}})
+    assert [cells(lines, key)[5:7] for key in ("EX-1", "EX-2")] == [[GREEN, "you"], ["paused until 12-25", ""]]
 
 
 # --- who is at work
