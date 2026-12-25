@@ -174,19 +174,25 @@ def asks(state, now):
 
 def write(answers, now):
     """Saves what a round of reads gave, and returns the new state. `answers`: the finished answer of each part that
-    lists items. What an answer that is not whole leaves out stays, and so do the items of a part that is on and gave
-    no answer."""
+    lists items. What an answer that is not whole leaves out stays, and so do an entry that could not be used and the
+    items of a part that is on and gave no answer. An item that another part lists already is left out, and named in
+    `left_out` of the answer."""
     import sidebar   # here, not at the top: sidebar imports this module on every pane refresh
 
     prev, setup = read() or BEFORE, settings.load()
+    kept = {key: t for key, t in prev["tickets"].items()
+            if not (its := answers.get(t["part"])) or not its["whole"] or key in its["left_out"]}
     listed = {}
     for part, answer in answers.items():
         for item in answer["items"]:
+            other = kept[item["key"]]["part"] if item["key"] in kept else listed.get(item["key"], (part,))[0]
+            if other != part:
+                answer["left_out"][item["key"]] = f"the part {other} lists it too"
+                continue
             was = prev["tickets"].get(item["key"], {})
             if was.get("landed") and item["state"] not in OVER and ("merged" in was or was["status"] == item["word"]):
                 item = {**item, "state": "landed"}   # see `landed`
             listed[item["key"]] = part, item
-    kept = {key: t for key, t in prev["tickets"].items() if t["part"] not in answers or not answers[t["part"]]["whole"]}
 
     over = {key for key, (_, item) in listed.items() if item["state"] in OVER}
     going = {one["key"] for _, item in listed.values() for one in (item, *(item.get("needs") or ()))

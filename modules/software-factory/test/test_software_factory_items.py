@@ -60,7 +60,7 @@ def factory(load, world, monkeypatch):
     def write(answers, order=(), at=world.now):
         store.USER().parent.mkdir(exist_ok=True)
         store.USER().write_text("## Focus order\n\n" + "".join(f"- {line}\n" for line in order))
-        state = items.write(answers, at)
+        state = items.write({part: {"left_out": {}, **answer} for part, answer in answers.items()}, at)
         assert state == items.read()
         lines = items.asks(state, at)
         asked[:] = [i for i in asked if i in lines]
@@ -226,6 +226,21 @@ def test_what_a_half_answer_leaves_out_stays(factory):
     half = {"items": [item("EX-1", word="Doing"), item("EX-3", state="done", word="Done")], "whole": False}
     state, _ = factory.write({"linear": half})
     assert {key: t["status"] for key, t in state["tickets"].items()} == {"EX-1": "Doing", "EX-2": "Todo"}
+
+
+def test_an_entry_that_could_not_be_used_leaves_its_item_as_it_was(factory):
+    factory.read([*MINE, item("EX-3")])
+    state, _ = factory.write({"linear": {"items": MINE[:1], "whole": True, "left_out": {"EX-2": "it has no `word`"}}})
+    assert sorted(state["tickets"]) == ["EX-1", "EX-2"]
+
+
+def test_an_item_that_two_parts_list_belongs_to_the_first_and_the_second_is_told_so(factory):
+    first, second = ({"items": [item("EX-1", word=word)], "whole": True, "left_out": {}} for word in ("Todo", "Draft"))
+    factory.write({"linear": first, "ticket-files": second})
+    assert second["left_out"] == {"EX-1": "the part linear lists it too"}
+    # Also when the second has finished before the first is read again.
+    state, _ = factory.write({"ticket-files": second})
+    assert (state["tickets"]["EX-1"]["part"], state["tickets"]["EX-1"]["status"]) == ("linear", "Todo")
 
 
 def test_what_a_failed_read_left_is_blocked_by_nothing_that_is_done_now(factory):

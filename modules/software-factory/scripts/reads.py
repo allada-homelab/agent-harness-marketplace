@@ -167,9 +167,9 @@ def save(got, mine, now):
              {"read": now, "said": said[name], "keep": got[name]["keep"], "left_out": got[name]["left_out"]}
              for name in got}
     new = {name: answer for name, answer in good.items() if name not in failed}
-    replaced = {name for name, answer in new.items() if answer["whole"]}
+    replaced = {name: answer["left_out"] for name, answer in new.items() if answer["whole"]}
     signals = {i: one for i, one in state.get("signals", {}).items()
-               if counts(one["part"]) and one["part"] not in replaced}
+               if counts(one["part"]) and one["id"] in replaced.get(one["part"], [one["id"]])}
     signals |= {f"{name} {one['id']}": {**one, "part": name} for name, answer in new.items()
                 for one in answer.get("signals", ())}
     store.save(store.READS(), {"parts": read, "signals": signals})

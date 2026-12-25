@@ -472,6 +472,23 @@ def test_an_entry_that_was_left_out_is_named(desk):
     assert line.endswith(f"EX-31 {why}, EX-32 {why}, EX-33 {why} and 1 more")
 
 
+def test_an_entry_that_was_left_out_stays_as_it_was(desk):
+    desk.posts = {**desk.posts, "signals": [reply(1, 1), reply(2, 1)]}
+    desk.drive()
+    desk.tickets, desk.posts["signals"] = [[ticket("EX-1", state="paused")], []], [{**reply(1, 1), "kind": "shout"}]
+    desk.drive()
+    assert "EX-1" in desk.items.known() and "EX-3" not in desk.items.known()
+    assert [name for name in desk.due() if name.startswith("said")] == ["said chat reply 1"]
+
+
+def test_an_item_that_another_part_lists_already_is_named(desk):
+    desk.part("tracker-2", TRACKER, READ_TRACKER)
+    desk.on("tracker", "tracker-2")
+    desk.drive()
+    line, = desk.due().values()
+    assert line.startswith("left out of the items of tracker-2: EX-1 (the part tracker lists it too), ")
+
+
 def test_a_part_that_was_not_read_for_half_an_hour_is_said(desk, world):
     desk.drive()
     desk.broken = ("Example Tracker",)

@@ -71,7 +71,8 @@ It prints one of these:
   most. Only a tool that `part.toml` names is called. These calls take an open session.
 - A finished answer has each list that `gives` names. `whole`: whether nothing is missing. `keep`: anything, up to 1 MB.
 
-An entry without what it needs is left out, and the user is told which. An optional field in a wrong form is dropped.
+An entry without what it needs is left out, and what is known of it stays as it was. So is an item that another part
+lists already: a key belongs to one part. The user is told which. An optional field in a wrong form is dropped.
 
 **An item**
 
