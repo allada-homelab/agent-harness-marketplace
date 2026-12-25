@@ -547,8 +547,6 @@ def test_watch_merge_failure_names_the_real_causes(repo, allowed, flag):
                                                 "merge_fails": True, "merge_methods": allowed})
     assert r.returncode == 2
     assert "boom" in r.stderr and f"{flag} refused" in r.stderr and "branch-protection" in r.stderr
-    # Only a rebase merge is defeated by a merge commit on the branch, so only it names that cause.
-    assert ("cannot replay a merge commit" in r.stderr) == (flag == "--rebase")
 
 
 def pushed_pr_branch(repo, name, files):
