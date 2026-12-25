@@ -48,6 +48,36 @@ def shown(name, known, repos):
     return next(iter(names.find(name, known, repos)), name)
 
 
+def set_aside(prs, now):
+    """{url: [(why, what a yes to it does about that), …]} for each of these PRs, empty where the user did not put it
+    aside: it or one of its items is paused, or its line in user.md has a [hold]. Somebody who uses only the list has
+    neither file, so nothing more is read for them."""
+    if not (store.PAUSES().exists() or store.USER().exists()):
+        return {}
+    import sidebar   # here, not at the top: sidebar imports this module
+
+    known, repos = items.known(), {pr["repo"] for pr in prs}
+    paused = load(known, repos, [pr["url"] for pr in prs])
+    until = {name: f"paused until {ends(paused[name]['until'])}" for name in active(paused, now)}
+    on_hold = {ref for one in sidebar.focus_order(store.user(), known, repos) if one["hold"] for ref in one["refs"]}
+    found = {}
+    for pr in prs:
+        ref, its = names.ref(pr["url"], repos), names.tied(pr, known)
+        found[pr["url"]] = [
+            *([(until[ref], "its pause ends")] if ref in until else []),
+            *((f"{key} is {until[key]}", f"{key} stays paused") for key in its if key in until),
+            *([("on hold", "it was on hold")] if on_hold.intersection((ref, *its)) else [])]
+    return found
+
+
+def end(urls):
+    """Ends the pauses of the PRs at `urls`, but none of an item: there may be more to do for it."""
+    before = kept({names.PULL.match(url)[1] for url in urls})
+    after = {name: pause for name, pause in before.items() if name not in map(names.full, urls)}
+    if after != before:
+        store.save(store.PAUSES(), after)
+
+
 def active(pauses, now):
     """The names whose pause has not ended."""
     return {name for name, pause in pauses.items() if pause["until"] > now}

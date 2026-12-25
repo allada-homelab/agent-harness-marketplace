@@ -11,6 +11,7 @@ from typing import NamedTuple
 import facts
 import my_prs
 import names
+import pauses
 import rows
 import sets
 import settings
@@ -29,6 +30,7 @@ class Landing(NamedTuple):
     sha: str                 # the commit the list showed: pr-flow lands no other
     after: tuple[str, ...]   # URLs of those that must have landed before this one is tried
     at_work: str             # why somebody still seems to be at work on it, or ""
+    aside: str               # what this yes does about a pause or hold that is on it, or ""
 
 
 class Answer(NamedTuple):
@@ -293,21 +295,23 @@ def joined(prs, now, its):
     return fit
 
 
-def left_out(listed, known, green, now):
+def left_out(listed, known, green, aside, now):
     """{url: why "the green ones" does not cover it}: what the list did not call green, though it needs nothing but the
-    user, and what somebody has been at work on since."""
+    user, and what somebody has been at work on since, or the user has put `aside`."""
     could = {pr["ref"] for pr in listed.values() if pr["section"] == "merge"}
     left = {}
     for url, pr in listed.items():
         if pr["section"] in ("merge", "drafts") and not pr["ok"]:
             more = [ref for ref in pr["brings"] if ref not in could]
-            left[url] = ("a draft" if pr["draft"] else pr["at_work"] or ("no review" if pr["no_review"] else "")
+            left[url] = ("a draft" if pr["draft"] else pr["at_work"] or pr["aside"]
+                         or ("no review" if pr["no_review"] else "")
                          or (f"brings {words_for(more)}" if more else "")
                          or "your settings have a mistake about its repo")
     others, sessions = still_open(known), sets.sessions()
     for url in green & others.keys():
-        if busy := sets.at_work(others[url], list(others.values()), sessions, now):
-            left[url] = busy
+        if why := sets.at_work(others[url], list(others.values()), sessions, now) or "; ".join(
+                why for why, _ in aside.get(url, ())):
+            left[url] = why
     return left
 
 
@@ -332,7 +336,8 @@ def read(words, but, deploy, said, now):
     mine = settings.load()
     brought = [sister(url, ref) for url in near for ref in listed[url]["brings"]]
     known = my_prs.reread(list(dict.fromkeys(near + brought))) if near else {}
-    left = left_out(listed, known, green, now) if "green" in words else {}
+    aside = pauses.set_aside([*still_open(known).values()], now)
+    left = left_out(listed, known, green, aside, now) if "green" in words else {}
     wanted = [url for url in listed if url not in out and (url in one_by_one or url in green and url not in left)]
 
     unsaid = swept([word for word in words if word != "green"], listed)
@@ -341,7 +346,8 @@ def read(words, but, deploy, said, now):
     others, sessions = list(check.open.values()), sets.sessions() if check.lands else {}
     lands = [Landing(url, name[url], known[url]["repo"], listed[url]["sha"],
                      tuple(other for other in check.lands[:place] if other in check.needs[url]),
-                     sets.at_work(known[url], others, sessions, now))
+                     sets.at_work(known[url], others, sessions, now),
+                     "; ".join(done for _, done in aside.get(url, ())))
              for place, url in enumerate(check.lands)]
     noted = [{"url": landing.url, "sha": landing.sha, "after": landing.after} for landing in lands]
     together = []
@@ -351,6 +357,7 @@ def read(words, but, deploy, said, now):
     number = note({"at": now, "session": os.environ.get("CLAUDE_CODE_SESSION_ID", ""), "said": said, "lands": noted,
                    "deploys": [url for url in check.lands if url in agreed],
                    "asked": [url for url in wanted if url in check.asks]})
+    pauses.end(check.lands)
     return Answer(said, [name[url] for url in wanted], [name[url] for url in wanted if url in agreed], lands, together,
                   [(name[url], ask) for url in wanted for ask in check.asks.get(url, ())],
                   [(name[url], check.cannot[url]) for url in wanted if url in check.cannot],
@@ -396,6 +403,7 @@ def text(answer):
                 steps.append(landing.ref + once)
         lines.append(f"  {repo}: {', then '.join(steps)}")
         lines += [f"    ({one.ref}: {one.at_work}; you named it all the same)" for one in its if one.at_work]
+        lines += [f"    ({one.ref}: {one.aside})" for one in its if one.aside]
     for heading, found in (("Asks you first:", answer.asks), ("Can't land now:", answer.cannot)):
         if found:
             lines += [heading, *(f"  {refs}  {why}" for why, refs in by_reason(found))]

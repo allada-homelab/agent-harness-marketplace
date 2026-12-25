@@ -140,6 +140,12 @@ def test_a_pause_from_before_owners_were_kept_still_counts(desk):
     assert desk.saved() == {}
 
 
+def test_who_uses_only_the_list_has_nothing_put_aside_and_nothing_more_is_read(load, world, pr, monkeypatch):
+    pauses = load("pauses")
+    monkeypatch.setattr(pauses, "items", None)
+    assert pauses.set_aside([pr(7)], world.now) == {}
+
+
 @pytest.mark.parametrize("first, second", [("pauses", "items"), ("items", "pauses")])
 def test_items_and_pauses_load_in_either_order(desk, first, second):
     """Each uses the other."""

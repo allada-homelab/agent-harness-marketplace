@@ -33,6 +33,8 @@ def rows(load, world, settings, monkeypatch):
         "facts": SimpleNamespace(of=facts_of, mistakes=lambda mine: mine.wrong_facts),
         "tools": SimpleNamespace(no_review=lambda pr, facts: pr.get("_no_review", False)),
         "parts": SimpleNamespace(wrong=lambda mine: mine.wrong_parts),
+        "pauses": SimpleNamespace(set_aside=lambda prs, now: {pr["url"]: [(pr["_aside"], "")] for pr in prs
+                                                              if "_aside" in pr}),
         "sets": SimpleNamespace(brings=lambda pr, prs: pr.get("_brings", []),
                                 at_work=lambda pr, prs, open_sessions, now: pr.get("_at_work", ""),
                                 left_alone=lambda pr, mine: pr.get("_left", False),
@@ -179,6 +181,7 @@ def test_a_shared_row_says_once_what_all_its_prs_say(to_know, pr, settings):
     ("no checks", {"commits": {"nodes": [{"commit": {"statusCheckRollup": None}}]}}),
     ("no review", {"_no_review": True}),
     ('session "blue" is on it', {"_at_work": 'session "blue" is on it'}),
+    ("paused until 12-26", {"_aside": "paused until 12-26"}),
     ('first read @mona: "rename it"', {"approval": ['@mona: "rename it"']}),
 ])
 def test_a_mark_says_what_to_know_before_the_yes(to_know, pr, mark, of_the_pr):
@@ -269,6 +272,11 @@ Mistakes in your settings:
 1 PR without a push for a week: say "show the old ones\""""
 
 
+def test_what_the_user_put_aside_does_not_wait_for_their_yes(text, pr):
+    said = text(pr(7), pr(8, _aside="on hold"))
+    assert said.startswith("2 open PRs · 1 waits only for your yes · read 15:43\n\n## Merge on your yes: 2\n")
+
+
 def test_a_long_title_is_cut_at_70_characters(text, pr):
     assert f"| {'a' * 69}… |" in text(pr(title="a" * 71)) and f"| {'a' * 70} |" in text(pr(title="a" * 70))
 
@@ -289,7 +297,7 @@ def test_the_saved_list_holds_what_yes_needs(rows, build, pr, world, settings):
     assert rows.shown() == [{"n": 1, "section": "drafts", "prs": [
         {"url": "https://github.com/octocat/hello/pull/8", "ref": "hello#8", "sha": f"{8:040x}", "base": "main",
          "deploys": ["the public blog"], "brings": ["hello#7"], "draft": True, "approval": [], "at_work": "",
-         "no_review": False, "ok": False}]}]
+         "aside": "", "no_review": False, "ok": False}]}]
 
 
 def test_a_merge_with_nothing_against_it_is_ok(saved, pr):
@@ -298,7 +306,7 @@ def test_a_merge_with_nothing_against_it_is_ok(saved, pr):
 
 @pytest.mark.parametrize("against", [
     {"_action": DRAFT, "isDraft": True}, {"_action": RED}, {"_left": True}, {"_at_work": "busy"}, {"_no_review": True},
-    {"_brings": ["hello#9"]},
+    {"_brings": ["hello#9"]}, {"_aside": "on hold"},
 ])
 def test_the_green_ones_leave_out(saved, pr, against):
     assert saved(pr(**against), pr(9, _action=RED))["hello#7"]["ok"] is False

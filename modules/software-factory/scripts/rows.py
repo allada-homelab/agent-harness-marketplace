@@ -2,7 +2,8 @@
 saved copy that `software-factory yes` answers.
 
 `build` adds to each PR what the saved copy needs: `sha`, `base`, `draft`, `deploys` (what its merge changes that runs),
-`brings`, `at_work`, `no_review`, and `ok`: it may go when the user says "the green ones"."""
+`brings`, `at_work`, `aside` (paused, or on the user's hold), `no_review`, and `ok`: it may go when the user says "the
+green ones"."""
 import json
 import os
 import time
@@ -12,6 +13,7 @@ from typing import NamedTuple
 import facts
 import my_prs
 import parts
+import pauses
 import sets
 import ship
 import tools
@@ -25,7 +27,7 @@ SECTIONS = {
     "waits": "Waiting for checks or people",
     "left": "Left alone (not yours to work on, land one by naming it)",
 }
-SAVED = ("url", "ref", "sha", "base", "deploys", "brings", "draft", "approval", "at_work", "no_review", "ok")
+SAVED = ("url", "ref", "sha", "base", "deploys", "brings", "draft", "approval", "at_work", "aside", "no_review", "ok")
 WEEK = 7 * 24 * 3600
 KEEP = 50
 
@@ -78,15 +80,15 @@ def marks(pr):
         found.append("no review")
     if pr["wrong"]:
         found.append("your settings have a mistake about its repo")
-    if pr["at_work"]:
-        found.append(pr["at_work"])
+    found += filter(None, (pr["at_work"], pr["aside"]))
     if pr["approval"]:
         found.append(f"first read {'; '.join(pr['approval'])}")
     return found
 
 
-def look(pr, prs, settings, open_sessions, now):
-    """A copy of the PR with its section and all the list says about it but `ok`, which depends on the other rows."""
+def look(pr, prs, settings, open_sessions, aside, now):
+    """A copy of the PR with its section and all the list says about it but `ok`, which depends on the other rows.
+    `aside`: what pauses.set_aside says of it."""
     its = facts.of(pr["repo"], settings, pr["marker"])
     action = my_prs.next_action(pr, its)
     would = section_of(action)
@@ -97,7 +99,7 @@ def look(pr, prs, settings, open_sessions, now):
           "wrong": bool(its["wrong"]) or any(m.repos and fits(pr["repo"], m.repos) for m in settings.mistakes),
           "sha": pr["headRefOid"], "base": pr["baseRefName"], "draft": pr["isDraft"], "deploys": deploys(pr, its["deploys"]),
           "brings": sets.brings(pr, prs), "at_work": sets.at_work(pr, prs, open_sessions, now),
-          "no_review": tools.no_review(pr, its)}
+          "aside": "; ".join(why for why, _ in aside), "no_review": tools.no_review(pr, its)}
     return {**pr, "marks": marks(pr)}
 
 
@@ -119,12 +121,12 @@ def in_order(shared):
 
 def build(prs, settings, open_sessions, now, old=False):
     """The rows of `prs`, numbered through all sections. `old`: also those not pushed for a week."""
-    rows, found = Rows(), {section: [] for section in SECTIONS}
+    rows, found, aside = Rows(), {section: [] for section in SECTIONS}, pauses.set_aside(prs, now)
     for pr in prs:
         if sets.hidden(pr, settings):
             rows.hidden += 1
             continue
-        pr = look(pr, prs, settings, open_sessions, now)
+        pr = look(pr, prs, settings, open_sessions, aside.get(pr["url"], ()), now)
         if pr["section"] != "merge" and not old and now - datetime.fromisoformat(pr["pushed"]).timestamp() > WEEK:
             rows.old += 1
         else:
@@ -142,8 +144,8 @@ def build(prs, settings, open_sessions, now, old=False):
     for section, listed in found.items():
         shared = {}   # PRs of one session share a row
         for pr in listed:
-            pr["ok"] = (section == "merge" and not (all_wrong or pr["wrong"] or pr["at_work"] or pr["no_review"])
-                        and on_your_yes.issuperset(pr["brings"]))
+            against = all_wrong or pr["wrong"] or pr["at_work"] or pr["aside"] or pr["no_review"]
+            pr["ok"] = section == "merge" and not against and on_your_yes.issuperset(pr["brings"])
             shared.setdefault(pr["session"] or pr["url"], []).append(pr)
         for one in in_order(shared.values()) if section == "merge" else shared.values():
             rows.append(Row(len(rows) + 1, section, one))
@@ -151,8 +153,8 @@ def build(prs, settings, open_sessions, now, old=False):
 
 
 def waiting(rows):
-    """How many PRs wait only for the user's yes: nobody is at work on them any more."""
-    return sum(not pr["at_work"] for row in rows if row.section == "merge" for pr in row.prs)
+    """How many PRs wait only for the user's yes: nobody is at work on them, and the user did not put them aside."""
+    return sum(not (pr["at_work"] or pr["aside"]) for row in rows if row.section == "merge" for pr in row.prs)
 
 
 def count(n, one, many):
@@ -183,17 +185,16 @@ def text(rows, settings, now):
     blocks = ["\n".join(["Mistakes in your settings:", *(
         f"- {m.text}{'' if m.repos or m.lands else '. Nothing lands until it is mended'}" for m in mistakes)])
     ] if mistakes else []
-    ready = waiting(rows)
     first = [count(rows.old + sum(len(row.prs) for row in rows), "open PR", "open PRs"),
-             count(ready, "waits", "wait") + " only for your yes",
+             count(waiting(rows), "waits", "wait") + " only for your yes",
              f"{rows.hidden} hidden by your settings" if rows.hidden else "",
              time.strftime("read %H:%M", time.localtime(now))]
     blocks.append(" · ".join(filter(None, first)))
     for section, heading in SECTIONS.items():
         if mine := [row for row in rows if row.section == section]:
-            many = sum(len(row.prs) for row in mine)
-            busy = f", {many - ready} still being worked on" if section == "merge" and many > ready else ""
-            blocks.append(f"## {heading}: {many}{busy}")
+            listed = [pr for row in mine for pr in row.prs]
+            busy = sum(bool(pr["at_work"]) for pr in listed) if section == "merge" else 0
+            blocks.append(f"## {heading}: {len(listed)}{f', {busy} still being worked on' if busy else ''}")
             blocks.append("\n".join(["| # | PR | What it is | Size | To know |", "|---|---|---|---|---|",
                                      *(line for row in mine for line in lines(row))]))
     if rows.old:
