@@ -145,6 +145,20 @@ def test_evidence_counts_uses_and_failures_per_version(machine):
     assert "run demo for me" in out
 
 
+def test_evidence_does_not_take_a_call_that_never_ran_for_a_failure(machine):
+    said = ["PreToolUse:Bash hook error: [command hook 2]: other-guard: no sleep here", "The user doesn't want to proceed with this tool use.",
+            "Permission for this action was denied", 'Working directory "/x" no longer exists, so this command was not run.']
+    machine.session("s", *(row for n, text in enumerate(said) for row in (call(n, ago(days=1), command="demo go"), result(n, ago(days=1), text))),
+                    call("a", ago(days=1), command="demo go"), result("a", ago(days=1), "Exit code 1\ndemo: Permission for x is missing"),
+                    call("b", ago(days=1), name="Skill", skill="demo:other"), result("b", ago(days=1), "<tool_use_error>This call has not run"),
+                    call("c", ago(days=1), name="Skill", skill="demo:other"), result("c", ago(days=1), "no such file"))
+    out = machine("evidence", "demo")
+    assert "1.1.0?: 7, 2, 0, 1" in out, out
+    failed, stopped = out.split("failures (a non-zero")[1].split("stopped by a hook")
+    assert "Permission for x is missing" in failed and "no such file" in failed and "other-guard" not in failed, out
+    assert "(5)" in stopped and "demo go: PreToolUse:Bash hook error: [command hook N]: other-guard: no sleep here" in stopped, out
+
+
 def test_evidence_takes_the_version_a_session_names(machine):
     machine.session("s", call("1", ago(days=1), command=f"python3 {machine.cache}/demo/1.0.0/bin/demo go"))
     assert "  1.0.0: 1, 0, 0, 1" in machine("evidence", "demo")

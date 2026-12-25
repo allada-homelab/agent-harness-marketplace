@@ -393,6 +393,9 @@ def text_of(content):
     return "\n".join(b.get("text") or "" for b in content or [] if isinstance(b, dict))
 
 
+# How the answer to a call begins that a hook, a permission, the user or Claude Code stopped before it ran.
+STOPPED = re.compile(r"(?:<tool_use_error>)?(?:\w+:\S+ hook error:|This call has not run|The user doesn't want|Permission (?:for|to use) |The server-side auto"
+                     r"|This is not a judgement|Concurrent subagent limit|\[Tool call )")
 HOOK_ERROR = re.compile(r"(\w+(?::\w+)?) hook error: (?:\[[^\]]*\]:?\s*)?")   # a block names the hook's number, a denial does not
 
 
@@ -561,12 +564,14 @@ def scan(job):
                         by_hand[block["id"]] = (when, m[0])
                     continue
                 named = versioned.search(what.split()[0])   # one that is run by its path can be another version than the session's
-                calls[block["id"]] = {"when": when, "what": what, "version": named[1] if named else version, "error": None}
+                calls[block["id"]] = {"when": when, "what": what, "version": named[1] if named else version, "error": None,
+                                      "shell": bool(command)}
                 used = True
             elif block.get("type") == "tool_result" and block.get("is_error"):
                 error, ident = text_of(block.get("content")) or "error", block.get("tool_use_id")
-                if ident in calls:
-                    calls[ident]["error"] = error
+                if ident in calls:   # what a shell command itself did wrong begins with its exit code
+                    ran_it = error.startswith("Exit code") if calls[ident]["shell"] else not STOPPED.match(error)
+                    calls[ident]["error" if ran_it else "stopped"] = error
                 if (m := HOOK_ERROR.match(error)) and any(x in error for x in texts):
                     hooks[ident] = {"when": when, "version": version, "did": f"{m[1]} blocked", "text": error[m.end():],
                                     "ms": None, "next": came_next(lines, n, ident)}
@@ -670,11 +675,11 @@ def evidence(target, since, excluded, projects, instead=None):
         print(f"  {version}: {uses}, {failures}, {acts}, {len(sessions)}")
     if calls:
         print("\nuses: " + ", ".join(f"{what} {n}" for what, n in Counter(short(c["what"]) for _, _, c in calls).most_common(20)))
-    failed, acted, then = defaultdict(list), defaultdict(list), defaultdict(list)
+    failed, stopped, acted, then = defaultdict(list), defaultdict(list), defaultdict(list), defaultdict(list)
     for _, place, c in calls:
-        if c["error"]:
+        if error := c["error"] or c.get("stopped"):
             what = short(c["what"])
-            failed[f"{what}: {reason(c['error'], what.split()[0].rsplit('/', 1)[-1])}"].append((c["when"], place))
+            (failed if c["error"] else stopped)[f"{what}: {reason(error, what.split()[0].rsplit('/', 1)[-1])}"].append((c["when"], place))
     for _, place, h in hooks:
         what = f"{h['did']}: {alike(h['text'])[:140]}"
         acted[what].append((h["when"], place))
@@ -683,6 +688,9 @@ def evidence(target, since, excluded, projects, instead=None):
     if failed:
         print("\nfailures (a non-zero exit can be a normal answer), with the newest one:")
         groups(failed, 25)
+    if stopped:
+        print(f"\nstopped by a hook, a permission, the user or the end of the task, so counted as uses and not as failures ({sum(map(len, stopped.values()))}):")
+        groups(stopped, 10)
     if acted:
         print("\nwhat its hooks did (one that stayed silent leaves no trace), with the newest one, and what the agent did right after a block:")
         groups(acted, 20, {what: "then: " + ", ".join(f"{did} {n}" for did, n in Counter(after).most_common()) for what, after in then.items()})
