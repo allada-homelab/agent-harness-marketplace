@@ -2,7 +2,8 @@
 too, and list what else is open in the milestone, as `read` shows.
 
 **Issues and PRs of anyone,** open and closed, once for each query. Write the words without quotes: in quotes `gh` looks
-for exactly that sentence. `--owner <owner>` in place of `--repo` searches all of their repos.
+for exactly that sentence. So they are of letters, digits and dashes only: the shell takes other signs for its own.
+`--owner <owner>` in place of `--repo` searches all of their repos.
 
 ```
 gh search issues <words of the query> --repo <owner/repo> --include-prs --limit 20 \

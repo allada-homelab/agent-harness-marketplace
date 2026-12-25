@@ -1,5 +1,5 @@
 The item is a file of its repo, or one box in a file. Read it on the default branch, never in a clone that may be
-behind: `gh api "repos/<owner/repo>/contents/<path>" -H 'Accept: application/vnd.github.raw+json'`, with the path that
+behind: `gh api 'repos/<owner/repo>/contents/<path>' -H 'Accept: application/vnd.github.raw+json'`, with the path that
 follows `/blob/HEAD/` in its link.
 
 - **A file of its own:** all of it. Its acceptance criteria say when the work is done.

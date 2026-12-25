@@ -16,9 +16,9 @@ When that is not over, say so before anyone starts.
 **Not on the board:** in a public repo an issue that somebody else wrote is listed once it is assigned to the user. When
 they name such a one, write its whole key everywhere, `octocat/hello#12` and never `hello#12`; the next read lists it.
 
-**A milestone,** to plan what comes next: those of the repo with their dates, then what is open in one.
+**A milestone,** to plan what comes next: those of the repo with their dates, then what is open in one, by its number.
 
 ```
-gh api repos/<owner/repo>/milestones --jq '.[] | {title, due_on, open_issues}'
-gh issue list --repo <owner/repo> --milestone "<title>" --limit 100 --json number,title,url,assignees
+gh api repos/<owner/repo>/milestones --jq '.[] | {number, title, due_on, open_issues}'
+gh issue list --repo <owner/repo> --milestone <number> --limit 100 --json number,title,url,assignees
 ```

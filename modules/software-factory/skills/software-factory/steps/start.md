@@ -26,10 +26,12 @@ claim is `ticket:dark-mode`, its branch has the same name, and its worker keeps 
 ## The claim
 
 ```
-switchboard lease ticket:<key> acquire --purpose "factory: 5 finish · <title>"
-switchboard doing "<key>: finish"
-switchboard lease ticket:<key> release --result "pass: <what was done>" --state "NOT checked"
+switchboard lease ticket:<key> acquire --purpose 'factory: 5 finish · <title>'
+switchboard doing '<key>: finish'
+switchboard lease ticket:<key> release --result 'pass: <what was done>' --state 'NOT checked'
 ```
+
+In double quotes the shell would run what a title has between backticks. A `'` stays out of all of these.
 
 The purpose has the number and name of its stage, which the sidebar shows, and no PR in the title. Each tool call of
 yours renews the claim; it ends after 60 minutes without one, and with your session.
@@ -78,7 +80,7 @@ log into it, not even a title: give the link, and name who wrote it. For an agen
 
 ## Start it, and be told when it is done
 
-- `software-factory start <key> "<title in 3 to 6 words of yours>" <file>` starts a build worker. It takes the claim
+- `software-factory start <key> '<title in 3 to 6 words of yours>' <file>` starts a build worker. It takes the claim
   itself, so release yours first. Tell the user its `claude attach <id>`. When it fails, run `software-factory workers`:
   a worker on this item is the one to follow; only without one, say so and use an agent. `Workspace not trusted`, as in
   a fresh clone: ask the user to run `claude` in that folder once and say yes to it, then start again. Two workers on

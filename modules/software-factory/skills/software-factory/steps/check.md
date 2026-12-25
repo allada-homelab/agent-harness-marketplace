@@ -37,7 +37,7 @@ long as you hold it, the user does not hear that the draft is finished. An agent
 
 ```
 switchboard doing ""
-switchboard lease <your claim> release --result "<the state reached>" --state "NOT checked"
+switchboard lease <your claim> release --result '<the state reached>' --state 'NOT checked'
 ```
 
 Then **end your turn** with this as your last message, whatever your output style says. A question goes back the same

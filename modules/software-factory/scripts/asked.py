@@ -1,9 +1,9 @@
 """A set: what one ask of the user started. It has a name, its items, the user's words, and whether these were "build"
 or "build and land". `software-factory set`:
 
-  set "<name>" EX-1 EX-2 …                 show what would happen, and the question to ask them. It starts nothing
-  set "<name>" --said "<words>" [--land]   their yes to what this session was shown last under that name
-  set "<name>" --end                       end it: nothing more starts or lands. What runs goes on
+  set '<name>' EX-1 EX-2 …                 show what would happen, and the question to ask them. It starts nothing
+  set '<name>' --said '<words>' [--land]   their yes to what this session was shown last under that name
+  set '<name>' --end                       end it: nothing more starts or lands. What runs goes on
   set                                      every set that goes on, item by item, and those that ended in the last week
 
 sets.jsonl only grows, so that no write is lost. The newest line of a name says how that set stands:

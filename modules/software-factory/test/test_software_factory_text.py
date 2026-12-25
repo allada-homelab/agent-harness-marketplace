@@ -57,6 +57,12 @@ def test_every_command_it_names_is_there(name):
     assert {a or b for a, b in named} <= VERBS
 
 
+@each_text
+def test_what_is_filled_in_stands_in_single_quotes(name):
+    """In double ones the shell would run what the title of an issue has between backticks."""
+    assert re.findall(r'(?:gh|git|switchboard|software-factory) [^`\n]*"[^"\n]*<[^"\n]*"', TEXTS[name]) == []
+
+
 def test_every_step_has_its_text(known):
     assert set(STEPS) >= known
 
