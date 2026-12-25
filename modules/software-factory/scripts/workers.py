@@ -78,10 +78,10 @@ def workers():
 
 def last(session):
     """From the session's transcript: the id of its newest message (`at`), what it `said`, and, when its turn broke off,
-    the `error` that Claude Code wrote there and when the usage limit behind it `resets`, else 0. `said` is the last text
-    of each turn since the last prompt: a command that ends in the background after the report starts one more. Read
-    from the end: a build's transcript is large, and the watcher asks again and again. A line that can't be read is one
-    that is being written."""
+    the `error` that Claude Code wrote there and when the usage limit behind it `resets`, else 0. `said` is the last
+    text of each turn since the last prompt: a command that ends in the background after the report starts one more, and
+    so does a Stop hook. Read from the end: a build's transcript is large, and the watcher asks again and again. A line
+    that can't be read is one that is being written."""
     found, said, in_turn = {"at": "", "error": "", "resets": 0}, [], False
     config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
     for path in (config / "projects").glob(f"*/{session}.jsonl"):
@@ -93,6 +93,8 @@ def last(session):
             if row.get("type") not in ("user", "assistant"):
                 continue
             by = (row.get("origin") or {}).get("kind")   # of a message that starts a turn; none of a command's output
+            if row.get("isMeta") and str(row["message"]["content"]).startswith("Stop hook feedback"):
+                by = "hook"
             text = ""
             if row["type"] == "assistant":
                 text = "\n".join(b["text"] for b in row["message"]["content"] if b["type"] == "text").strip()
