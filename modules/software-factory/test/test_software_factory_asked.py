@@ -164,7 +164,9 @@ def test_the_users_words_start_what_they_were_shown(desk):
     desk.run("notes", "EX-1", "EX-2")
     lines, _ = desk.run("notes", "--said", "build and land, good night", "--land")
     assert desk.asked.live() == [{"at": NOW, "session": "here", "name": "notes", "said": "build and land, good night",
-                                  "land": True, "items": ["EX-1", "EX-2"]}]
+                                  "land": True, "items": ["EX-1", "EX-2"],
+                                  "about": {"EX-1": {"title": "Read faster", "url": ""},
+                                            "EX-2": {"title": "Rest", "url": ""}}}]
     assert lines == ['Understood: build and land the 2 items of "notes".   Your words: "build and land, good night"',
                      "start build: EX-1 Read faster", "start groom: EX-2 Rest"]
 
@@ -217,6 +219,14 @@ def test_every_set_is_shown_item_by_item(desk):
     assert lines[0] == "## notes: 1 of 3 done · 1 waits · on you: EX-3"
     assert table(lines) == [["EX-1", "", "done"], ["EX-2", "Write", "waits: ready to start"],
                             ["EX-3", "t", "you: give your input"]]
+
+
+def test_what_is_done_keeps_the_name_and_link_it_had_when_the_set_began(desk):
+    desk.board.items(EX_1=picked(title="Read faster", url=URL), EX_2=picked())
+    desk.run("notes", "EX-1", "EX-2")
+    desk.run("notes", "--said", "go")
+    desk.board.items(done=["EX-1"], EX_2=picked())
+    assert table(desk.run()[0])[0] == [f"[EX-1]({URL})", "Read faster", "done"]
 
 
 def test_the_user_ends_it_and_what_runs_goes_on(desk):

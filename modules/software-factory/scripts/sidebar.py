@@ -24,7 +24,8 @@
 - `start`: {"build": rows, "groom": rows}, the workers to start now. Each free place (`Target <kind> agents: <n>` less
   the items claimed at that stage) takes the next row that `may_start`: first those of a set (asked.py), which the user
   started with a yes, so also in quiet mode (quiet.py) and, without a target, up to MOST; then those of the Focus
-  order, in the day only and not while there is `enough`. Workers that run finish.
+  order, in the day only and not while there is `enough`. Workers that run finish. Nothing starts when the watcher
+  last looked over STALE_WATCHER ago.
 - `sets`: one row for each set that goes on: how many of its items are done, at work, waiting or the user's. `items` has
   them one by one, {key, title, url, how, what, by}. Of these, `next` shows only what stands in the Focus order too.
 - `next`: the rest of the Focus order, in order: what nobody holds and what waits for the user's go (`[hold]`). Due
@@ -881,10 +882,11 @@ def current(now, state=None, also=()):
 
     hushed, start = quiet.since(now, quiet.last_prompt()), {}
     full = enough(now, [pr for name, pr in prs.items() if name not in active])
+    old = not watched or looked > STALE_WATCHER   # an item may have a pull request by now that nobody knows of
     running = {kind: live_workers(held, stage) for kind, stage in WORKER_STAGES.items()}
     for kind in WORKER_STAGES:
         target, fit = agent_target(text, kind), [r for r in upcoming if may_start(r, kind)]
-        free = max(0, target - running[kind] if target else MOST - sum(running.values()))
+        free = 0 if old else max(0, target - running[kind] if target else MOST - sum(running.values()))
         of_sets = [{"key": r["key"], "title": r["title"], "set": set_of[r["key"]]} for r in fit if r["key"] in set_of]
         others = [{"key": r["key"], "title": r["title"]} for r in fit if r["key"] not in set_of]
         start[kind] = [*of_sets, *(others if target and not hushed and not full else ())][:free]

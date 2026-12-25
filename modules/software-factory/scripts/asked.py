@@ -8,8 +8,9 @@ or "build and land". `software-factory set`:
 
 sets.jsonl only grows, so that no write is lost. The newest line of a name says how that set stands:
 
-  {"at", "session", "name", "said", "land", "items"}   the user started it
-  {"at", "name", "over"}                                it has ended, and how
+  {"at", "session", "name", "said", "land", "items", "about"}   the user started it. `about`: {item: its title and
+                                                                url}, for once the item is over and on no list
+  {"at", "name", "over"}                                        it has ended, and how
 
 Whether an item may start, sidebar.py says, by the same rules as for the user's own order; whether a pull request may
 land without another question, alone.py does. An item never joins a set later: that is a new ask."""
@@ -77,6 +78,7 @@ def news(now):
 
 def row(one, its, age):
     """The one row of a set on the board. `its`: each of its items as `stands` in sidebar.py gives it."""
+    its = [item if item["title"] else {**item, **one["about"].get(item["key"], {})} for item in its]
     many = Counter(item["how"] for item in its)
     said = [f"{many['done']} of {len(its)} done"]
     said += [f"{many[how]} {how}" for how in ("at work", "waits", "paused") if many[how]]
@@ -152,7 +154,8 @@ def preview(name, asked_for, now):
         raise ship.Fail("all of these are done")
     if not items.load(now):
         raise ship.Fail("your items were not read for two hours: call software_factory_refresh, then run this again")
-    one = {"name": name, "items": keys}
+    one = {"name": name, "items": keys,
+           "about": {key: {"title": known[key]["title"], "url": known[key]["url"] or ""} for key in keys}}
     trial = {**one, "at": now, "said": "", "land": False}
     its = next(row for row in sidebar.current(now, also=[trial])["sets"] if row["key"] == name)["items"]
     turn, by_key = in_rounds(its), {item["key"]: item for item in its}
@@ -225,7 +228,7 @@ def start(name, said, land, now):
         raise ship.Fail(f'this session was not shown a set "{name}": run software-factory set {shlex.quote(name)} with '
                         "its items first, and show the user what it prints")
     one = {"at": now, "session": os.environ.get("CLAUDE_CODE_SESSION_ID", ""), "name": name, "said": said, "land": land,
-           "items": seen["items"]}
+           "items": seen["items"], "about": seen["about"]}
     write(one)
     shown().unlink()   # one yes starts it once
     many = len(one["items"])

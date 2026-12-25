@@ -108,14 +108,14 @@ def landings(prs, mine, now):
                 or not all(one["land"] for one in theirs)):   # told only to build: each comes back to them
             continue
         one = next((one for one in theirs if set(one["items"]).issuperset(its)), None)
-        sha = handed_back(pr, its, one["at"], now) if one else ""
         about, seen = facts.of(pr["repo"], mine, pr["marker"]), rows.look(pr, prs, mine, sessions, now)
-        words = may("land", seen, mine, about, one["said"] if sha else "")
-        landing = (Landing(f'They started the set "{one["name"]}" with', words, sha) if sha else
-                   Landing("Their rule", words, pr["headRefOid"]))
+        landing = Landing("Their rule", may("land", seen, mine, about), pr["headRefOid"])
+        if (one and (said := may("land", seen, mine, about, one["said"]))
+                and (sha := handed_back(pr, its, one["at"], now))):
+            landing = Landing(f'They started the set "{one["name"]}" with', said, sha)
         # The same judge as for a yes: what comes along, what it still lacks, and what was pushed since that commit.
         listed = {pr["url"]: {**seen, "sha": landing.sha}}
-        if words and yes.Check([pr["url"]], set(), {}, listed, every, mine).lands:
+        if landing.said and yes.Check([pr["url"]], set(), {}, listed, every, mine).lands:
             found[pr["url"]] = landing
     return found
 

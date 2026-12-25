@@ -546,6 +546,20 @@ def test_a_session_gets_its_time_to_read(desk, monkeypatch):
     assert desk.awake[-1] == start + 20 * MIN, "nor has one that was closed for a while"
 
 
+def test_what_is_still_to_be_done_is_said_again_to_whoever_may_not_have_heard_it(desk, monkeypatch):
+    """The session it was said to may be gone, or a usage limit refused the turn."""
+    lines = ["start build: EX-1 one", "worker EX-2 returned"]
+    desk.look()
+    desk.says.update(start={"build": [{"key": "EX-1", "title": "one"}]}, workers={"EX-2 1": lines[1]},
+                     reads={"said a": "reply from hubot"})
+    assert desk.look() == ["reply from hubot", *lines]
+    assert desk.look() == [], "its next watcher does not repeat it"
+    desk.now += 20 * MIN
+    assert desk.look() == lines
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "another")
+    assert desk.look() == lines
+
+
 def test_the_next_watcher_knows_since_when_it_was_quiet(night):
     """One that dies in quiet mode says nothing, so nothing else would save it."""
     for now in ("2026-12-18T03:00", "2026-12-18T03:05"):   # restarted: less than AWAY apart, and still nobody reads
@@ -591,6 +605,7 @@ def test_at_night_only_what_cannot_wait_wakes(night):
 
     night.says["workers"] = {"EX-12 1": "worker EX-12 returned"}
     assert night.look() == ["worker EX-12 returned"]
+    night.says["workers"] = {"EX-12 1": ""}   # its report was read
     night.user("## Timers\n\n- 2026-12-17T23:10Z EX-12 the soak ends\n")
     assert night.look() == ["timer due: 2026-12-17T23:10Z EX-12 the soak ends"]
     night.open[0] = night.pr(7, **CONFLICT)

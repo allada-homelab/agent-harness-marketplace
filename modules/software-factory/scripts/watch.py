@@ -32,7 +32,8 @@ that dies in between leaves the change to the next one. Beside them `timers`, th
 still hold, and three times: `quiet`, when the quiet mode that was last seen began; `digest`, when the last digest was
 given; `awake`, since when somebody had to read the trackers and chats: the start of this session's first watcher, the
 end of quiet mode, or the first look after AWAY without one, when the computer slept or the session was closed. At its
-very first look there is nothing to compare with, so it says nothing and waits on.
+very first look there is nothing to compare with, so it says nothing and waits on. A new session's first watcher, and
+one after such a gap, says again what is still to be started or taken up and which workers' answers nobody has read.
 
 **Quiet mode** (quiet.py). It looks every quiet.QUIET_POLL seconds, asks nothing about reviews and deploys, and wakes
 the session only for what can't wait: a PR that merged or closed, one that moved to `agent` or got a request for
@@ -369,6 +370,8 @@ def watch(argv, once, parent, same):
     said = store.load(store.REPORTED())
     old = by_url(said["prs"]) if said.get("prs") is not None else prev
     fired = set(said.get("timers", []))
+    if time.time() - polled > AWAY:   # nobody may have acted on what was said last
+        fired = {i for i in fired if not i.startswith(("owed ", "workers "))}
     marks = {name: said[name] for name in ("quiet", "digest", "awake") if name in said}
     failures = 0
 

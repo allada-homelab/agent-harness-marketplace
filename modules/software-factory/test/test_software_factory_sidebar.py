@@ -108,7 +108,8 @@ class Board:
     def set(self, name, *its, over=""):
         """The user's yes to these items at once, an hour ago; with `over` that this set has ended."""
         line = {"at": NOW - HOUR, "name": name, "over": over} if over else {
-            "at": NOW - HOUR, "session": "here", "name": name, "said": "build them", "land": False, "items": list(its)}
+            "at": NOW - HOUR, "session": "here", "name": name, "said": "build them", "land": False, "items": list(its),
+            "about": {}}
         self.asked.write(line)
 
     def __call__(self, now=NOW):
@@ -1367,6 +1368,15 @@ def test_builds_and_studies_of_a_set_share_the_five(board):
     board.items(**{f"EX_{n}": picked() for n in range(1, 5)}, **{f"EX_{n}": item() for n in range(5, 9)})
     board.set("notes", *(f"EX-{n}" for n in range(1, 9)))
     assert starts(board()) == {"build": ["EX-1", "EX-2", "EX-3", "EX-4"], "groom": ["EX-5"]}
+
+
+def test_nothing_starts_while_nobody_knows_which_pull_requests_are_open(places):
+    places.set("notes", "EX-17")
+    assert starts(places()) == {"build": ["EX-17", "EX-11"], "groom": ["EX-13"]}
+    places.prs(looked=21 * MIN)
+    assert starts(places()) == {"build": [], "groom": []}
+    places.store.WATCH().unlink()
+    assert starts(places()) == {"build": [], "groom": []}
 
 
 def test_a_set_makes_no_place_for_what_is_not_in_it(board):
