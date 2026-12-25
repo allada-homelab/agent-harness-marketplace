@@ -66,7 +66,8 @@ with open("asked.jsonl", "a") as f: f.write(json.dumps(asked) + "\\n")
 said = json.loads(Path("says.json").read_text())
 if "live" not in said: print(json.dumps(said)); sys.exit()
 known = [pr for pr in asked["merged"] if pr["pr"] in said["live"]]
-print(json.dumps({"live": [{"pr": pr["pr"], **said["live"][pr["pr"]]} for pr in known], "keep": {"looks": len(known)}}))
+said["live"] = [{"pr": pr["pr"], **said["live"][pr["pr"]]} for pr in known]
+print(json.dumps({**said, "keep": {"looks": len(known)}}))
 """
 PART = """contract = 1
 about = "what runs"
@@ -170,9 +171,9 @@ def factory(load, world, hub, capsys, monkeypatch):
     def answer(said, name="my-deploys"):
         (part(name) / "says.json").write_text(json.dumps(said))
 
-    def says(said, repo="octocat/hello", name="my-deploys"):
+    def says(said, repo="octocat/hello", name="my-deploys", **more):
         states.setdefault(name, {}).update({url(n, repo): {"state": s, "say": say} for n, (s, say) in said.items()})
-        answer({"live": states[name]}, name)
+        answer({"live": states[name], **more}, name)
 
     def asked(name="my-deploys"):
         file = part(name) / "asked.jsonl"
@@ -398,6 +399,31 @@ def test_one_check_that_fails_does_not_stop_another(factory, hub, world):
     assert [[pr["pr"] for pr in ask["merged"]] for ask in factory.asked("other")] == [[url(2, "octocat/blog")]] * 2
 
 
+PARTLY = {"error": "octocat/notes: none of its workflows have a step `Prove it`"}
+
+
+def test_what_a_check_can_not_read_stays_as_it_was_and_its_answers_count(factory, hub):
+    hub.land(1, 2)
+    factory.says({1: ("waiting", "not live"), 2: ("failed", "a failed deploy")})
+    factory.poll()
+    factory.answer({"live": {url(1): {"state": "live", "say": "live"}}, **PARTLY})
+    assert factory.poll() == ["live: hello#1 PR 1 · live"] and factory.waiting() == {"2": "a failed deploy"}
+
+
+def test_what_a_check_can_not_read_is_told_after_half_an_hour_and_goes_when_it_can(factory, hub):
+    hub.land(1)
+    since = datetime.fromtimestamp(hub.now)
+    factory.says({1: ("waiting", "not live")}, **PARTLY)
+    assert factory.poll() == []
+    factory.later(29 * MINUTE)
+    assert factory.poll() == []
+    factory.later(MINUTE)
+    assert factory.poll() == [f"reads failing: whether merged changes run, no answer since {since:%m-%d %H:%M} from "
+                              f"my-deploys: {PARTLY['error']}"]
+    factory.says({})
+    assert factory.poll() == [] and factory.state()["parts"]["my-deploys"].keys() == {"read", "keep"}
+
+
 def test_a_check_that_is_off_or_wants_a_connector_says_so(factory, hub, world):
     hub.land(1)
     factory.answer({"calls": [{"server": "Example", "tool": "ListRuns", "args": {}}]})
@@ -547,6 +573,16 @@ def test_a_check_that_does_not_answer_is_an_error_beside_what_was_known(factory,
     factory.answer({"error": "production does not answer"})
     assert factory.command() == SimpleNamespace(lines=[], error="my-deploys: production does not answer")
     assert factory.command("hello#1") == SimpleNamespace(lines=[], error="my-deploys: production does not answer")
+
+
+def test_what_a_check_can_not_read_is_an_error_beside_its_answers(factory, hub):
+    hub.land(1, 2, ago=HOUR)
+    factory.says({1: ("waiting", "not live")}, **PARTLY)
+    out = factory.command()
+    assert [line.split(":")[0] for line in out.lines] == ["hello#1 PR 1", "hello#2 PR 2"]
+    assert out.error == f"my-deploys: {PARTLY['error']}"
+    assert factory.command("hello#1", "hello#2").lines == [
+        "hello#1 PR 1: not live", f"hello#2 PR 2: my-deploys: {PARTLY['error']}"]
 
 
 def test_named_ones_whoever_wrote_them_and_whenever_they_were_merged(factory, hub):

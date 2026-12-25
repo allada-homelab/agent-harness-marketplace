@@ -13,7 +13,7 @@ for: where a branch lands later than that, its own PR stands for those that went
 
   {"parts": {"my-deploys": {
       "read", "keep",              when it last answered, and what it wants to be told again
-      "error", "since", "at"}},    only while it fails: why, and when it first and last did
+      "error", "since", "at"}},    only while it fails, or can't read some repos: why, and when it first and last did
    "prs": {"https://github.com/octocat/hello/pull/7": {
       "title", "url", "files",     its first 100 files
       "sha", "merged",             the commit of the default branch's own line that brought it in, and when
@@ -157,7 +157,8 @@ def record(pr, commit):
 # What runs
 
 def ask(part, prs, keep, mine, now):
-    """What the live check of a part says about these PRs: ({url: its state and say}, what it wants to keep)."""
+    """What the live check of a part says about these PRs: ({url: its state and say}, what it wants to keep, why the
+    others are not there, or "")."""
     on = next((p for p in parts.active(mine) if p.name == part), None)
     if not on:
         raise ship.Fail(f"{part}: this part is off, or something is wrong with it: `software-factory check` says what")
@@ -166,13 +167,14 @@ def ask(part, prs, keep, mine, now):
     answer = parts.ask_live(on, merged, keep, now)
     if "calls" in answer:
         raise ship.Fail(f"{part}: its live check asks for a connector, and only a reader can use one")
-    if "error" in answer:
-        raise ship.Fail(f"{part}: {answer['error']}")
+    error = f"{part}: {answer['error']}" if "error" in answer else ""
+    if "live" not in answer:
+        raise ship.Fail(error)
     said = {one["pr"]: {"state": one["state"], "say": one.get("say", one["state"])} for one in answer["live"]}
-    for pr in prs:
+    for pr in () if error else prs:
         why = answer["left_out"].get(pr["url"], "it is not in the answer")
         said.setdefault(pr["url"], {"state": "unknown", "say": f"its live check does not say: {why}"})
-    return said, answer["keep"]
+    return said, answer["keep"], error
 
 
 def refresh(now):
@@ -188,15 +190,17 @@ def refresh(now):
         by_part.setdefault(check_of(repo_of(url), mine), []).append(pr)
     for part in dict.fromkeys(checks(mine).values()):
         its, was = by_part.get(part, []), old.get("parts", {}).get(part, {})
-        keep = was.get("keep", {})
+        said, keep, error = {}, was.get("keep", {}), ""
         try:
-            said, keep = ask(part, its, keep, mine, now) if its else ({}, keep)
+            if its:
+                said, keep, error = ask(part, its, keep, mine, now)
+            asked[part] = {"read": now, "keep": keep}
         except ship.Fail as e:
-            asked[part] = {**was, "error": str(e), "since": was.get("since", now), "at": now}
-            continue
-        asked[part] = {"read": now, "keep": keep}
+            asked[part], error = was, str(e)
+        if error:
+            asked[part] = {**asked[part], "error": error, "since": was.get("since", now), "at": now}
         told = {}
-        for pr in its:
+        for pr in (pr for pr in its if pr["url"] in said):   # one that it could not read stays as it was
             word = changed(pr, said[pr["url"]])
             pr.update(said[pr["url"]])
             if word and "read" in was:
@@ -278,7 +282,8 @@ def runs(prs, mine, now):
             why = f"merged; {repo} has no live check, so nobody can say whether it runs"
             said[pr["url"]] = {"state": "unknown", "say": why}
     for part, its in asked.items():
-        said |= ask(part, its, old.get("parts", {}).get(part, {}).get("keep", {}), mine, now)[0]
+        answers, _, error = ask(part, its, old.get("parts", {}).get(part, {}).get("keep", {}), mine, now)
+        said |= {pr["url"]: answers.get(pr["url"], {"state": "unknown", "say": error}) for pr in its}
     return said
 
 

@@ -333,6 +333,18 @@ def test_a_live_check_says_of_each_merged_pull_request_whether_it_runs(desk):
         "answers": []}
 
 
+def test_a_live_check_may_say_why_some_are_missing_beside_its_answers(desk):
+    folder, live = desk.write("runs", toml=LIVE), [{"pr": PULL, "state": "live", "say": "it runs"}]
+    (folder / "says.json").write_text(json.dumps({"live": live, "error": "octocat/notes:\nno such repo"}))
+    part, = desk.parts.active(desk.settings("runs"))
+    answer = desk.parts.ask_live(part, [], {}, 0)
+    assert (answer["live"], answer["error"]) == (live, "octocat/notes: no such repo")
+
+
+def test_an_error_of_a_reader_counts_alone(desk):
+    assert desk.step({"items": [ITEM], "whole": True, "error": "signed out"}) == {"error": "signed out"}
+
+
 def test_a_part_without_a_live_check_says_so(desk):
     desk.write()
     part, = desk.parts.active(desk.settings("tracker"))
