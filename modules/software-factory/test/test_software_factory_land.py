@@ -51,9 +51,9 @@ def github(load, world, monkeypatch, capsys):
             hub.commit(over.get("head", f"feat/{number}"), files, onto=onto, text=f"Work {number}")
             return hub.open(number, over.pop("head", f"feat/{number}"), **over)
 
-    def agree(*numbers, name=HELLO, after=None, lands=(), holds=()):
+    def agree(*numbers, name=HELLO, after=None, lands=(), holds=(), then=()):
         with Hub(root, name) as hub:
-            lands = [*lands, *({"url": hub.url(n), "sha": hub.st["prs"][str(n)]["sha"], "holds": holds,
+            lands = [*lands, *({"url": hub.url(n), "sha": hub.st["prs"][str(n)]["sha"], "holds": holds, "then": then,
                                 "after": [lower if isinstance(lower, str) else hub.url(lower)
                                           for lower in (after or {}).get(n, ())]} for n in numbers)]
         g.lands = lands
@@ -609,6 +609,45 @@ def test_where_no_check_ever_runs_they_land_joined_all_the_same(github, none_sta
     assert fine and github.state().log == JOINED, said
 
 
+# What is to do after the merge
+
+SEED = "Then: make seed"
+OWED = "after the merge of hello#7: `make seed`. "
+DONE = "Once it is done: software-factory done octocat/hello#7"
+
+
+@pytest.mark.parametrize("numbers, after", [((7,), {}), ((7, 8), {}), ((7, 6), {6: [7]})],
+                         ids=["alone", "joined", "stacked"])
+@pytest.mark.parametrize("agreed, told", [
+    ([], f"{OWED}Ask them before anybody does it. {DONE}"),
+    (["make seed"], f"{OWED}They agreed to it: do it now, as it stands here. {DONE}"),
+    (["make seed && make clean"], f"{OWED}Ask them before anybody does it. {DONE}")],
+    ids=["not agreed to", "agreed to", "another one agreed to"])
+def test_a_step_after_the_merge_is_told_and_left_to_do(github, numbers, after, agreed, told):
+    github.repo()
+    github.pr(7, {"c.py": "c\n"}, body=SEED)
+    github.pr(8, {"d.py": "d\n"})
+    github.pr(6, {"e.py": "e\n"}, onto="feat/7", base="feat/7")
+    fine, said = github.land(github.agree(*numbers, after=after, then=agreed))
+    assert fine and said[-1] == told
+
+
+def test_a_step_of_one_that_did_not_land_or_that_is_ticked_off_is_not_told(github):
+    github.repo(fails=[["c.py"]])
+    github.pr(7, {"c.py": "c\n"}, body=SEED)
+    github.pr(8, {"d.py": "d\n"}, body=f"- [x] {SEED}")
+    said = github.land(github.agree(7, 8))[1]
+    assert said[-1].startswith("octocat/hello: landed hello#8. Not landed: hello#7")
+
+
+def test_steps_that_cannot_be_read_do_not_undo_a_landing(github):
+    github.repo()
+    github.pr(7, {"c.py": "c\n"}, body=SEED)
+    github.lose(r"resource\(url:", times=99, since="merge 7")
+    fine, said = github.land(github.agree(7))
+    assert fine and said[-1].startswith("what the merged ones still need could not be read (")
+
+
 # One that lands after another, also of another repo
 
 @pytest.fixture
@@ -959,6 +998,19 @@ def test_from_the_list_to_the_default_branch(github):
     code, said, err = github.start(1)
     assert code == 0 and said[-1] == "octocat/hello: landed hello#7 and hello#8", err
     assert github.state().states == {7: "MERGED", 8: "MERGED", 9: "OPEN", 10: "MERGED"}
+
+
+def test_a_step_from_the_list_until_it_is_done(github):
+    github.repo()
+    github.pr(7, {"c.py": "c\n"}, body=f"What and why.\n\n{SEED}")
+    run = github.world.run
+    assert "after its merge: `make seed`" in run("list").stdout
+    assert run("yes", "1", "--then", "1", "--said", "merge 1 and do its then").returncode == 0
+    assert "They agreed to it" in run("land", "1").stdout
+    assert f"| 1 | [hello#7]({link(7)}) | Work 7 | +1 -0 | `make seed` |" in run("list").stdout
+    assert run("done", "1").stdout == "ticked off in hello#7: `make seed`\n"
+    assert github.state().prs["7"]["body"] == f"What and why.\n\n- [x] {SEED}"
+    assert run("list").stdout.startswith("0 open PRs") and "seed" not in run("list").stdout
 
 
 def test_nothing_happens_in_a_clone_of_the_users(github, monkeypatch):

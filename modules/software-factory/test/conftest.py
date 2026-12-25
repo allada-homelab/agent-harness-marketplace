@@ -42,7 +42,8 @@ def load():
 @pytest.fixture
 def world(tmp_path, monkeypatch):
     """`answers(out, *when)`: what gh prints when the call and its input hold all of `when`; the first that fits wins.
-    `asked()`: every call so far. `run("list")`: bin/software-factory. `settings(user=…, account=…)`: writes the two files."""
+    `forget()`: no answers any more. `asked()`: every call so far. `run("list")`: bin/software-factory.
+    `settings(user=…, account=…)`: writes the two files."""
     bin_, config, state, claude = (tmp_path / n for n in ("bin", "config", "state", "claude"))
     for d in (bin_, config, claude / "sessions"):
         d.mkdir(parents=True)
@@ -73,8 +74,8 @@ def world(tmp_path, monkeypatch):
         return subprocess.run([sys.executable, str(MODULE / "bin/software-factory"), *args], input=stdin, text=True,
                               capture_output=True, timeout=30, env={**os.environ, **(env or {})})
 
-    return SimpleNamespace(answers=answers, asked=asked, settings=files, run=run, tmp=tmp_path, config=config,
-                           state=state, claude=claude, gh=gh, now=NOW)
+    return SimpleNamespace(answers=answers, forget=known.clear, asked=asked, settings=files, run=run, tmp=tmp_path,
+                           config=config, state=state, claude=claude, gh=gh, now=NOW)
 
 
 NODE = {   # what GitHub's GraphQL gives for a pull request that is green and needs nobody's review

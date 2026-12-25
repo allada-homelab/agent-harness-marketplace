@@ -286,6 +286,10 @@ class Hub:
             self.write("update", m[1])
             return {"message": "Updating pull request branch."}
         if (m := re.fullmatch(r"pulls/(\d+)", path)) and method == "PATCH":
+            if "body" in given:
+                self.st["prs"][m[1]]["body"] = given["body"]
+                self.write("text", m[1])
+                return {}
             self.aim(self.st["prs"][m[1]], given["base"])
             self.write("aim", m[1])
             return {}
@@ -298,13 +302,13 @@ def option(args, name):
 
 def graphql(root, given):
     query = given["query"]
-    if "search(" in query:   # my_prs.find: the open PRs of some repos
+    if "search(" in query:   # my_prs.look_for: the open or the merged PRs of some repos
         nodes = []
         every = [str(f.relative_to(root))[:-5] for f in Path(root).glob("*/*.json")]
         for name in re.findall(r"repo:(\S+)", given["q"]) or every:
             with Hub(root, name) as hub:
                 nodes += [hub.node(n) for n, pr in hub.st["prs"].items()
-                          if pr["state"] == "OPEN" and pr["author"] == "octocat"]
+                          if f"is:{pr['state'].lower()}" in given["q"] and pr["author"] == "octocat"]
         return [{"data": {"search": {"nodes": nodes}}}]
     if "resource(url:" in query:   # my_prs.ask_for
         data = {}

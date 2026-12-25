@@ -15,7 +15,7 @@ import rows
 import sets
 import settings
 import ship
-from lines import asked
+from lines import asked, code
 
 URL = re.compile(rf"{names.PULL.pattern}(?:[/?#].*)?", re.I)
 NAME = re.compile(r"((?:[\w.-]+/)?[\w.-]+)#(\d+)")
@@ -30,13 +30,15 @@ class Landing(NamedTuple):
     sha: str                 # the commit the list showed: pr-flow lands no other
     after: tuple[str, ...]   # URLs of those that must have landed before this one is tried
     at_work: str             # why somebody still seems to be at work on it, or ""
+    then: dict[str, bool]    # {what is to do after its merge: whether they agreed to that}
 
 
 class Answer(NamedTuple):
     said: str
-    yes: list[str]                 # refs, as the next two
+    yes: list[str]                 # refs, as the next three
     deploy: list[str]
     answered: list[str]
+    then: list[str]
     lands: list[Landing]
     joined: list[str]              # URLs of those that `joined` puts together
     asks: list[tuple[str, str]]    # (ref, what is asked)
@@ -56,7 +58,7 @@ def chosen(words, listed):
             first, last = int(m[1]), int(m[2] or m[1])
             numbers = {pr["row"] for pr in listed.values()}
             if first > last or not {first, last} <= numbers:
-                raise ship.Fail(f"{word} is not on the list, whose last row is {max(numbers, default=0)}")
+                raise ship.Fail(f"{word} is not on the list, whose last open one is row {max(numbers, default=0)}")
             found |= {url for url, pr in listed.items() if first <= pr["row"] <= last}
         elif m := URL.fullmatch(word) or NAME.fullmatch(word):
             found.add(named(word, m[1].lower(), m[2], listed))
@@ -340,7 +342,7 @@ def left_out(listed, known, green, now):
     return left
 
 
-def read(words, but, deploy, said, now, answered=()):
+def read(words, but, deploy, said, now, answered=(), then=()):
     """What lands, what is asked first and what can't land. Raises ship.Fail when the answer or GitHub can't be read."""
     if not said.strip():
         raise ship.Fail("--said takes the user's own words: without them there is no yes")
@@ -348,11 +350,15 @@ def read(words, but, deploy, said, now, answered=()):
     if shown is None:
         raise ship.Fail("No list was shown in this session. Run: software-factory list")
     listed = {pr["url"]: {**pr, "row": row["n"], "section": row["section"]}
-              for row in shown for pr in row["prs"]}
+              for row in shown if row["section"] != "owed" for pr in row["prs"]}
+    for row, merged in ((row, row["prs"][0]) for row in shown if row["section"] == "owed"):
+        if {str(row["n"]), merged["ref"], merged["url"]}.intersection([*words, *but]):
+            raise ship.Fail(f"{merged['ref']} is merged already. Once its step is done: "
+                            f"software-factory done {row['n']}")
     one_by_one, out = chosen([word for word in words if word != "green"], listed), chosen(but, listed)
     green = chosen(["green"] if "green" in words else [], listed)
-    agreed, answered = chosen(deploy, listed), chosen(answered, listed)
-    for those, what in ((agreed, "deploy"), (answered, "question")):
+    agreed, answered, then = (chosen(those, listed) for those in (deploy, answered, then))
+    for those, what in ((agreed, "deploy"), (answered, "question"), (then, "step after the merge")):
         if stray := [pr["ref"] for url, pr in listed.items() if url in those - one_by_one - green]:
             raise ship.Fail(f"{words_for(stray)} is named for its {what}, but not to land")
 
@@ -371,10 +377,11 @@ def read(words, but, deploy, said, now, answered=()):
     others, sessions = list(check.open.values()), sets.sessions() if check.lands else {}
     lands = [Landing(url, name[url], known[url]["repo"], listed[url]["sha"],
                      tuple(other for other in check.lands[:place] if other in check.needs[url]),
-                     sets.at_work(known[url], others, sessions, now))
+                     sets.at_work(known[url], others, sessions, now),
+                     {step: url in then and step in listed[url]["then"] for step in known[url]["then"]})
              for place, url in enumerate(check.lands)]
-    noted = [{"url": landing.url, "sha": landing.sha, "after": landing.after, "holds": known[landing.url]["holds"]}
-             for landing in lands]
+    noted = [{"url": landing.url, "sha": landing.sha, "after": landing.after, "holds": known[landing.url]["holds"],
+              "then": [step for step, yes in landing.then.items() if yes]} for landing in lands]
     together = []
     for repo in dict.fromkeys(landing.repo for landing in lands):
         its = [one for one, landing in zip(noted, lands) if landing.repo == repo]
@@ -382,7 +389,7 @@ def read(words, but, deploy, said, now, answered=()):
     number = note({"at": now, "session": os.environ.get("CLAUDE_CODE_SESSION_ID", ""), "said": said, "lands": noted,
                    "deploys": [url for url in check.lands if url in agreed],
                    "asked": [url for url in wanted if url in check.asks]})
-    named_for = ([name[url] for url in wanted if url in those] for those in (wanted, agreed, answered))
+    named_for = ([name[url] for url in wanted if url in those] for those in (wanted, agreed, answered, then))
     return Answer(said, *named_for, lands, together,
                   [(name[url], ask) for url in wanted for ask in check.asks.get(url, ())],
                   [(name[url], check.cannot[url]) for url in wanted if url in check.cannot],
@@ -413,8 +420,8 @@ def by_reason(found):
 
 def text(answer):
     said = " ".join(answer.said.split())
-    more = "".join(f"; {what} {', '.join(refs)}" for what, refs in
-                   (("deploy", answer.deploy), ("answered", answer.answered)) if refs)
+    more = "".join(f"; {what} {', '.join(refs)}" for what, refs in (
+        ("deploy", answer.deploy), ("answered", answer.answered), ("then the steps of", answer.then)) if refs)
     lines = [f'Understood: land {", ".join(answer.yes) or "nothing"}{more}.   Your words: "{said}"']
     lines.append("Lands now, repos side by side:" if answer.lands else "Nothing lands now.")
     name = {landing.url: landing.ref for landing in answer.lands}
@@ -429,6 +436,8 @@ def text(answer):
                 steps.append(landing.ref + once)
         lines.append(f"  {repo}: {', then '.join(steps)}")
         lines += [f"    ({one.ref}: {one.at_work}; you named it all the same)" for one in its if one.at_work]
+        lines += [f"    ({one.ref}: after its merge {code(step)}, {'they agreed to it' if yes else 'still to do'})"
+                  for one in its for step, yes in one.then.items()]
     for heading, found in (("Asks you first:", answer.asks), ("Can't land now:", answer.cannot)):
         if found:
             lines += [heading, *(f"  {refs}  {why}" for why, refs in by_reason(found))]

@@ -252,7 +252,7 @@ def words(pr):
 def standing(urls):
     """{url: (the PR as GitHub has it, why it has not landed, or "")}, whoever wrote it and whenever it was merged."""
     stands = {}
-    for url, pr in my_prs.ask_for(urls, FIELDS).items():
+    for url, pr in {**dict.fromkeys(urls), **my_prs.ask_each(urls, FIELDS)}.items():
         if not pr:
             stands[url] = None, "GitHub does not show it"
             continue

@@ -18,11 +18,13 @@ from urllib.parse import quote
 
 import check
 import facts
+import lines
 import my_prs
 import names
 import settings
 import ship
 import yes
+from live import repo_of
 
 LOOKS, PAUSE = 30, 2   # how often, and how many seconds apart, GitHub is asked for what it does a moment later
 TRIES = 3              # how often pr-flow is started when it ends without a verdict
@@ -109,10 +111,6 @@ def stop(number, _):
         print("stopped. What has landed stays, and the same command goes on from here", flush=True)
     finally:   # also when the terminal that would show it is gone
         os._exit(128 + number)   # `exit` would wait for the other repos
-
-
-def repo_of(url):
-    return "/".join(url.split("/")[3:5])
 
 
 class Repo:
@@ -450,12 +448,29 @@ class Repo:
                 self.say(f"the branch {self.branch} could not be deleted: {e}")
 
 
+def say_owed(landed):
+    """Says what is still to do after these merges. Nothing does it because the text says so: they agreed to a step only
+    as the list showed it."""
+    try:
+        now = my_prs.ask_for([one["url"] for one in landed], "body") if landed else {}
+    except ship.Fail as e:
+        return print(f"what the merged ones still need could not be read ({e}): software-factory list")
+    for one in landed:
+        url = one["url"]
+        for step in lines.read(now[url]["body"], repo_of(url))["then"]:
+            go = "They agreed to it: do it now, as it stands here" if step in one.get("then", ()) else (
+                "Ask them before anybody does it")
+            print(f"after the merge of {names.ref(url)}: {lines.code(step)}. {go}. "
+                  f"Once it is done: software-factory done {repo_of(url)}#{number_of(url)}")
+
+
 def land(number):
     """Whether all that the yes covers has landed."""
     fine, said = check.pr_flow()
     if not fine:
         raise ship.Fail(said)
-    mine, left, ends = settings.load(), agreed(number), {}
+    lands, ends = agreed(number), {}
+    mine, left = settings.load(), lands
     while left:
         # One that lands after one of another repo goes in the next round. If a repo waited for another one during its
         # `turn`, two landings could wait for each other.
@@ -468,4 +483,5 @@ def land(number):
             for through in [*pool.map(lambda name: Repo(name, repos[name], ends, number, mine).run(), repos)]:
                 ends |= through
         left = [one for one in left if one["url"] not in ends]
+    say_owed([one for one in lands if not ends[one["url"]]])
     return not any(ends.values())

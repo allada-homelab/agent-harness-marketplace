@@ -54,7 +54,7 @@ def desk(load, world, monkeypatch, pr):
             d.github[p["url"]] = p
             entry = {"url": p["url"], "ref": p["ref"], "sha": p["headRefOid"], "deploys": [], "base": p["baseRefName"],
                      "brings": [], "draft": p["isDraft"], "approval": p["approval"], "at_work": "", "no_review": False,
-                     "asks": p["asks"], "holds": p["holds"], "ok": section == "merge"}
+                     "asks": p["asks"], "holds": p["holds"], "then": p["then"], "ok": section == "merge"}
             saved.append({**entry, **over})
         d.rows.append({"n": len(d.rows) + 1, "section": section, "prs": saved})
         return prs[0]
@@ -312,7 +312,7 @@ def test_a_merge_of_the_default_branch_is_no_change_and_the_note_still_names_the
     seen = p["headRefOid"]
     desk.push(p, commit("b1" * 20, title))
     assert lands(desk.say("1")) == ["hello#7"]
-    assert desk.noted()[-1]["lands"] == [{"url": url(7), "sha": seen, "after": [], "holds": []}]
+    assert desk.noted()[-1]["lands"] == [{"url": url(7), "sha": seen, "after": [], "holds": [], "then": []}]
 
 
 @pytest.mark.parametrize("title", [
@@ -454,6 +454,53 @@ def test_a_question_in_a_draft_is_asked_when_the_draft_is_named(desk):
     assert lands(desk.say("1", answered=["1"])) == ["hello#7"]
 
 
+# --- a step after its merge ---
+
+SEED = "Then: make seed"
+
+
+@pytest.mark.parametrize("what, then, agreed, told", [
+    (["1-3"], [], [], "still to do"), (["green"], ["1"], ["make seed"], "they agreed to it"),
+    (["1-3"], ["1-3"], ["make seed"], "they agreed to it")])
+def test_a_step_after_the_merge_stops_nothing_and_is_agreed_to_by_name(desk, what, then, agreed, told):
+    desk.rewrite(desk.pr(7), "")
+    desk.put("merge", desk.pr(7, body=SEED))
+    desk.put("merge", desk.pr(8))
+    desk.put("merge", desk.pr(3, NOTES))
+    assert lands(desk.say(*what, then=then)) == ["hello#7", "hello#8", "notes#3"]
+    assert f"    (hello#7: after its merge `make seed`, {told})\n" in desk.text
+    assert [one["then"] for one in desk.noted()[-1]["lands"]] == [agreed, [], []]
+
+
+def test_an_answer_covers_the_steps_of_all_that_it_names_in_a_stack(desk):
+    lower = desk.put("merge", desk.pr(7, body=SEED))
+    desk.put("merge", desk.pr(8, baseRefName=lower["headRefName"], onto="hello#7", body="Then: tell mona"))
+    assert lands(desk.say("1-2", then=["1"])) == ["hello#7", "hello#8"]
+    assert [one["then"] for one in desk.noted()[-1]["lands"]] == [["make seed"], []]
+
+
+def test_a_step_that_was_written_or_changed_after_the_list_is_not_agreed_to(desk):
+    seven = desk.put("merge", desk.pr(7, body=SEED))
+    desk.rewrite(seven, "Then: make seed && make clean")
+    assert lands(desk.say("1", then=["1"])) == ["hello#7"]
+    assert "(hello#7: after its merge `make seed && make clean`, still to do)" in desk.text
+    assert desk.noted()[-1]["lands"][0]["then"] == []
+
+
+def test_a_step_of_one_that_is_not_to_land_is_a_misread_answer(desk):
+    three(desk)
+    with pytest.raises(desk.refused, match="hello#8 is named for its step after the merge, but not to land"):
+        desk.say("1", then=["2"])
+
+
+@pytest.mark.parametrize("what", ["2", "hello#4"])
+def test_what_is_still_to_do_after_a_merge_does_not_land(desk, what):
+    desk.put("merge", desk.pr(7))
+    desk.rows.append({"n": 2, "section": "owed", "prs": [{"url": url(4), "ref": "hello#4", "step": "make seed"}]})
+    with pytest.raises(desk.refused, match="hello#4 is merged already. Once its step is done: software-factory done 2"):
+        desk.say(what)
+
+
 # --- one that its text puts after another ---
 
 def after(desk, upper, *lower):
@@ -580,8 +627,9 @@ def test_the_ones_brought_along_go_first_and_the_upper_one_waits_for_them(desk):
     desk.no_merge_commits()
     assert lands(desk.say("2-3")) == ["hello#7", "hello#8"]
     assert "\n  octocat/hello: hello#7, then hello#8 once hello#7 has landed\n" in desk.text
-    assert desk.noted()[-1]["lands"] == [{"url": url(7), "sha": lower["headRefOid"], "after": [], "holds": []},
-                                         {"url": url(8), "sha": upper["headRefOid"], "after": [url(7)], "holds": []}]
+    assert desk.noted()[-1]["lands"] == [
+        {"url": url(7), "sha": lower["headRefOid"], "after": [], "holds": [], "then": []},
+        {"url": url(8), "sha": upper["headRefOid"], "after": [url(7)], "holds": [], "then": []}]
 
 
 def test_each_of_a_chain_waits_for_all_below_it(desk):
@@ -931,8 +979,8 @@ def test_every_yes_is_noted(desk):
     desk.say("hello#8", said="and 8")
     assert desk.noted() == [
         {"at": 1798127000, "session": "here", "said": 'merge 1-3,\nand "deploy" 3',
-         "lands": [{"url": url(7), "sha": first["headRefOid"], "after": [], "holds": []},
-                   {"url": url(3, NOTES), "sha": third["headRefOid"], "after": [], "holds": []}],
+         "lands": [{"url": url(7), "sha": first["headRefOid"], "after": [], "holds": [], "then": []},
+                   {"url": url(3, NOTES), "sha": third["headRefOid"], "after": [], "holds": [], "then": []}],
          "deploys": [url(3, NOTES)], "asked": [url(8)]},
         {"at": 1798127000, "session": "here", "said": "and 8",
          "lands": [], "deploys": [], "asked": [url(8)]}]

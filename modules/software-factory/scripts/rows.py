@@ -11,11 +11,12 @@ from typing import NamedTuple
 
 import facts
 import my_prs
+import names
 import parts
 import sets
 import ship
 import tools
-from lines import asked, before, runs_first
+from lines import asked, before, code, runs_first
 from settings import fits, state
 
 SECTIONS = {
@@ -25,9 +26,11 @@ SECTIONS = {
     "fix": "To fix",
     "waits": "Waiting for checks or people",
     "left": "Left alone (not yours to work on, land one by naming it)",
+    "owed": "Still to do after a merge",
 }
 SAVED = ("url", "ref", "sha", "base", "deploys", "brings", "draft", "approval", "at_work", "no_review", "asks", "holds",
-         "ok")
+         "then", "ok")
+SAVED_OWED = ("url", "ref", "step")
 WEEK = 7 * 24 * 3600
 KEEP = 50
 
@@ -85,6 +88,7 @@ def marks(pr):
         found.append("your settings have a mistake about its repo")
     if pr["at_work"]:
         found.append(pr["at_work"])
+    found += [f"after its merge: {code(step)}" for step in pr["then"]]
     if pr["approval"]:
         found.append(f"first read {'; '.join(pr['approval'])}")
     return found
@@ -122,8 +126,9 @@ def in_order(shared):
     return done
 
 
-def build(prs, settings, open_sessions, now, old=False):
-    """The rows of `prs`, numbered through all sections. `old`: also those not pushed for a week."""
+def build(prs, settings, open_sessions, now, old=False, owed=()):
+    """The rows of `prs`, numbered through all sections. `old`: also those not pushed for a week. `owed`: the merged
+    ones with a step to do (owed.py), a row for each step."""
     rows, found = Rows(), {section: [] for section in SECTIONS}
     for pr in prs:
         if sets.hidden(pr, settings):
@@ -152,6 +157,10 @@ def build(prs, settings, open_sessions, now, old=False):
             shared.setdefault(pr["session"] or pr["url"], []).append(pr)
         for one in in_order(shared.values()) if section == "merge" else shared.values():
             rows.append(Row(len(rows) + 1, section, one))
+    repos = {names.PULL.match(pr["url"])[1] for pr in (*prs, *owed)}
+    for pr, step in ((pr, step) for pr in owed for step in pr["then"]):
+        rows.append(Row(len(rows) + 1, "owed", [{**pr, "ref": names.ref(pr["url"], repos), "step": step,
+                                                 "say": [code(step)], "marks": []}]))
     return rows
 
 
@@ -189,7 +198,7 @@ def text(rows, settings, now):
         f"- {m.text}{'' if m.repos or m.lands else '. Nothing lands until it is mended'}" for m in mistakes)])
     ] if mistakes else []
     ready = waiting(rows)
-    first = [count(rows.old + sum(len(row.prs) for row in rows), "open PR", "open PRs"),
+    first = [count(rows.old + sum(len(row.prs) for row in rows if row.section != "owed"), "open PR", "open PRs"),
              count(ready, "waits", "wait") + " only for your yes",
              f"{rows.hidden} hidden by your settings" if rows.hidden else "",
              time.strftime("read %H:%M", time.localtime(now))]
@@ -214,8 +223,9 @@ def place():
 def save(rows):
     """Saves the list for `yes`, in place of the session's last one."""
     place().parent.mkdir(parents=True, exist_ok=True)
-    place().write_text(json.dumps([{"n": row.n, "section": row.section, "prs": [{key: pr[key] for key in SAVED}
-                                                                               for pr in row.prs]} for row in rows], indent=1))
+    place().write_text(json.dumps([{"n": row.n, "section": row.section, "prs": [
+        {key: pr[key] for key in (SAVED_OWED if row.section == "owed" else SAVED)} for pr in row.prs]} for row in rows],
+        indent=1))
     for old in sorted(place().parent.iterdir(), key=os.path.getmtime)[:-KEEP]:
         old.unlink(missing_ok=True)
 

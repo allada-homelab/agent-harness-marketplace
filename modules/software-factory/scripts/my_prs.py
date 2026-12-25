@@ -42,14 +42,17 @@ UNSURE = "GitHub is still working out whether it can be merged"
 
 # Reading them
 
+def look_for(what, fields):
+    """{url: these fields of that PR} of those that the GitHub search `what` finds."""
+    pages = ship.read("api", "graphql", "--paginate", "--slurp", "-f", f"query={SEARCH.replace('FIELDS', fields)}",
+                      "-f", f"q=is:pr {what}")
+    return {pr["url"]: pr for page in pages for pr in page["data"]["search"]["nodes"]}
+
+
 def find(where):
     """Your open PRs that the GitHub search `where` finds."""
-    def ask(fields):
-        pages = ship.read("api", "graphql", "--paginate", "--slurp", "-f", f"query={SEARCH.replace('FIELDS', fields)}",
-                          "-f", f"q=is:pr is:open author:@me archived:false {where}")
-        return {pr["url"]: pr for page in pages for pr in page["data"]["search"]["nodes"]}
     with ThreadPoolExecutor() as pool:
-        first, *others = pool.map(ask, PARTS)
+        first, *others = pool.map(lambda fields: look_for(f"is:open author:@me archived:false {where}", fields), PARTS)
     # A PR that only some of them saw was opened or closed in between.
     urls = [url for url in first if all(url in part for part in others)]
     return [{key: value for part in (first, *others) for key, value in part[url].items()} for url in urls]
@@ -61,6 +64,18 @@ def ask_for(urls, fields):
                      for i, url in enumerate(urls))
     data = ship.read("api", "graphql", "-f", f"query={{{asked}}}")["data"]
     return {url: data[f"p{i}"] for i, url in enumerate(urls)}
+
+
+def ask_each(urls, fields):
+    """The same, without those that GitHub gives no answer for: one that the user may not see fails the question about
+    all of them."""
+    try:
+        return ask_for(urls, fields)
+    except ship.Fail:
+        if len(urls) == 1:
+            return {}
+    with ThreadPoolExecutor() as pool:
+        return {url: pr for one in pool.map(lambda url: ask_each([url], fields), urls) for url, pr in one.items()}
 
 
 def author_of(node):
