@@ -187,7 +187,7 @@ def approvals(queue, **now):
     queue.refresh(NOW)
     queue.github[21] = pull(**now)
     queue.refresh()
-    return queue.script.approvals()
+    return [*queue.script.approvals().values()]
 
 
 SAID = (f"approved by the user: app#21 Say hello (mona) {URL}21, open threads of theirs: 2, about: "
@@ -200,10 +200,10 @@ def test_an_approval_is_said_until_it_was_announced(queue):
     given = [review("octocat", state, RECENT) for state in ("CHANGES_REQUESTED", "APPROVED", "COMMENTED")]
     assert approvals(queue, reviews=given, threads=threads) == [SAID]
     queue.refresh()
-    assert queue.script.approvals() == [SAID]
+    assert queue.script.approvals() == {f"{URL}21": SAID}
     queue.script.main(["announced", f"{URL}21"])
     queue.refresh()
-    assert queue.script.approvals() == [] and queue.prs()[21]["announced"] is True
+    assert queue.script.approvals() == {} and queue.prs()[21]["announced"] is True
 
 
 @pytest.mark.parametrize("reviews", [
@@ -224,7 +224,7 @@ def test_an_approval_while_the_last_look_was_under_way(queue):
 def test_an_approval_from_before_it_was_on_the_list(queue):
     queue.github[21] = pull(reviews=[review("octocat", "APPROVED", OLD)])
     queue.ingest(21)
-    assert queue.script.approvals() == []
+    assert queue.script.approvals() == {}
 
 
 def test_nobody_is_told_where_the_step_is_left_out(queue):

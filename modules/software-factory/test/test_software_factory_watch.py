@@ -72,7 +72,7 @@ def desk(load, world, pr, monkeypatch, capsys):
     s = scripts
     d = SimpleNamespace(now=NOW, open=[pr(7, **ASKED), pr(8, **DRAFT)], gone={}, refused=(), down=False, err="",
                         then={}, waited=0, refreshed=[], awake=[], pr=pr, world=world, **vars(scripts),
-                        says={"reads": {}, "asks": {}, "live": {}, "rereviews": {}, "workers": {}, "approvals": [],
+                        says={"reads": {}, "asks": {}, "live": {}, "rereviews": {}, "workers": {}, "approvals": {},
                               "stalled": [], "start": {}, "refresh": None})
 
     def answer(name):
@@ -491,12 +491,13 @@ def test_every_source_is_heard_once_and_in_this_order(desk):
         stalled=[{"key": "hello#7", "title": "Say hello", "what": "red: test", "url": f"{HELLO}/7"},
                  {"key": "EX-7", "title": "seven", "what": "building", "url": ""}],
         start={"build": [{"key": "EX-1", "title": "one"}], "groom": [{"key": "EX-3", "title": "three"}]},
-        live={"hello#6": "live: hello#6 a fix"}, rereviews={"x h2": "pushed since the user's review: notes#5"},
+        live={"hello#6": "live: hello#6 a fix"}, approvals={"x": "approved by the user: notes#4"},
+        rereviews={"x h2": "pushed since the user's review: notes#5"},
         workers={"EX-12 1": "worker EX-12 returned", "EX-8 1": ""})
     assert desk.look() == [
         "reply about hello#7, in slack: hubot", "Suggest: EX-4", "Unclear: EX-3, EX-5",
         f"stalled: hello#7 Say hello: red: test {HELLO}/7", "stalled: EX-7 seven: building",
-        "start build: EX-1 one", "start groom: EX-3 three", "live: hello#6 a fix",
+        "start build: EX-1 one", "start groom: EX-3 three", "live: hello#6 a fix", "approved by the user: notes#4",
         "pushed since the user's review: notes#5", "worker EX-12 returned"]
     assert desk.look("--once") == LOOK
     desk.says["rereviews"] = {"x h3": "pushed since the user's review: notes#5"}
@@ -513,15 +514,16 @@ def test_what_is_over_and_comes_again_is_told_again(desk):
         assert desk.look("--once") == LOOK
 
 
-def test_an_approval_is_told_at_every_look_until_it_was_passed_on(desk):
+def test_an_approval_is_told_once_to_each_session(desk, monkeypatch):
+    """Until it is passed on, which may wait for the user's yes."""
     desk.look()
-    desk.says["approvals"] = ["approved by the user: notes#5"]
-    assert [desk.look(), desk.look()] == [["approved by the user: notes#5"]] * 2
-    desk.says["approvals"] = []
-    assert desk.look("--once") == LOOK
+    desk.says["approvals"] = {"x": "approved by the user: notes#5"}
+    assert [desk.look(), desk.look("--once")] == [["approved by the user: notes#5"], LOOK]
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "another")
+    assert [desk.look(), desk.look("--once")] == [["approved by the user: notes#5"], LOOK]
 
 
-@pytest.mark.parametrize("name", ["reads", "asks", "stalled", "live", "rereviews"])
+@pytest.mark.parametrize("name", ["reads", "asks", "stalled", "live", "approvals", "rereviews"])
 def test_a_source_that_fails_stops_nothing_and_repeats_nothing(desk, name):
     said = {"stalled": [{"key": "hello#7", "title": "t", "what": "w", "url": ""}]}.get(name, {"x": "a line"})
     desk.says[name] = said
@@ -613,7 +615,7 @@ def night(desk):
 def test_at_night_only_what_cannot_wait_wakes(night):
     night.open[1] = night.pr(8)
     night.paused(**{"EX-9": at("2026-12-17T20:00")})
-    night.says.update(reads={"said a": "reply from hubot"}, approvals=["approved by the user: notes#5"])
+    night.says.update(reads={"said a": "reply from hubot"}, approvals={"x": "approved by the user: notes#5"})
     assert night.look(wait=900) == []
     assert (night.now, night.awake[-2:]) == (at("2026-12-17T23:15"), [at("2026-12-17T21:59"), at("2026-12-17T23:00")])
     assert night.refreshed == []
@@ -640,7 +642,7 @@ def test_at_night_only_what_cannot_wait_wakes(night):
     lines = night.look()
     assert lines[0] == "morning"
     assert [line.split(":")[0] for line in lines[1:]] == [
-        "hello#8 Say hello", "hello#9 opened (ready)", "timer due", "reply from hubot"]
+        "hello#8 Say hello", "hello#9 opened (ready)", "timer due", "reply from hubot", "approved by the user"]
     night.now = at("2026-12-18T08:20")
     assert night.look() == [], "once a day"
     assert night.awake[-1] == at("2026-12-18T08:20"), "nobody reads while it is quiet"
@@ -687,12 +689,11 @@ def test_a_prompt_ends_the_quiet_wait_with_the_digest(night):
     """On a weekend, too."""
     night.now = at("2026-12-19T12:00")
     night.open[1] = night.pr(8)
-    night.says["approvals"] = ["approved by the user: notes#5"]
+    night.says["approvals"] = {"x": "approved by the user: notes#5"}
     night.then = {4 * MIN: night.typed}
     lines = night.look(wait=900)
     assert (lines[0], lines[1][:8], lines[2:]) == ("morning", "hello#8 ", ["approved by the user: notes#5"])
     assert night.now == at("2026-12-19T12:04")
-    night.says["approvals"] = []
     assert night.look() == []
 
 

@@ -58,5 +58,5 @@ message first (`slack_read_thread`, `message_ts: <ts>`): it may ask for more tha
 - **Threads that the user started there are open:** end the reply with ` (check <how many> comments before merge)`.
 
 What may go alone, at the top of this print, says whether you ask the user first. Afterwards run
-`software-factory reviews announced <url>`, also when Slack refused one of the two: until then the factory reports the
-approval again and again. Tell the user about a refusal; don't try again.
+`software-factory reviews announced <url>`, also when Slack refused one of the two: until then each new session hears of
+the approval once more. Tell the user about a refusal; don't try again.

@@ -137,12 +137,12 @@ def refresh(now):
 
 
 def approvals():
-    """A line for each approval of the user that has not been said where people had asked for it."""
+    """{address: line} for each approval of the user that has not been said where people had asked for it."""
     setup = settings.load()
-    return [f"approved by the user: {name} {e['title']} ({e['author']}) {url}, open threads of theirs: "
-            f"{e['approved']['comments']}, about: {json.dumps(e['about'])}. Do the step `ask`, then run "
-            f"`software-factory reviews announced {url}`"
-            for url, name, e in _named() if "approved" in e and "ask" not in setup.off(names.PULL.match(url)[1])]
+    return {url: f"approved by the user: {name} {e['title']} ({e['author']}) {url}, open threads of theirs: "
+                 f"{e['approved']['comments']}, about: {json.dumps(e['about'])}. Do the step `ask`, then run "
+                 f"`software-factory reviews announced {url}`"
+            for url, name, e in _named() if "approved" in e and "ask" not in setup.off(names.PULL.match(url)[1])}
 
 
 def rereviews():

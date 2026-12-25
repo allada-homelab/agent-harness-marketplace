@@ -14,10 +14,11 @@ that finishes an item and has merged also makes that item count as landed (items
 - `timer due:` a line of `## Timers` in user.md whose time has come, or a pause that is over;
 - `stalled:`, `start build:` and `start groom:` the sidebar's rows of these names;
 - what the parts found in trackers and chats (reads.py), what to ask the user about their items (items.py), what went
-  live or failed to (live.py), whose author pushed since the user's review (review_queue.py), and which worker returned,
-  stopped or waits (workers.py). `workers failing:` when that can't be read, because nothing else says it.
-A source that fails stops nothing, and what it said is not forgotten. Only an approval by the user (review_queue.py) is
-told at every look, until the session has passed it on.
+  live or failed to (live.py), what the user approved and whose author pushed since their review (review_queue.py), and
+  which worker returned, stopped or waits (workers.py). `workers failing:` when that can't be read, because nothing else
+  says it.
+A source that fails stops nothing, and what it said is not forgotten. An approval that was not passed on yet is told
+once to each new session.
 
 **Its files.** watch-state.json has the open PRs at the last look: {name: {"title", "url", "who", "action", "step",
 "draft", "decision", "approved", "approval", "tickets", "could_tie", "branch", "since"}}. When it was written is when
@@ -241,7 +242,8 @@ def found(now, awake):
     One with an empty line holds, but there is nothing to say."""
     out, silent = {}, set()
     for name, source in {"reads": lambda: reads.due(now, awake), "asks": lambda: asks(now), "owed": lambda: owed(now),
-                         "live": live.due, "rereviews": review_queue.rereviews, "workers": workers.due}.items():
+                         "live": live.due, "approvals": review_queue.approvals, "rereviews": review_queue.rereviews,
+                         "workers": workers.due}.items():
         try:
             lines = source()
         except Exception as e:   # whatever it is, the PRs are still watched
@@ -341,7 +343,7 @@ def watch(argv, once, parent, same):
     prev = by_url(store.load(state)) if state.exists() else None
     said = store.load(store.REPORTED())
     old = by_url(said["prs"]) if said.get("prs") is not None else prev
-    fired = set(said.get("timers", []))
+    fired = {i for i in said.get("timers", []) if same or not i.startswith("approvals ")}
     marks = {name: said[name] for name in ("quiet", "digest", "awake") if name in said}
     failures = 0
 
@@ -374,11 +376,9 @@ def watch(argv, once, parent, same):
         if woke:
             marks["awake"] = now
         polled = now
-        approved = []
         if not hushing:
             try:
                 review_queue.refresh(now)
-                approved = review_queue.approvals()
             except Exception as e:   # neither this nor the next may stop the watch on the user's own PRs
                 print(f"watch: the reviews could not be looked at: {e!r}", file=sys.stderr)
             try:
@@ -418,7 +418,7 @@ def watch(argv, once, parent, same):
             due = [i for i in due if i in clock or i.startswith("workers ")]
             untold |= {url for url in pending if not wakes_at_night(before.get(url), after.get(url))}
         fired |= set(due)
-        told += [*(line for url, line in pending.items() if url not in untold), *(holds[i] for i in due), *approved]
+        told += [*(line for url, line in pending.items() if url not in untold), *(holds[i] for i in due)]
         if once and not hushing and not told:
             told = [f"nothing new ({len(after)} open PRs)"]
         if new is not None:   # what the next look compares with, also after a move that woke nobody
