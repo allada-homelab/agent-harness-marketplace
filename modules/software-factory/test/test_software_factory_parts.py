@@ -323,13 +323,14 @@ def test_a_live_check_says_of_each_merged_pull_request_whether_it_runs(desk):
     folder = desk.write("runs", toml=LIVE)
     (folder / "says.json").write_text(json.dumps({"keep": {"seen": 1}, "live": [
         {"pr": PULL, "state": "failed", "say": "the deploy\nbroke"}, {"pr": PULL[:-1] + "8", "state": "running"}]}))
-    part, = desk.parts.active(desk.settings("runs"))
+    part, = desk.parts.active(desk.settings("runs", more='[part.runs]\nstep = "Look"\n'))
     merged = [{"pr": PULL, "sha": "a7" * 20, "at": 1798120000, "files": ["hello.py"]}]
     answer = desk.parts.ask_live(part, merged, {"seen": 0}, 1798127000.5)
     assert answer == {"live": [{"pr": PULL, "state": "failed", "say": "the deploy broke"}], "keep": {"seen": 1},
                       "said": "", "left_out": {PULL[:-1] + "8": 'its `state` is "running"'}}
     assert json.loads((folder / "told.json").read_text())["ask"] == {
-        "contract": 1, "now": 1798127000, "merged": merged, "keep": {"seen": 0}, "answers": []}
+        "contract": 1, "now": 1798127000, "settings": {"step": "Look"}, "merged": merged, "keep": {"seen": 0},
+        "answers": []}
 
 
 def test_a_part_without_a_live_check_says_so(desk):

@@ -268,12 +268,12 @@ def _shown(value):
 # One round
 
 def step(part, ask):
-    """One round of a part's reader. `ask`: {"now", "me", "repos", "known", "prs", "keep", "answers"}, to which this
-    adds the part's own settings. Gives {"calls"}, the finished answer, or {"error"}.
+    """One round of a part's reader. `ask`: {"now", "me", "repos", "known", "prs", "keep", "answers"}. Gives {"calls"},
+    the finished answer, or {"error"}.
 
     A finished answer has the lists that part.toml names under `gives`, `whole`, `said` and `keep`, and `left_out`:
     {key or id of an entry that can't be used: why}. Each item has the `closes` line of its part."""
-    answer = _round(part, "read", {**ask, "settings": part.settings})
+    answer = _round(part, "read", ask)
     for item in answer.get("items", ()):
         item["closes"] = part.toml["read"].get("closes", "Closes {key}")
     return answer
@@ -289,7 +289,7 @@ def _round(part, what, ask):
     try:
         if what not in part.toml:
             raise ship.Fail(f"the part {part.name} has no {SPEAKS[what]}")
-        said = _run(part, what, {"contract": CONTRACT, **ask})
+        said = _run(part, what, {"contract": CONTRACT, "settings": part.settings, **ask})
         if "error" in said:
             raise ship.Fail(text(said["error"]) or f"its {SPEAKS[what]} names an error without words")
         if "calls" in said:

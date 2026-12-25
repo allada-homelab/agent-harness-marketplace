@@ -105,9 +105,9 @@ can.
 
 ## The live check
 
-It is given `{"contract", "now", "merged", "keep", "answers"}`. `merged` holds the user's merged pull requests that are to be
-looked at: `pr`; `sha`, the commit that brought it into the default branch; `at`, when, in seconds; `files`, its first 100 files. It
-prints:
+It is given `{"contract", "now", "settings", "merged", "keep", "answers"}`, of which `settings` and `keep` are as for a
+reader. `merged` holds the user's merged pull requests that are to be looked at: `pr`; `sha`, the commit that brought it
+into the default branch; `at`, when, in seconds; `files`, its first 100 files. It prints:
 
 ```json
 {"live": [{"pr": "https://github.com/octocat/hello/pull/7", "state": "waiting", "say": "the deploy runs"}], "keep": {}}

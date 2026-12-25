@@ -316,7 +316,7 @@ def test_the_check_is_told_what_landed_where_and_what_it_kept(factory, hub):
     factory.poll()
     factory.poll()
     first, second = factory.asked()
-    assert first == {"contract": 1, "now": hub.now, "keep": {}, "answers": [], "merged": [
+    assert first == {"contract": 1, "now": hub.now, "settings": {}, "keep": {}, "answers": [], "merged": [
         {"pr": url(1), "sha": sha, "at": hub.now - HOUR, "files": ["app/a.py", "docs/b.md"]}]}
     assert second == {**first, "keep": {"looks": 1}}
 
