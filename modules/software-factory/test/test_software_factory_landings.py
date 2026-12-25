@@ -21,6 +21,17 @@ def written(login, body, kind="User", **more):
             "submittedAt": "2026-12-24T11:00:00Z", **more}
 
 
+OBJECTION = written("mona", "Please don't merge this before Monday, it breaks our import.")
+ANSWER = written("octocat", "Not acting: out of scope of EX-1. @mona", createdAt="2026-12-24T12:00:00Z")
+FROM_MONA = '@mona: "Please don\'t merge this before Monday, it breaks our import."'
+
+
+def threads(*comments):
+    """hello#7 with one review thread of these comments."""
+    return {"reviewThreads": {"pageInfo": {"hasNextPage": False}, "nodes": [
+        {"isResolved": True, "isOutdated": False, "comments": {"nodes": [*comments]}}]}}
+
+
 def commit(oid, title, author="Octo Cat"):
     return {"commit": {"oid": oid, "committedDate": "2026-12-24T11:00:00Z", "messageHeadline": title,
                        "author": {"name": author}, "parents": {"totalCount": 1}}}
@@ -35,18 +46,23 @@ def later(title, author="Octo Cat"):
 @pytest.fixture
 def desk(load, world, pr, monkeypatch, capsys):
     """`lands(…)`: {name: the words that let it land}, with one thing changed: `pr` and `item` are fields of hello#7 and
-    of EX-1, `one` of the set, `worker` of its worker (False: there is none), `packet` the commit handed back."""
-    names = ("alone", "asked", "store", "items", "my_prs", "workers", "yes", "ship", "cli")
+    of EX-1, `one` of the set, `worker` of its worker (False: there is none), whose last report was read unless
+    `unread`, `packet` the commit handed back, `claims` those that switchboard knows. `again()` asks once more, and
+    `held()` gives why hello#7 waits."""
+    names = ("alone", "asked", "store", "items", "my_prs", "workers", "yes", "ship", "cli", "tools")
     s = SimpleNamespace(**{name: load(name) for name in names})
     world.state.mkdir()
-    d = SimpleNamespace(now=world.now, open=[], world=world, **vars(s))
+    d = SimpleNamespace(now=world.now, open=[], world=world, turn=s.workers.turn, **vars(s))
     monkeypatch.setattr(s.my_prs, "search", lambda settings: d.open)
     monkeypatch.setattr(s.my_prs, "reread", lambda urls: {one["url"]: one for one in d.open if one["url"] in urls})
     monkeypatch.setattr(s.workers, "workers", lambda: d.workers)
+    monkeypatch.setattr(s.tools, "claims", lambda now: d.claims)
+    monkeypatch.setattr(s.ship, "review_threads", lambda pr, comments: pr["reviewThreads"]["nodes"])
     for module in (s.alone, s.yes):
         monkeypatch.setattr(module, "time", SimpleNamespace(time=lambda: d.now), raising=False)
 
-    def set_up(pr_=None, item=None, one=None, worker=None, packet=f"{7:040x}", settings="", read=0, others=()):
+    def set_up(pr_=None, item=None, one=None, worker=None, packet=f"{7:040x}", settings="", read=0, others=(),
+               unread=False, claims=None):
         world.settings(user=f"version = 1\n{settings}", account='version = 1\n[on]\nparts = ["linear"]\n')
         s.store.save(s.store.ITEMS(), {**s.items.BEFORE, "written_at": s.items.iso(world.now - read), "tickets": {
             "EX-1": picked(part="linear", **(item or {})), "EX-9": picked(part="linear")}})
@@ -56,20 +72,29 @@ def desk(load, world, pr, monkeypatch, capsys):
                        "items": ["EX-1", "EX-2"], **(one or {})})
         s.store.save(s.store.PACKETS(), {URL: packet} if packet else {})
         its = {"key": "EX-1", "id": "w1", "state": "done", "status": "idle", "at": "m", "error": "", "resets": 0}
-        d.workers = [] if worker is False else [{**its, **(worker or {})}]
+        d.workers, d.claims = [] if worker is False else [{**its, **(worker or {})}], claims or {}
+        s.store.save(s.store.READ(), {} if unread else {one["key"]: s.workers.turn(one) for one in d.workers})
         d.open = [pr(7, **{"body": "Fixes EX-1", "isDraft": True, **(pr_ or {})}), *others]
 
     def lands(**changed):
         set_up(**{"pr_" if name == "pr" else name: value for name, value in changed.items()})
-        found = s.alone.landings(d.open, d.settings(), d.now)
+        return again()
+
+    def again():
+        found, _ = s.alone.landings(d.open, d.settings(), d.now)
         return {one["ref"]: found[one["url"]].said for one in d.open if one["url"] in found}
+
+    def held():
+        found, held = s.alone.landings(d.open, d.settings(), d.now)
+        assert URL not in found
+        return held[URL].why
 
     def run(*argv):
         capsys.readouterr()
         s.alone.main(argv)
         return capsys.readouterr().out.splitlines()
 
-    d.lands, d.run, d.set_up, d.settings = lands, run, set_up, load("settings").load
+    d.lands, d.again, d.held, d.run, d.set_up, d.settings = lands, again, held, run, set_up, load("settings").load
     return d
 
 
@@ -130,24 +155,133 @@ def test_what_does_not_come_out_of_the_set_as_agreed_waits(desk, changed):
     assert desk.lands(**changed) == {}
 
 
+# ---- what somebody wrote on it
+
+BY_A_RULE = {"settings": RULE, "one": {"items": ["EX-2"]}}
+
+
+@pytest.mark.parametrize("way", [{}, BY_A_RULE], ids=["by a set", "by a rule"])
+@pytest.mark.parametrize("wrote, held", [
+    ({"comments": [OBJECTION, ANSWER]}, FROM_MONA),
+    ({"reviews": [{**OBJECTION, "state": "COMMENTED"}], "comments": [ANSWER]}, FROM_MONA),
+    (threads(OBJECTION, ANSWER), FROM_MONA),
+    ({"comments": [written("mona", "Not acting: ask Hubot first."), ANSWER]}, '@mona: "Not acting: ask Hubot first."'),
+    ({"comments": [written("octocat", "Not like this: keep the old name.")]},
+     'what you wrote: "Not like this: keep the old name."'),
+    (threads(written("octocat", "Keep the old name here.")), 'what you wrote: "Keep the old name here."'),
+], ids=["a comment", "a review", "a thread", "like an agent", "the user's comment", "the user's thread"])
+def test_what_a_person_wrote_holds_it_whoever_answered(desk, way, wrote, held):
+    way = {**way, "pr": {"isDraft": not way, **wrote}}
+    assert desk.lands(**way) == {}
+    assert desk.held() == f"first read {held}"
+
+
+@pytest.mark.parametrize("wrote", [
+    written("octocat", "Fixed in 1234567"), written("octocat", "@reviewer"),
+    written("review-bot", "Looks risky.", "Bot"), written("hubot", "Coverage fell."),
+    written("mona", "<!-- reviewer --> Two findings.")],
+    ids=["a worker's answer", "a call of a bot", "a bot", "a program", "a bot in a person's name"])
+def test_what_a_program_wrote_holds_nothing(desk, wrote):
+    told = ('[repo."octocat/hello"]\nno_reply = ["hubot"]\n'
+            'bots = {"reviewer" = {by = "mona", starts = "<!-- reviewer", call = "@reviewer"}}\n')
+    assert desk.lands(settings=told, pr={"comments": [wrote, {**ANSWER, "body": "Fixed in 1234567 @mona"}]}) == LANDS
+
+
+@pytest.mark.parametrize("at, then", [("2026-12-24T12:00:00Z", LANDS), ("2026-12-24T10:30:00Z", {})],
+                         ids=["after it", "before it"])
+def test_their_own_approval_settles_what_a_person_wrote(desk, at, then):
+    approves = {**written("mona", "", state="APPROVED"), "submittedAt": at}
+    assert desk.lands(pr={"comments": [OBJECTION, ANSWER], "reviews": [approves]}) == then
+
+
+@pytest.mark.parametrize("hour, then", [(12, LANDS), (10, {})], ids=["after it", "before it"])
+def test_a_yes_of_the_user_that_names_it_settles_what_was_written_before(desk, hour, then):
+    desk.set_up(pr_={"comments": [OBJECTION, ANSWER]})
+    desk.yes.note({"at": NINE + (hour - 9) * HOUR, "said": "land hello#7", "lands": [], "asked": [URL]})
+    assert desk.again() == then
+
+
+def test_what_lands_without_asking_is_no_yes_of_the_user(desk):
+    desk.set_up()
+    desk.run()   # it lists hello#7, with a note for `land`
+    desk.open[0]["comments"] = [OBJECTION, ANSWER]
+    assert desk.again() == {}
+
+
+# ---- its worker, and what the main session holds back
+
+@pytest.mark.parametrize("way", [{}, {**BY_A_RULE, "pr": {"isDraft": False}}], ids=["by a set", "by a rule"])
+@pytest.mark.parametrize("worker, why", [
+    ({"worker": {"status": "busy", "state": "working"}}, "its worker EX-1 is not back: working"),
+    ({"worker": {"error": "Overloaded"}}, "its worker EX-1 is not back: stopped (Overloaded)"),
+    ({"unread": True}, "nobody has read yet what its worker EX-1 said last"),
+    ({"claims": {"ticket:EX-1": {"alive": True, "purpose": "factory: question · the old files too?"}}},
+     "its worker EX-1 asks you something"),
+], ids=["it works", "it broke off", "not read", "a question"])
+def test_it_waits_until_its_worker_is_back_and_was_heard(desk, way, worker, why):
+    assert desk.lands(**way, **worker) == {}
+    assert desk.held() == why
+
+
+@pytest.mark.parametrize("line", [
+    "EX-1: migrate the old files too?", f"Migrate the old files too? | {URL}", "hello#7 migrate the old files too?"])
+def test_a_question_that_still_waits_on_the_user_holds_it(desk, line):
+    desk.set_up()
+    desk.store.USER().write_text(f"## Waiting on you\n\n- {line} (since 2026-12-24)\n")
+    assert desk.again() == {}
+    assert desk.held().lower() == 'you have not answered yet: "migrate the old files too?"'
+
+
+def test_so_does_one_whose_words_only_name_the_item(desk):
+    desk.set_up()
+    desk.store.USER().write_text("## Waiting on you\n\n- Which color for EX-1?\n")
+    assert desk.held() == 'you have not answered yet: "Which color for EX-1?"'
+
+
+def test_it_waits_for_the_workers_of_both_its_items(desk):
+    assert desk.lands(pr={"body": "Fixes EX-1\n\nFixes EX-9"}, one={"items": ["EX-1", "EX-9"]}) == LANDS
+    desk.workers.append({**desk.workers[0], "key": "EX-9", "status": "busy"})
+    assert desk.again() == {}
+    desk.workers[1]["status"] = "idle"
+    desk.store.save(desk.store.READ(), {one["key"]: desk.turn(one) for one in desk.workers})
+    assert desk.again() == LANDS
+
+
+@pytest.mark.parametrize("way", [{}, {**BY_A_RULE, "pr_": {"isDraft": False}}], ids=["by a set", "by a rule"])
+def test_one_that_the_main_session_leaves_to_the_user_waits_until_its_next_commit(desk, way):
+    desk.set_up(**way)
+    said = desk.run("--leave", "hello#7", "It loosens a guard, which their rule leaves out")
+    assert said == [f"hello#7 waits for the user with this reason, until it has a new commit: {URL}"]
+    assert desk.again() == {}
+    assert desk.held() == "first read why it did not land by itself: It loosens a guard, which their rule leaves out"
+    desk.open[0].update(later("Merge branch 'main' into feat/7"))
+    assert desk.again() != {}
+
+
+def test_only_an_open_pull_request_can_be_left_to_the_user(desk):
+    desk.set_up()
+    with pytest.raises(desk.ship.Fail, match="hello#8 is no open pull request of yours"):
+        desk.run("--leave", "hello#8", "why")
+
+
 def test_nothing_lands_for_a_set_that_they_ended(desk):
     desk.set_up()
     desk.asked.end("notes", desk.now)
-    assert desk.alone.landings(desk.open, desk.settings(), desk.now) == {}
+    assert desk.again() == {}
 
 
 @pytest.mark.parametrize("paused", ["EX-1", "hello#7", "octocat/hello#7"])
 def test_what_is_paused_waits(desk, paused):
     desk.set_up()
     desk.store.save(desk.store.PAUSES(), {paused: {"status": "paused", "until": desk.now + HOUR, "note": "", "set": 1}})
-    assert desk.alone.landings(desk.open, desk.settings(), desk.now) == {}
+    assert desk.again() == {}
 
 
 @pytest.mark.parametrize("line", ["- EX-1 say hello [hold]", "- hello#7 [hold]", "- hello#7 [hold until May]"])
 def test_what_is_on_hold_waits(desk, line):
     desk.set_up()
     desk.store.USER().write_text(f"## Focus order\n\n{line}\n")
-    assert desk.alone.landings(desk.open, desk.settings(), desk.now) == {}
+    assert desk.again() == {}
 
 
 def test_one_that_brings_another_along_waits(desk, pr):
@@ -161,6 +295,12 @@ def test_one_that_brings_another_along_waits(desk, pr):
 def test_a_rule_lands_a_green_one_that_has_nothing_to_do_with_a_set(desk):
     assert desk.lands(settings=RULE, pr={"body": "Tidy up", "isDraft": False}) == BY_RULE
     assert desk.lands(pr={"body": "Tidy up", "isDraft": False}) == {}
+
+
+def test_a_rule_for_some_files_lands_nothing_whose_files_could_not_be_read(desk):
+    only = RULE + 'only = ["docs/"]\n'
+    assert desk.lands(settings=only, pr={"body": "Tidy up", "isDraft": False, "paths": ["docs/a.md"]}) == BY_RULE
+    assert desk.lands(settings=only, pr={"body": "Tidy up", "isDraft": False, "paths": None}) == {}
 
 
 def test_a_draft_waits_whatever_a_rule_says(desk):

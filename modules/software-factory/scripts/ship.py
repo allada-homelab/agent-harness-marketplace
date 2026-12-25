@@ -5,6 +5,7 @@ import json
 import os
 import re
 import subprocess
+from datetime import datetime
 
 TESTS = r"(^|/)(tests?|__tests__)/|(^|/)test_[^/]*$|_test\.[^/]*$|\.(spec|test|stories)\.[^/]*$"
 PROSE = r"(^|/)\.wiki/|\.md$"
@@ -24,7 +25,7 @@ TOO_OLD = f"your `gh` is too old, {GH[0]}.{GH[1]} or newer is needed: see https:
 RUN_ID = re.compile(r"/actions/runs/(\d+)")
 THREADS = """query($owner:String!,$name:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$name){
 pullRequest(number:$number){reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor}
-nodes{isResolved isOutdated comments(last:1){nodes{author{login} body url}}}}}}}"""
+nodes{isResolved isOutdated comments(last:1){nodes{author{__typename login} body url createdAt}}}}}}}"""
 # What to do about a failed call, by what gh says; the first that fits.
 ADVICE = (("rate limit", "GitHub's limit is used up; it lets you read again within the hour"),
           ("auth login|Bad credentials", "run `gh auth login`"),
@@ -149,11 +150,11 @@ def checks(pr, facts):
 
 # What people wrote
 
-def review_threads(pr):
-    """Every review thread of the PR, for one with more than a search gives."""
+def review_threads(pr, comments="last:1"):
+    """Every review thread of the PR, for one with more than a search gives, and which comments of each."""
     owner, name = pr["repo"].split("/")
     pages = read("api", "graphql", "--paginate", "--slurp", "-f", f"owner={owner}", "-f", f"name={name}",
-                 "-F", f"number={pr['number']}", "-f", f"query={THREADS}")
+                 "-F", f"number={pr['number']}", "-f", f"query={THREADS.replace('last:1', comments)}")
     return [node for page in pages for node in page["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"]]
 
 
@@ -190,13 +191,18 @@ def against(pr):
     return [f"@{login}" for login, r in verdicts.items() if r["state"] == "CHANGES_REQUESTED"]
 
 
+def quoted(who, text):
+    """`@mona: "<their first words>"`, on one line that also fits into a table."""
+    text = " ".join(text.split()).replace("|", "/")
+    return f'{who}: "{text if len(text) <= 120 else f"{text[:119]}…"}"'
+
+
 def approval_notes(pr):
     """What people wrote in their last approval, each as `@login: "<text>"`: an approval owes no reply, so an ask inside
     one shows nowhere else. Leaves out a bare "lgtm" and one already replied to."""
-    notes = {login: " ".join(r["body"].split()).replace("|", "/") for login, r in approvals(pr).items()
-             if r["author"]["__typename"] != "Bot" and not replied(pr, login, r["submittedAt"])}
-    return [f'@{login}: "{text if len(text) <= 120 else f"{text[:119]}…"}"' for login, text in notes.items()
-            if re.search(r"\w", re.sub("lgtm", "", text, flags=re.I))]
+    return [quoted(f"@{login}", r["body"]) for login, r in approvals(pr).items()
+            if r["author"]["__typename"] != "Bot" and not replied(pr, login, r["submittedAt"])
+            and re.search(r"\w", re.sub("lgtm", "", r["body"], flags=re.I))]
 
 
 def unanswered_top_level(pr, facts):
@@ -215,6 +221,31 @@ def unanswered_top_level(pr, facts):
         if approved.get(login, "") <= at and not replied(pr, login, at):
             owed.append(f"@{login}")
     return list(dict.fromkeys(owed))
+
+
+def spoken(pr, facts, since):
+    """What people wrote on the PR that no answer of an agent settles, each as `@mona: "<their first words>"`. Only
+    their own later approval does, or a yes in which the user named the PR (`since`: when they last did). An agent
+    writes from the account of the PR's author too: what stands there is the user's word, unless it begins as an
+    agent's answers do or is the call of a bot."""
+    approved, bots = approvals(pr), facts["bots"].values()
+    calls = [bot["call"] for bot in bots if "call" in bot]
+    said = [(r, r["submittedAt"]) for r in pr["reviews"] if r["state"] not in ("APPROVED", "PENDING")]
+    said += [(c, c["createdAt"]) for c in pr["comments"]]
+    if pr["reviewThreads"]["nodes"]:   # a search gives the last comment of each
+        said += [(c, c["createdAt"]) for t in review_threads(pr, "first:100") for c in t["comments"]["nodes"]]
+    found = []
+    for one, at in sorted(said, key=lambda each: each[1]):
+        text, by = one["body"].strip(), one["author"] or {"__typename": "User", "login": "ghost"}
+        login, own = by["login"], by["login"] == pr["author"]["login"]
+        if (not text or by["__typename"] == "Bot" or login in facts["no_reply"]
+                or any(login == bot["by"] and text.startswith(bot.get("starts", "")) for bot in bots)
+                or own and (text.startswith(REPLIED) or text in calls)
+                or login in approved and approved[login]["submittedAt"] > at
+                or datetime.fromisoformat(at).timestamp() <= since):
+            continue
+        found.append(quoted("what you wrote" if own else f"@{login}", text))
+    return found
 
 
 def asks_review(pr, facts):

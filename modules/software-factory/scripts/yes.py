@@ -406,6 +406,13 @@ def notes():
     return settings.state() / "yes.jsonl"
 
 
+def last_named(url):
+    """When the user last named this PR in a yes, whether it could land then or not; 0 when they never did."""
+    lines = notes().read_text(encoding="utf-8").splitlines() if notes().exists() else []
+    return max((yes["at"] for yes in map(json.loads, lines) if not yes.get("alone")
+                and url in (*(one["url"] for one in yes["lands"]), *yes["asked"])), default=0)
+
+
 def note(yes):
     """Writes it down and returns its number: its line in the file, which only grows."""
     with open(notes(), "ab+") as f:

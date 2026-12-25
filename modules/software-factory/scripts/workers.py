@@ -115,21 +115,22 @@ def transcripts(session):
             for path in (config / "projects").glob(f"*/{session}.jsonl")]
 
 
+def reopen(key):
+    """Takes back that the pull requests of this worker are finished: it is told something new."""
+    its = {pr["url"] for name, pr in store.load(store.WATCH()).items()
+           if key in (name, *pr["tickets"], *names.asks(pr["branch"]))}
+    packets = store.load(store.PACKETS())
+    store.save(store.PACKETS(), {url: commit for url, commit in packets.items() if url not in its})
+
+
 def on(key):
     """The workers of an item, a pull request or an ask."""
-    return [w for w in workers() if w["key"] in (key, *asks(branch(key)))]
+    return [w for w in workers() if w["key"] in (key, *names.asks(branch(key)))]
 
 
 def branch(key):
     """That of a pull request which the watcher has seen, else ""."""
     return store.load(store.WATCH()).get(key, {}).get("branch", "")
-
-
-def asks(branch):
-    """The names that an ask with this branch may have: `pr-flow start dark-mode` makes `feat/dark-mode`, and
-    `fix-login` is `fix/login`."""
-    name = branch.replace("/", "-")
-    return name, name.removeprefix("feat-")
 
 
 def the(key):
@@ -285,7 +286,7 @@ def is_own(tree, key):
     if said.partition("\n")[0].strip() == f"Ticket: {key}":
         return True
     its = subprocess.run(["git", "-C", tree, "branch", "--show-current"], capture_output=True, text=True).stdout.strip()
-    return its != "" and (its == branch(key) or key in asks(its))
+    return its != "" and (its == branch(key) or key in names.asks(its))
 
 
 def worktrees(w):
@@ -356,6 +357,7 @@ def start(key, title, brief):
     claim = tools.claim(f"{'pr' if is_pr else 'ticket'}:{key}", f"factory: 3 build · {title}")
     first = FIRST.format(about=f"--repo {shlex.quote(repo)} {about}", claim=claim)
     prompt = "\n\n".join((LEAD.format(key=key, title=title), first, brief))
+    reopen(key)
     return begun(claude("--bg", "--name", NAME + key, "--model", "opus", "--settings", own_settings(), prompt,
                         cwd=clone))
 
@@ -383,6 +385,7 @@ def own_settings():
 def tell(w, message):
     pauses.refuse()
     halt(w)
+    reopen(w["key"])
     prompt = LEAD.format(key=w["key"], title="next turn") + "\n\n" + message
     if (new := begun(claude("--resume", w["sessionId"], "--bg", prompt, cwd=w["cwd"]))) != w["id"]:
         claude("stop", new)

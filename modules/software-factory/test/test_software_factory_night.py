@@ -92,7 +92,8 @@ class Night:
         self.github, self.world, self.capsys, self.env = github, world, capsys, monkeypatch
         self.watch, self.store, self.reads = load("watch"), load("store"), load("reads")
         self.bin, self.tracker = world.tmp / "bin", world.config / "parts" / "tracker"
-        self.items, self.started, self.most, self.crashes_at, self.last_read = {}, [], 0, "", 0
+        self.items, self.started, self.heard = {}, [], []
+        self.most, self.crashes_at, self.last_read = 0, "", 0
 
         self.clock = world.tmp / "clock" / "now"
         self.clock.parent.mkdir()
@@ -212,7 +213,11 @@ class Night:
         return shown
 
     def wake(self):
-        """Starts what may start now, and lands what may land without asking."""
+        """Reads what its builders said, starts what may start now, and lands what may land without asking."""
+        for one in json.loads((self.bin / "builders.json").read_text()):
+            if one["status"] == "idle" and one["name"] not in self.heard:
+                self.run("report", one["name"].split()[1])
+                self.heard.append(one["name"])
         for row in json.loads("\n".join(self.run("sidebar")))["start"]["build"]:
             key, repo, brief = row["key"], self.items[row["key"]]["repo"], self.world.tmp / "brief"
             brief.write_text(f"Work: {row['title']}\nRepo: {repo}, clone: {self.world.tmp}/code/{repo[8:]}\n")

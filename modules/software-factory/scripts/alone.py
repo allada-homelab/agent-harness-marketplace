@@ -3,13 +3,15 @@ told a set (asked.py) to do. Some pull requests wait for their yes whatever thes
 
 `software-factory alone` lists each pull request that may land now without another question, by whose words, and writes
 the note by which `software-factory land` lands it. The main session reads those words beside the change first: they may
-hold an exception that no command can tell. `land` asks here again before it goes on (`still`)."""
+hold an exception that no command can tell, and then `--leave` gives it back to the user. `land` asks here again before
+it goes on (`still`)."""
 import argparse
 import json
 import os
 import re
 import time
 from datetime import datetime
+from functools import cache
 from pathlib import PurePosixPath
 from typing import NamedTuple
 
@@ -24,7 +26,9 @@ import rows
 import sets
 import settings
 import ship
+import sidebar
 import store
+import tools
 import workers
 import yes
 
@@ -45,31 +49,51 @@ class Landing(NamedTuple):
     sha: str    # the commit that these words are about
 
 
-def may(do, what, mine, its, asked_for=""):
+class Held(NamedTuple):
+    why: str         # what it waits for, in words
+    read: str        # what the user has to read before they say yes, or "" when it waits for something else
+    finished: bool   # whether it is the finished work of a set
+
+
+def may(do, what, mine, its):
     """The user's own sentence that lets `do` happen without asking, or "" when it waits for their yes.
 
     `what`: for "land" and "repair" one of the user's pull requests as `rows.look` gives it, because what the list
     says about it counts here too; for the others anything with its `repo`. `mine` are the settings, `its` what
-    `facts.of` says of that repo. `asked_for`: for "land", their words for the set whose finished work this is; they
-    stand in for a rule, and cover a finished draft too, but none of GUARDS: that could widen what happens alone
-    later. That a pull request is paused or on hold is among its marks; for "file" and the like the caller has to see
-    to that. Claude reads the sentence beside the change: it may hold an exception."""
-    repo = what["repo"]
+    `facts.of` says of that repo. That a pull request is paused or on hold is among its marks; for "file" and the like
+    the caller has to see to that. Claude reads the sentence beside the change: it may hold an exception."""
+    return "" if against(do, what, mine, its) else rule_for(do, what, mine)
+
+
+def rule_for(do, what, mine):
+    return next((rule.said for rule in mine.alone if rule.do == do and settings.fits(what["repo"], rule.repos)
+                 and (do != "land" or within(rule, what["paths"]))), "")
+
+
+def against(do, what, mine, its, of_a_set=False):
+    """What keeps `do` from happening without asking although a rule or a set covers it, or "". The finished work
+    `of_a_set` may be a draft still, but may touch none of GUARDS: that could widen what happens alone later."""
     # Nobody knows what a line with a mistake should have said.
-    if settings.about(repo, mine.mistakes) or its["wrong"] or parts.wrong(mine):
-        return ""
-    if do in SECTION and (what["section"] not in (SECTION[do], "drafts" if asked_for else "") or what["at_work"]):
-        return ""
+    if settings.about(what["repo"], mine.mistakes) or its["wrong"] or parts.wrong(mine):
+        return "your settings have a mistake about its repo"
+    if do in SECTION and what["section"] not in (SECTION[do], "drafts" if of_a_set else ""):
+        return "; ".join(what["say"]) or "it is a draft"
+    if do in SECTION and what["at_work"]:
+        return what["at_work"]
     # Who wrote in a thread, a person or a bot, the list does not know. What a person wrote is the user's to answer.
     if do == "repair" and (ship.open_threads(what["reviewThreads"]["nodes"]) or ship.unanswered_top_level(what, its)):
+        return "somebody wrote on it"
+    if do != "land":
         return ""
     # A mark is what the user should know before their yes, so it needs one. Only pr-flow, which merges, can tell a repo
     # that has no checks from checks that did not start.
-    if do == "land" and (set(what["marks"]) - {"no checks"} or guarded(what["paths"])
-                         or asked_for and any(map(GUARDS.search, what["paths"]))):
-        return ""
-    return asked_for or next((rule.said for rule in mine.alone if rule.do == do and settings.fits(repo, rule.repos)
-                              and (do != "land" or within(rule, what["paths"]))), "")
+    if marks := [mark for mark in what["marks"] if mark != "no checks"]:
+        return "; ".join(marks)
+    if guarded(what["paths"]):
+        return "it touches what the factory itself goes by, or its files could not all be read"
+    if of_a_set and (guards := [path for path in what["paths"] if GUARDS.search(path)]):
+        return f"it changes {', '.join(guards[:3])}: what runs by itself, or what an agent may do"
+    return ""
 
 
 def guarded(paths):
@@ -79,8 +103,9 @@ def guarded(paths):
 
 
 def within(rule, paths):
-    """Whether a rule for "land" that is kept to some files covers a change of these."""
-    return not rule.only or all(under(path, rule.only) and not GUARDS.search(path) for path in paths)
+    """Whether a rule for "land" that is kept to some files covers a change of these. None: they could not be read."""
+    return not rule.only or paths is not None and all(
+        under(path, rule.only) and not GUARDS.search(path) for path in paths)
 
 
 def under(path, places):
@@ -99,45 +124,95 @@ def behind_a_link(paths):
 
 
 def landings(prs, mine, now):
-    """{address: its Landing} for those of `prs`, all the open ones of the user, that may land now without another
-    question; none while everything is paused. Everything is read again each time: nothing is remembered from the last
-    look."""
+    """({address: its Landing} for those of `prs`, all the open ones of the user, that may land now without another
+    question, {address: Held} for the others that a rule or a set covers); none while everything is paused. Everything
+    is read again each time: nothing is remembered from the last look."""
     if pauses.everything():
-        return {}
-    known, sessions, live = items.known(), sets.sessions(), asked.live()
-    aside, every, found = pauses.set_aside(prs, now), {pr["url"]: pr for pr in prs}, {}
+        return {}, {}
+    known, sessions, live, team = items.known(), sets.sessions(), asked.live(), cache(workers.workers)
+    aside, every, left = pauses.set_aside(prs, now), {pr["url"]: pr for pr in prs}, store.load(store.LEFT())
+    asks = {name: line["what"] for refs, line, _, named in sidebar.listed(
+        store.user(), "Waiting on you", now, known, {pr["repo"] for pr in prs}) for name in (*refs, *named)}
+    found, held = {}, {}
     for pr in prs:
-        its = names.tied(pr, known)
-        theirs = [one for one in live if set(one["items"]).intersection(its)]
-        if (sets.hidden(pr, mine)
-                or any(known[key].get("needs_input") or known[key].get("trusted") is False for key in its)
-                or not all(one["land"] for one in theirs)):   # told only to build: each comes back to them
+        if sets.hidden(pr, mine):
             continue
-        one = next((one for one in theirs if set(one["items"]).issuperset(its)), None)
-        about = facts.of(pr["repo"], mine, pr["marker"])
-        seen = rows.look(pr, prs, mine, sessions, aside.get(pr["url"], ()), now)
-        landing = Landing("Their rule", may("land", seen, mine, about), pr["headRefOid"])
-        if (one and (said := may("land", seen, mine, about, one["said"]))
-                and (sha := handed_back(pr, its, one["at"], now))):
-            landing = Landing(f'They started the set "{one["name"]}" with', said, sha)
-        # The same judge as for a yes: what comes along, what it still lacks, and what was pushed since that commit.
-        listed = {pr["url"]: {**seen, "sha": landing.sha}}
-        if landing.said and yes.Check([pr["url"]], set(), {}, listed, every, mine).lands:
-            found[pr["url"]] = landing
-    return found
+        url, its, about = pr["url"], names.tied(pr, known), facts.of(pr["repo"], mine, pr["marker"])
+        theirs = [one for one in live if set(one["items"]).intersection(its)]
+        seen = rows.look(pr, prs, mine, sessions, aside.get(url, ()), now)
+        packet = store.load(store.PACKETS()).get(url, "")
+        ways = [(Landing(f'They started the set "{one["name"]}" with', one["said"], packet),
+                 against("land", seen, mine, about, of_a_set=True) or unfinished(pr, packet, its, one["at"], now, team))
+                for one in theirs if one["land"] and set(one["items"]).issuperset(its)]
+        if said := rule_for("land", seen, mine):
+            ways.append((Landing("Their rule", said, pr["headRefOid"]), against("land", seen, mine, about)))
+        if not ways:
+            continue
+        landing, why = next((way for way in ways if not way[1]), ways[0])
+        ask = next((asks[name] for name in (*its, pr["ref"]) if name in asks), "")
+        why = why or waits(pr, its, known, theirs, now, team) or ask and f'you have not answered yet: "{ask}"'
+        read = []
+        if not why:
+            # The same judge as for a yes: what comes along, what it still lacks, and what was pushed since that commit.
+            check = yes.Check([url], set(), {}, {url: {**seen, "sha": landing.sha}}, every, mine)
+            why = "; ".join(check.asks.get(url, ())) or check.cannot.get(url, "")
+        if not why:
+            read = ship.spoken(pr, about, yes.last_named(url))
+            if left.get(url, {}).get("sha") == pr["headRefOid"]:
+                read.append(f"why it did not land by itself: {left[url]['why']}")
+            why = f"first read {'; '.join(read)}" if read else ""
+        if why:
+            held[url] = Held(why, "; ".join(read), bool(theirs) and seen["section"] in ("merge", "drafts"))
+        else:
+            found[url] = landing
+    return found, held
 
 
-def handed_back(pr, its, began, now):
-    """The commit at which a worker handed back this pull request, for these items of a set that began then, as
-    finished; "" when it is not the finished work of that set."""
-    commit, state = store.load(store.PACKETS()).get(pr["url"], ""), items.load(now)   # None: read too long ago
-    if not commit or not state or datetime.fromisoformat(pr["createdAt"]).timestamp() < began:
-        return ""
+def unfinished(pr, packet, its, began, now, team):
+    """Why this is not the finished work, for these items, of a set that began then, or ""."""
+    if datetime.fromisoformat(pr["createdAt"]).timestamp() < began:
+        return "it is older than the set"
+    if not (state := items.load(now)):
+        return "your items were not read for two hours"
     records = [state["tickets"].get(key) for key in its]
     if not all(record and not record["done"] for record in records):
-        return ""
-    turns = {workers.state(worker) for worker in workers.workers() if worker["key"] in its}
-    return commit if turns == {"returned"} else ""
+        return "its item is over"
+    if not packet or not any(one["key"] in its for one in team()):
+        return "no worker has handed it back as finished"
+    return ""
+
+
+def waits(pr, its, known, theirs, now, team):
+    """What of its items, its sets or its workers keeps it waiting, or ""."""
+    for key in its:
+        if known[key].get("trusted") is False:
+            return f"someone outside your team wrote {key}"
+        if known[key].get("needs_input"):
+            return f"{key} waits for your input"
+    if only := [one["name"] for one in theirs if not one["land"]]:
+        return f'the set "{only[0]}", with the same item, is only to build'
+    keys = [*its, pr["ref"], *names.asks(pr["headRefName"])]
+    for one in (one for one in team() if one["key"] in keys):
+        if (state := workers.state(one)) != "returned":
+            return f"its worker {one['key']} is not back: {state}"
+        if store.load(store.READ()).get(one["key"]) != workers.turn(one):
+            return f"nobody has read yet what its worker {one['key']} said last"
+        claims = tools.claims(now)
+        if any(claim["alive"] and claim["purpose"].startswith("factory: question") for key in keys
+               for claim in (claims.get(f"ticket:{key}"), claims.get(f"pr:{key}")) if claim):
+            return f"its worker {one['key']} asks you something"
+    return ""
+
+
+def leave(name, why, prs):
+    """Notes why the main session does not land this one, though their words cover it. It waits for the user until it
+    has another commit."""
+    if not (pr := next((pr for pr in prs if name in (pr["ref"], pr["url"])), None)):
+        raise ship.Fail(f"{name} is no open pull request of yours")
+    still_open = {pr["url"] for pr in prs}
+    kept = {url: one for url, one in store.load(store.LEFT()).items() if url in still_open}
+    store.save(store.LEFT(), {**kept, pr["url"]: {"sha": pr["headRefOid"], "why": " ".join(why.split())}})
+    return f"{pr['ref']} waits for the user with this reason, until it has a new commit: {pr['url']}"
 
 
 def still(number):
@@ -151,18 +226,24 @@ def still(number):
     if my_prs.reread([url]).get(url, {"state": "OPEN"})["state"] != "OPEN":
         return   # what is left to do after its merge, or that it was closed, `land` says
     prs = my_prs.search(mine)
-    if url not in landings(prs, mine, time.time()):
-        raise ship.Fail(f"{names.ref(url)} may not land without asking any more. `software-factory alone` lists what "
-                        "may; this one waits for the user")
+    found, held = landings(prs, mine, time.time())
+    if url not in found:
+        why = f": {held[url].why}" if url in held else ""
+        raise ship.Fail(f"{names.ref(url)} may not land without asking any more{why}. `software-factory alone` lists "
+                        "what may")
 
 
 def main(argv):
-    argparse.ArgumentParser(prog="software-factory alone", description=(
-        "Lists each of your pull requests that may land now without another question, and by which words of yours.")
-    ).parse_args(argv)
-    mine, now = settings.load(), time.time()
+    p = argparse.ArgumentParser(prog="software-factory alone", description=(
+        "Lists each of your pull requests that may land now without another question, and by which words of yours."))
+    p.add_argument("--leave", nargs=2, metavar=("PR", "WHY"), 
+                   help="their words cover it, but leave out this change: it waits for them, with this reason")
+    a, mine, now = p.parse_args(argv), settings.load(), time.time()
     prs = my_prs.search(mine)
-    found = landings(prs, mine, now)
+    if a.leave:
+        print(leave(*a.leave, prs))
+        return
+    found, _ = landings(prs, mine, now)
     lines = ["May land now without asking. For each, first read the user's words beside the change. What their words "
              "leave out waits for them."] if found else [pauses.everything() or "Nothing may land now without asking."]
     for pr in prs:

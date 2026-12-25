@@ -155,8 +155,9 @@ stops, and it should go on by itself within about ten minutes after the limit is
 Say it once: "wiki pull requests of the hello repo may merge once they are green". That becomes a rule under `[[alone]]` in your
 settings, with your sentence in it. Before such a pull request lands, Claude reads your sentence beside the change, and the
 program checks all of it once more. It never lets through a draft, a question to you, a deploy, a step for after the
-merge, a missing review, or a change to what the factory itself goes by. `software-factory alone` shows what may land right now,
-and by which of your words.
+merge, a missing review, or a change to what the factory itself goes by. What somebody wrote on it holds it too, whoever answered,
+until they approve or you say yes to that one, and so does your own comment. `software-factory alone` shows what may land right
+now, and by which of your words.
 
 A rule holds until you take it back; a set covers only what was started with it.
 

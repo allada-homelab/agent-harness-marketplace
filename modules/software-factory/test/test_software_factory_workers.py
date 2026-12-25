@@ -48,6 +48,7 @@ Repo: octocat/hello, clone: {}
 The user said:
 2026-12-24 "do EX-12"
 """
+PULL = {"url": "https://github.com/octocat/hello/pull/8", "tickets": []}   # what the watcher keeps of one
 
 
 @pytest.fixture
@@ -212,7 +213,7 @@ def test_no_second_worker_on_the_same_work(desk):
 @pytest.mark.parametrize("ask, branch", [("dark-mode", "feat/dark-mode"), ("fix-login", "fix/login")])
 def test_the_worker_of_an_ask_is_the_one_of_its_pull_request_too(desk, ask, branch):
     desk.world.state.mkdir(exist_ok=True)
-    (desk.world.state / "watch-state.json").write_text(json.dumps({"hello#8": {"branch": branch}}))
+    (desk.world.state / "watch-state.json").write_text(json.dumps({"hello#8": {**PULL, "branch": branch}}))
     desk.rows(desk.row(ask), desk.row("mode"))
     code, said = desk.run("start", "hello#8", "Dark mode", desk.brief)
     assert code == 1 and f"hello#8 has a worker already, {ask} ({ask}-id returned)" in said
@@ -221,7 +222,7 @@ def test_the_worker_of_an_ask_is_the_one_of_its_pull_request_too(desk, ask, bran
 
 def test_a_brief_about_another_repo_of_the_same_name_is_refused(desk):
     desk.world.state.mkdir(exist_ok=True)
-    pull = {"branch": "feat/x", "url": "https://github.com/example/hello/pull/9"}
+    pull = {**PULL, "branch": "feat/x", "url": "https://github.com/example/hello/pull/9"}
     (desk.world.state / "watch-state.json").write_text(json.dumps({"hello#9": pull}))
     code, said = desk.run("start", "hello#9", "Say hello", desk.brief)
     assert code == 1 and "example/hello/pull/9" in said and "names octocat/hello" in said and not desk.ran("--bg")
@@ -414,7 +415,7 @@ def tree(desk):
     ("hello#7", "fix/typo", "")], ids=["an item", "an ask", "a pull request"])
 def test_what_was_cut_loose_in_the_worktree_of_its_own_work_is_ended(desk, leaves, tree, stop_all, load, key, branch,
                                                                      spec):
-    load("store").save(load("store").WATCH(), {"hello#7": {"branch": "fix/typo"}})
+    load("store").save(load("store").WATCH(), {"hello#7": {**PULL, "branch": "fix/typo"}})
     own = tree(branch, spec)
     desk.wrote(key, "a", "Here now.", cwd=str(own))
     loose = leaves(f"cd '{own}' && exec sleep 302")
@@ -546,6 +547,18 @@ def test_while_everything_is_paused_nobody_starts_and_nobody_goes_on(desk, load)
     told = [desk.run("start", "EX-13", "Sing", desk.brief), desk.run("tell", "EX-12", desk.brief)]
     assert [(code, said[:27]) for code, said in told] == [(1, "nothing starts or lands now")] * 2
     assert desk.ran("--bg") is None and desk.ran("--resume") is None
+
+
+@pytest.mark.parametrize("key", ["EX-12", "hello#7", "dark-mode"])
+@pytest.mark.parametrize("how", ["tell", "start"])
+def test_a_new_instruction_ends_that_its_pull_request_is_finished(desk, load, key, how):
+    store, hello = load("store"), "https://github.com/octocat/hello/pull"
+    store.save(store.WATCH(), {"hello#7": {"url": f"{hello}/7", "branch": "feat/dark-mode", "tickets": ["EX-12"]},
+                               "hello#8": {"url": f"{hello}/8", "branch": "feat/more", "tickets": ["EX-13"]}})
+    store.save(store.PACKETS(), {f"{hello}/7": "a7", f"{hello}/8": "a8"})
+    desk.rows(*([desk.row(key)] if how == "tell" else []))
+    assert desk.run(how, key, *(["Say more"] if how == "start" else []), desk.brief)[0] == 0
+    assert store.load(store.PACKETS()) == {f"{hello}/8": "a8"}
 
 
 def test_rm_takes_it_off_the_list(desk):

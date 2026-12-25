@@ -26,7 +26,7 @@ once to each new session.
 
 **Its files.** watch-state.json has the open PRs at the last look: {name: {"title", "url", "who", "action", "step",
 "draft", "decision", "approved", "approval", "tickets", "could_tie", "branch", "since"}}. When it was written is when
-GitHub was last read. `who` is "" for a PR that is left alone. `approval`: what somebody wrote in their approval.
+GitHub was last read. `who` is "" for a PR that is left alone. `approval`: what the user has to read before their yes.
 `tickets`: its items. `could_tie`: words that would tie it to one if a part lists them, so that the readers are asked
 about them. `since`: when `who` or `action` last changed.
 watch-state-reported.json has the same PRs as the session knows them, and is written after the lines are printed: a
@@ -152,12 +152,14 @@ def snapshot(prev, judge):
         for url, late in stuck:
             rows[url].update(who="others", action=f"ready, but it lands after {' and '.join(late)}", step="")
     try:
-        may = alone.landings(prs, setup, now) if judge else {}
+        may, held = alone.landings(prs, setup, now) if judge else ({}, {})
     except Exception as e:   # what was so stays so: `software-factory alone` and `land` ask again themselves
         print(f"watch: what may land without asking could not be told: {e!r}", file=sys.stderr)
-        may = {url for url, row in prev.items() if row["action"] == MAY_LAND}
+        may, held = {url for url, row in prev.items() if row["action"] == MAY_LAND}, {}
     for url in rows.keys() & may:
         rows[url].update(who="agent", action=MAY_LAND)
+    for url in rows.keys() & held:
+        rows[url]["approval"] = "; ".join(filter(None, (rows[url]["approval"], held[url].read)))
     for url, row in rows.items():
         was = prev.get(url)
         row["since"] = was["since"] if was and steady(was) == steady(row) else now

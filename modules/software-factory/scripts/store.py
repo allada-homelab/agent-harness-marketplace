@@ -19,6 +19,7 @@ REVIEWS = partial(path, "review-queue.json")             # review_queue.py
 PAUSES = partial(path, "pauses.json")                    # pauses.py
 SETS = partial(path, "sets.jsonl")                       # asked.py: the sets the user started, one line for each change
 PACKETS = partial(path, "packets.json")                  # packet.py: {pull request: the commit it was finished at}
+LEFT = partial(path, "alone-left.json")                  # alone.py: {pull request: its commit, why it did not land}
 USAGE = partial(path, "usage.json")                      # reads.py: how much of the plan's limits is used
 WATCH = partial(path, "watch-state.json")                # watch.py: the open pull requests at its last look
 REPORTED = partial(path, "watch-state-reported.json")    # what the watcher has said

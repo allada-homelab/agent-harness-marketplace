@@ -22,7 +22,8 @@ by a set that they told to build and land, and nothing else lands so. Run it whe
 asking`, and when a draft of such a set is finished. For each PR on it:
 
 1. Read their whole sentence, then the change (`gh pr diff <url>`). Would they be surprised to find that merged? Then it
-   waits for them: say why in their list.
+   waits for them: `software-factory alone --leave <url> '<why, in a sentence>'` puts it into their list with that
+   reason, until it has a new commit.
 2. Else run the `software-factory land <number>` under it, as a background command. It asks all of this again first, and
    refuses when something has changed.
 3. Tell them once, with the link and by which of their words. While they are away that waits for the morning.

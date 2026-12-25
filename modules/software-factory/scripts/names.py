@@ -107,6 +107,13 @@ def finishes(pr, tickets):
     return _its_own(pr, tickets, _on_a_line(pr, tickets))
 
 
+def asks(branch):
+    """The keys of an ask without an item that this branch can be for. `pr-flow start dark-mode` makes the branch
+    `feat/dark-mode`, and `fix-login` is `fix/login`. Good for looking up a claim or a worker, and for nothing else."""
+    key = branch.replace("/", "-")
+    return [key, key.removeprefix("feat-")]
+
+
 def _on_a_line(pr, tickets, also=()):
     """The items with such a line in the PR's text: alone or as a list item, in capitals or not. `closes` in a record is
     the line that its part wants."""
