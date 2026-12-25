@@ -53,7 +53,8 @@ The user names them, or says `all`: every plugin that had a run, as
 is more than six agents.
 
 1. `begin` each with the same `--only`, and do step 2 and 3 for each. They do
-   not depend on each other, so agents can take one plugin each.
+   not depend on each other, so agents can take one plugin each. Tell them to
+   leave the run open, because you go on with it below.
 2. **Compare across.** Does a bug of one exist in the others? Do two plugins
    need the same feature, or do the same thing twice? Record it for each plugin
    that it touches.
