@@ -116,6 +116,8 @@ check "a 401 is named as not logged in" "not logged in" "$(status "$RD" codex)"
 RD=$(new_run 60); CLAUDE_MODE=limit CODEX_MODE=model "$BASH" "$SCRIPT" run "$RD" round1 findings >/dev/null 2>&1
 check "a claude at its limit says so" "failed (exit 1): claude gave no valid answer: You have hit your weekly limit" "$(status "$RD" claude)"
 check "a codex without the model says so" "failed (exit 1): codex says ERROR: The 'gpt-9' model is not supported" "$(status "$RD" codex)"
+RD=$(new_run 61); echo AGENT_TIMEOUT=1 >> "$RD/config.env"; CLAUDE_HANG="$RD/claude.pid" "$BASH" "$SCRIPT" run --only claude "$RD" round1 findings >/dev/null 2>&1
+check "a claude that ran out of time says so" "failed (exit 124): claude timed out after 1s" "$(status "$RD" claude)"
 
 out=$(CODEX_ARGS_OUT="$SANDBOX/probe.args" CODEX_USED=97 "$BASH" "$SCRIPT" preflight --peer codex 2>&1); rc=$?
 [[ $rc -eq 0 ]] && pass "preflight passes a codex without room (rounds fall back)" || fail "preflight passes a codex without room" "rc=$rc: $out"

@@ -197,13 +197,15 @@ choose_peer() {
   PEER=codex PEER_WHY="first review of $lines changed lines; Codex limit: ${limit:-could not be read}"
 }
 
+out_of_time() { echo "timed out after ${AGENT_TIMEOUT:-?}s — a run keeps its limit, so start the review again with a longer --timeout or a narrower --task"; }
+
 # Names why a codex round failed, from its own output. Every cause listed here
 # reached the old status line as "read no files" or "exit ?", and each one has a
 # different remedy, so the orchestrator should not have to grep the log for it.
 codex_failure_cause() {
   local dir="$1"
   if [[ "$(cat "$dir/codex.exit" 2>/dev/null)" == 124 ]]; then
-    echo "codex timed out after ${AGENT_TIMEOUT:-?}s — raise --timeout or narrow the review"; return
+    echo "codex $(out_of_time)"; return
   fi
   # Only codex's own error lines (`ERROR:` / `<ts> ERROR <target>:` / a panic):
   # the log also carries command output, and a PR whose code says
@@ -288,7 +290,7 @@ agy_worktree_execs() {
 agy_failure_cause() {
   local dir="$1"
   if [[ "$(cat "$dir/agy.exit" 2>/dev/null)" == 124 ]]; then
-    echo "agy timed out after ${AGENT_TIMEOUT:-?}s — raise --timeout or narrow the review"; return
+    echo "agy $(out_of_time)"; return
   fi
   if grep -qiE 'quota|RESOURCE_EXHAUSTED|rate limit' "$dir/agy.log" 2>/dev/null; then
     echo "agy account is out of quota (see 'agy usage') — wait or refill"; return
@@ -438,7 +440,7 @@ read_pr_comments() {
     rc=1
     local note
     note="COMMENTS NOT READ — this PR may have some. GitHub answered: $(tail -1 "$run_dir/comments.json.err")
-Read them with: dual_review.sh comments $run_dir"
+\`dual-review next $run_dir\` asks again."
     info "WARNING: $note"
     [[ -f "$run_dir/comments.json" ]] || tee "$run_dir/comments.md" > "$run_dir/comments.live.md" <<<"$note"
   fi
@@ -1081,6 +1083,7 @@ Every other shell command (ls, cat, grep, find, rg, sed) is denied — read and 
     # Its own error, such as a limit that is reached, stands in the envelope and not in the log.
     said=$(jq -r 'select(.is_error) | .result // .subtype' "$dir/$who.raw.json" 2>/dev/null | head -1) || true
     [[ -z "$said" ]] || cause="gave no valid answer: ${said:0:300}"
+    [[ "$(cat "$dir/$who.exit" 2>/dev/null)" != 124 ]] || cause=$(out_of_time)
     if jq -e '.structured_output // (.result | fromjson) | objects' "$dir/$who.raw.json" > "$dir/$who.json" 2>/dev/null \
         && [[ -s "$dir/$who.json" ]]; then  # jq 1.6 exits 0 on an empty file
       if jq -e '.num_turns - (.permission_denials // [] | length) > 2' "$dir/$who.raw.json" >/dev/null 2>&1; then echo "$ok" > "$dir/$who.status"; return; fi

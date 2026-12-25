@@ -126,6 +126,7 @@ GH_REFUSALS=9 prepare 3
 refuse "refused comments are not reported as none" "No existing comments" "$(cat "$RD/comments.md" "$RD/comments.live.md")"
 check "the run says the comments were not read, with GitHub's answer" "rate limit already exceeded" "$(cat "$RD/comments.md")"
 check "prepare warns about it" "COMMENTS NOT READ" "$ERR"
+check "and names the command that asks again" "\`dual-review next $RD\` asks again" "$(cat "$RD/comments.md")"
 rm -f "$GH_DIR/graphql.calls"; "$BASH" "$SCRIPT" comments "$RD" >/dev/null 2>&1
 check "the comments command reads them later" "please rename" "$(cat "$RD/comments.md")"
 rm -f "$GH_DIR/graphql.calls"; out=$(GH_REFUSALS=9 "$BASH" "$SCRIPT" comments "$RD" 2>&1); rc=$?
