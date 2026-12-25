@@ -110,13 +110,17 @@ def open_prs():
 
 
 def on(key):
-    """The workers of an item, a pull request or an ask. That of an item or ask is also that of its pull requests."""
+    """The workers of an item, a pull request or an ask. That of an ask is also that of its pull requests. The pull
+    requests of one item have one worker, whichever of them, or the item, it is named after."""
     known, prs = items.known(), open_prs()
     repos = {names.PULL.match(pr["url"])[1] for pr in prs.values()}
+
+    def item(name):
+        return next(iter(prs[name]["tickets"]), name) if name in prs else name
     key = pauses.shown(key, known, repos)
     found = [(pauses.shown(w["key"], known, repos), w) for w in workers()]
-    its = [*prs[key]["tickets"], *names.asks(prs[key]["branch"])] if key in prs else []
-    return [w for name, w in found if name == key] or [w for name, w in found if name in its]
+    its = [item(key), *(names.asks(prs[key]["branch"]) if key in prs else ())]
+    return [w for name, w in found if name == key] or [w for name, w in found if item(name) in its]
 
 
 def the(key):
@@ -193,7 +197,7 @@ def start(key, title, brief):
     if had := on(key):
         raise ship.Fail(f"{key} has a worker already, {had[0]['key']} ({had[0]['id']} {state(had[0])}): tell it, or rm "
                         "it first")
-    if its := [name for name, pr in open_prs().items() if key in pr["tickets"]]:
+    if its := [name for name, pr in open_prs().items() if key in (*pr["tickets"], *names.asks(pr["branch"]))]:
         raise ship.Fail(f"{key} has an open pull request: {', '.join(its)}. Start a worker for its next step under "
                         f"that name; for more of {key}, wait until it has merged")
     if not (m := BRIEF.match(brief)):
@@ -208,7 +212,8 @@ def start(key, title, brief):
     if is_pr and (its := store.load(store.WATCH()).get(key, {}).get("url", url)).lower() != url.lower():
         raise ship.Fail(f"{key} is {its}, and the brief's `Repo:` line names {repo}")
     about = f"--pr {url}" if is_pr else f"--item {shlex.quote(key)}"
-    # Work on a PR with an item is claimed as the item, so that no other session takes that one meanwhile.
+    # Work on a PR with an item is claimed as the item (its first: `names.tied`), so that no other session takes that
+    # one meanwhile.
     its = [name for pr in open_prs().values() if pr["url"].lower() == url.lower() for name in pr["tickets"]]
     work = f"pr:{key}" if is_pr and not its else f"ticket:{its[0] if is_pr else key}"
     claim = tools.claim(work, f"factory: 3 build · {title}")

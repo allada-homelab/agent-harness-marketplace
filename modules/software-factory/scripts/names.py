@@ -84,13 +84,14 @@ def could_tie(pr, patterns):
 
 
 def tied(pr, tickets):
-    """The items a PR belongs to: those that name it themselves (`prs`), then those named by a line of its text, by
-    `(…)` in its title or in its branch. Anywhere else a key is only talk."""
+    """The items a PR belongs to: those it finishes, then those that name it themselves (`prs`) or that are named by a
+    line of its text, by `(…)` in its title or in its branch. Anywhere else a key is only talk."""
     by_tracker = [key for key, ticket in tickets.items() if pr["url"] in (ticket.get("prs") or ())]
     by_title = [key for key in BRACKETS.findall(pr["title"]) if key in tickets]
     written = {key.lower(): key for key in tickets}
     by_branch = [written[m.lower()] for m in re.findall(_any_of(tickets), pr["headRefName"], re.I)]
-    return _its_own(pr, tickets, [*by_tracker, *_on_a_line(pr, tickets, TIE), *by_title, *by_branch])
+    return _its_own(pr, tickets, [*_on_a_line(pr, tickets), *by_tracker, *_on_a_line(pr, tickets, TIE), *by_title,
+                                  *by_branch])
 
 
 def finishes(pr, tickets):

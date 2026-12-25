@@ -112,10 +112,12 @@ def fix_first(view, asks, lines, paused):
                    "and name no pull request")
 
 
-def keep(asks, mine, now):
+def keep(asks, ready, mine, now):
     """Saves for `software-factory yes` which PR to merge stands at which number, and at which commit, and what each
-    other row asks. With none to merge there is nothing that a yes could land, so GitHub is not asked."""
-    merges = {n: mine[r["key"]]["url"] for n, r in enumerate(asks, 1) if mine.get(r["key"], {}).get("step") == "merge"}
+    other row asks, such as a question about a PR that could merge. `ready`: the rows that ask for a merge or a look.
+    With none to merge there is nothing that a yes could land, so GitHub is not asked."""
+    merges = {n: mine[r["key"]]["url"] for n, r in enumerate(asks, 1)
+              if r in ready and mine.get(r["key"], {}).get("step") == "merge"}
     found = []
     if merges:
         its = settings.load()
@@ -155,7 +157,7 @@ def main(argv):
     asks = [r for r in asks if r["key"] not in OURS]
     asks += [to_send(r) for r in view.get("reviews", ()) if r.get("drafted") or r.get("approvable")]
     if asks:   # without a number of its own, those of the last list still count
-        keep(asks, mine, now)
+        keep(asks, view["ready"], mine, now)
     for heading, those in others(view, merged_today(merged, repos, now)) if everything else ():
         if those:
             show(heading, those)

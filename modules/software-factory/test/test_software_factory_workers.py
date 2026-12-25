@@ -221,6 +221,35 @@ def test_the_worker_of_an_item_or_an_ask_is_the_one_of_its_pull_request_too(desk
 PULLS = {"hello#8": {"url": "https://github.com/octocat/hello/pull/8", "tickets": ["EX-12"], "branch": "x"}}
 
 
+def open_pulls(desk, **rows):
+    """open_pulls(desk, hello_8=["EX-12"]): the watcher has hello#8, of EX-12. A branch in place of the items: of none."""
+    desk.world.state.mkdir(exist_ok=True)
+    (desk.world.state / "watch-state.json").write_text(json.dumps({name.replace("_", "#"): {
+        "url": f"https://github.com/octocat/hello/pull/{name[6:]}", "tickets": its if isinstance(its, list) else [],
+        "branch": "x" if isinstance(its, list) else its} for name, its in rows.items()}))
+
+
+def test_all_pull_requests_of_an_item_have_one_worker(desk):
+    open_pulls(desk, hello_8=["EX-12"], hello_9=["EX-12"])
+    desk.rows(desk.row("hello#8"))
+    code, said = desk.run("start", "hello#9", "Say hello", desk.brief)
+    assert code == 1 and "hello#9 has a worker already, hello#8" in said and not desk.ran("--bg")
+
+
+def test_the_worker_of_an_item_that_a_pull_request_only_mentions_is_not_its_own(desk):
+    open_pulls(desk, hello_8=["EX-12", "EX-13"])   # it fixes the first and refers to the second
+    desk.rows(desk.row("EX-13"))
+    assert desk.run("tell", "hello#8", desk.brief) == (1, "hello#8 has 0 workers")
+    assert desk.run("start", "hello#8", "Say hello", desk.brief)[0] == 0
+    assert "lease ticket:EX-12 acquire" in desk.ran("--bg")[8]
+
+
+def test_an_ask_with_an_open_pull_request_goes_on_under_the_name_of_that_one(desk):
+    open_pulls(desk, hello_8="feat/dark-mode")
+    code, said = desk.run("start", "dark-mode", "Dark mode", desk.brief)
+    assert code == 1 and "dark-mode has an open pull request: hello#8." in said and not desk.ran("--bg")
+
+
 @pytest.mark.parametrize("file, holds", [("watch-state.json", PULLS), ("watch-state-reported.json", {"prs": PULLS})])
 def test_an_item_with_an_open_pull_request_goes_on_under_the_name_of_that_one(desk, file, holds):
     """Also one that the last look missed: it is still among those that the watcher told of."""

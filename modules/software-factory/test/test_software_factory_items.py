@@ -184,6 +184,12 @@ def test_an_ask_that_no_tracker_holds_is_not_marked_done(factory, capsys):
     assert factory.items.read()["done"] == []
 
 
+def test_an_ask_that_no_tracker_holds_can_be_groomed(factory, capsys):
+    factory.read([item("EX-1")])
+    factory.cli(capsys, "groomed", "dark-mode")
+    assert factory.items.read()["groomed"] == ["dark-mode"]
+
+
 def test_a_landed_item_holds_up_nobody_and_stays_until_it_is_done(factory):
     listed = [item("EX-1", state="landed", word="To release", marks=PICKED), item("EX-2", needs=[("EX-1", "landed")])]
     state, _ = factory.read(listed)

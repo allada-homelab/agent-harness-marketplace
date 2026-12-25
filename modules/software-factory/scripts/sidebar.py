@@ -408,13 +408,16 @@ def tail(one, rec, read):
         return "merged: close it"
     if rec["state"] != "open":
         return rec["status"].lower()
+    return only_on_a_go(rec) or ("needs grooming" if items.tags(rec) == ["not groomed"] else READY)
+
+
+def only_on_a_go(rec):
+    """Why an open item does not start by itself, or ""."""
     if rec["mine"] is False:
         return "say go: it is assigned to someone else"
     if not rec["trusted"]:
         return "say go: someone outside your team wrote it"
-    if rec.get("rests"):
-        return "say go: one of its pull requests has merged"
-    return "needs grooming" if items.tags(rec) == ["not groomed"] else READY
+    return "say go: one of its pull requests has merged" if rec.get("rests") else ""
 
 
 def pulse(looked, text, held, clones, hushed):
@@ -577,11 +580,12 @@ def current(now, state=None, missed=None):
 
     def about(its, line, named):
         """What a line of "Waiting on you" is about: also each PR it names or links, and an ask without an item that has
-        a claim. A gap is about none of them: it is a question beside the change (steps/gap.md), which no row of the PR
-        asks."""
+        a claim, unless its session is closed: then no row of the claim asks it. A gap is about none of them: it is a
+        question beside the change (steps/gap.md), which no row of the PR asks."""
         if line["what"].startswith("Gap beside "):
             return []
-        return [*its, *filter(is_pull, named), *(key for key in held if line["what"].startswith(f"{key}:"))]
+        return [*its, *filter(is_pull, named),
+                *(key for key, claim in held.items() if claim["alive"] and line["what"].startswith(f"{key}:"))]
 
     # A wait on others is not about what its text names: that blocks it, and its link may lead to a PR of theirs.
     on_user = [(refs, line, owed) for its, line, owed, named in listed(text, "Waiting on you", now, known, repos)

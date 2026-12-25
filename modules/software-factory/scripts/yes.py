@@ -107,7 +107,8 @@ def named(word, repo, number, listed):
     """The URL of the one listed PR with this number in this repo, whose owner may be left out."""
     fit = [url for url in listed if f"/{url.lower()}".endswith(f"/{repo}/pull/{number}")]
     if not fit:
-        raise ship.Fail(f"{word} is not on the list. {FORMS}")
+        raise ship.Fail(f"{word} is not on the list shown last, or its row there asks for no merge. `software-factory "
+                        f"list` shows every open pull request. {FORMS}")
     if len(fit) > 1:
         raise ship.Fail(f"{word} could be {' or '.join(listed[url]['ref'] for url in fit)}")
     return fit[0]
@@ -332,6 +333,8 @@ def read(words, but, deploy, said, now):
     shown = rows.shown()
     if shown is None:
         raise ship.Fail("No list was shown in this session. Run: software-factory list")
+    no_merge = {str(row["n"]) for row in shown if not row["prs"]}
+    but = [word for word in but if word not in no_merge]   # "but not 2", where 2 is a question: it lands nothing anyway
     only_merges([*words, *but, *deploy], shown)
     listed = {pr["url"]: {**pr, "row": row["n"], "section": row["section"]}
               for row in shown for pr in row["prs"]}

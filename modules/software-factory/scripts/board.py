@@ -102,7 +102,10 @@ def step(ticket, linked, needs):
         return "you", "in progress, no open PR: link its PR or say where the work is"
     # A picked approach is the user's go to build; before that an item waits on nobody.
     if ticket["picked"]:
-        return ("others", f"blocked by {', '.join(needs)}") if needs else ("agent", "ready to build")
+        if needs:
+            return "others", f"blocked by {', '.join(needs)}"
+        why = sidebar.only_on_a_go(ticket)
+        return ("you", why) if why else ("agent", "ready to build")
     return ("you", "groomed: pick an approach") if ticket["groomed"] else ("", "not started")
 
 

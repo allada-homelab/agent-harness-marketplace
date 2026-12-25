@@ -171,7 +171,12 @@ def test_only_a_closing_line_finishes_an_item(names, pr):
     one = pr(body="Fixes EX-1\nPart of EX-2\nRefs EX-3\n- resolves EX-4", title="t (EX-5)", headRefName="feat/ex-6")
     known = tickets(*(f"EX-{n}" for n in range(1, 7)))
     assert names.finishes(one, known) == ["EX-1", "EX-4"]
-    assert names.tied(one, known) == ["EX-1", "EX-2", "EX-3", "EX-4", "EX-5", "EX-6"]
+    assert names.tied(one, known) == ["EX-1", "EX-4", "EX-2", "EX-3", "EX-5", "EX-6"]
+
+
+def test_the_item_that_a_pull_request_finishes_is_its_first(names, pr):
+    one = pr(body="Refs EX-9\nFixes EX-12")
+    assert names.tied(one, tickets("EX-9", "EX-12")) == ["EX-12", "EX-9"]
 
 
 def test_a_part_can_have_a_closing_line_of_its_own(names, pr):

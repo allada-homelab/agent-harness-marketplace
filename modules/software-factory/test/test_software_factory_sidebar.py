@@ -379,6 +379,9 @@ def test_a_question_about_an_ask_without_an_item_is_one_row(board):
     assert [of(row, "key", "what") for row in board()["focus"]] == [("", "dark-mode: blue or green?")]
     board.prs(hello_8=pr(8, branch="feat/dark-mode"))
     assert [of(row, "key", "what") for row in board()["focus"]] == [("hello#8", "answer: blue or green?")]
+    # The session that asked is closed: its claim asks nothing any more, so the line has to.
+    board.people([lease("ticket:dark-mode", "factory: question · blue or green?", "gone")])
+    assert ("", "dark-mode: blue or green?") in [of(row, "key", "what") for row in board()["focus"]]
 
 
 def test_a_claim_on_a_task_is_a_row_of_its_own(board):

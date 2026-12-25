@@ -212,6 +212,17 @@ def test_the_number_of_a_merge_is_for_the_commit_shown_and_any_other_for_what_it
     assert kept() == {1: "say when", 2: ("hello#1", "1" * 40), 3: "read it and approve"}
 
 
+@pytest.mark.parametrize("asks", ["answer: rename the old field too?", "paused ended 12-24: resume, extend or clear"])
+def test_a_yes_to_something_else_about_a_pull_request_that_could_merge_is_no_merge(needs, world, node, kept, asks):
+    world.answers([{"data": {"search": {"pageInfo": {"hasNextPage": False}, "nodes": [node(1)]}}}], "search(")
+    needs.shows(ready=[needs.row(key="hello#1", what="merge")], later=[needs.row(key="hello#1", what=asks)])
+    needs.run()
+    assert kept() == {1: ("hello#1", node(1)["headRefOid"]), 2: asks}
+    needs.shows(focus=[needs.row(key="hello#1", what=asks)])
+    needs.run()
+    assert kept() == {1: asks}
+
+
 @pytest.mark.parametrize("key, asked, left", [
     ("EX-9", False, {1: "say when"}), ("hello#2", False, {1: "say when"}), ("hello#1", True, {})])
 def test_numbers_that_cannot_land_anything_name_no_pull_request(needs, world, kept, key, asked, left):
