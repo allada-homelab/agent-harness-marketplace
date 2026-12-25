@@ -62,6 +62,7 @@ Waiting for checks or people: 1
 | "land the green ones but not 1" | The same for all that wait only for your yes |
 | "deploy blog#4" | A merge that deploys something waits for this; "merge 2" is not enough. It has to know: say once what a merge deploys, as under [Settings](#settings) |
 | "fix the red ones" | Claude repairs them. They land when you say yes again |
+| "merge 2, no French", "merge 4 and do its then", "5 is done" | See [What a pull request says itself](#what-a-pull-request-says-itself) |
 
 In your first session of the day, Claude's first answer also says when something waits only for your yes.
 
@@ -78,12 +79,30 @@ In your first session of the day, Claude's first answer also says when something
 
 It leaves your folders and local branches as they are. Was it stopped halfway? The same command goes on where it was.
 
+### What a pull request says itself
+
+What a pull request still needs from you can stand in its text. Then every session on every computer sees it, and the list
+shows it. Your sessions write these lines, each alone on its line, and so can you:
+
+| Line in the text | What it does |
+|---|---|
+| `Asks: in French too?` | It doesn't land before you have answered. "The green ones" leaves it out and says so |
+| `After: hello#7` | It lands after that one, with the same yes or a later one. `After: hello#7 live` waits until that one runs |
+| `Then: make seed` | Still to do after the merge. It stays at the end of the list until you say that it is done |
+
+- Anybody who can edit the text can write such a line. So it can hold a pull request back or ask you something, and never allow
+  anything. One that came after your yes counts too.
+- A step after the merge is shown as it is written. Claude does it only when you say so, such as "merge 4 and do its then".
+- "Done" ticks the step off in that text: `- [x] Then: make seed`. A question that is settled is ticked off the same way.
+- Which of your changes run, a live check has to know: see `live` under [Settings](#settings). Without one you are asked.
+- The first list on a computer looks four weeks back for such steps, which can take half a minute.
+
 ### What Claude Code asks you
 
 Claude Code asks before it runs a command you haven't allowed. In its permission settings you can allow
 `Bash(software-factory list *)` and `Bash(software-factory yes *)`, which only read, and `Bash(software-factory land *)`, which
-lands. With that last one, no session asks again before it lands what your yes covers. `Bash(software-factory *)` allows all
-three; in version 0.1.0, which could not land, it allowed only reading.
+lands. With that last one, no session asks again before it lands what your yes covers. `Bash(software-factory *)` allows every
+command, also those that start workers; in version 0.1.0, which could not land, it allowed only reading.
 
 ## The factory
 
@@ -137,11 +156,12 @@ with `- [ ] ` in the words for `build`, `open` or `check` is one that every work
 - Take your "merge" for a yes to a deploy that it knows of, from your settings or the repo's own `.agents/deploys-on-merge`.
 - Land over a failed or running check, one that GitHub or your settings demand and that has not run, a conflict, a comment that
   nobody has answered, or a missing approval.
-- Take text in a pull request, comment or file for your yes.
+- Take text in a pull request, comment or file for your yes, or run a command because it stands there.
 - Repair a pull request that another Claude Code session on this computer is working on.
 - Merge into a default branch by itself: pr-flow does that. After your yes, its own program updates branches of your pull
   requests and aims a stacked one at the default branch, and opens and closes the pull request that joins several, on a branch
-  `land/<number>`. Everything else only reads GitHub, through your `gh`. Its notes are in `~/.local/state/software-factory/`.
+  `land/<number>`. When you say that a step is done, it ticks that off in the pull request's text. Everything else only reads
+  GitHub, through your `gh`. Its notes are in `~/.local/state/software-factory/`.
 
 These are checks in the program and rules that Claude follows, not a lock. What must never happen in a repo belongs in its
 branch protection on GitHub.
