@@ -407,7 +407,10 @@ def cmd_start(a):
         # meant to be copied to the new worktree, not moved out of root (stash would remove the
         # only copy of an untracked one, e.g. .env, until `stash apply` lands it in the worktree
         # instead; and a .worktreeinclude-only diff must not trip the "main is dirty" refusal).
-        excludes = [f":(exclude){p.as_posix()}" for p in include] + [NOT_WORK]
+        # A gitignored one is not in either anyway, and `git stash` refuses a pathspec that names it.
+        named = [p.as_posix() for p in include]
+        ignored = git("check-ignore", "-z", "--stdin", cwd=root, check=False, input="\0".join(named)).split("\0")
+        excludes = [f":(exclude){p}" for p in named if p not in ignored] + [NOT_WORK]
         tag = None
         if a.leave_dirty and a.carry is not None:
             raise Fail("--leave-dirty and --carry are mutually exclusive")

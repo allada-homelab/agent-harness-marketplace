@@ -324,6 +324,25 @@ def test_start_carry_resolves_path_relative_to_cwd_subdir(repo):
     assert (root / "other.txt").read_text() == "other\n"
 
 
+def test_start_carries_everything_beside_a_gitignored_worktreeinclude_target(repo):
+    root, _ = repo
+    (root / ".gitignore").write_text(".env\nsecrets/\n")
+    (root / ".worktreeinclude").write_text(".env\nsecrets\n")
+    git("add", ".", cwd=root)
+    git("commit", "-q", "-m", "ignore", cwd=root)
+    git("push", "-q", "origin", "main", cwd=root)
+    (root / ".env").write_text("A=1\n")
+    (root / "secrets").mkdir()
+    (root / "secrets" / "key").write_text("k\n")
+    (root / "README.md").write_text("edited\n")
+    (root / "new.txt").write_text("new\n")
+    r = run("start", "x", "--carry", cwd=root)
+    assert r.returncode == 0, r.stderr
+    wt = root / ".claude" / "worktrees" / "feat-x"
+    assert [(wt / f).read_text() for f in ("README.md", "new.txt", ".env", "secrets/key")] == ["edited\n", "new\n", "A=1\n", "k\n"]
+    assert git("status", "--porcelain", cwd=root) == git("stash", "list", cwd=root) == "" and (root / ".env").exists()
+
+
 def test_start_carry_refuses_file_inside_worktreeinclude_dir(repo):
     root, _ = repo
     (root / "secrets").mkdir()
