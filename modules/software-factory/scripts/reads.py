@@ -165,7 +165,7 @@ def save(got, mine, now):
         hand(lists, items.write, lists, now)
     for name, answer in good.items():
         if "reviews" in answer:
-            listed = hand([name], review_queue.ingest, answer["reviews"], now)
+            listed = hand([name], review_queue.ingest, name, answer["reviews"], now)
             said[name] = "; ".join(filter(None, (said[name], listed)))
 
     state = store.load(store.READS())   # now, not before the parts ran: another session may have read meanwhile

@@ -74,6 +74,7 @@ import names
 import parts
 import pauses
 import quiet
+import review_queue
 import settings
 import store
 import tools
@@ -436,7 +437,7 @@ def giving(setup, what):
 
 
 def reviews(prs, now, repos):
-    """The rows of review_queue.py's `prs`."""
+    """The rows of what review_queue.py has `listed`."""
     order = {"open": 0, "again": 0, "unchecked": 1, "reviewed": 2}
     repos = {*repos, *(names.PULL.match(url)[1] for url in prs)}
     found = []
@@ -465,9 +466,9 @@ def current(now, state=None):
     watched, prs = store.WATCH().exists(), store.load(store.WATCH())
     known, repos = {**every, **prs}, {names.PULL.match(pr["url"])[1] for pr in prs.values()}
     held, on_branch, sessions = claims(now, known, repos), tools.branches(now), tools.doing_sessions(now)
-    queue = store.load(store.REVIEWS()) if store.REVIEWS().exists() else None
+    queue = review_queue.listed(mine) if store.REVIEWS().exists() else None
     # The repos that a PR without an owner in its name can be in.
-    links = names.PULL.findall("\n".join([text, *(said for _, said, _ in sessions), *(queue["prs"] if queue else ())]))
+    links = names.PULL.findall("\n".join([text, *(said for _, said, _ in sessions), *(queue or ())]))
     where = {*repos, *(repo for repo, _ in links), *(repo for repo in mine.patterns() if "*" not in repo)}
     reads = store.load(store.READS()).get("parts", {})
     paused_all = pauses.load(known, repos, [pr["url"] for pr in prs.values()])
@@ -872,8 +873,8 @@ def current(now, state=None):
              "folds": [{"id": name, "label": labels[name], "rows": rows} for name, rows in folds.items() if rows]}
     if {key for key, rec in every.items() if rec} - tickets.keys() or (not state and giving(mine, "items")):
         board["tagsNote"] = "tags stale"
-    if queue:
-        board["reviews"] = reviews(queue["prs"], now, repos)
+    if queue is not None:
+        board["reviews"] = reviews(queue, now, repos)
         oldest = min((reads.get(name, {}).get("read") or 0 for name in giving(mine, "reviews")), default=now)
         if now - oldest > items.STALE:
             board["reviewsNote"] = f"read {age(now - oldest)} ago" if oldest else "never read"

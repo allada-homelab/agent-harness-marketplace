@@ -1528,10 +1528,19 @@ def test_a_number_alone_names_no_pr(board):
 
 def asked(n, status, hours, repo="octocat/hello", **more):
     return f"https://github.com/{repo}/pull/{n}", {"title": f"area: PR {n}", "author": "mona", "size": "+13/-6",
-                                                   "draft": False, "status": status, "at": NOW - hours * HOUR, **more}
+                                                   "draft": False, "status": status, "part": "my-chat",
+                                                   "at": NOW - hours * HOUR, **more}
+
+
+def test_reviews_that_a_part_gave_are_gone_while_it_is_off(board):
+    board.settings(parts=["my-chat"])
+    board.store.save(board.store.REVIEWS(), {"checked": NOW, "prs": dict([
+        asked(1, "open", 2), asked(2, "open", 1, part="their-chat")])})
+    assert keys(board()["reviews"]) == ["hello#1"]
 
 
 def test_reviews_show_the_oldest_first_then_the_unread_then_the_done(board):
+    board.settings(parts=["my-chat"])
     board.store.save(board.store.REVIEWS(), {"checked": NOW, "prs": dict([
         asked(3, "reviewed", 2.5), asked(1, "open", 2, draft=True), asked(7, "open", 72, "octocat/notes"),
         asked(2, "unchecked", 0.02, title="", author="", size=""),

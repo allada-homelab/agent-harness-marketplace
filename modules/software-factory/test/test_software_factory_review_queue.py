@@ -44,6 +44,10 @@ def queue(load, world, monkeypatch):
     `asked`: the numbers of each question. `prs()`: {number: its entry} of the file."""
     script, github, asked = load("review_queue"), {}, []
 
+    def settings(more="", parts='["slack"]'):
+        """The chat is on, and coworkers are asked there."""
+        world.settings(user=f'version = 1\n[on]\nparts = {parts}\n[repo."example/*"]\nask = "slack"\n{more}')
+
     def ask_for(urls, fields):
         assert fields == script.FIELDS
         asked.append([number(url) for url in urls])
@@ -52,13 +56,15 @@ def queue(load, world, monkeypatch):
         return {url: github[number(url)] for url in urls}
 
     def ingest(*numbers, now=NOW, **more):
-        return script.ingest([{"pr": f"{URL}{n}", "at": n, "about": {"ts": f"{n}.5"}, **more} for n in numbers], now)
+        return script.ingest("slack", [{"pr": f"{URL}{n}", "at": n, "about": {"ts": f"{n}.5"}, **more}
+                                       for n in numbers], now)
 
     def entries():
         return {number(url): entry for url, entry in script.load()["prs"].items()}
 
     monkeypatch.setattr(load("my_prs"), "ask_for", ask_for)
-    return SimpleNamespace(script=script, github=github, asked=asked, prs=entries, settings=world.settings,
+    settings()
+    return SimpleNamespace(script=script, github=github, asked=asked, prs=entries, settings=settings,
                            ingest=ingest, refresh=lambda now=NOW + 300: script.refresh(now))
 
 
@@ -82,7 +88,7 @@ def queue(load, world, monkeypatch):
 ])
 def test_what_is_on_the_list(queue, now, status):
     """The same for a PR that is new and for one that was on it."""
-    queue.settings(user='version = 1\n[repo."example/app"]\nno_reply = ["scribe"]\n')
+    queue.settings('[repo."example/app"]\nno_reply = ["scribe"]\n')
     queue.github |= {1: now, 2: pull()}
     queue.ingest(1, 2)
     assert queue.prs().get(1, {}).get("status") == status
@@ -95,14 +101,14 @@ def test_a_new_one(queue):
     queue.github |= {1: pull(draft=True), 2: pull(reviews=[review("ben")]), 3: pull(comments=[by("octocat")]), 4: None}
     assert queue.ingest(1, 2, 3, 4) == "pull requests to review: 3 new, 1 open, 1 reviewed, 1 could not be read"
     assert queue.prs()[1] == {"title": "Say hello", "author": "mona", "size": "+10/-2", "draft": True, "status": "open",
-                              "at": 1, "about": {"ts": "1.5"}}
+                              "part": "slack", "at": 1, "about": {"ts": "1.5"}}
 
 
 def test_the_first_who_asked_counts(queue):
     """Also over several reads, and one that is on the list already is not asked about."""
     queue.github[1] = pull()
-    queue.script.ingest([{"pr": f"{URL}1", "at": 5, "about": "first"},
-                         {"pr": f"{URL}1", "at": 6, "about": "second"}], NOW)
+    queue.script.ingest("slack", [{"pr": f"{URL}1", "at": 5, "about": "first"},
+                                  {"pr": f"{URL}1", "at": 6, "about": "second"}], NOW)
     assert queue.ingest(1) == "pull requests to review: 0 new, 1 open, 0 reviewed, 0 could not be read"
     assert (queue.prs()[1]["at"], queue.prs()[1]["about"]) == (5, "first")
     assert queue.asked == [[1]]
@@ -110,7 +116,7 @@ def test_the_first_who_asked_counts(queue):
 
 def test_a_part_that_says_only_which_one(queue):
     queue.github[1] = pull()
-    queue.script.ingest([{"pr": f"{URL}1"}], NOW)
+    queue.script.ingest("slack", [{"pr": f"{URL}1"}], NOW)
     assert (queue.prs()[1]["at"], queue.prs()[1]["about"]) == (NOW, None)
 
 
@@ -176,7 +182,7 @@ def test_an_announcement_during_a_look_stands(queue):
 def test_a_group_that_leaves_the_step_out(queue):
     queue.github |= {1: pull()}
     queue.ingest(1)
-    queue.settings(user='version = 1\n[groups]\nwork = ["example/*"]\n[steps]\nwork = {off = ["review-others"]}\n')
+    queue.settings('[groups]\nwork = ["example/*"]\n[steps]\nwork = {off = ["review-others"]}\n')
     queue.refresh()
     queue.ingest(1)
     assert queue.prs() == {} and queue.asked == [[1]]
@@ -249,8 +255,23 @@ def test_an_approval_from_before_it_was_on_the_list(queue):
     assert queue.script.approvals() == {}
 
 
-def test_nobody_is_told_where_the_step_is_left_out(queue):
-    queue.settings(user='version = 1\n[groups]\nwork = ["example/*"]\n[steps]\nwork = {off = ["ask"]}\n')
+def test_what_a_part_named_waits_while_it_is_off(queue):
+    """Its approvals and pushes too. Another part that names one of them meanwhile puts it on the list."""
+    queue.github[22] = pull(reviews=[review("octocat", commit="old")])
+    queue.ingest(22)
+    assert len(approvals(queue, reviews=[review("octocat", "APPROVED", RECENT)])) == 1
+    queue.settings(parts='["linear"]')
+    assert [queue.script.approvals(), queue.script.rereviews()] == [{}, {}]
+    queue.script.ingest("linear", [{"pr": f"{URL}22"}], NOW)
+    assert len(queue.script.rereviews()) == 1
+    queue.settings()
+    assert len(queue.script.approvals()) == 1
+
+
+@pytest.mark.parametrize("off", ['[groups]\nwork = ["example/*"]\n[steps]\nwork = {off = ["ask"]}\n',
+                                 '[repo."example/app"]\nask = "off"\n'])
+def test_nobody_is_told_where_the_step_is_left_out(queue, off):
+    queue.settings(off)
     assert approvals(queue, reviews=[review("octocat", "APPROVED", RECENT)]) == []
     assert queue.prs()[21]["status"] == "reviewed"
 
@@ -298,7 +319,7 @@ def test_what_was_true_at_the_last_look_only(queue):
 
 def test_two_repos_of_one_name(queue):
     queue.github |= {1: pull(reviews=[review("octocat", commit="old")])}
-    queue.script.ingest([{"pr": f"{URL}1"}, {"pr": "https://github.com/octocat/app/pull/1"}], NOW)
+    queue.script.ingest("slack", [{"pr": f"{URL}1"}, {"pr": "https://github.com/octocat/app/pull/1"}], NOW)
     assert [line.split()[5] for line in queue.script.rereviews().values()] == ["example/app#1", "octocat/app#1"]
 
 

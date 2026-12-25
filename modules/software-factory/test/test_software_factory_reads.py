@@ -153,7 +153,8 @@ def desk(load, world, monkeypatch):
             return reads.due(world.now + at, world.now + awake)
     desk = Desk()
     desk.real_ingest = reads.review_queue.ingest
-    monkeypatch.setattr(reads.review_queue, "ingest", lambda reviews, now: desk.asked.append(reviews) or "2 to review")
+    monkeypatch.setattr(reads.review_queue, "ingest",
+                        lambda part, reviews, now: desk.asked.append((part, reviews)) or "2 to review")
     monkeypatch.setattr(Desk, "asked", [])
     desk.part("tracker", TRACKER, READ_TRACKER)
     desk.part("chat", CHAT, READ_CHAT)
@@ -178,7 +179,7 @@ def test_what_was_read_is_saved(desk, world):
     desk.drive()
     assert {key: t["part"] for key, t in desk.items.read()["tickets"].items()} == dict.fromkeys(
         ("EX-1", "EX-3", "EX-7"), "tracker")
-    assert desk.asked == [reviews]
+    assert desk.asked == [("chat", reviews)]
     read = {"read": world.now, "keep": {"read": world.now}, "left_out": {}}
     assert desk.saved() == {
         "parts": {"chat": {**read, "said": "1 request; 2 to review"}, "tracker": {**read, "said": "3 tickets"}},
@@ -190,7 +191,8 @@ def test_what_a_part_gives_for_review_reaches_the_review_queue(desk, monkeypatch
     desk.posts = {**desk.posts, "reviews": [{"pr": HELLO(99), "at": 17, "about": {"ts": "17"}}]}
     _, said = desk.drive()
     asked = desk.store.load(desk.store.REVIEWS())["prs"][HELLO(99)]
-    assert "chat: 1 request; " in said and (asked["at"], asked["about"]) == (17, {"ts": "17"})
+    assert "chat: 1 request; " in said
+    assert (asked["part"], asked["at"], asked["about"]) == ("chat", 17, {"ts": "17"})
 
 
 def test_a_part_is_told_the_same_in_each_round_and_what_it_kept(desk, world):

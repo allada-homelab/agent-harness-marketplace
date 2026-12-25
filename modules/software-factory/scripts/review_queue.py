@@ -6,7 +6,8 @@
 The parts say which PRs somebody asked about (`reviews`, parts/README.md), and reads.py hands them to `ingest`.
 Everything else comes from GitHub, which this only reads. A PR is not on the list when it is merged or closed, is the
 user's own, or is claimed: a person who is not its author has reviewed it or commented on it. Bots claim nothing, nor do
-the accounts under `no_reply`. Where the step `review-others` is off, there is no list.
+the accounts under `no_reply`. Where the step `review-others` is off, there is no list. What a part named that is off
+now is not `listed`, but it stays in the file until the part is on again.
 
 One that the user has reviewed or commented on is `reviewed`. It stays until it is merged or closed, whoever else
 reviews it. One that can't be read is `unchecked`, and the next look decides.
@@ -19,8 +20,9 @@ reviews it. One that can't be read is `unchecked`, and the next look decides.
 - `pending`: the user has a review there that is not sent, with so many `comments`. GitHub shows it to nobody else.
 
 review-queue.json holds {"checked": <the last look>, "prs": {<url>: {"title", "author", "size", "draft", "status":
-"open", "reviewed" or "unchecked", "at": <when somebody asked>, "about": <what the part needs to answer there>, and
-"approved", "announced", "again" and "pending" where they hold}}}. `size` leaves out tests, stories and snapshots."""
+"open", "reviewed" or "unchecked", "part": <who named it>, "at": <when somebody asked>, "about": <what the part needs
+to answer there>, and "approved", "announced", "again" and "pending" where they hold}}}. `size` leaves out tests,
+stories and snapshots."""
 import argparse
 import json
 import re
@@ -30,9 +32,11 @@ import facts
 import items
 import my_prs
 import names
+import parts
 import settings
 import ship
 import store
+import words
 
 OVERLAP = 600   # an approval may have come while the last look was under way
 NOT_COUNTED = re.compile(rf"{ship.TESTS}|(^|/)__snapshots__/|(^|/)conftest\.py$")   # few read these line by line
@@ -46,6 +50,12 @@ files(first:100){pageInfo{hasNextPage} nodes{path additions deletions}}"""
 
 def load():
     return store.load(store.REVIEWS(), lambda: {"checked": None, "prs": {}})
+
+
+def listed(setup):
+    """{url: entry} of the list, without what a part named that is off now."""
+    counts = parts.counts(setup)
+    return {url: entry for url, entry in load()["prs"].items() if counts(entry["part"])}
 
 
 def merge(changes, **stamps):
@@ -68,7 +78,7 @@ def read(urls):
 def look(tracked, checked, now):
     """`tracked` ({url: entry}) as GitHub has it now, with None for each that is to come off the list."""
     setup, repos = settings.load(), {url: names.PULL.match(url)[1] for url in tracked}
-    wanted = [url for url in tracked if "review-others" not in setup.off(repos[url])]
+    wanted = [url for url in tracked if not words.off("review-others", repos[url], setup)]
     seen, after = read(wanted) if wanted else {}, (checked or now) - OVERLAP
     return {url: fresh(seen[url], entry, after, facts.of(repos[url], setup)["no_reply"]) if url in seen else None
             for url, entry in tracked.items()}
@@ -119,14 +129,14 @@ def size(files):
 
 # What the others call
 
-def ingest(reviews, now):
-    """Puts the PRs that the parts' readers name on the list, if they belong there. Gives a sentence about it."""
-    q, new = load(), {}
+def ingest(part, reviews, now):
+    """Puts the PRs that the reader of `part` names on the list, if they belong there. Gives a sentence about it."""
+    already, new = listed(settings.load()), {}
     for asked in reviews:
-        if asked["pr"] not in q["prs"]:   # the first one who asked gets the answer
-            new.setdefault(asked["pr"], {"title": "", "author": "", "size": "", "draft": False,
+        if asked["pr"] not in already:   # the first one who asked gets the answer
+            new.setdefault(asked["pr"], {"title": "", "author": "", "size": "", "draft": False, "part": part,
                                          "at": asked.get("at", now), "about": asked.get("about")})
-    new = look(new, q["checked"], now)
+    new = look(new, load()["checked"], now)
     states = [entry["status"] for entry in merge(new)["prs"].values()]
     return (f"pull requests to review: {sum(map(bool, new.values()))} new, {states.count('open')} open, "
             f"{states.count('reviewed')} reviewed, {states.count('unchecked')} could not be read")
@@ -145,18 +155,19 @@ def approvals():
     return {url: f"approved by the user: {name} {e['title']} ({e['author']}) {url}, open threads of theirs: "
                  f"{e['approved']['comments']}, about: {json.dumps(e['about'])}. Do the step `ask`, then run "
                  f"`software-factory reviews announced {url}`"
-            for url, name, e in _named() if "approved" in e and "ask" not in setup.off(names.PULL.match(url)[1])}
+            for url, name, e in _named(setup)
+            if "approved" in e and not words.off("ask", names.PULL.match(url)[1], setup)}
 
 
 def rereviews():
     """{id: line} for each push after a review of the user that was no approval, but not to a draft, nor while a review
     of theirs is not sent."""
     return {f"{url} {e['again']}": f"pushed since the user's review: {name} {e['title']} ({e['author']}) {url}"
-            for url, name, e in _named() if "again" in e and "pending" not in e and not e["draft"]}
+            for url, name, e in _named(settings.load()) if "again" in e and "pending" not in e and not e["draft"]}
 
 
-def _named():
-    prs = load()["prs"]
+def _named(setup):
+    prs = listed(setup)
     repos = {names.PULL.match(url)[1] for url in prs}
     return [(url, names.ref(url, repos), entry) for url, entry in prs.items()]
 
