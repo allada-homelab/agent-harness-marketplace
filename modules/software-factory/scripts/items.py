@@ -109,6 +109,11 @@ def tags(ticket, hold=False, you=False):
     return ["ready"] if ticket["picked"] else ["not groomed"]
 
 
+def finished(ticket):
+    """Whether nothing is left to do for an item that `known` has: a landed one still has to be closed."""
+    return not ticket or ticket.get("state") in ("done", "dropped")
+
+
 def still_needs(ticket, has_pr):
     """The keys of what is open and has to be done first. Its sub-items hold back the start of an item, but not a pull
     request that it has."""

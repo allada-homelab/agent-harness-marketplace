@@ -2,7 +2,7 @@
 
 While a pause holds, the watcher says nothing about them, the sidebar folds them into one line, and nobody takes a step
 on them. Once its date has come, the user is asked to resume, extend or clear it, until they do. A pause of what is
-over, an item that is done or a PR that is open no more, holds nothing and asks nothing.
+over, an item that is done or dropped or a PR that is open no more, holds nothing and asks nothing.
 
 pauses.json holds {name: {"status": "paused", "until": <epoch seconds>, "note", "set": <when, in epoch seconds>}}. Only
 this file writes it. An item's name is its key. A PR's always has its owner, `octocat/hello#7`: what the lists show as
@@ -39,7 +39,7 @@ def load(known, repos, urls):
 
     def over(name):
         if name in known:
-            return not known[name] or known[name].get("done", False)
+            return items.finished(known[name])
         return bool(re.fullmatch(names.PULL_NAME, name)) and name not in still_open
     return {shown(name, known, repos): pause for name, pause in kept(repos).items() if not over(name)}
 

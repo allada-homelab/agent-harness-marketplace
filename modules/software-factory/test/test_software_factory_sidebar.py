@@ -740,6 +740,24 @@ def test_what_an_item_of_the_order_says_when_nobody_is_on_it(board):
         (["ready"], "say go: someone outside your team wrote it"), (None, "merged: close it")]
 
 
+def test_a_line_of_the_order_whose_items_are_all_done_is_no_row_and_no_date(board):
+    """EX-1 left the lists, and EX-2 is done since the last read. EX-3 still has a pull request, EX-5 is open."""
+    board.items(EX_2=picked(state="done", done=True), EX_5=picked(), done=["EX-1", "EX-3", "EX-4"])
+    board.prs(hello_7=pr(7, "EX-3", REVIEW))
+    board.user("""## Focus order
+
+- EX-1 the ramp [due 2026-12-25]
+- EX-2 + EX-1 the export [planned 2026-12-26]
+- EX-3 the import [due 2026-12-27]
+- EX-4 + EX-5 the page [due 2026-12-28]
+- low: EX-1 the rest
+""")
+    out = board()
+    assert [of(row, "key", "title") for row in out["next"]] == [("EX-4", "the page")]
+    assert keys(out["coming"]) == ["EX-3", "EX-4 EX-5"]
+    assert get(out["waiting"], "hello#7")["title"] == "the import" and out["folds"] == []
+
+
 def test_the_users_own_date_counts_before_the_trackers(board):
     board.items(EX_1=item(due="2026-12-25"), EX_2=item(due="2026-12-25"), EX_3=item())
     board.user("## Focus order\n\n- EX-1 a\n- EX-2 b [due 2026-12-28]\n- EX-3 c\n")

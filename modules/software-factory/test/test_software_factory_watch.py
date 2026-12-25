@@ -495,13 +495,12 @@ def test_a_pause_that_is_over_hushes_nothing_and_is_asked_about(desk):
 
 
 def test_a_pause_of_what_is_over_ends_without_a_word(desk):
-    desk.listed(EX_12={"title": "a"})
-    desk.open[1] = desk.pr(8, body="Fixes EX-12")
+    desk.listed(EX_12={"title": "a", "state": "done", "done": True})
     desk.look()
-    desk.gone = {f"{HELLO}/8": desk.pr(8, body="Fixes EX-12", state="MERGED")}
+    desk.gone = {f"{HELLO}/8": desk.pr(8, state="MERGED")}
     desk.open.pop()
     desk.paused(hello_8=NOW - MIN, **{"EX-12": NOW - MIN})
-    assert desk.look() == [f"hello#8 merged (EX-12): Say hello {HELLO}/8"]
+    assert desk.look() == [f"hello#8 merged: Say hello {HELLO}/8"]
 
 
 def test_the_end_of_a_pause_is_asked_about_once_also_when_a_look_misses_its_pull_request(desk):

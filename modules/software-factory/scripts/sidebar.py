@@ -27,7 +27,8 @@
   "Waiting on you" or "Waiting on others" is about, or whose PR is paused: its row in `next` says so. Never one of a part
   whose newest read failed: it may be done or somebody else's by now. Empty in quiet mode (quiet.py): workers that run
   finish, no new one starts.
-- `next`: the rest of the Focus order, in order: what nobody holds and what waits for the user's go (`[hold]`). Due
+- `next`: the rest of the Focus order, in order: what nobody holds and what waits for the user's go (`[hold]`), but no
+  line whose items are all done, unless one still has an open PR; its dates are not in `coming` either. Due
   within DUE_SOON days sets `warn`. Then the items that items.py suggests, tagged `suggested`, until the user confirms
   them.
 - `waiting`: on others: a PR's review or its checks, and the lines of "Waiting on others".
@@ -473,7 +474,13 @@ def current(now, state=None):
     reads = store.load(store.READS()).get("parts", {})
     paused_all = pauses.load(known, repos, [pr["url"] for pr in prs.values()])
     active = pauses.active(paused_all, now)
-    order = focus_order(text, known, repos)
+    covered = {*prs, *(key for pr in prs.values() for key in pr["tickets"]), *active}
+
+    def is_over(one):
+        """Whether nothing is left to do for a line of the Focus order."""
+        its = [ref for ref in one["refs"] if ref in every]
+        return bool(its) and all(items.finished(every[ref]) for ref in its) and covered.isdisjoint(one["refs"])
+    order = [one for one in focus_order(text, known, repos) if not is_over(one)]
     ready, asks, stalled, agents, waiting = [], [], [], [], []   # asks: (rank, order index or None, row)
     folds = {"low": [], "paused": []}
     words_of = {}                        # order index: [what its line in `next` says]
@@ -556,8 +563,6 @@ def current(now, state=None):
         pause = paused_all[name]
         folds["paused"].append(row(key=name, title=pause["note"],
                                    what=f"{pause['status']} until {pauses.ends(pause['until'])}"))
-
-    covered = {*prs, *(key for pr in prs.values() for key in pr["tickets"]), *active}
 
     def still_open(refs):
         """Whether each PR among these names is an open one of the user's, as far as the watcher knows. A line about one
