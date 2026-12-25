@@ -72,7 +72,21 @@ A target is an installed plugin's name, `<plugin>/<skill>` or
   silent, a skill that worked only through text that was already loaded, or a
   script that another script starts.
 - A version with a `?` is taken from the install times, not from the session.
-  That a session was resumed is seen only when a hook runs at its start.
+  That a session was resumed is seen by a hook that runs at its start or by the
+  costs that Claude Code writes when it ends. One that was killed, in a setup
+  without such a hook, counts for the version it began with.
+- A shell call counts as the plugin's failure when its own exit code is not 0:
+  because nothing that can fail ran after it, because an `echo` printed that code
+  (also when the call itself ended well), or because a call in the background
+  ended with it. A line of its own with an error, or a Python traceback from its
+  files, counts too. The other failed calls are listed apart, so look there for
+  one that failed without a word.
+- It leaves out the work of this skill on the plugin: what a session did from
+  `begin` to `finish`, and the subagents that began a run or were started in that
+  time with a prompt that names the plugin. Without a `finish` in that session
+  the rest of it is left out. A run that was begun in a shell loop shows when the
+  loop names the plugins itself, not when they come from an array, a file or
+  another command.
 - Sessions in a temporary folder count as tests and are left out. Sessions that
   a script started (`claude -p`, the SDK) and uses that a schedule started count,
   and are named.

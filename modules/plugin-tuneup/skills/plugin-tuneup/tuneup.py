@@ -36,8 +36,10 @@ STATUSES = {"found": None, "confirmed": "evidence", "refuted": "why", "approved"
 SAID = {"why": "the user's words or the reason; added to what is there", "evidence": "where it was seen; added to what is there",
         "version": "the version that has it", "pr": "its pull request; with one, an open item counts as built", "title": "a better title"}
 SETTLED = ("dropped", "refuted")
+OPEN = ("found", "confirmed", "approved", "later", "failed")
 SWEEPS = ("bugs", "features")   # a run that looks for one thing
 WINDOW = 30   # days of sessions a first run looks at
+COUNTS = "0.2.2"   # the version since which `evidence` counts as it does now: raise it when another thing counts as a use or a failure
 
 
 # Variables that the harness or the shell sets for everyone.
@@ -256,6 +258,11 @@ STARTER = re.compile(rf"if|while|until|then|do|else|elif|!|\{{|\.|eval|exec|comm
 VALUED = re.compile(r"uv --(?:with|with-requirements|project|directory|from|python|extra|group|env-file)|\w*sh -\w*o|xargs -[ILPdns]|env -u"
                     r"|python[\d.]* -[WX]|g?timeout -[ks]|nice -n|sudo -u|direnv exec")
 STARTS_NOTHING = re.compile(r"\w*sh -n|node (?:--check|-[cep])|python[\d.]* -[cm]|\S+ -|command -[vV]")
+# What cannot make a call fail that ran something before it: it prints or ends a loop, or it passes on what it reads. A filter with
+# more words than it takes reads a file, which can be missing.
+PRINTS = {"echo", "printf", "true", ":", "wait", "sleep", "exit", "for", "done", "fi", "esac", "}"}
+FILTERS = {"head": 0, "tail": 0, "cat": 0, "sort": 0, "uniq": 0, "wc": 0, "cut": 1, "sed": 1, "awk": 1, "tr": 2, "tee": 9}
+SEARCHES = {"grep", "egrep", "ugrep", "rg"}   # these end with 1 when nothing matches
 # What a shell command is made of, outside double quotes and inside them.
 OUTSIDE = re.compile(r"""(?P<space>(?:\\\n|[^\S\n])+|\#[^\n]*)|(?<!<)<<-?[ ]*(?P<quote>["']?)\\?(?P<until>[A-Za-z_][\w.-]*)(?P=quote)"""
                      r"""|(?P<sign>[;&|()`"\n])|(?P<text>(?:\\.|'[^']*'|[<>]&|&>|<<<|(?!<<-?[ ]*["'\\A-Za-z_])[^\s;&|()`"'\\])+)""", re.S)
@@ -277,7 +284,8 @@ def spelled_out(command):
 
 
 def programs(command):
-    """The programs that a shell command starts, each as a list with its arguments. Quoted text and what goes into a file are none."""
+    """The programs that a shell command starts, each as a list with its arguments. Quoted text and what goes into a file are none.
+    Of code that is written in the command only the interpreter is named."""
     words, open_, quoted = [], False, False   # of the command being read; whether its last word goes on; inside double quotes
     outer, documents, at = [], [], 0          # what goes on after a `)`; here-documents that begin on the next line
 
@@ -342,6 +350,7 @@ def started(words):
             yield from programs(" ".join(words[n + 1:n + 2]))
             return
         elif by and STARTS_NOTHING.fullmatch(f"{by} {word}"):   # a check, code, a module, or a question where it is
+            yield [by]
             return
         elif STARTER.fullmatch(word):
             by = word.rsplit("/", 1)[-1]
@@ -357,25 +366,107 @@ def scripts_of(names):
 
 
 def ran(command, scripts, commands):
-    """[(plugin, skill or None, what it ran)]: what a shell command starts of the plugins with these scripts and {command: plugin}."""
+    """[(plugin, skill or None, what it ran, its place in `programs`)]: what a shell command starts of the plugins with these scripts
+    and {command: plugin}."""
     found, inside = [], ""
-    for words in [*programs(command), *([path] for path in IMPORTED.findall(command))]:
+    for n, words in enumerate([*programs(command), *([path] for path in IMPORTED.findall(command))]):
         if words[0] == "cd":
             inside = os.path.join(inside, *words[1:2])
         # A script beside the skill is run by its bare name, so `cd <the skill's folder>` tells whose it is.
         path = os.path.normpath(os.path.join(inside, words[0])) if re.search(r"/|\.\w+$", words[0]) and not words[0].startswith("~") else words[0]
         if m := scripts.fullmatch(path):
-            found.append((m["a"] or m["b"], m["skill"], " ".join([path, *words[1:]])))
+            found.append((m["a"] or m["b"], m["skill"], " ".join([path, *words[1:]]), n))
         elif words[0] in commands:
-            found.append((commands[words[0]], None, " ".join(words)))
+            found.append((commands[words[0]], None, " ".join(words), n))
     return found
 
 
-def begins(command, name):
-    """Whether a shell command starts a run of this skill on the plugin. `set` and `finish` do not tell: the user's session records
-    decisions and merges with them in the middle of other work."""
-    return any(re.search(r"(?:^|/)(?:plugin-tuneup|tuneup\.py)$", words[0]) and words[1:2] == ["begin"]
-               and any(re.fullmatch(rf"{re.escape(name)}(?:[@:/].*)?", w) for w in words[2:]) for words in programs(command))
+WRONG = r"(?i)error|fail|refus|denied|blocked|cannot|invalid|no such|not found|unbound|needs |must |missing|usage:"   # how a failure sounds
+CODE = r"\$(?:\?|\{(?:PIPESTATUS|pipestatus)\b[^}]*\})"   # the exit code of what ran before
+
+
+def plain(words):
+    """The words of a command without what sends its output elsewhere."""
+    rest, kept = iter(words), []
+    for word in rest:
+        if to := re.fullmatch(r"(?:\d*|&)[<>]{1,2}(.*)", word):
+            to[1] or next(rest, None)
+        else:
+            kept.append(word)
+    return kept
+
+
+def harmless(words, code, silent=True):
+    """Whether this program cannot be the one that made a call end with this exit code. `silent`: the call printed nothing."""
+    name, *rest = plain(words) or [":"]   # after a `)` only the place of the output can follow
+    name, given = name.rsplit("/", 1)[-1], sum(not re.fullmatch(r"[-+].*|\d+", w) for w in rest)
+    if name in SEARCHES:   # one that leaves lines out ends with 1 only when it passed none on
+        return given <= 1 and (code != 1 or not silent and any(re.fullmatch(r"-\w*v\w*", w) for w in rest))
+    return name in PRINTS or given <= FILTERS.get(name, -1)
+
+
+def ended(every, code, silent=True):
+    """The place of the program that made these, one after the other, end with this exit code: the last that can have."""
+    return max((n for n, words in enumerate(every) if not harmless(words, code, silent)), default=-1)
+
+
+def kept(command):
+    """{variable: [how many programs had run when it took their exit code]}, for each `rc=$?`."""
+    found = defaultdict(list)
+    for m in re.finditer(rf'(?:^|[;&|(){{}}\n]|\b(?:then|else|do|local))\s*(\w+)="?{CODE}', command):   # not the `rc=` of `echo rc=$?`
+        found[m[1]].append(len(list(programs(command[:m.start()]))))
+    return found
+
+
+def printed(command, places, said):
+    """Whether an `echo` in a shell command shows that what ran at one of these places in `programs` did not end with 0."""
+    if not re.search(CODE, command):
+        return False
+    codes, every = kept(command), list(programs(command))
+    is_code = "|".join([CODE, *(rf"\$(?:{x}\b|\{{{x}\}})" for x in codes)])
+    for at, words in enumerate(every):
+        parts = re.split(rf"({is_code}|\$\w+|\$\{{[^}}]*\}}|\$\(\))", " ".join(plain(words)[1:])) if words[0] == "echo" else []
+        if shown := [x for x in parts if re.fullmatch(is_code, x)]:
+            # A value can hold spaces, but without a word such as `rc=` beside it any line that ends with a number would do.
+            value = r".{0,200}" if any(re.search("[A-Za-z]", x) for x in parts if x[:1] != "$") else r"\S{0,99}"
+            line = "".join(r"(\d+)" if x in shown else value if x[:1] == "$" else re.escape(x) for x in parts)
+            lines, same = [m.groups() for m in re.finditer(rf"(?m)^{line}$", said)], [n for n, w in enumerate(every) if w == words]
+            if len(lines) == len(same):   # else it is in a loop, and each line can be the one
+                lines = [lines[same.index(at)]]
+            for name, code in (pair for found in lines for pair in zip(shown, found)):
+                before = max((n for n in codes.get(name.strip("${}"), ()) if n <= at), default=at)
+                if code != "0" and ended(every[:before], int(code)) in places:
+                    return True
+    return False
+
+
+def at_fault(command, places, what, name, error):
+    """Whether a failed shell command failed in what it ran of the plugin: these commands, at these places in `programs`. Only when the
+    call tells so. Nothing that can fail ran after them, their own exit code was printed, or a line of theirs says what went wrong."""
+    if printed(command, places, error):
+        return True
+    own = "|".join(re.escape(w.split()[0].rsplit("/", 1)[-1]) for w in what)
+    if any(re.search(WRONG, x) for x in re.findall(rf"(?m)^(?:.*/)?(?:{own})(?: [\w-]+)*: .*", error)) or re.search(
+            rf"(?m)^ *File \"[^\"]*/(?:{re.escape(name)}/|(?:{own})\")", error):   # a crash in its files
+        return True
+    code, every = int(re.match(r"Exit code (\d+)", error)[1]), list(programs(command))
+    if code == 141:   # `head` had read enough
+        return False
+    if every and every[-1][0] == "exit" and (at := kept(command).get(" ".join(every[-1][1:]).strip("${}"))):   # `demo; rc=$?; ...; exit $rc`
+        every = every[:at[-1]]
+    return ended(every, code, silent=not error.partition("\n")[2].strip()) in places
+
+
+def steps(command, name):
+    """Yield "begin" and "finish" as a shell command begins and ends runs of this skill on the plugin."""
+    loops = {}   # {"$p": the words of `for p in ...`}
+    own = {m[1] for m in re.finditer(r"""([\w-]+)\s*(?:\(\))?\s*\{[^}]*?\b(?:plugin-tuneup|tuneup\.py)["']?\s+"?\$[@*]""", command)}   # `T() { tuneup.py "$@"; }`
+    for words in programs(command):
+        if words[0] == "for" and words[2:3] == ["in"]:
+            loops[f"${words[1]}"] = loops[f"${{{words[1]}}}"] = words[3:]
+        elif (words[0] in own or re.search(r"(?:^|/)(?:plugin-tuneup|tuneup\.py)$", words[0])) and words[1:2] in (["begin"], ["finish"]):
+            if any(re.fullmatch(rf"{re.escape(name)}(?:[@:/].*)?", w) for word in words[2:] for w in loops.get(word, [word])):
+                yield words[1]
 
 
 def installs(target):
@@ -411,6 +502,7 @@ def text_of(content):
 # How the answer to a call begins that a hook, a permission, the user or Claude Code stopped before it ran.
 STOPPED = re.compile(r"(?:<tool_use_error>)?(?:\w+:\S+ hook error:|This call has not run|The user doesn't want|Permission (?:for|to use) |The server-side auto"
                      r"|This is not a judgement|Concurrent subagent limit|\[Tool call )")
+ENDED = re.compile(r"<tool-use-id>(\S+?)</tool-use-id>(?:(?!</task-notification>).)*?exit code ([1-9]\d*)\)?</summary>", re.S)   # in the background
 HOOK_ERROR = re.compile(r"(\w+(?::\w+)?) hook error: (?:\[[^\]]*\]:?\s*)?")   # a block names the hook's number, a denial does not
 
 
@@ -451,21 +543,27 @@ def message_of(row):
     return "user" if typed and not row.get("isMeta") else "harness", said
 
 
-LOADS = re.compile(rb'<command-name>/reload-plugins<|"hookName":\s*"SessionStart:(?:startup|resume)"')
+LOADS = re.compile(rb'<command-name>/reload-plugins<|"hookName":\s*"SessionStart:(?:startup|resume)"|"type":\s*"cost-state"')
 BASE = re.compile(r"Base directory for this skill: \S*?/plugins/cache/\S+")   # what Claude Code writes when it loads a skill
 
 
 def loads(path):
     """[time] at which a session took the plugins that were installed then: its start, and each time it was resumed or told to
-    reload them. (It is seen to be resumed only where a hook runs at the start of a session.)"""
-    found = []
+    reload them. A resume shows in a hook that runs at the start, else in the costs: Claude Code writes them down when it ends, so a
+    message after them is for a new process. At a /fork it writes them too, but a row of the kind `system` follows."""
+    found, ended = [], False
     with contextlib.suppress(OSError), open(path, "rb") as lines:
         for line in lines:
-            if (not found or LOADS.search(line)) and (at := re.search(rb'"timestamp":\s*"([^"]+)', line)):
-                with contextlib.suppress(ValueError):
-                    typed = SLASH.match(message_of(json.loads(line))[1])
-                    if not found or b"/reload-plugins<" not in line or typed and typed[1] == "reload-plugins":   # not one that is only quoted
-                        found.append(at[1].decode())
+            if found and not ended and not LOADS.search(line):
+                continue
+            with contextlib.suppress(ValueError):
+                row = json.loads(line)
+                kind, said, at = row.get("type"), message_of(row)[1], re.search(rb'"timestamp":\s*"([^"]+)', line)
+                hook = str((row.get("attachment") or {}).get("hookName")).startswith(("SessionStart:startup", "SessionStart:resume"))
+                typed = SLASH.match(said)
+                if at and (not found or hook or ended and said or typed and typed[1] == "reload-plugins"):
+                    found.append(at[1].decode())
+                ended = kind == "cost-state" or ended and not (hook or said or kind == "system")
     return sorted(found)
 
 
@@ -501,7 +599,7 @@ def scan(job):
     data = Path(path).read_bytes()
     calls, prompts, replies, hooks, by_hand = {}, {}, {}, {}, {}
     seen = {"path": path, "calls": calls, "prompts": prompts, "replies": replies, "hooks": hooks, "by hand": by_hand,
-            "tuning": False, "scripted": False}
+            "runs": [], "scripted": False}   # runs: [[begin, finish]] of this skill on the target
     if not instead and not any(w in data for w in needles) and not (scripts and b"hook" in data):
         return seen
     def installed_by(at):
@@ -521,7 +619,7 @@ def scan(job):
     installed_at, theirs = scripts_of([name]), {} if part else dict.fromkeys(commands, name)
     lines, used, stopped = data.splitlines(), False, False   # used: since the user's last message
     for n, line in enumerate(lines):
-        if (b"tool_result" not in line and b'"hook_' not in line and not any(w in line for w in needles)
+        if (b"tool_result" not in line and b"</task-notification>" not in line and b'"hook_' not in line and not any(w in line for w in needles)
                 and not (instead and b'"tool_use"' in line) and not (used and TYPED.search(line))):
             continue
         try:
@@ -535,9 +633,21 @@ def scan(job):
             version = installed_by(loaded.pop(0))
         if (base := BASE.search(text_of((row.get("message") or {}).get("content")))) and (found := versioned.search(base[0])):
             version = found[1]
+        content = (row.get("message") or {}).get("content")
+        for block in content if b"tuneup" in line and isinstance(content, list) else []:
+            if block.get("type") == "tool_use":
+                for step in steps(spelled_out(str((block.get("input") or {}).get("command") or "")), name):
+                    going = bool(seen["runs"]) and seen["runs"][-1][1] == "~"   # later than any time
+                    if step == "begin" and not going:   # on an open run `begin` goes on with it
+                        seen["runs"].append([when, "~"])
+                    elif step == "finish" and going:   # else it closes a run that a subagent began
+                        seen["runs"][-1][1] = when
         if when < since:
             continue
-        content = (row.get("message") or {}).get("content")
+        if b"</task-notification>" in line:   # how a call in the background ended
+            for ident, code in ENDED.findall(text_of(content or (row.get("attachment") or {}).get("prompt"))):
+                if c := calls.get(ident):
+                    c["error" if at_fault(c["shell"], c["places"], c["what"], name, f"Exit code {code}") else "beside"] = f"Exit code {code}"
         who, words = message_of(row)
         if kind == "attachment" and not who:
             hook = row.get("attachment") or {}
@@ -572,11 +682,10 @@ def scan(job):
                 given = block.get("input") or {}
                 command = spelled_out(str(given.get("command") or ""))
                 skill = str(given.get("skill") or given.get("subagent_type") or "")
-                seen["tuning"] |= "tuneup" in command and begins(command, name)
                 if ours(skill):
                     what = [skill]
-                elif mine := [what for _, of, what in ran(command, installed_at, theirs) if not part or of == part]:
-                    what = mine   # one call can run several
+                elif mine := [x for x in ran(command, installed_at, theirs) if not part or x[1] == part]:
+                    what = [x[2] for x in mine]   # one call can run several
                 elif block.get("name", "").startswith(f"mcp__plugin_{name}_"):
                     what = [block["name"]]
                 else:
@@ -585,13 +694,22 @@ def scan(job):
                     continue
                 named = versioned.search(what[0].split()[0])   # one that is run by its path can be another version than the session's
                 calls[block["id"]] = {"when": when, "what": what, "version": named[1] if named else version, "error": None,
-                                      "shell": bool(command)}
+                                      "shell": command, "places": [x[3] for x in mine] if command else []}
                 used = True
-            elif block.get("type") == "tool_result" and block.get("is_error"):
+            elif block.get("type") == "tool_result" and not block.get("is_error"):
+                c, said = calls.get(block.get("tool_use_id")), text_of(block.get("content"))
+                if c and c["shell"] and printed(c["shell"], c["places"], said):   # what ran last ended well
+                    c["error"] = said
+            elif block.get("type") == "tool_result":
                 error, ident = text_of(block.get("content")) or "error", block.get("tool_use_id")
-                if ident in calls:   # what a shell command itself did wrong begins with its exit code
-                    ran_it = error.startswith("Exit code") if calls[ident]["shell"] else not STOPPED.match(error)
-                    calls[ident]["error" if ran_it else "stopped"] = error
+                if c := calls.get(ident):   # what a shell command itself did wrong begins with its exit code
+                    code = re.match(r"Exit code (\d+)", error)
+                    if not (code if c["shell"] else not STOPPED.match(error)):
+                        c["stopped"] = error
+                    elif c["shell"] and not at_fault(c["shell"], c["places"], c["what"], name, error):
+                        c["beside"] = error
+                    else:
+                        c["error"] = error
                 if (m := HOOK_ERROR.match(error)) and spoke(error[m.end():]):
                     hooks[ident] = {"when": when, "version": version, "did": f"{m[1]} blocked", "text": error[m.end():],
                                     "ms": None, "next": came_next(lines, n, ident)}
@@ -618,7 +736,7 @@ def reason(error, commands):
     lines = [x.strip() for x in error.splitlines() if x.strip()]
     code = lines.pop(0) + ": " if lines and lines[0].startswith("Exit code") else ""
     own = [x for x in lines if x.startswith(tuple(f"{c}:" for c in commands))]
-    bad = [x for x in lines if re.search(r"(?i)error|fail|refus|denied|blocked|not |cannot|invalid|usage:", x)]
+    bad = [x for x in lines if re.search(rf"{WRONG}|not ", x)]
     return code + alike((own or bad or lines[-1:] or [""])[0])[:140]
 
 
@@ -645,37 +763,64 @@ def groups(rows, most, notes=None):
         print(f"  {len(rows) - most} more kinds")
 
 
+def asked(path):
+    """(time, words) of the first message in a transcript: for a subagent, what it was started for."""
+    with open(path, "rb") as lines:
+        for line in lines:
+            if b'"user"' in line:
+                with contextlib.suppress(ValueError):
+                    row = json.loads(line)
+                    if row.get("type") == "user":
+                        return row.get("timestamp") or "", text_of((row.get("message") or {}).get("content"))
+    return "", ""
+
+
 TEMPORARY = re.compile(r"\./(?:-private)?-(?:tmp|var-folders)[-/]")   # the folder of a session is named after where it ran
 
 
 def evidence(target, since, excluded, projects, instead=None):
     every = transcripts(projects, since)
     same = (since, target.name, target.part, re.compile(rf"/{re.escape(target.name)}/(\d[\w.+-]*)/"), target.commands(), installs(target), hook_marks(target), instead)
-    rows, worked_on, tests, scripted = {"calls": {}, "prompts": {}, "replies": {}, "hooks": {}, "by hand": {}}, set(), set(), set()
+    rows, left_out, tests, scripted = {"calls": {}, "prompts": {}, "replies": {}, "hooks": {}, "by hand": {}}, set(), set(), set()
+    gone = set()   # the calls and messages left out
     sessions = list(dict.fromkeys(map(session_of, every)))
     with ProcessPoolExecutor() as pool:
         loaded = dict(zip(sessions, pool.map(loads, [projects / f"{s}.jsonl" for s in sessions], chunksize=8)))
-        for seen in pool.map(scan, [(str(projects / place), loaded[session_of(place)], *same) for place in every], chunksize=8):
-            place = f"./{Path(seen['path']).relative_to(projects)}"
-            session, own = session_of(place).rsplit("/", 1)[-1], Path(place).stem
-            if session in excluded:
-                worked_on.add(session)
-            elif seen["tuning"] or own in excluded:   # a session goes with all its subagents, a subagent alone: the others may have done the user's work
-                worked_on.add(own)
-                continue
-            if any(seen[kind] for kind in rows):
+        found = dict(zip(every, pool.map(scan, [(str(projects / place), loaded[session_of(place)], *same) for place in every], chunksize=8)))
+    mains = {f"{s}.jsonl" for s in sessions}   # the other files are subagents'
+    runs = {session_of(place): seen["runs"] for place, seen in found.items() if place in mains}
+
+    def in_a_run(session, when):
+        return next((run for run in runs.get(session, ()) if run[0] <= when <= run[1]), None)
+
+    # The work on the plugin is no use of it: in a session what it did from `begin` to `finish`, and a subagent when it began the run
+    # or was started in that time for this plugin. What the session and the other subagents did besides is real.
+    for place, seen in found.items():
+        whole, own, main = session_of(place), Path(place).stem, place in mains
+        session, helped = whole.rsplit("/", 1)[-1], not main and bool(seen["runs"])
+        if not main and runs.get(whole):
+            when, asked_for = asked(projects / place)
+            helped |= target.name in asked_for and bool(in_a_run(whole, when))
+        out = session if session in excluded else own if own in excluded or helped else ""
+        left_out |= {out} - {""}
+        for kind in rows:
+            for ident, what in seen[kind].items():   # a continued session repeats the end of the one before it
+                run = main and not out and in_a_run(whole, what["when"] if isinstance(what, dict) else what[0])
+                if run:
+                    left_out.add(f"{session} from {run[0][:16]}" + (f" to {run[1][:16]}" if run[1] != "~" else " on"))
+                if run or out:
+                    gone.add(ident)
+                    continue
+                rows[kind].setdefault(ident, (session, place, what))
                 (tests if TEMPORARY.match(place) else scripted if seen["scripted"] else set()).add(session)
-            for kind, found in rows.items():
-                for ident, what in seen[kind].items():   # a continued session repeats the end of the one before it
-                    found.setdefault(ident, (session, place, what))
-    calls, prompts, replies, hooks, by_hand = ([x for x in found.values() if x[0] not in worked_on | tests] for found in rows.values())
+    calls, prompts, replies, hooks, by_hand = ([x for ident, x in found.items() if ident not in gone and x[0] not in tests] for found in rows.values())
     print(f"transcripts: {projects}, {len(every)} files; a subagent counts as its session")
     used = {c[0] for c in calls}
     print(f"{target.key} since {since}: {len(calls)} uses in {len(used)} sessions, " + (
         f"hooks not counted, as they belong to the whole plugin: `evidence {target.name}`" if target.part else
         f"and its hooks acted {len(hooks)} times in {len({h[0] for h in hooks})}"))
-    if worked_on:
-        print(f"left out, as they worked on it or were excluded: {', '.join(sorted(worked_on))}")
+    if left_out:
+        print(f"left out, as they worked on it or were excluded: {', '.join(sorted(left_out))}")
     if wakes := sum(c.get("scheduled", False) for _, _, c in calls):
         print(f"started by a schedule, not by a person: {wakes} of these uses")
     if tests:
@@ -699,11 +844,11 @@ def evidence(target, since, excluded, projects, instead=None):
     if calls:
         print("\nuses: " + ", ".join(f"{what} {n}" for what, n in Counter(short(what) for _, _, c in calls for what in c["what"]).most_common(20))
               + "   (one call that runs several counts for each)")
-    failed, stopped, acted, then = defaultdict(list), defaultdict(list), defaultdict(list), defaultdict(list)
+    failed, beside, stopped, acted, then = (defaultdict(list) for _ in range(5))
     for _, place, c in calls:
-        if error := c["error"] or c.get("stopped"):
+        if error := c["error"] or c.get("beside") or c.get("stopped"):
             what = list(dict.fromkeys(map(short, c["what"])))
-            (failed if c["error"] else stopped)[f"{' + '.join(what)}: {reason(error, [w.split()[0].rsplit('/', 1)[-1] for w in what])}"].append((c["when"], place))
+            (failed if c["error"] else beside if c.get("beside") else stopped)[f"{' + '.join(what)}: {reason(error, [w.split()[0].rsplit('/', 1)[-1] for w in what])}"].append((c["when"], place))
     for _, place, h in hooks:
         what = f"{h['did']}: {alike(h['text'])[:140]}"
         acted[what].append((h["when"], place))
@@ -712,6 +857,10 @@ def evidence(target, since, excluded, projects, instead=None):
     if failed:
         print("\nfailures (a non-zero exit can be a normal answer), with the newest one:")
         groups(failed, 25)
+    if beside:
+        print("\nfailed calls that ran something else after it, which is more likely what failed (read them for one of the plugin's own), "
+              f"so not counted as failures ({sum(map(len, beside.values()))}):")
+        groups(beside, 50)
     if stopped:
         print(f"\nstopped by a hook, a permission, the user or the end of the task, so counted as uses and not as failures ({sum(map(len, stopped.values()))}):")
         groups(stopped, 10)
@@ -824,11 +973,18 @@ def begin(target, depth, since, only=None):
     print(f"keep this run's notes and plan in {notes}")
     section("SHIPPED, NOT YET SEEN IN USE. Judge these first: works or failed?", [i for i in items if i["status"] == "shipped"])
     section(BUILT, [i for i in items if built(i)])
-    section("OPEN from before", [i for i in items if i["status"] in ("found", "confirmed", "approved", "later", "failed") and not built(i)])
+    section("OPEN from before", [i for i in items if i["status"] in OPEN and not built(i)])
     section("SETTLED. Do not bring these back without new evidence", [i for i in items if i["status"] in SETTLED])
+    # A plugin with one skill has one ledger for both. It stays the plugin's when a second skill comes.
+    if others := [d for p in sorted(state_dir().glob("*/ledger.json")) if (d := read_json(p)).get("items")
+                  and (d["target"] == target.name if target.part else d["target"].startswith(f"{target.name}/"))]:
+        print("\nOTHER LEDGERS OF THIS PLUGIN. Read them before you add: what is settled there is settled here too")
+        for d in others:
+            count = Counter("open" if i["status"] in OPEN else "settled" if i["status"] in SETTLED else "" for i in d["items"])
+            print(f"  {d['target']}: {count['open']} open, {count['settled']} dropped or refuted: `plugin-tuneup status {d['target']}`")
     if last:
         print("\nLAST MEASURES. Count them the same way again:" + "".join(
-            f"\n  {k}: {m['value']}  ({m['how']})" for k, m in last["measures"].items()) if last["measures"] else "\nThe last run measured nothing.")
+            f"\n  {k}: {m['value']}  ({m['how']}){outdated(m)}" for k, m in last["measures"].items()) if last["measures"] else "\nThe last run measured nothing.")
 
 
 BUILT = "BUILT, NOT YET IN USE. Is its pull request merged and installed? Then `set` it shipped"
@@ -887,12 +1043,18 @@ def set_status(target, ids, status, given):
             print(line(item))
 
 
+def outdated(measure):
+    """What to know about a measure that was taken while `evidence` counted another way, else nothing."""
+    return "" if measure.get("counts") == COUNTS else (
+        f"\n    taken before plugin-tuneup {COUNTS}: a count from `evidence` does not compare; count that time again, with `--since`")
+
+
 def measure(target, name, value, how):
     with ledger(target.key) as data:
         run = open_run(data)
         before = next((r["measures"][name] for r in reversed(data["runs"][:-1]) if name in r["measures"]), None)
-        run["measures"][name] = {"value": value, "how": how}
-    print(f"{name}: {value}" + (f", before: {before['value']}" if before else ", the first time"))
+        run["measures"][name] = {"value": value, "how": how, "counts": COUNTS}
+    print(f"{name}: {value}" + (f", before: {before['value']}{outdated(before)}" if before else ", the first time"))
     if before and before["how"] != how:
         print(f"counted another way than before, so not comparable: {before['how']}")
 
@@ -974,7 +1136,7 @@ def used_by(job):
                     found |= {str(given.get("skill") or ""), str(given.get("subagent_type") or "")}
                     if m := re.match(r"mcp__plugin_(.+?)_", block.get("name", "")):
                         found.add(m[1])
-                    for plugin, skill, _ in ran(spelled_out(str(given.get("command") or "")), scripts, commands):
+                    for plugin, skill, *_ in ran(spelled_out(str(given.get("command") or "")), scripts, commands):
                         found.add(f"{plugin}:{skill}" if skill else plugin)
     return path, {use for f in found for use in (f, f.partition(":")[0]) if use.partition(":")[0] in names}
 

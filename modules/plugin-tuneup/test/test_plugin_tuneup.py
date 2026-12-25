@@ -168,6 +168,67 @@ def test_evidence_does_not_take_a_call_that_never_ran_for_a_failure(machine):
     assert "(5)" in stopped and "demo go: PreToolUse:Bash hook error: [command hook N]: other-guard: no sleep here" in stopped, out
 
 
+@pytest.mark.parametrize(("command", "said", "own"), [
+    ("demo go", "Exit code 1\n", True),
+    ("cd /x && demo go 2>&1 | tail -3 2>/dev/null", "Exit code 2\nthe part is locked", True),
+    ("for p in a b; do echo $p; demo go $p | cut -d, -f1 | head -n 4; done", "Exit code 2\nno part b", True),
+    ("demo go | grep -v hint | tail -4", "Exit code 2\nthe part is locked", True),            # grep ends with 1 when nothing matches
+    ("demo go > log 2>&1; rc=$?; tail -5 log; echo rc=$rc; exit $rc", "Exit code 2\nrc=2", True),
+    ("demo go > log 2>&1; echo rc=$?; tail -1 log; ls /x", "Exit code 1\nrc=2\nls: /x: No such file or directory", True),
+    ("(cd /a && demo go) 2>&1 | tail -3", "Exit code 2\nthe part is locked", True),
+    ("demo go 2>&1 | grep -v hint | tail -4", "Exit code 1\nthe part is locked", True),       # grep passed a line on, so the 1 is not its
+    ("demo go | grep -v hint", "Exit code 1\n", False),
+    ("demo go; rc=$?; ls /x; echo rc=$rc; ls /y", "Exit code 1\nrc=2\nls: /y: No such file or directory", True),
+    ("demo go; ls /x", "Exit code 1\n/a/demo: line 3: jq: command not found\nls: /x: No such file or directory", True),
+    ("demo go; ls /x", "Exit code 1\ndemo: refusing to go\nls: /x: No such file or directory", True),
+    ("demo go; ls /x", 'Exit code 1\nTraceback (most recent call last):\n  File "/a/demo/1.1.0/x.py", line 2, in go\nls: /x: No such file or directory', True),
+    ("demo go; ls /x", "Exit code 1\ndemo: went, next one in 60s\nls: /x: No such file or directory", False),
+    ("demo go > log 2>&1; echo rc=$?; ls /x", "Exit code 1\nrc=0\nls: /x: No such file or directory", False),
+    ("demo go; gh pr checks 1 | awk '{print $1}'", "Exit code 8\npending", False),
+    ("demo go | grep part", "Exit code 1\n", False),
+    ("demo go; tail -5 /x", "Exit code 1\ntail: /x: No such file or directory", False),
+    ("demo go; python3 - <<'E'\nimport x\nE", 'Exit code 1\n  File "<stdin>", line 1, in <module>', False),
+    ("demo list | head -3", "Exit code 141\na\nb\nc", False),                                  # head had enough
+])
+def test_evidence_counts_a_failure_only_when_the_call_tells_that_it_is_the_plugins(machine, command, said, own):
+    machine.session("s", call("1", ago(days=1), command=command), result("1", ago(days=1), said))
+    out = machine("evidence", "demo")
+    assert f"  1.1.0?: 1, {int(own)}, 0, 1" in out and ("failures (a non-zero" in out) == own, out
+    assert ("not counted as failures (1):\n  1x in 1 session(s) demo" in out) != own, out
+
+
+@pytest.mark.parametrize(("command", "said", "failures"), [
+    ("demo go > log 2>&1; echo rc=$?; tail -1 log", "rc=2\nthe part is locked", 1),
+    ("demo go > log 2>&1; rc=$?; tail -1 log; echo \"rc=$rc\"", "the part is locked\nrc=2", 1),
+    ("demo go | tail -1; echo rc=${PIPESTATUS[0]}", "the part is locked\nrc=2", 1),
+    ('for p in a b; do demo go $p; echo "$p rc=$?"; done', "a rc=0\nb rc=2", 1),
+    ('for p in "a 1" "b 2"; do demo go $p; echo "$p rc=$?"; done', "a 1 rc=0\nb 2 rc=2", 1),
+    ("run() { demo go; local rc=$?; ls /x; echo rc=$rc; }; run", "rc=2", 1),
+    ("for l in 211; do demo go $l; echo $l=$?; done", "211=0", 0),
+    ("for p in 17 18; do demo go $p; echo $p $?; done", "ended with code 12\n17 0\n18 0", 0),
+    ("demo go; a=$?; ls /x; b=$?; echo $a $b", "0 1", 0),
+    ("demo go; echo rc=$?; ls /x; echo rc=$?", "rc=0\nrc=1", 0),
+    ("demo go | grep part; echo rc=$?", "rc=1", 0),                                            # grep found nothing
+    ("demo go; echo rc=$?", "rc=0", 0),
+])
+def test_evidence_counts_a_failure_that_the_end_of_the_call_hides(machine, command, said, failures):
+    machine.session("s", call("1", ago(days=1), command=command), result("1", ago(days=1), said, bad=False))
+    assert f"  1.1.0?: 1, {failures}, 0, 1" in machine("evidence", "demo")
+
+
+@pytest.mark.parametrize(("command", "end", "failures"), [
+    ("demo go", "failed with exit code 2", 1),
+    ("demo go", "completed (exit code 0)", 0),
+    ("demo go; ls /x", "failed with exit code 1", 0),
+])
+def test_evidence_counts_a_failure_in_the_background(machine, command, end, failures):
+    note = f'<task-notification>\n<tool-use-id>1</tool-use-id>\n<summary>Background command "exit code 9" {end}</summary>\n</task-notification>'
+    machine.session("s", call("1", ago(days=1), command=command, run_in_background=True),
+                    result("1", ago(days=1), "Command running in background with ID: b1", bad=False),
+                    {"type": "attachment", "timestamp": ago(hours=1), "attachment": {"type": "queued_command", "prompt": note}})
+    assert f"  1.1.0?: 1, {failures}, 0, 1" in machine("evidence", "demo")
+
+
 def test_evidence_takes_the_version_a_session_names(machine):
     machine.session("s", call("1", ago(days=1), command=f"python3 {machine.cache}/demo/1.0.0/bin/demo go"))
     assert "  1.0.0: 1, 0, 0, 1" in machine("evidence", "demo")
@@ -200,6 +261,18 @@ def test_evidence_follows_a_session_that_loads_its_plugins_again(machine, row):
     machine.session("s", said, call("1", ago(days=5), command="demo go"), row, call("2", ago(days=2), command="demo go"))
     machine.session("agent-1", call("3", ago(days=5), command="demo go"), call("4", ago(days=2), command="demo go"), ran_in="p/s/subagents")
     assert versions(machine("evidence", "demo")) == {"1.0.0": 1, "1.0.0?": 1, "1.1.0?": 2}
+
+
+@pytest.mark.parametrize(("rows", "found"), [
+    ([typed("go on", ago(days=3), "t")], {"1.0.0": 1, "1.1.0?": 1}),
+    ([{"type": "user", "timestamp": ago(days=3), "message": {"content": [{"type": "tool_result", "tool_use_id": "x", "content": "lost"}]}},   # an answer to a turn that was cut off
+      typed("go on", ago(days=3), "t")], {"1.0.0": 1, "1.1.0?": 1}),
+    ([{"type": "system", "subtype": "local_command", "timestamp": ago(days=3), "content": "/fork"}, typed("go on", ago(days=3), "t")], {"1.0.0": 2}),   # still the same process
+])
+def test_evidence_sees_a_resume_in_a_setup_without_hooks(machine, rows, found):
+    said = typed(f"Base directory for this skill: {machine.cache}/demo/1.0.0/skills/demo\n\nRun it.", ago(days=6), "b") | {"isMeta": True}
+    machine.session("s", said, call("1", ago(days=5), command="demo go"), {"type": "cost-state", "totalCostUSD": 1}, *rows, call("2", ago(days=2), command="demo go"))
+    assert versions(machine("evidence", "demo")) == found
 
 
 def test_evidence_does_not_take_a_version_that_is_only_read_or_run_once_for_the_sessions(machine):
@@ -444,6 +517,23 @@ def test_evidence_keeps_a_session_that_only_records_what_was_decided(machine):
     assert "1 uses in 1 sessions" in machine("evidence", "demo")
 
 
+def test_evidence_leaves_out_of_a_session_only_the_time_of_the_run_and_who_helped_with_it(machine):
+    go = {"command": "demo go"}
+    machine.session("s", call("1", ago(hours=9), **go), typed("demo is slow", ago(hours=9), "a"), call("2", ago(hours=8), command="plugin-tuneup begin demo"),
+                    call("2b", ago(hours=7.5), command="plugin-tuneup begin demo"), call("3", ago(hours=7), **go), typed("demo again", ago(hours=7), "b"), call("4", ago(hours=6), command="plugin-tuneup finish demo"),
+                    call("5", ago(hours=5), **go), call("6", ago(hours=4), command="plugin-tuneup finish demo"))   # of a run that a subagent began
+    for n, (hours, words) in enumerate([(9, "build it, with demo"), (7, "read the code of demo"), (7, "build something else"), (5, "build it, with demo")]):
+        machine.session(f"agent-{n}", typed(words, ago(hours=hours), f"t{n}"), call(f"a{n}", ago(hours=hours - 1), **go), ran_in="p/s/subagents")
+    out = machine("evidence", "demo")
+    assert ": 5 uses in 1 sessions" in out and "demo is slow" in out and "demo again" not in out, out   # 1, 5 and the agents 0, 2 and 3
+    assert f"excluded: agent-1, s from {ago(hours=8)[:16]} to {ago(hours=6)[:16]}\n" in out, out
+    assert ": 3 uses in 1 sessions" in machine("evidence", "demo", "--since", ago(hours=7, minutes=30).replace("Z", "+00:00")), "a run that began before that time is still one"   # 5, 2 and 3
+    machine.session("s", call("1", ago(hours=9), **go), call("2", ago(hours=8), command="plugin-tuneup begin demo"), call("3", ago(hours=2), **go))
+    assert f"s from {ago(hours=8)[:16]} on\n" in machine("evidence", "demo")
+    machine.session("a-continued", call("3", ago(hours=2), **go))   # repeats the end of the other file, without its `begin`
+    assert ": 3 uses in 1 sessions" in machine("evidence", "demo")   # 1 and the agents 0 and 2
+
+
 def test_evidence_leaves_out_a_subagent_that_ran_this_skill_and_not_the_ones_beside_it(machine):
     machine.session("s", call("1", ago(days=1), command="demo go"))
     machine.session("agent-1", call("2", ago(days=1), command="plugin-tuneup begin demo --only bugs"), call("3", ago(days=1), command="demo go"), ran_in="p/s/subagents")
@@ -452,8 +542,19 @@ def test_evidence_leaves_out_a_subagent_that_ran_this_skill_and_not_the_ones_bes
     assert "2 uses in 1 sessions" in out and "excluded: agent-1\n" in out, out
     assert "1 uses in 1 sessions" in machine("evidence", "demo", "--exclude", "agent-2")
     assert "0 uses" in machine("evidence", "demo", "--exclude", "s")
-    machine.session("s", call("1", ago(days=1), command="demo go"), call("5", ago(days=1), command="plugin-tuneup begin demo/other"))
-    assert "0 uses" in machine("evidence", "demo")
+
+
+@pytest.mark.parametrize(("command", "uses"), [
+    ('for p in helper demo; do plugin-tuneup begin "$p" --only bugs; done', 0),
+    ('ALL="helper demo/other"\nfor p in $ALL\ndo\n  plugin-tuneup begin ${p}\ndone', 0),
+    ("for p in helper demo; do plugin-tuneup status $p; done; for p in helper; do plugin-tuneup begin $p; done", 1),
+    ('T(){ python3 /x/tuneup.py "$@"; }; T begin demo', 0),
+    ('function tune {\n  plugin-tuneup $@ 2>&1 | head -5\n}\ntune begin demo --only bugs', 0),
+    ('T(){ plugin-tuneup "$@"; }; N(){ notes "$@"; }; N begin demo; T status demo', 1),
+])
+def test_evidence_leaves_out_a_run_that_a_loop_or_a_function_began(machine, command, uses):
+    machine.session("s", call("1", ago(days=1), command=command), call("2", ago(days=1), command="demo go"))
+    assert f": {uses} uses in" in machine("evidence", "demo")
 
 
 def test_around_shows_the_conversation_at_a_moment(machine):
@@ -504,6 +605,22 @@ def test_the_second_run_starts_from_the_first(machine):
     assert "not comparable" in machine("measure", "demo", "failures", 1, "--how", "per day")
 
 
+def test_a_measure_from_a_version_that_counted_another_way_is_marked(machine):
+    def later():   # a second run, with the measures of the first
+        machine("finish", "demo")
+        return machine("begin", "demo")
+    machine("begin", "demo")
+    machine("measure", "demo", "failures", 4, "--how", "per 100 uses")
+    assert "failures: 4  (per 100 uses)" in (out := later()) and "does not compare" not in out, out
+    machine("measure", "demo", "failures", 3, "--how", "per 100 uses")
+    path = machine.state / "demo/ledger.json"
+    data = json.loads(path.read_text())
+    del data["runs"][-1]["measures"]["failures"]["counts"]   # as 0.2.1 wrote it
+    path.write_text(json.dumps(data))
+    assert "failures: 3  (per 100 uses)\n    taken before plugin-tuneup" in (out := later()), out
+    assert "before: 3\n    taken before plugin-tuneup" in machine("measure", "demo", "failures", 1, "--how", "per 100 uses")
+
+
 def test_the_only_skill_of_a_plugin_has_the_ledger_of_the_plugin(machine):
     machine.write(machine.cache / "helper/2.0.0/skills/help/SKILL.md", "---\nname: help\ndescription: helps\n---\n\nHi.\n")
     machine("begin", "helper")
@@ -513,6 +630,32 @@ def test_the_only_skill_of_a_plugin_has_the_ledger_of_the_plugin(machine):
     assert "no, too much" in machine("begin", "helper:help")
     (machine.state / "helper").rename(machine.state / "helper--help")   # one from an earlier version is still found
     assert "no, too much" in machine("begin", "helper:help")
+
+
+def test_begin_on_a_plugin_names_the_ledgers_of_its_single_skills(machine):
+    for target in ("demo:other", "demo:demo", "helper"):
+        machine("begin", target)
+    machine("add", "demo:other", "feature", "a table of all parts")
+    machine("add", "demo:other", "bug", "go fails")
+    machine("add", "helper", "bug", "nothing to do with it")
+    machine("set", "demo:other", "T1", "dropped", "--why", "no, too much")
+    out = machine("begin", "demo")
+    assert "  demo/other: 1 open, 1 dropped or refuted: `plugin-tuneup status demo/other`\n" in out, out
+    assert "demo/demo" not in out and "helper" not in out   # one has no items, one is another plugin
+    assert "no, too much" in machine("status", "demo/other")
+    assert "OTHER LEDGERS" not in machine("begin", "demo:other") + machine("begin", "helper")
+
+
+def test_begin_on_a_skill_names_the_ledger_of_its_plugin(machine):
+    skills = machine.cache / "helper/2.0.0/skills"
+    machine.write(skills / "help/SKILL.md", "---\nname: help\ndescription: helps\n---\n\nHi.\n")
+    machine("begin", "helper:help")
+    machine("add", "helper:help", "feature", "a table of all parts")
+    machine("set", "helper:help", "T1", "dropped", "--why", "no, too much")
+    machine.write(skills / "more/SKILL.md", "---\nname: more\ndescription: helps more\n---\n\nHi.\n")   # so each skill has a ledger of its own now
+    out = machine("begin", "helper:help")
+    assert "run 1 of helper/help" in out and "  helper: 0 open, 1 dropped or refuted: `plugin-tuneup status helper`\n" in out, out
+    assert "OTHER LEDGERS" not in machine("begin", "helper")   # the skill's has no items yet
 
 
 def test_begin_goes_on_with_an_open_run(machine):

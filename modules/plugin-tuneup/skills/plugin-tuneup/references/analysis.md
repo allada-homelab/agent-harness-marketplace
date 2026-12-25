@@ -60,10 +60,11 @@ which tool the agent used after a block, and what the user typed: naming the
 plugin, and next after a turn that used it. That second list holds most
 corrections, and a run without a single failure can still have one. A first run
 looks at 30 days; for something used seldom, go back further with
-`--since <date>`. It is a list of leads. A non-zero exit can be the right
-answer, and a hook that blocks often can be doing its job; the question is what
-the agent or the user had to do next. A plugin that is only a hook has no uses,
-only hook actions.
+`--since <date>`. It is a list of leads. Calls that failed in something else
+they ran, or were stopped before they ran, have lists of their own and are no
+failures of the plugin. A non-zero exit can be the right answer, and a hook that
+blocks often can be doing its job; the question is what the agent or the user
+had to do next. A plugin that is only a hook has no uses, only hook actions.
 
 Read around each one that matters: `plugin-tuneup around <file> <time>` with the
 file and time that `evidence` printed. Look at what was asked before it and what
@@ -74,9 +75,10 @@ by hand there shows in no count. If the agent-transcripts plugin is installed, i
 `transcript-query` counts across sessions and its `transcript-analyze` reads a
 whole one. A session in which someone worked on this plugin is not real use:
 `evidence` leaves out what ran in a temporary folder and the runs of this skill
-on it (a session with all its subagents; a subagent that began one, alone), and
+on it (in a session the time from `begin` to `finish`; the subagents that began
+one, or were started in that time with a prompt that names the plugin), and
 names the sessions that a script started; `--exclude <session or subagent>`
-drops others.
+drops others, such as the work on the plugin after `finish`.
 
 **Count where it was not used, too.** Often the main fault is that a session did
 the job by hand. Think which shell command or tool that takes, and search for
