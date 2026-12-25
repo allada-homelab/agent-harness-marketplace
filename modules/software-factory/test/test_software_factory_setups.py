@@ -28,8 +28,6 @@ def end(out="", err="", rc=0):
 
 if hub["fails"] and hub["fails"].pop("when") in asked:
     end(**hub["fails"])
-if args[:2] == ["repo", "view"]:
-    end({"mergeCommitAllowed": True})
 if args[:2] != ["api", "graphql"]:
     end(err="the fake gh does not know: " + asked, rc=97)
 

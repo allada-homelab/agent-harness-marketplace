@@ -19,7 +19,7 @@ pageInfo{hasNextPage endCursor} nodes{... on PullRequest{FIELDS}}}}"""
 PARTS = (
     """url number title state isDraft body createdAt headRefName baseRefName headRefOid isCrossRepository
     additions deletions mergeable mergeStateStatus reviewDecision labels(first:100){nodes{name}}
-    baseRepository{nameWithOwner viewerPermission defaultBranchRef{name}
+    baseRepository{nameWithOwner viewerPermission mergeCommitAllowed defaultBranchRef{name}
     marker:object(expression:"HEAD:.agents/deploys-on-merge"){... on Blob{text}}}""",
     """url commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} nodes{__typename
     ... on StatusContext{context state description}
@@ -145,6 +145,12 @@ def reread(urls):
     if gone := [url for url in urls if url not in {pr["url"] for pr in found}]:
         found += filter(None, ask_for(gone, " ".join(PARTS)).values())
     return {pr["url"]: pr for pr in finish(found) if pr["url"] in urls}
+
+
+def reread_alone(urls):
+    """The same without the other PRs of those repos, so without a true `onto`. Of the 5,000 points that GitHub gives an
+    hour, `reread` takes 59, because a search counts as if it found a hundred PRs. This takes 6 for ten."""
+    return {pr["url"]: pr for pr in finish([*filter(None, ask_for(urls, " ".join(PARTS)).values())])}
 
 
 # The next action
