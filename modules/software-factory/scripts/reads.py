@@ -14,9 +14,9 @@ and standard output one of
   {"said": "<a line for each part: what was read, or what failed>"}
 
 With a session's id it reads only when that session started the newest watcher (watch.py's lock names it), so one
-session reads however many are open, and never in quiet mode. `--now` reads in any session and at any time, asks GitHub
-for the open pull requests (PRs) in place of the watcher's last look, and ends with the lines of `due` that the watcher
-has not said.
+session reads however many are open, and in quiet mode only while a set goes on (asked.py). `--now` reads in any session
+and at any time, asks GitHub for the open pull requests (PRs) in place of the watcher's last look, and ends with the
+lines of `due` that the watcher has not said.
 
 What a part gives is saved as soon as it has finished: its items by items.py, the reviews by review_queue.py, the rest
 in reads.json. A part that fails keeps what its last good read gave, and never stops another.
@@ -225,7 +225,7 @@ def main(argv):
     p.add_argument("session", nargs="?", help="read only if this session started the newest watcher")
     p.add_argument("--now", action="store_true", help="read whatever the session and the time")
     a, now = p.parse_args(argv), time.time()
-    if not a.now and (a.session != reader() or quiet.is_quiet(now, quiet.last_prompt())):
+    if not a.now and (a.session != reader() or quiet.is_quiet(now, quiet.last_prompt()) and not asked.going(now)):
         print(json.dumps({"said": ""}))
         return
     out = step(**json.load(sys.stdin), fresh=a.now)

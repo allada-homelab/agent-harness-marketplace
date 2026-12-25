@@ -1328,6 +1328,19 @@ def test_five_of_a_set_run_at_once_or_as_many_as_the_users_target_says(board):
     assert starts(board())["build"] == ["EX-2"]
 
 
+def test_builds_and_studies_of_a_set_share_the_five(board):
+    board.items(**{f"EX_{n}": picked() for n in range(1, 5)}, **{f"EX_{n}": item() for n in range(5, 9)})
+    board.set("notes", *(f"EX-{n}" for n in range(1, 9)))
+    assert starts(board()) == {"build": ["EX-1", "EX-2", "EX-3", "EX-4"], "groom": ["EX-5"]}
+
+
+def test_a_set_makes_no_place_for_what_is_not_in_it(board):
+    board.items(EX_1=picked(), EX_2=picked())
+    board.user("## Focus order\n\n- EX-1 first\n- EX-2 second\n")
+    board.set("notes", "EX-2")
+    assert starts(board())["build"] == ["EX-2"]
+
+
 def test_a_set_comes_before_what_the_user_did_not_ask_for(places):
     places.items(**{**ELIGIBLE, "EX_21": picked(), "EX_22": picked()})
     places.set("notes", "EX-21")
@@ -1339,6 +1352,14 @@ def test_one_the_user_put_last_starts_with_its_set(board):
     board.user("## Focus order\n\n- low: EX-1 tidy up\n")
     board.set("notes", "EX-1")
     assert starts(board())["build"] == ["EX-1"]
+
+
+def test_what_stalls_of_a_set_says_which_set_it_is_of(board):
+    board.items(EX_1=picked(), EX_2=picked())
+    board.set("notes", "EX-1")
+    board.prs(hello_1=pr(1, "EX-1", {"who": "agent", "action": "red: test"}, since=HOUR),
+              hello_2=pr(2, "EX-2", {"who": "agent", "action": "red: test"}, since=HOUR))
+    assert [(row["key"], row.get("set")) for row in board()["stalled"]] == [("hello#1", "notes"), ("hello#2", None)]
 
 
 def test_a_set_is_one_row_that_says_how_far_it_is(board):
@@ -1356,6 +1377,14 @@ def test_a_set_is_one_row_that_says_how_far_it_is(board):
         "EX-7": "you", "EX-8": "paused"}
     # What the user has to do stands where it always does, and the rest of the set only in its own row.
     assert keys(out["ready"]) == ["hello#5"] and keys(out["focus"]) == ["EX-6"] and out["next"] == []
+
+
+def test_an_item_whose_pull_request_is_paused_stands_as_paused(board):
+    board.items(EX_1=picked())
+    board.set("notes", "EX-1")
+    board.prs(hello_1=pr(1, "EX-1"))
+    board.pauses(**{"hello#1": (DAY, "")})
+    assert board()["sets"][0]["what"] == "0 of 1 done · 1 paused"
 
 
 def test_an_ask_of_a_set_never_moves_to_a_line_that_is_not_drawn(board):

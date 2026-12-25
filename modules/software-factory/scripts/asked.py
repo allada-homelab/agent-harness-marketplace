@@ -32,9 +32,6 @@ import ship
 import store
 import words
 
-DAY = 24 * 3600
-
-
 # The sets there are
 
 def every():
@@ -66,13 +63,14 @@ def going(now):
 
 
 def news(now):
-    """{id: line} of the sets that ended by themselves in the last day. One whose items are all over ends here."""
+    """{id: line} of the sets that ended by themselves in the last week: after a weekend that is still news. One whose
+    items are all over ends here."""
     known = items.known()
     for one in live():
         if not left(one, known):
             write({"at": now, "name": one["name"], "over": f"all {len(one['items'])} items are done"})
     return {f"over {name} {one['at']}": f'the set "{name}" is over: {one["over"]}' for name, one in every().items()
-            if one.get("over") and now - one["at"] < DAY}
+            if one.get("over") and now - one["at"] < rows.WEEK}
 
 
 # What the user is shown
@@ -191,10 +189,10 @@ def preview(name, asked_for, now):
                                                       for repo, its_keys in repos.items() if (stop := place(repo))])
     lines += [
         "At most five are built at once, or as many as your target says, also while you are away, as long as this "
-        "session stays open.", "", "Ask the user, as one question with two answers:",
+        "session stays open and the computer awake.", "", "Ask the user, as one question with two answers:",
         '- "build": each comes back as a finished draft, for them to approve',
-        '- "build and land": one that is finished, green and has the review its repo asks for also lands by itself. One '
-        "that deploys, asks something, or changes what the factory goes by still waits for them",
+        '- "build and land": one that is finished, green and has the review its repo asks for also lands by itself. '
+        "One that deploys, asks something, or changes what the factory goes by still waits for them",
         f"On their answer: software-factory set {shlex.quote(name)} --said '<their own words>', with --land for "
         '"build and land"']
     store.save(shown(), one)

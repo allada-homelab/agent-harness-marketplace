@@ -15,6 +15,7 @@ that finishes an item and has merged also makes that item count as landed (items
 **What the other sources have for the main session**, each line once for as long as it holds:
 - `timer due:` a line of `## Timers` in user.md whose time has come, or a pause that is over;
 - `stalled:`, `start build:` and `start groom:` the sidebar's rows of these names;
+- a set of the user's (asked.py) that is over;
 - what the parts found in trackers and chats (reads.py), what to ask the user about their items (items.py), what went
   live or failed to (live.py), whose author pushed since the user's review (review_queue.py), and which worker returned,
   stopped or waits (workers.py). `workers failing:` when that can't be read, because nothing else says it.
@@ -35,7 +36,10 @@ very first look there is nothing to compare with, so it says nothing and waits o
 
 **Quiet mode** (quiet.py). It looks every quiet.QUIET_POLL seconds, asks nothing about reviews and deploys, and wakes
 the session only for what can't wait: a PR that merged or closed, one that moved to `agent` or got a request for
-changes, a line of `## Timers`, a worker. The rest is held for the digest, a line `morning` with all of it below.
+changes, a line of `## Timers`, a worker. The rest is held for the digest, a line `morning` with all of it below: first
+how far each set is. While a set goes on, the night is looked after like the day: it looks every POLL seconds, the
+trackers are read, and what the set needs wakes the session too, as does what may land without asking. All other lines
+still wait for the digest.
 
 **One watcher at a time.** A new one replaces the one that holds store.LOCK, which prints REPLACED and ends. That file
 has its process id and, on the next line, its session's id: the trackers and chats are read in that session. A watcher
@@ -50,6 +54,7 @@ import time
 from pathlib import Path
 
 import alone
+import asked
 import facts
 import items
 import live
@@ -238,13 +243,23 @@ def asks(now):
 
 
 def owed(now):
-    """Each step of an agent that nobody is on, and each worker that a target of the user starts now."""
+    """Each step of an agent that nobody is on, and each worker to start now. The id of one that can't wait for the
+    morning while a set goes on begins with `night`."""
     view = sidebar.current(now)
-    out = {f"stalled {row['key']} {row['what']}":
-           f"stalled: {row['key']} {row['title']}: {row['what']} {row['url']}".rstrip() for row in view["stalled"]}
-    for kind, rows in view["start"].items():
-        out.update({f"start {kind} {row['key']}": f"start {kind}: {row['key']} {row['title']}" for row in rows})
-    return out
+    found = [(row, f"stalled {row['key']} {row['what']}",
+              f"stalled: {row['key']} {row['title']}: {row['what']} {row['url']}".rstrip()) for row in view["stalled"]]
+    found += [(row, f"start {kind} {row['key']}", f"start {kind}: {row['key']} {row['title']}")
+              for kind, rows in view["start"].items() for row in rows]
+    return {f"night {i}" if row.get("set") or row.get("what") == MAY_LAND else i: line for row, i, line in found}
+
+
+def how_far(now):
+    """A line for each set that goes on."""
+    try:
+        return [f"set {one['key']}: {one['what']}" for one in sidebar.current(now)["sets"]]
+    except Exception as e:   # the digest has more to say
+        print(f"watch: how far the sets are could not be told: {e!r}", file=sys.stderr)
+        return []
 
 
 def found(now, awake):
@@ -252,7 +267,8 @@ def found(now, awake):
     One with an empty line holds, but there is nothing to say."""
     out, silent = {}, set()
     for name, source in {"reads": lambda: reads.due(now, awake), "asks": lambda: asks(now), "owed": lambda: owed(now),
-                         "live": live.due, "rereviews": review_queue.rereviews, "workers": workers.due}.items():
+                         "sets": lambda: asked.news(now), "live": live.due, "rereviews": review_queue.rereviews,
+                         "workers": workers.due}.items():
         try:
             lines = source()
         except Exception as e:   # whatever it is, the PRs are still watched
@@ -370,8 +386,9 @@ def watch(argv, once, parent, same):
             os.execv(sys.executable, [sys.executable, str(command), "watch", *argv])
         last, now = quiet.last_prompt(), time.time()
         hushing = quiet.is_quiet(now, last)
+        at_work = hushing and asked.going(now)   # a set goes on in the night
         try:
-            new = prev = snapshot(prev or {}, not hushing)
+            new = prev = snapshot(prev or {}, not hushing or at_work)
             failures = 0
             store.save(state, by_name(new))
         except ship.Fail as e:
@@ -381,7 +398,8 @@ def watch(argv, once, parent, same):
             new = old
         if hushing:
             marks["quiet"] = quiet.since(now, last)
-        woke = hushing or now - polled > AWAY or "awake" not in marks   # in quiet mode nobody reads either
+        # In quiet mode nobody reads either, but for a set.
+        woke = hushing and not at_work or now - polled > AWAY or "awake" not in marks
         if woke:
             marks["awake"] = now
         polled = now
@@ -421,12 +439,14 @@ def watch(argv, once, parent, same):
         if quiet.digest_due(now, last, marks.get("quiet"), marks.get("digest", 0)):
             fired |= set(due)
             marks["digest"] = now
-            report(["morning", *pending.values(), *(holds[i] for i in due), *approved], new)
+            report(["morning", *how_far(now), *pending.values(), *(holds[i] for i in due), *approved], new)
             return
+        of_sets = {key for one in asked.live() for key in one["items"]} if at_work else set()
         wake = {url: line for url, line in pending.items()
-                if not hushing or wakes_at_night(before.get(url), after.get(url))}
+                if not hushing or wakes_at_night(before.get(url), after.get(url)) or of_sets & {*after[url]["tickets"]}}
         held = pending.keys() - wake.keys()
-        due = [i for i in due if not hushing or i in clock or i.startswith("workers ")]
+        due = [i for i in due if not hushing or i in clock or i.startswith("workers ")
+               or at_work and i.startswith("owed night ")]
         fired |= set(due)
         if wake or due or approved:
             # One that is held keeps its old row, so the digest still tells it.
@@ -438,6 +458,6 @@ def watch(argv, once, parent, same):
             report([f"nothing new ({len(after)} open PRs)"], new)
             return
         if hushing:
-            doze(quiet.QUIET_POLL, last)
+            doze(POLL if at_work else quiet.QUIET_POLL, last)
         else:
             time.sleep(POLL)

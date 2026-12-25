@@ -134,8 +134,8 @@ def handed_back(pr, its, began, now):
 
 
 def still(number):
-    """Raises ship.Fail when the note with this number is one of `software-factory alone`, and what it names may not land
-    without asking any more."""
+    """Raises ship.Fail when the note with this number is one of `software-factory alone`, and what it names may not
+    land without asking any more."""
     lines = yes.notes().read_text(encoding="utf-8").splitlines() if yes.notes().exists() else []
     note = json.loads(lines[number - 1]) if 0 < number <= len(lines) else {}
     if not note.get("alone"):

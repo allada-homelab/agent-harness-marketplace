@@ -228,14 +228,14 @@ def test_the_user_ends_it_and_what_runs_goes_on(desk):
     assert 'no set called "notes" goes on' in desk.run("notes", "--end")[1]
 
 
-def test_it_ends_by_itself_once_every_item_is_over_and_says_so_for_a_day(desk):
+def test_it_ends_by_itself_once_every_item_is_over_and_says_so_for_a_week(desk):
     desk.board.set("notes", "EX-1", "EX-2")
     desk.board.items(done=["EX-1"], EX_2=picked())
     assert desk.asked.news(NOW) == {} and len(desk.asked.live()) == 1
     desk.board.items(done=["EX-1"], EX_2=picked(state="landed", done=True, landed=True))
     news = {f"over notes {NOW}": 'the set "notes" is over: all 2 items are done'}
     assert desk.asked.news(NOW) == news and desk.asked.live() == []
-    assert desk.asked.news(NOW + DAY - 1) == news and desk.asked.news(NOW + DAY) == {}
+    assert desk.asked.news(NOW + 7 * DAY - 1) == news and desk.asked.news(NOW + 7 * DAY) == {}
 
 
 def test_an_item_that_is_opened_again_does_not_bring_its_set_back(desk):

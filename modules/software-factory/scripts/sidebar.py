@@ -20,7 +20,7 @@
   yet, is here too, `queued · <age>`, until STALL_AFTER. So is each other session that says what it does and has no
   claim: on the first item or PR that it names, else on the PR of its branch, else as a row of its own.
 - `stalled`: an agent owes the PR's next step, or held the item at an agent's stage, and nobody has been on it for
-  STALL_AFTER; each with a prompt. Not on their `[hold]`: that stays in `next`.
+  STALL_AFTER; each with a prompt, and with `set` when it is of one. Not on their `[hold]`: that stays in `next`.
 - `start`: {"build": rows, "groom": rows}, the workers to start now. Each free place (`Target <kind> agents: <n>` less
   the items claimed at that stage) takes the next row that `may_start`: first those of a set (asked.py), which the user
   started with a yes, so also in quiet mode (quiet.py) and, without a target, up to MOST; then those of the Focus
@@ -872,6 +872,10 @@ def current(now, state=None, also=()):
         others = [{"key": r["key"], "title": r["title"]} for r in fit if r["key"] not in set_of]
         start[kind] = [*of_sets, *(others if target and not hushed else ())][:free]
         running[kind] += len(start[kind])
+
+    for line in stalled:
+        if its := [key for key in (line["key"], *prs.get(line["key"], {}).get("tickets", ())) if key in set_of]:
+            line["set"] = set_of[its[0]]
 
     places = {"you": [*ready, *focus, *later, *yours], "at work": [*agents, *stalled, *waiting], "waits": upcoming}
 

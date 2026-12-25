@@ -512,6 +512,16 @@ def test_only_the_session_of_the_watcher_reads_and_not_while_the_user_is_away(de
     assert not reads("sess-a") and reads("--now")
 
 
+def test_while_a_set_goes_on_it_reads_at_night_too(desk, load, monkeypatch, capsys):
+    desk.store.LOCK().write_text("123\nsess-a")
+    desk.store.LAST_PROMPT().touch()
+    os.utime(desk.store.LAST_PROMPT(), (time.time() - 4 * HOUR,) * 2)
+    desk.clock.now = time.time()
+    load("asked").write({"at": 0, "name": "notes", "land": False, "items": ["EX-1"]})
+    assert "calls" in run(desk, monkeypatch, capsys, "sess-a")
+    assert "calls" not in run(desk, monkeypatch, capsys, "sess-b")
+
+
 def test_now_ends_with_the_lines_that_the_watcher_has_not_said(desk, world, monkeypatch, capsys):
     world.answers([{"data": {"search": {"nodes": []}}}], "is:pr")
     desk.posts = {**desk.posts, "signals": [reply(1, 1), reply(2, 1)]}
