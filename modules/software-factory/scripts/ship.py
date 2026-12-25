@@ -19,6 +19,9 @@ REPLIED = ("Fixed in", "Done in", "Not acting:")
 # gh's bucket for each state (its pkg/cmd/pr/checks/aggregate.go); any other state, such as QUEUED, is pending.
 BUCKETS = {"SUCCESS": "pass", "SKIPPED": "skipping", "NEUTRAL": "skipping", "ERROR": "fail", "FAILURE": "fail",
            "TIMED_OUT": "fail", "ACTION_REQUIRED": "fail", "CANCELLED": "cancel"}
+GONE = "`gh` is not installed: see https://cli.github.com, then run `gh auth login`"
+GH = (2, 50)   # the first gh with every option used here
+TOO_OLD = f"your `gh` is too old, {GH[0]}.{GH[1]} or newer is needed: see https://cli.github.com"
 RUN_ID = re.compile(r"/actions/runs/(\d+)")
 THREADS = """query($owner:String!,$name:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$name){
 pullRequest(number:$number){reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor}
@@ -43,10 +46,11 @@ def run(*args):
     except subprocess.TimeoutExpired:
         raise Fail("GitHub did not answer within a minute: try again") from None
     except OSError as e:
-        raise Fail(f"`{gh}` does not start ({e.strerror}): install it from https://cli.github.com, "
-                   "then run `gh auth login`") from e
+        raise Fail(GONE) from e
     if p.returncode:
         said = " ".join((p.stderr or p.stdout).split())[:300]
+        if "unknown flag" in said:
+            raise Fail(TOO_OLD)
         advice = next(do for words, do in ADVICE if re.search(words, said))
         raise Fail(f'GitHub could not be read, gh says "{said}": {advice}')
     return p.stdout
@@ -94,9 +98,10 @@ def listed_checks(pr):
 
 
 def newest_runs(pr):
-    """{workflow name: (id, status) of its newest run on the PR's last commit}."""
+    """{workflow name: (id, how it ended) of its newest run on the PR's last commit}."""
     runs = read("api", f"repos/{pr['repo']}/actions/runs?head_sha={pr['headRefOid']}&per_page=100")["workflow_runs"]
-    return {r["name"]: (r["id"], r["status"]) for r in sorted(runs, key=lambda r: r["id"])}
+    return {r["name"]: (r["id"], BUCKETS.get((r["conclusion"] or "").upper(), "pending"))
+            for r in sorted(runs, key=lambda r: r["id"])}
 
 
 def aside(facts, name):
@@ -108,13 +113,14 @@ def checks(pr, facts):
     """The checks on the last commit, and those that keep CI from green: failed, pending, missing (of `must_run`)."""
     found = [dict(c) for c in pr.get("listed") or rollup_checks(pr)]
     # A newer run of the workflow (a label or an edited text starts one) cancels the one before it. Its checks may not
-    # be listed yet, so the cancelled one is pending until that run ends, then nothing.
+    # be listed yet, so the cancelled one is pending until that run ends, then nothing. When that run was cancelled too,
+    # nobody ran the check.
     cancelled = [c for c in found if c["bucket"] == "cancel"]
     newest = newest_runs(pr) if cancelled else {}
     for c in cancelled:
-        run_id, status = newest.get(c["workflow"], (0, ""))
-        if (m := RUN_ID.search(c["link"])) and run_id > int(m[1]):
-            c["bucket"] = "replaced" if status == "completed" else "pending"
+        run_id, end = newest.get(c["workflow"], (0, ""))
+        if (m := RUN_ID.search(c["link"])) and run_id > int(m[1]) and end != "cancel":
+            c["bucket"] = "pending" if end == "pending" else "replaced"
     found = [c for c in found if c["bucket"] != "replaced"]
     gated = [c for c in found if c["name"] not in facts["person_checks"] and c["name"] != facts["owed_by"]]
     failed = list(dict.fromkeys(
@@ -138,11 +144,15 @@ def review_threads(pr):
     return [node for page in pages for node in page["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"]]
 
 
+def open_threads(threads):
+    return [t for t in threads if not t["isResolved"] and not t["isOutdated"]]
+
+
 def unanswered(threads, author):
     """URLs of the open, current review threads whose last comment is neither a reply nor the PR author's (`author`, a
     login): after either, the reviewer owes the next word. A thread GitHub marks outdated is answered by the code that
     moved past it."""
-    last = [t["comments"]["nodes"][0] for t in threads if not t["isResolved"] and not t["isOutdated"]]
+    last = [t["comments"]["nodes"][0] for t in open_threads(threads)]
     return [c["url"] for c in last
             if not c["body"].startswith(REPLIED) and (c.get("author") or {}).get("login") != author]
 
@@ -158,6 +168,13 @@ def approvals(pr):
     """{login: their latest approving review}."""
     return {r["author"]["login"]: r for r in sorted(pr["reviews"], key=lambda r: r["submittedAt"] or "")
             if r["state"] == "APPROVED"}
+
+
+def against(pr):
+    """People whose last verdict on the PR is a request for changes."""
+    verdicts = {r["author"]["login"]: r for r in sorted(pr["reviews"], key=lambda r: r["submittedAt"] or "")
+                if r["state"] in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED") and r["author"]["__typename"] != "Bot"}
+    return [f"@{login}" for login, r in verdicts.items() if r["state"] == "CHANGES_REQUESTED"]
 
 
 def approval_notes(pr):

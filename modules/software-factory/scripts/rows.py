@@ -23,7 +23,7 @@ SECTIONS = {
     "waits": "Waiting for checks or people",
     "left": "Left alone (not yours to work on, land one by naming it)",
 }
-SAVED = ("url", "ref", "sha", "base", "title", "deploys", "brings", "draft", "at_work", "no_review", "ok")
+SAVED = ("url", "ref", "sha", "base", "deploys", "brings", "draft", "approval", "at_work", "no_review", "ok")
 WEEK = 7 * 24 * 3600
 KEEP = 50
 
@@ -45,9 +45,7 @@ def section_of(action):
         return "fix"
     if action.who == "others":
         return "waits"
-    if action.step.startswith("merge"):
-        return "merge"
-    return "drafts" if action.step == "draft" else "you"
+    return {"merge": "merge", "draft": "drafts"}.get(action.step, "you")
 
 
 def short(words):
@@ -61,15 +59,9 @@ def deploys(pr, folders):
                               if pr["paths"] is None or any(path.startswith(folder) for path in pr["paths"])))
 
 
-def has_checks(pr):
-    last = pr["commits"]["nodes"]
-    checks = last and last[0]["commit"]["statusCheckRollup"]
-    return bool(checks and checks["contexts"]["nodes"])
-
-
-def marks(pr, note):
-    """What the user should know about a PR before a yes. `note` is what an approval said."""
-    found = []
+def marks(pr):
+    """What the user should know about a PR before a yes."""
+    found = ["a draft"] if pr["draft"] and not pr["finished"] else []
     if pr["deploys"]:
         found.append(f"DEPLOYS: {' and '.join(pr['deploys'])}")
     if pr["brings"]:
@@ -78,13 +70,17 @@ def marks(pr, note):
         found.append(f"lands after {pr['onto']}")
     elif pr["baseRefName"] != pr["default"]:
         found.append(f'aims at branch "{pr["baseRefName"]}", not {pr["default"]}')
-    if not has_checks(pr):
+    if not ship.contexts(pr)["nodes"]:
         found.append("no checks")
     if pr["no_review"]:
         found.append("no review")
     if pr["wrong"]:
         found.append("your settings have a mistake about its repo")
-    return [*found, *filter(None, (pr["at_work"], note))]
+    if pr["at_work"]:
+        found.append(pr["at_work"])
+    if pr["approval"]:
+        found.append(f"first read {pr['approval']}")
+    return found
 
 
 def look(pr, prs, settings, open_sessions, now):
@@ -93,18 +89,14 @@ def look(pr, prs, settings, open_sessions, now):
     action = my_prs.next_action(pr, its)
     would = section_of(action)
     section = "left" if sets.left_alone(pr, settings) else would
-    if section in ("merge", "drafts"):
-        say = []   # the heading says it
-    else:
-        # The sentence may end in the note, which is a mark here.
-        say = [{"merge": "could merge now", "drafts": "a finished draft"}.get(would)
-               or action.action.removesuffix(f"; {action.note}")]
+    say = [] if section in ("merge", "drafts") else [action.action]   # for these two the heading says it
     pr = {**pr, "section": section, "say": say, "could_merge": would == "merge",
+          "finished": would == "drafts",
           "wrong": bool(its["wrong"]) or any(m.repos and fits(pr["repo"], m.repos) for m in settings.mistakes),
           "sha": pr["headRefOid"], "base": pr["baseRefName"], "draft": pr["isDraft"], "deploys": deploys(pr, its["deploys"]),
           "brings": sets.brings(pr, prs), "at_work": sets.at_work(pr, prs, open_sessions, now),
           "no_review": ship.no_review(pr, its)}
-    return {**pr, "marks": marks(pr, action.note)}
+    return {**pr, "marks": marks(pr)}
 
 
 def in_order(shared):
@@ -178,7 +170,7 @@ def lines(row):
         own = [each for each in words if each not in every]
         if every and i == 0:
             own.insert(0, f"all {len(row.prs)} of {row.n}: {' · '.join(every)}")
-        yield (f"| {row.n} | [{pr['ref']}]({pr['url']}) | {cell(short(pr['title']))} | +{pr['added']} -{pr['deleted']} "
+        yield (f"| {row.n} | [{pr['ref']}]({pr['url']}) | {cell(short(pr['title']))} | +{pr['additions']} -{pr['deletions']} "
                f"| {cell(' · '.join(own))} |")
 
 
@@ -205,37 +197,20 @@ def text(rows, settings, now):
     return "\n\n".join(blocks)
 
 
-def folder():
-    return state() / "lists"
+def place():
+    """The file of the last list that this session was shown."""
+    return state() / "lists" / f"{os.environ.get('CLAUDE_CODE_SESSION_ID', '')}.json"
 
 
-def numbers():
-    """The numbers of the saved lists, newest first."""
-    return sorted((int(path.stem) for path in folder().glob("*.json")), reverse=True)
+def save(rows):
+    """Saves the list for `yes`, in place of the session's last one."""
+    place().parent.mkdir(parents=True, exist_ok=True)
+    place().write_text(json.dumps([{"n": row.n, "section": row.section, "prs": [{key: pr[key] for key in SAVED}
+                                                                               for pr in row.prs]} for row in rows], indent=1))
+    for old in sorted(place().parent.iterdir(), key=os.path.getmtime)[:-KEEP]:
+        old.unlink(missing_ok=True)
 
 
-def save(rows, group, now):
-    """Saves the list for `yes` and returns its number."""
-    folder().mkdir(parents=True, exist_ok=True)
-    kept = numbers()
-    number = kept[0] + 1 if kept else 1
-    said = {"at": now, "session": os.environ.get("CLAUDE_CODE_SESSION_ID", ""), "group": group,
-            "rows": [{"n": row.n, "section": row.section, "prs": [{key: pr[key] for key in SAVED} for pr in row.prs]}
-                     for row in rows]}
-    while True:
-        try:
-            # "x": two sessions may save at the same time, and neither may take the other's list.
-            with open(folder() / f"{number}.json", "x") as f:
-                f.write(json.dumps({"list": number, **said}, indent=1))
-            break
-        except FileExistsError:
-            number += 1
-    for old in numbers()[KEEP:]:
-        (folder() / f"{old}.json").unlink(missing_ok=True)
-    return number
-
-
-def shown(session):
-    """The last list saved in that session, or None."""
-    lists = (json.loads((folder() / f"{number}.json").read_text()) for number in numbers())
-    return next((found for found in lists if found["session"] == session), None)
+def shown():
+    """The rows of that list, or None."""
+    return json.loads(place().read_text()) if place().exists() else None

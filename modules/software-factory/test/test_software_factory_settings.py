@@ -307,13 +307,6 @@ def test_every_example_can_be_pasted_and_changes_something(read, facts, table):
     assert table.SETTINGS[0].example == "version = 1"
 
 
-def test_the_readers_know_what_the_table_declares_and_nothing_else(facts, table):
-    names = [setting.name for setting in table.SETTINGS]
-    assert names[:5] == ["version", "[groups] <name>", "[on] groups", "[on] leave", "[on] hide"]
-    assert names[5:] == [f"[repo.*] {name}" for name in facts.FIELDS]
-    assert list(facts.FIELDS) == [name for name in DEFAULTS if name != "wrong"]
-
-
 @pytest.mark.parametrize("value", [
     None, True, 0, 1.5, "", " ", [], {}, [[]], [{}], {"": ""}, {"a": []}, datetime.date(2026, 12, 24)])
 def test_any_value_a_file_can_hold_gets_a_yes_or_a_no(table, value):

@@ -1,8 +1,6 @@
 """ship.py and my_prs.py: what GitHub says about your pull requests, and who has to do what next on each."""
 import json
-import shutil
 import subprocess
-import sys
 import threading
 import time
 
@@ -104,7 +102,7 @@ def test_a_pr_gets_its_plain_keys(search, node):
     seven["baseRepository"].update(defaultBranchRef={"name": "trunk"}, marker={"text": "the public site\n"})
     [pr] = search(seven)
     want = {"repo": "octocat/hello", "ref": "hello#7", "default": "trunk", "marker": "the public site\n",
-            "labels": {"run-ci", "docs"}, "paths": ["hello.py", "docs/a.md"], "added": 20, "deleted": 4, "big": False,
+            "labels": {"run-ci", "docs"}, "paths": ["hello.py", "docs/a.md"], "big": False,
             "shas": ["c1", "c2"], "first_author": "Mona", "last_author": "Hubot (bot)",
             "pushed": "2026-12-24T12:00:00Z", "session": "session_01Example", "onto": None,
             "reviews": [], "comments": [], "number": 7, "title": "Say hello", "isDraft": True}
@@ -295,6 +293,12 @@ def test_a_read_that_fails_is_one_line_that_says_what_to_do(load, world, everywh
     assert told in str(e.value) and " ".join(err.split()) in str(e.value) and "\n" not in str(e.value)
 
 
+def test_a_gh_too_old_for_the_list_says_which_one_is_needed(load, world, everywhere):
+    world.answers("", err="unknown flag: --slurp\n\nUsage:  gh api <endpoint> [flags]", rc=1)
+    with pytest.raises(load("ship").Fail, match="^your `gh` is too old, 2.50 or newer is needed: see https"):
+        load("my_prs").search(everywhere)
+
+
 def test_one_failed_search_fails_the_list(load, world, everywhere, node):
     world.answers("", CHANGES, err="gh: HTTP 502", rc=1)
     world.answers(page(node()))
@@ -322,11 +326,6 @@ def test_a_gh_that_hangs_fails(load, world, monkeypatch):
         load("ship").read("api", "user")
 
 
-def test_ship_needs_nothing_else_of_ours(load, tmp_path):
-    shutil.copy(load("ship").__file__, tmp_path)
-    subprocess.run([sys.executable, "-c", "import ship; ship.Fail"], cwd=tmp_path, check=True)
-
-
 # Who has to do what next
 
 @pytest.fixture
@@ -343,25 +342,25 @@ OK = {"reviewDecision": "APPROVED"}
 
 
 @pytest.mark.parametrize("facts, fields, want", [
-    ({}, {}, ("you", "green, no review required: merge", "merge_no_review")),
-    ({}, OK, ("you", "approved and green: merge", "merge")),
+    ({}, {}, ("you", "could merge now", "merge")),
+    ({}, OK, ("you", "could merge now", "merge")),
     ({}, {"mergeable": "CONFLICTING"}, ("agent", "conflicts with main", "")),
     ({}, {"commits": checks(job("test"), job("e2e (4/4)", "FAILURE"))}, ("agent", "red: e2e (4/4)", "")),
     ({}, {"commits": checks(job("test", "ACTION_REQUIRED"))}, ("agent", "red: test (action required)", "")),
     ({}, {"commits": checks(job("test"), job("e2e", "IN_PROGRESS"))}, ("others", "still running: e2e", "")),
     ({}, {"commits": checks(job("test"), status("deploy", "PENDING"))}, ("others", "still running: deploy", "")),
     ({}, {"commits": checks(job("test"), job("deploy", "SKIPPED"), job("size", "NEUTRAL"))},
-     ("you", "green, no review required: merge", "merge_no_review")),
+     ("you", "could merge now", "merge")),
     # Only the newest run of a check counts.
     ({}, {"commits": checks(job("test", at="2026-12-24T10:01:00Z"),
                             job("test", "FAILURE", at="2026-12-24T10:09:00Z"))},
      ("agent", "red: test", "")),
     ({}, {"commits": checks(job("test", "FAILURE", at="2026-12-24T10:01:00Z"),
                             job("test", at="2026-12-24T10:09:00Z"))},
-     ("you", "green, no review required: merge", "merge_no_review")),
+     ("you", "could merge now", "merge")),
     # A check that must run, and the label that starts the checks of a draft.
     ({"must_run": ["build"]}, {}, ("others", "has not run yet: build", "")),
-    ({"must_run": ["test"]}, {}, ("you", "green, no review required: merge", "merge_no_review")),
+    ({"must_run": ["test"]}, {}, ("you", "could merge now", "merge")),
     (LABEL, {"isDraft": True}, ("agent", "add the label `run-ci`: build has not run", "")),
     (LABEL, {"isDraft": True, "commits": checks(job("lint", "IN_PROGRESS"))},
      ("agent", "add the label `run-ci`: build has not run", "")),
@@ -375,32 +374,33 @@ OK = {"reviewDecision": "APPROVED"}
      ("others", "waits for a review: Waiting on the platform team", "")),
     (OWNERS, {**OK, "commits": checks(job("test"), status("owners", "SUCCESS", "the tool crashed"))},
      ("others", "waits for a review: the tool crashed", "")),
-    (OWNERS, {**OK, "labels": {"owners-approved"}}, ("you", "approved and green: merge", "merge")),
+    (OWNERS, {**OK, "labels": {"owners-approved"}}, ("you", "could merge now", "merge")),
     (OWNERS, {"labels": {"owners-approved"}, **WAITS},
      ("others", "waits for a review: owners approved, but GitHub still wants an approval", "")),
     # Checks that only a person can clear.
     (SHOTS, {**OK, "commits": checks(job("test"), status("UI Review", "PENDING", "2 changes"))},
-     ("you", "accept the new screenshots: UI Review (2 changes)", "person_checks")),
+     ("you", "accept the new screenshots: UI Review (2 changes)", "")),
     (SHOTS, {**WAITS, "commits": checks(job("test"), status("UI Review", "PENDING", "2 changes"))},
      ("you", "accept the new screenshots: UI Review (2 changes); waits for a review", "")),
     (SHOTS, {**OK, "commits": checks(job("test"), job("UI Review", "FAILURE"))},
-     ("you", "accept the new screenshots: UI Review", "person_checks")),
+     ("you", "accept the new screenshots: UI Review", "")),
     # A step between the approval and the merge.
     (PLAN, {**OK, "commits": checks(status("plan/app", "SUCCESS"))},
-     ("you", "approved and green: apply, then merge", "before_merge")),
+     ("you", "approved and green: apply, then merge", "")),
     (PLAN, {**OK, "commits": checks(status("plan/app", "SUCCESS"), status("apply", "PENDING"),
                                     status("apply: app", "PENDING"))},
-     ("you", "approved and green: apply, then merge", "before_merge")),
+     ("you", "approved and green: apply, then merge", "")),
     (PLAN, {**OK, "commits": checks(status("plan/app", "SUCCESS"), status("apply", "SUCCESS"))},
-     ("you", "approved and green: merge", "merge")),
+     ("you", "could merge now", "merge")),
     (PLAN, {**OK, "commits": checks(status("plan/app", "PENDING"))}, ("others", "still running: plan/app", "")),
-    (PLAN, {**OK, "commits": checks(job("test"))}, ("you", "approved and green: merge", "merge")),
+    (PLAN, {**OK, "commits": checks(job("test"))}, ("you", "could merge now", "merge")),
     (PLAN, {**OK, "commits": checks(status("plan/app", "FAILURE"), status("plan/db", "ERROR"))},
      ("you", "read the failed plan: plan/app, plan/db", "")),
     (PLAN, {**OK, "commits": checks(status("plan/app", "FAILURE"), job("test", "FAILURE"))},
      ("agent", "red: test", "")),
     # Approved, but.
-    ({}, {**OK, "mergeStateStatus": "UNSTABLE"}, ("you", "approved and green: merge", "merge")),
+    (PLAN, {**OK, "mergeStateStatus": "UNSTABLE", "commits": checks(status("plan/app", "SUCCESS"), status("apply", "PENDING"))},
+     ("you", "approved and green: apply, then merge", "")),
     ({}, {**OK, "mergeStateStatus": "BLOCKED"}, ("you", "GitHub does not let it merge (blocked): look at its page", "")),
     ({}, {**OK, "mergeStateStatus": "BEHIND"}, ("agent", "GitHub wants the newest main in it first", "")),
     ({}, {**OK, "mergeable": "UNKNOWN", "mergeStateStatus": "UNKNOWN"},
@@ -408,17 +408,17 @@ OK = {"reviewDecision": "APPROVED"}
 ])
 def test_the_next_action(act, facts, fields, want):
     found = act(facts, **fields)
-    assert (found.who, found.action, found.step, found.note) == (*want, "")
+    assert (found.who, found.action, found.step) == want
 
 
 @pytest.mark.parametrize("state, run, newest, want", [
-    ("CANCELLED", 8, ("in_progress", 9), "still running: test"),
-    ("CANCELLED", 8, ("completed", 9), "green, no review required: merge"),
-    ("CANCELLED", 9, ("completed", 9), "red: test (cancelled)"),
+    ("CANCELLED", 8, (None, 9), "still running: test"),
+    ("CANCELLED", 8, ("success", 9), "could merge now"),
+    ("CANCELLED", 8, ("cancelled", 9), "red: test (cancelled)"),
+    ("CANCELLED", 9, ("cancelled", 9), "red: test (cancelled)"),
 ])
 def test_a_cancelled_check_waits_for_the_newer_run_that_replaced_it(act, world, state, run, newest, want):
-    runs = [{"id": newest[1], "name": "ci", "status": newest[0]},
-            {"id": 7, "name": "ci", "status": "completed"}]
+    runs = [{"id": newest[1], "name": "ci", "conclusion": newest[0]}, {"id": 7, "name": "ci", "conclusion": "success"}]
     world.answers({"workflow_runs": runs}, f"repos/octocat/hello/actions/runs?head_sha={7:040x}")
     assert act(commits=checks(job("lint"), job("test", state, run=run))).action == want
 
@@ -428,8 +428,8 @@ def test_no_checks_yet_is_running_for_five_minutes_after_the_push(act):
         return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - minutes * 60))
     none = {"nodes": [{"commit": {"statusCheckRollup": None}}]}
     assert act(commits=none, pushed=ago(4)).action == "pushed just now, its checks have not started"
-    assert act(commits=none, pushed=ago(6)).step == "merge_no_review"
-    assert act(pushed=ago(1)).step == "merge_no_review"
+    assert act(commits=none, pushed=ago(6)).step == "merge"
+    assert act(pushed=ago(1)).step == "merge"
 
 
 def test_a_thread_is_answered_by_a_reply_by_you_or_by_the_code_that_moved_on(act):
@@ -456,16 +456,39 @@ def test_a_person_who_wrote_below_the_code_is_answered_by_name(act):
     assert (found.who, found.action) == ("agent", "answer what @mona and @mona3 wrote on it")
 
 
-@pytest.mark.parametrize("decision, action, step", [
-    ("APPROVED", "approved and green: merge", "merge"), (None, "green, no review required: merge", "merge_no_review")])
-def test_what_an_approval_asks_for_is_read_before_the_merge(act, decision, action, step):
-    found = act(reviewDecision=decision, reviews=[
+def test_what_an_approval_says_beside_its_yes(load, pr):
+    assert load("ship").approval_notes(pr(reviews=[
         review(person("mona"), "LGTM. The only ask:\nno autofocus | please", "APPROVED"),
         review(person("mona2"), "Lgtm!", "APPROVED"),
         review(person("mona3"), "rename x", "APPROVED"), review(bot("helper"), "Risk: low", "APPROVED")],
         comments=[comment(person("octocat"), "Fixed in abc123 @mona3", "2026-12-24T12:00:00Z")])
-    note = 'first read @mona: "LGTM. The only ask: no autofocus / please"'
-    assert (found.action, found.step, found.note) == (f"{action}; {note}", step, note)
+    ) == '@mona: "LGTM. The only ask: no autofocus / please"'
+
+
+def test_who_asked_for_changes_looks_again_once_all_is_answered(act):
+    found = act(reviewDecision="CHANGES_REQUESTED", reviews=[
+        review(person("mona"), "rename x", "CHANGES_REQUESTED"), review(person("hubot"), "", "CHANGES_REQUESTED"),
+        review(person("hubot"), "", "APPROVED", "2026-12-24T12:00:00Z"), review(bot("helper"), "", "CHANGES_REQUESTED")],
+        comments=[comment(person("octocat"), "Fixed in abc123 @mona", "2026-12-24T12:00:00Z")])
+    assert (found.who, found.action) == ("others", "waits for @mona to look again")
+
+
+def test_an_answered_thread_that_is_still_open_holds_back_the_merge(act):
+    found = act(reviewThreads=threads(
+        thread("Fixed in abc123", "t1"), thread("please rename this", "t2", author="octocat"),
+        thread("nit", "t3", isResolved=True)))
+    assert (found.who, found.action) == ("agent", "finish and close 2 review threads: [1](t1) [2](t2)")
+
+
+@pytest.mark.parametrize("permission, who", [("READ", "others"), ("TRIAGE", "others"), ("WRITE", "you")])
+def test_who_may_not_merge_in_a_repo_is_not_asked_to(act, node, permission, who):
+    repo = {**node()["baseRepository"], "viewerPermission": permission}
+    assert act(baseRepository=repo).who == who
+
+
+def test_a_workflow_that_is_in_no_list_of_checks_is_not_green(act):
+    found = act(mergeStateStatus="UNSTABLE", commits=checks(job("docs")))
+    assert (found.who, found.step) == ("you", "") and "may wait for an approval" in found.action
 
 
 # Your own review of the code

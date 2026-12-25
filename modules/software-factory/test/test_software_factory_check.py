@@ -42,7 +42,7 @@ def computer(load, world):
         for name, holds in {"settings": {"load": lambda: mine, "folder": lambda: world.config,
                                          "FILES": ("user.toml", "account.toml")},
                             "facts": {"mistakes": lambda settings: here.wrong_facts},
-                            "ship": {"Fail": Fail}, "my_prs": {"search": search}}.items():
+                            "ship": {**vars(load("ship")), "Fail": Fail}, "my_prs": {"search": search}}.items():
             stand_in = ModuleType(name)
             vars(stand_in).update(holds)
             patch.setitem(sys.modules, name, stand_in)
@@ -97,6 +97,21 @@ def test_a_sign_in_that_does_not_work_is_one_line_with_what_gh_said(computer, ou
     [line] = wrong(lines)
     assert " ".join(err.split()) in line and "run `gh auth login`" in line
     assert computer.searched == []   # it would say the same once more for every group
+
+
+@pytest.mark.parametrize("version, well", [("2.45.0", False), ("2.50.0", True), ("3.0.1", True)])
+def test_a_gh_that_is_too_old_is_named_with_the_version_it_takes(computer, version, well):
+    computer.github(octocat=SEES)
+    computer.world.answers(f"gh version {version} (2026-01-01)\n", "--version")
+    lines, all_well = computer.lines()
+    assert all_well == well
+    assert ("!   your `gh` is too old, 2.50 or newer is needed: see https://cli.github.com" in lines) == (not well)
+
+
+def test_a_gh_that_does_not_start_is_a_line_and_not_a_crash(computer):
+    computer.world.gh.write_text("#!/no/such/python\n")
+    [line] = wrong(computer.lines()[0])
+    assert "does not start" in line
 
 
 def test_a_program_that_hangs_is_a_line_and_not_a_crash(computer):
@@ -244,5 +259,5 @@ def test_an_owner_is_asked_for_once_and_all_in_one_call(computer):
     computer.github(example=SEES, octocat=SEES)
     computer.mine.groups = {"personal": ("octocat/*", "octocat/hello", "example/app")}
     assert computer.lines()[1]
-    [call] = computer.world.asked()
+    [call] = [asked for asked in computer.world.asked() if "graphql" in asked]
     assert call.count("repositoryOwner") == 2

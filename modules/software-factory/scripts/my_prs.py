@@ -18,7 +18,7 @@ pageInfo{hasNextPage endCursor} nodes{... on PullRequest{FIELDS}}}}"""
 PARTS = (
     """url number title state isDraft body createdAt headRefName baseRefName headRefOid isCrossRepository
     additions deletions mergeable mergeStateStatus reviewDecision labels(first:100){nodes{name}}
-    baseRepository{nameWithOwner defaultBranchRef{name}
+    baseRepository{nameWithOwner viewerPermission defaultBranchRef{name}
     marker:object(expression:"HEAD:.agents/deploys-on-merge"){... on Blob{text}}}""",
     """url commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} nodes{__typename
     ... on StatusContext{context state description}
@@ -72,8 +72,8 @@ def add_plain_keys(pr):
     pr["reviews"], pr["comments"] = pr["reviews"]["nodes"], pr["comments"]["nodes"]
     for said in (*pr["reviews"], *pr["comments"]):
         said["author"] = said["author"] or GHOST
+    pr["approval"] = ship.approval_notes(pr)
 
-    pr["added"], pr["deleted"] = pr["additions"], pr["deletions"]
     pr["paths"], pr["big"] = None, True
     if files and files["totalCount"] == len(files["nodes"]):
         code = [file for file in files["nodes"] if not ship.NOT_COUNTED.search(file["path"])]
@@ -126,7 +126,9 @@ def search(settings, group=None):
     """Your open PRs in the repos of a group, or of all groups that are on, oldest first. Raises ship.Fail."""
     patterns = settings.patterns(group)
     found = find(scope(patterns))
-    return finish([pr for pr in found if not patterns or fits(pr["baseRepository"]["nameWithOwner"], patterns)])
+    # The search still finds a PR some seconds after its merge.
+    return finish([pr for pr in found if pr["state"] == "OPEN"
+                   and (not patterns or fits(pr["baseRepository"]["nameWithOwner"], patterns))])
 
 
 def reread(urls):
@@ -144,8 +146,7 @@ def reread(urls):
 class Action(NamedTuple):
     who: str          # "agent" (Claude can do it), "you", or "others" (people or checks)
     action: str       # the sentence the list shows
-    step: str = ""    # what is left when only you can go on: merge, merge_no_review, before_merge, person_checks, draft
-    note: str = ""    # what an approval says, to read before the merge
+    step: str = ""    # "merge" or "draft" when nothing else is left
 
 
 def approved(pr, facts):
@@ -196,9 +197,16 @@ def next_action(pr, facts):
         return Action("others", f"has not run yet: {some(missing)}")
     if just_pushed:
         return Action("others", "pushed just now, its checks have not started")
+    state = pr["mergeStateStatus"]
+    if state == "UNSTABLE" and all(c["bucket"] in ("pass", "skipping") for c in checks):
+        return Action("you", "a workflow that GitHub leaves out of the checks has not passed, it may wait for an approval: "
+                             "look at its page")
     if pr["isDraft"]:
         return Action("you", "a finished draft", "draft")
     if pr["reviewDecision"] == "CHANGES_REQUESTED":
+        # What they wrote is answered, or a line above had said so. GitHub waits for their next review.
+        if people := ship.against(pr):
+            return Action("others", f"waits for {' and '.join(people)} to look again")
         return Action("agent", "make the changes a review asked for")
     ok = approved(pr, facts)
     owed_by = next((c for c in checks if c["name"] == facts["owed_by"]), {})
@@ -209,20 +217,21 @@ def next_action(pr, facts):
             said = f" ({c['description']})" if c["description"] else ""
             clear.setdefault(facts["person_checks"][c["name"]], []).append(f"{c['name']}{said}")
     if clear:
-        return Action("you", told(clear), "person_checks") if ok else Action("you", f"{told(clear)}; {review}")
+        return Action("you", told(clear) if ok else f"{told(clear)}; {review}")
     if not ok:
         return Action("others", review)
+    if pr["baseRepository"]["viewerPermission"] in ("READ", "TRIAGE"):
+        return Action("others", "ready, but only somebody with write access to the repo can merge it")
     # The one place a PR's code is held to a review: never while it is being built.
     if ship.asks_review(pr, facts) and (changed := ship.unreviewed(pr)):
         return Action("agent", f"changed after its review: review it again ({some(changed)})")
-    said = ship.approval_notes(pr)
-    note = f"first read {said}" if said else ""
-    read = f"; {note}" if note else ""
+    if threads := ship.open_threads(pr["reviewThreads"]["nodes"]):   # pr-flow lands over none, answered or not
+        links = " ".join(f"[{n}]({t['comments']['nodes'][0]['url']})" for n, t in enumerate(threads, 1))
+        return Action("agent", f"finish and close {len(threads)} review thread{'s' if threads[1:] else ''}: {links}")
     first = facts["before_merge"]
     if (first and any(c["name"].startswith(first["when"]) for c in checks)
             and not any(c["name"] == first["unless"] and c["bucket"] == "pass" for c in checks)):
-        return Action("you", f"approved and green: {first['say']}{read}", "before_merge", note)
-    state = pr["mergeStateStatus"]
+        return Action("you", f"approved and green: {first['say']}")
     if state not in ("CLEAN", "HAS_HOOKS", "UNSTABLE"):
         # The repo's own label is there, yet branch protection still wants a person's approval.
         if pr["reviewDecision"] == "REVIEW_REQUIRED":
@@ -233,6 +242,4 @@ def next_action(pr, facts):
         if state == "BEHIND":
             return Action("agent", f"GitHub wants the newest {pr['baseRefName']} in it first")
         return Action("you", f"GitHub does not let it merge ({state.lower()}): look at its page")
-    if facts["approved_by"] != "github" or pr["reviewDecision"]:
-        return Action("you", f"approved and green: merge{read}", "merge", note)
-    return Action("you", f"green, no review required: merge{read}", "merge_no_review", note)
+    return Action("you", "could merge now", "merge")

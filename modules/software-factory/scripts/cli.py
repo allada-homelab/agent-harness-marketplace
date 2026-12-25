@@ -1,14 +1,10 @@
 """The command line: `list`, `yes`, `land`, `settings`, `check`, and `nudge` for the session-start hook."""
 import argparse
-import os
-import shutil
 import sys
 import time
 
 import settings
 import ship
-
-GONE = "`gh` is not installed: see https://cli.github.com, then run `gh auth login`"
 
 
 def show(a):
@@ -21,7 +17,7 @@ def show(a):
     prs = my_prs.search(mine, a.group)
     found = rows.build(prs, mine, sets.sessions(), now, a.old)
     print(rows.text(found, mine, now))
-    print(f"\nlist {rows.save(found, a.group, now)} saved")
+    rows.save(found)
 
 
 def yes(a):
@@ -60,8 +56,9 @@ def main():
     c.set_defaults(run=show)
     c = sub.add_parser("yes", help="what the user agreed to, checked, and the command that lands it")
     c.add_argument("what", nargs="+", help="a row (4), a range (1-4), a name (hello#7), a URL, or `green`")
-    c.add_argument("--but", nargs="+", default=[], metavar="WHAT")
-    c.add_argument("--deploy", nargs="+", default=[], metavar="WHAT", help="those whose deploy the user agreed to")
+    c.add_argument("--but", nargs="+", action="extend", default=[], metavar="WHAT")
+    c.add_argument("--deploy", nargs="+", action="extend", default=[], metavar="WHAT",
+                   help="those whose deploy the user agreed to")
     c.add_argument("--said", required=True, help="the user's own words")
     c.set_defaults(run=yes)
     c = sub.add_parser("land", help="land what a yes covers; after a stop, the same command goes on")
@@ -73,8 +70,6 @@ def main():
     sub.add_parser("check", help="what is missing or wrong in the set-up").set_defaults(run=check)
     sub.add_parser("nudge").set_defaults(run=nudge)
     a = p.parse_args()
-    if a.cmd in ("list", "yes", "land") and not shutil.which(os.environ.get("SOFTWARE_FACTORY_GH", "gh")):
-        sys.exit(f"software-factory: {GONE}")
     try:
         sys.exit(a.run(a))
     except ship.Fail as e:

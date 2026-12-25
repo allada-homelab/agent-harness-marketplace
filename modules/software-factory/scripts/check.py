@@ -7,7 +7,6 @@ import shutil
 import subprocess
 from pathlib import Path
 
-import cli
 import facts
 import my_prs
 import settings
@@ -24,6 +23,8 @@ def run(*cmd):
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
     except subprocess.TimeoutExpired:
         return 1, "", f"{cmd[0]} timed out after 60 seconds"
+    except OSError as e:
+        return 1, "", f"{cmd[0]} does not start: {e.strerror}"
     return p.returncode, p.stdout, " ".join(p.stderr.split())
 
 
@@ -35,7 +36,10 @@ def sign_in(names):
     """Your login, and for each owner what GitHub shows you of it and what it said against it. Raises ship.Fail."""
     gh = os.environ.get("SOFTWARE_FACTORY_GH", "gh")
     if not shutil.which(gh):
-        raise ship.Fail(cli.GONE)
+        raise ship.Fail(ship.GONE)
+    version = re.search(r"(\d+)\.(\d+)", run(gh, "--version")[1])
+    if version and tuple(map(int, version.groups())) < ship.GH:
+        raise ship.Fail(ship.TOO_OLD)
     asks = " ".join(f"owner{i}:repositoryOwner(login:{json.dumps(name)}){{{OWNER}}}" for i, name in enumerate(names))
     # The exit code is not read: gh also ends with 1 when GitHub refuses one owner and answers the rest.
     _, out, complaint = run(gh, "api", "graphql", "-f", f"query=query{{viewer{{login}} {asks}}}")

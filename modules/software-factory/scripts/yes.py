@@ -65,17 +65,17 @@ def chosen(words, listed):
 
 
 def swept(words, listed):
-    """The URLs of finished drafts that only a range names, one that neither begins nor ends among the drafts: the user
-    may not have noticed them, let alone read them."""
+    """The URLs of drafts that only a range names: the user may not have noticed them, let alone read them. Those under
+    "Finished drafts" are meant when the range begins or ends there."""
     section = {pr["row"]: pr["section"] for pr in listed.values()}
-    found, others = set(), []
+    found, meant = set(), set()
     for word in words:
-        if m := re.fullmatch(r"(\d+)-(\d+)", word):
-            if "drafts" not in (section[int(m[1])], section[int(m[2])]):
-                found |= {url for url in chosen([word], listed) if listed[url]["section"] == "drafts"}
-                continue
-        others.append(word)
-    return found - chosen(others, listed)
+        m = re.fullmatch(r"(\d+)-(\d+)", word)
+        among = m and "drafts" in (section[int(m[1])], section[int(m[2])])
+        for url in chosen([word], listed):
+            fine = not m or not listed[url]["draft"] or among and listed[url]["section"] == "drafts"
+            (meant if fine else found).add(url)
+    return found - meant
 
 
 def named(word, repo, number, listed):
@@ -106,7 +106,7 @@ def missing(pr, its):
     if pr["isDraft"] and action.who == "you":
         # Naming a draft takes it out of draft, so what counts is what it lacks after that.
         action = my_prs.next_action({**pr, "isDraft": False}, its)
-    return "" if action.step.startswith("merge") else action.action
+    return "" if action.step == "merge" else action.action
 
 
 def from_the_default_branch(title, pr):
@@ -191,11 +191,13 @@ class Check:
         """What the list did not show about this PR, and what a yes to it has to name."""
         pr, seen = self.known[url], self.listed[url]
         if url in self.unsaid:
-            yield "a finished draft, which your range took along: if you have read it, name it by itself"
+            yield "a draft, which your range took along: if you have read it, name it by itself"
         if change := changed(seen, pr):
             yield change
         if pr["isDraft"] and not seen["draft"]:
             yield f"it was made a draft again after you saw it ({ON_A_NEW_LIST})"
+        if pr["approval"] and pr["approval"] != seen["approval"]:
+            yield f"first read {pr['approval']}, which the list did not show ({ON_A_NEW_LIST})"
         merged = {other["headRefName"] for other in self.known.values() if other["state"] == "MERGED"}
         if pr["baseRefName"] == pr["default"] and seen["base"] not in {pr["default"], *merged}:
             yield (f'it aimed at branch "{seen["base"]}" when you saw it, and at {pr["default"]} now, so it lands what that '
@@ -205,9 +207,8 @@ class Check:
             yield f"your settings have a mistake about its repo, mend it first: {wrong[0]}"
         deploys = rows.deploys(pr, its["deploys"])
         if deploys and url not in self.agreed:
-            row = {other: pr for other, pr in self.listed.items() if pr["row"] == seen["row"]}
-            whole = len(row) == 1 or all(other in self.wanted and pr["deploys"] for other, pr in row.items())
-            yield f'its merge deploys: {words_for(deploys)}. Say "deploy {seen["row"] if whole else seen["ref"]}"'
+            # Not its row: a new list may have been shown before they answer, and there another one has that number.
+            yield f'its merge deploys: {words_for(deploys)}. Say "deploy {seen["ref"]}"'
 
     def about_others(self, pr, along, below):
         """The PRs that would land with this one, and the branch it would land in."""
@@ -287,12 +288,11 @@ def read(words, but, deploy, said, now):
     """What lands, what is asked first and what can't land. Raises ship.Fail when the answer or GitHub can't be read."""
     if not said.strip():
         raise ship.Fail("--said takes the user's own words: without them there is no yes")
-    session = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
-    shown = rows.shown(session)
-    if not shown:
+    shown = rows.shown()
+    if shown is None:
         raise ship.Fail("No list was shown in this session. Run: software-factory list")
     listed = {pr["url"]: {**pr, "row": row["n"], "section": row["section"]}
-              for row in shown["rows"] for pr in row["prs"]}
+              for row in shown for pr in row["prs"]}
     one_by_one, out = chosen([word for word in words if word != "green"], listed), chosen(but, listed)
     green = chosen(["green"] if "green" in words else [], listed)
     agreed = chosen(deploy, listed)
@@ -321,7 +321,7 @@ def read(words, but, deploy, said, now):
     for repo in dict.fromkeys(landing.repo for landing in lands):
         its = [one for one, landing in zip(noted, lands) if landing.repo == repo]
         together += [one["url"] for one in joined(its, known, facts.of(repo, mine))]
-    number = note({"at": now, "session": session, "list": shown["list"], "said": said, "lands": noted,
+    number = note({"at": now, "session": os.environ.get("CLAUDE_CODE_SESSION_ID", ""), "said": said, "lands": noted,
                    "deploys": [url for url in check.lands if url in agreed],
                    "asked": [url for url in wanted if url in check.asks]})
     return Answer(said, [name[url] for url in wanted], [name[url] for url in wanted if url in agreed], lands, together,
