@@ -24,12 +24,14 @@ import ship
 import yes
 
 LOOKS, PAUSE = 30, 2   # how often, and how many seconds apart, GitHub is asked for what it does a moment later
+TRIES = 3              # how often pr-flow is started when it ends without a verdict
 MOST_FILES = 300       # GitHub's compare lists no more
 LONGEST = 6 * 3600     # seconds that pr-flow waits for the checks: GitHub ends a job after six hours
 RUNNING = set()        # the pr-flow of each repo, for `stop`
 MARK = "Joined by software-factory land"
 LOOK = """url state headRefOid headRefName baseRefName mergeStateStatus reviewDecision
-baseRepository{defaultBranchRef{name}} commits(last:20){nodes{commit{oid parents(first:2){nodes{oid}}}}}"""
+baseRepository{mergeCommitAllowed defaultBranchRef{name}}
+commits(last:20){nodes{commit{oid parents(first:2){nodes{oid}}}}}"""
 EARLIER = """query($owner:String!,$name:String!,$branch:String!,$ref:String!,$default:String!){
 repository(owner:$owner,name:$name){
 ref(qualifiedName:$ref){target{... on Commit{message}} compare(headRef:$default){behindBy}}
@@ -39,7 +41,9 @@ WHY = {"green": "no check has reported on it, and nothing says whether one still
        "other-base": "it aims at another branch than the default one",
        "brings-others": "it would also land another open pull request, one that your yes does not cover",
        "not-landed": "GitHub calls it merged, but does not show it on the default branch"}
-NOT_YET = ("has not run yet", "still running")   # how my_prs.next_action begins what only takes time
+# How my_prs.next_action begins what only takes time.
+JUST_PUSHED = "pushed just now"
+NOT_YET = ("has not run yet", "still running", JUST_PUSHED)
 CONFIG = """[remote "origin"]
 	url = https://github.com/{repo}.git
 	promisor = true
@@ -49,6 +53,24 @@ CONFIG = """[remote "origin"]
 	helper = !gh auth git-credential
 """
 NO_FILES = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"   # git's own name for a folder without files
+
+
+def patient(ask):
+    """The same question or change, made again for a minute while GitHub does not answer: hours of waiting for checks
+    may hang on one answer. Only for what may be done twice."""
+    def answer(*args):
+        for left in reversed(range(LOOKS)):
+            try:
+                return ask(*args)
+            except ship.Fail as e:
+                if not left or "try again" not in str(e) or "HTTP 4" in str(e):
+                    raise
+            time.sleep(PAUSE)
+    return answer
+
+
+glance = patient(lambda urls: my_prs.ask_for(urls, LOOK))
+reread, read, change = patient(my_prs.reread_alone), patient(ship.read), patient(ship.run)
 
 
 def agreed(number):
@@ -69,38 +91,40 @@ def number_of(url):
     return url.rpartition("/")[2]
 
 
-def merges_on(pr, commit):
-    """How many merges lie on top of `commit` up to the PR's newest one, or None when something else does."""
-    below = {}
-    for node in pr["commits"]["nodes"]:
-        first, *others = [parent["oid"] for parent in node["commit"]["parents"]["nodes"]] or [None]
-        if others:
-            below[node["commit"]["oid"]] = first
-    at, count = pr["headRefOid"], 0
-    while at != commit and at in below:
-        at, count = below[at], count + 1
-    return count if at == commit else None
+def only_merges_on(pr, commit):
+    """Whether nothing but merges lies on top of `commit`, up to the PR's newest one."""
+    parents = {node["commit"]["oid"]: node["commit"]["parents"]["nodes"] for node in pr["commits"]["nodes"]}
+    at = pr["headRefOid"]
+    while at != commit and len(parents.get(at, ())) > 1:
+        at = parents[at][0]["oid"]
+    return at == commit
 
 
 def stop(number, _):
     """For Ctrl-C, or whoever ends this command: nothing more happens. pr-flow goes first, or it would still merge."""
     for flow in RUNNING.copy():
         flow.terminate()
-    print("stopped. What has landed stays, and the same command goes on from here", flush=True)
-    os._exit(128 + number)   # `exit` would wait for the other repos
+    try:
+        print("stopped. What has landed stays, and the same command goes on from here", flush=True)
+    finally:   # also when the terminal that would show it is gone
+        os._exit(128 + number)   # `exit` would wait for the other repos
 
 
 class Repo:
-    """The PRs of one repo, `prs`: {url: its entry in the note}, lower ones first. Each ends in `landed` or in `why`."""
+    """The PRs of one repo, `prs`: {url: its entry in the note}, lower ones first. `ends`: {url: why it did not land, ""
+    when it did} of those that are through."""
 
-    def __init__(self, name, prs, number, its):
-        self.name, self.its, self.branch = name, its, f"land/{number}"
-        self.prs = {one["url"]: one for one in prs}
-        self.landed, self.why = [], {}
+    def __init__(self, name, prs, number, mine):
+        self.name, self.branch, self.its = name, f"land/{number}", facts.of(name, mine)
+        self.wrong = yes.mistake(name, self.its, mine)
+        self.prs, self.ends = {one["url"]: one for one in prs}, {}
+        self.aimed = {}   # {url: the branch it aimed at} of those that `merge_joined` aimed at the default branch
 
     def run(self):
         """Whether all have landed."""
         try:
+            if self.wrong:
+                raise ship.Fail(self.wrong)
             with self.turn(), tempfile.TemporaryDirectory() as self.folder:
                 now = self.look(self.prs)
                 self.default = next(iter(now.values()))["baseRepository"]["defaultBranchRef"]["name"]
@@ -108,14 +132,15 @@ class Repo:
                 self.furnish()
                 failed = len(self.prs) > 1 and self.together(now)
                 for url in self.prs:
-                    if url not in self.landed and url not in self.why:
+                    if url not in self.ends:
                         self.alone(url, failed)
         except ship.Fail as e:
-            for url in self.prs.keys() - self.landed - self.why.keys():
-                self.why[url] = str(e)
-        missed = [f"{self.ref(url)} ({self.why[url]})" for url in self.prs if url in self.why]
-        landed = f"landed {self.refs(self.landed)}" if self.landed else "nothing landed"
-        self.say(f"{landed}. Not landed: {'; '.join(missed)}" if missed else landed)
+            for url in self.prs:
+                self.ends.setdefault(url, str(e))
+        landed = [url for url, why in self.ends.items() if not why]
+        missed = [f"{self.ref(url)} ({self.ends[url]})" for url in self.prs if self.ends[url]]
+        said = f"landed {self.refs(landed)}" if landed else "nothing landed"
+        self.say(f"{said}. Not landed: {'; '.join(missed)}" if missed else said)
         return not missed
 
     @contextmanager
@@ -146,40 +171,33 @@ class Repo:
 
     def end(self, url, why=""):
         """One PR is through: it has landed, or stays behind because of `why`."""
-        if why:
-            self.why[url] = why
-            self.say(f"{self.ref(url)} did not land ({why}): {url}")
-        else:
-            self.landed.append(url)
-            self.say(f"landed {self.ref(url)}: {url}")
+        self.ends[url] = why
+        self.say(f"{self.ref(url)} did not land ({why}): {url}" if why else f"landed {self.ref(url)}: {url}")
 
     # GitHub and pr-flow
 
-    def look(self, urls):
-        now = my_prs.ask_for(urls, LOOK)
-        if gone := [url for url in urls if not now[url]]:
+    def look(self, urls, ask=glance):
+        """What GitHub says of each now; with `reread` all that the list knows."""
+        now = ask(urls)
+        if gone := [url for url in urls if not now.get(url)]:
             raise ship.Fail(f"GitHub does not show {self.refs(gone)} any more")
         return now
 
     def look_until(self, urls, done):
-        """What GitHub says of them once `done` holds for each, or after a minute. A read may fail in between."""
+        """What GitHub says of them once `done` holds for each, or after a minute."""
         for left in reversed(range(LOOKS)):
-            try:
-                now = self.look(urls)
-                if not left or all(done(pr) for pr in now.values()):
-                    return now
-            except ship.Fail:
-                if not left:
-                    raise
+            now = self.look(urls)
+            if not left or all(done(pr) for pr in now.values()):
+                return now
             time.sleep(PAUSE)
 
     def tip(self, branch):
         """The newest commit of a branch."""
-        return ship.read("api", f"repos/{self.name}/git/ref/heads/{branch}")["object"]["sha"]
+        return read("api", f"repos/{self.name}/git/ref/heads/{branch}")["object"]["sha"]
 
     def compare(self, old, new):
         """What `new` has that `old` lacks; its files are those that changed since the two last had a common commit."""
-        return ship.read("api", f"repos/{self.name}/compare/{quote(old)}...{quote(new)}?per_page=1")
+        return read("api", f"repos/{self.name}/compare/{quote(old)}...{quote(new)}?per_page=1")
 
     def furnish(self):
         """Makes `folder` a git repo in which pr-flow can run. It needs one with a commit, and with the PR's own repo as
@@ -207,59 +225,65 @@ class Repo:
             raise SystemExit("pr-flow was stopped, so nothing more happens: the same command goes on from here")
         verdict = re.search(r"^pr-flow: watch (\S+)[^\n]*\n*\Z", out, re.M)
         if verdict and verdict[1] == "timeout":
-            raise ship.Fail(f"GitHub is not through with {url} yet: once its checks are, start the same command again")
+            raise ship.Fail(f"GitHub is not through with {url} yet: start the same command again once it is")
         return verdict and verdict[1], err.rpartition("pr-flow: ")[2].partition("\n")[0]
 
     def lacks(self, url):
         """What stands between this PR and its merge now, in the words of the list, or ""."""
-        pr = my_prs.reread([url]).get(url)
+        pr = reread([url]).get(url)
         return yes.missing(pr, self.its) if pr and pr["state"] != "MERGED" else ""
 
     def unmet(self, url):
-        """What it lacks once its checks are through, also by the user's own settings, or ""."""
+        """What it lacks once its checks are through, in the words of the list, or "". pr-flow knows only what GitHub
+        demands: neither the user's own settings nor what somebody wrote below it."""
         for _ in range(LOOKS // 2):   # for a quarter of an hour
             verdict, _ = self.pr_flow(url)
             lacks = self.lacks(url)
-            if verdict not in ("green", "ci-green-awaiting-review") or not lacks.startswith(NOT_YET):
+            if verdict == "green" and lacks.startswith(JUST_PUSHED):
+                return ""   # the list only goes by the time, and pr-flow has found out that no check will start
+            # No verdict: GitHub could not be read for some minutes, and the checks may still run.
+            if verdict not in (None, "green", "ci-green-awaiting-review") or not lacks.startswith(NOT_YET):
                 break
             time.sleep(30 * PAUSE)   # a check of `must_run` may start late, and pr-flow does not know that it has to
         return lacks
 
     def merge(self, url, commit, *more):
-        """Has pr-flow land this commit. Returns "" when it has landed, else why not."""
-        own = [self.its[name] for name in ("must_run", "person_checks", "not_ci", "before_merge")]
-        # pr-flow knows only what GitHub demands, not the user's own settings.
-        if (any(own) or self.its["approved_by"] != "github") and (unmet := self.unmet(url)):
-            return unmet
-        verdict, refusal = self.pr_flow(url, "--merge", "--head", commit, *more)
+        """Has pr-flow land this commit, once nothing is `unmet`. Returns "" when it has landed, else why not."""
+        for _ in range(TRIES):   # one failed read ends it, and so does a merge whose answer got lost
+            verdict, refusal = self.pr_flow(url, "--merge", "--head", commit, *more)
+            if verdict:
+                break
+            time.sleep(PAUSE)
         if verdict == "merged":
             return ""
         if verdict is None:
             return f'pr-flow says "{refusal}"'
         return WHY.get(verdict) or self.lacks(url) or f'pr-flow ended with "{verdict}"'
 
-    def aim(self, url, pr):
-        """Aims it at the default branch when it aims at that of one that lands before it."""
-        if pr["state"] == "OPEN" and pr["baseRefName"] in {self.heads[lower] for lower in self.prs[url]["after"]}:
-            # Not `gh pr edit`: it also asks for the old project boards, and many versions of gh fail on that.
-            ship.run("api", "-X", "PATCH", f"repos/{self.name}/pulls/{number_of(url)}", "-f", f"base={self.default}")
+    def above(self, url, pr):
+        """Whether it aims at the branch of one that lands before it."""
+        return pr["state"] == "OPEN" and pr["baseRefName"] in {self.heads[one] for one in self.prs[url]["after"]}
+
+    def aim(self, url, branch):
+        # Not `gh pr edit`: it also asks for the old project boards, and many versions of gh fail on that.
+        change("api", "-X", "PATCH", f"repos/{self.name}/pulls/{number_of(url)}", "-f", f"base={branch}")
 
     # One by one
 
     def alone(self, url, failed):
         """Lands one. `failed`: it did not land joined with others, and what is red together may be red after them."""
         one = self.prs[url]
-        if below := [lower for lower in one["after"] if lower not in self.landed]:
+        if below := [lower for lower in one["after"] if self.ends[lower]]:
             return self.end(url, f"it builds on {self.refs(below)}, which did not land")
         try:
-            if one["after"]:
-                self.aim(url, self.look([url])[url])
+            if one["after"] and self.above(url, self.look([url])[url]):
+                self.aim(url, self.default)
             pr = self.look_until([url], lambda pr: pr["state"] != "OPEN" or pr["mergeStateStatus"] != "UNKNOWN")[url]
-            commit = one["sha"]
-            # With another commit than the agreed one, pr-flow finds out whether only the default branch came in.
-            if pr["state"] == "OPEN" and merges_on(pr, commit) is not None and self.old(pr, failed):
-                commit = self.refresh(url, pr["headRefOid"])
-            why = self.merge(url, commit)   # also when it reads "merged": that may have been into another branch
+            if pr["state"] == "OPEN" and only_merges_on(pr, one["sha"]) and self.old(pr, failed):
+                self.refresh(url, pr["headRefOid"])
+            # Also when it reads "merged": that may have been into another branch. And always the agreed commit: when
+            # there is more on top of it, pr-flow finds out whether that is only the default branch.
+            why = self.unmet(url) or self.merge(url, one["sha"])
         except ship.Fail as e:
             why = self.lacks(url) or str(e)
         self.end(url, why)
@@ -276,16 +300,17 @@ class Repo:
         return MOST_FILES in (len(there["files"]), len(its["files"])) or bool(paths(there) & paths(its))
 
     def refresh(self, url, newest):
-        """Has GitHub merge the default branch into it, on top of its `newest` commit. Returns the commit to land."""
-        ship.run("api", "-X", "PUT", f"repos/{self.name}/pulls/{number_of(url)}/update-branch",
-                 "-f", f"expected_head_sha={newest}")
+        """Has GitHub merge the default branch into it, on top of its `newest` commit."""
+        try:
+            ship.run("api", "-X", "PUT", f"repos/{self.name}/pulls/{number_of(url)}/update-branch",
+                     "-f", f"expected_head_sha={newest}")
+        except ship.Fail:
+            if self.look([url])[url]["headRefOid"] == newest:
+                raise   # else only the answer got lost
         pr = self.look_until([url], lambda pr: pr["headRefOid"] != newest)[url]
         if pr["headRefOid"] == newest:
             raise ship.Fail(f"GitHub did not bring it up to date with {self.default}: try again in a minute")
         self.say(f"{self.ref(url)} is brought up to date with {self.default}, its checks run again: {url}")
-        commit = self.prs[url]["sha"]
-        # Somebody may have pushed just before or after: with the agreed commit, pr-flow looks at what came on top.
-        return pr["headRefOid"] if merges_on(pr, commit) == 1 else commit
 
     # Joined
 
@@ -297,9 +322,11 @@ class Repo:
         joined, commit, urls = found
         self.say(f"{self.refs(urls)} are joined, to be checked once: {joined}")
         why = self.merge_joined(joined, commit, urls)
-        failed = bool(why) and self.look_until([joined], lambda pr: True)[joined]["state"] != "MERGED"
+        failed = bool(why) and self.look([joined])[joined]["state"] != "MERGED"
         if failed:
-            ship.run("pr", "close", joined)
+            for url, branch in self.aimed.items():
+                self.aim(url, branch)
+            change("pr", "close", joined)
             self.say(f"joined they did not land ({why}). Closed, and now one by one: {joined}")
         else:
             try:
@@ -313,32 +340,38 @@ class Repo:
         return failed
 
     def merge_joined(self, joined, commit, urls):
-        """As `merge`, for the PR that joins these. pr-flow looks at that one only, so what somebody wrote on one of
-        these, or did with it, is looked at here, and once more when the checks are through."""
-        pr = self.look([joined])[joined]
-        if pr["state"] == "OPEN":
-            if self.old(pr, False):   # joined by an earlier start
+        """`unmet` and `merge` for the PR that joins these. pr-flow looks at that one only, so what somebody wrote on
+        one of these, or did with it, is looked at here, and once more when the checks are through."""
+        now = self.look([joined, *urls], reread)
+        if now[joined]["state"] == "OPEN":
+            if self.old(now[joined], False):   # joined by an earlier start
                 return f"{self.default} has changed since they were joined"
-            if against := self.against(urls):
+            if against := self.against(now, urls):
                 return against
-            if why := self.unmet(joined) or self.against(urls):
+            why = self.unmet(joined)
+            now = self.look([joined, *urls], reread)
+            if against := self.against(now, [joined]):
+                # Said of all of them, or closed by somebody: one by one they would land over that.
+                raise ship.Fail(f"on the one that joins them, {against}")
+            if why := why or self.against(now, urls):
                 return why
-            for url, pr in self.look(urls).items():
-                self.aim(url, pr)     # else GitHub would not call it merged
+            for url in urls:
+                if self.above(url, now[url]):   # else GitHub would not call it merged
+                    self.aimed[url] = now[url]["baseRefName"]
+                    self.aim(url, self.default)
         return self.merge(joined, commit, *(word for url in urls for word in ("--with", url)))
 
-    def against(self, urls):
-        """What somebody has against one of these since the yes, or ""."""
-        self.look(urls)   # raises when GitHub does not show one any more
-        now = my_prs.reread(urls)
-        return next((f"{self.ref(url)}: {why}" for url in urls if (why := yes.against(now[url], self.its))), "")
+    def against(self, now, urls):
+        """What somebody has against one of these, or "". Not that it was merged by hand meanwhile."""
+        return next((f"{self.ref(url)}: {why}" for url in urls
+                     if now[url]["state"] != "MERGED" and (why := yes.against(now[url], self.its))), "")
 
     def earlier(self):
         """What `join` gave to a start of this command before this one, or None."""
         owner, name = self.name.split("/")
-        there = ship.read("api", "graphql", "-f", f"query={EARLIER}", "-f", f"owner={owner}", "-f", f"name={name}",
-                          "-f", f"branch={self.branch}", "-f", f"ref=refs/heads/{self.branch}",
-                          "-f", f"default={self.default}")["data"]["repository"]
+        there = read("api", "graphql", "-f", f"query={EARLIER}", "-f", f"owner={owner}", "-f", f"name={name}",
+                     "-f", f"branch={self.branch}", "-f", f"ref=refs/heads/{self.branch}",
+                     "-f", f"default={self.default}")["data"]["repository"]
         prs = there["pullRequests"]["nodes"]
         for pr in reversed(prs):
             its = dict(re.findall(r"^- (\S+) at ([0-9a-f]{40})\s*$", pr["body"], re.M))
@@ -418,5 +451,4 @@ def land(number):
     for one in agreed(number):
         repos.setdefault("/".join(one["url"].split("/")[3:5]), []).append(one)
     with ThreadPoolExecutor(len(repos)) as pool:
-        ends = list(pool.map(lambda repo: Repo(repo, repos[repo], number, facts.of(repo, mine)).run(), repos))
-    return all(ends)
+        return all([*pool.map(lambda repo: Repo(repo, repos[repo], number, mine).run(), repos)])

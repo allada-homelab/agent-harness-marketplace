@@ -15,12 +15,19 @@ import time
 from pathlib import Path
 from urllib.parse import unquote
 
-HOUR_AGO = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 3600))   # nobody is at work on a PR this old
+NOW, HOUR_AGO = (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - ago)) for ago in (0, 3600))
 WHO = ["-c", "user.name=Octo Cat", "-c", "user.email=octocat@example.com"]
 
 
 class Refused(Exception):
     """What gh prints when GitHub says no."""
+
+
+def put(file, value):
+    """Writes it in one go: another process may read the file at this moment."""
+    new = Path(f"{file}.new")
+    new.write_text(json.dumps(value))
+    new.replace(file)
 
 
 class Hub:
@@ -39,7 +46,7 @@ class Hub:
 
     def __exit__(self, *_):
         self.sync()
-        self.file.write_text(json.dumps(self.st))
+        put(self.file, self.st)
         self.lock.close()
         if self.dead:
             for process in {os.getppid(), os.getpgrp()}:   # pr-flow, and `land`, which leads the group
@@ -51,9 +58,9 @@ class Hub:
         up to date. `tidy`: deletes the branch of what it merged. `kill`: `land`, and the pr-flow it runs, die with
         their n-th write from now. `unknown`: how many reads until GitHub knows whether a PR can be merged. `deaf`:
         never calls a PR merged by itself. `pushed`: files somebody pushes right after an update, `instead`: right
-        before it, so that GitHub gives it up. `runs`: the check `slow` runs until this is changed. `then`: {number:
-        what somebody does with that PR while the joined one is checked}. `fails_after`: the first read after a write
-        that begins like this fails."""
+        before it, so that GitHub gives it up; `brought`: a branch that somebody merges into it at that moment. `runs`:
+        the check `slow` runs until this is changed. `no_ci`: no commit gets a check, and each was made just now.
+        `then`: {number: what somebody does with that PR while the joined one is checked}."""
         self.dir.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(["git", "init", "-q", "--bare", str(self.dir)], check=True)
         for key in ("uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"):   # as GitHub does
@@ -61,7 +68,7 @@ class Hub:
         self.file.write_text(json.dumps({
             "default": "main", "methods": ["merge", "squash", "rebase"], "fails": [], "late": {}, "strict": False,
             "tidy": False, "kill": 0, "unknown": 0, "deaf": False, "pushed": None, "instead": None,
-            "runs": False, "then": {}, "fails_after": "", "prs": {}, "log": [], **over}))
+            "brought": "", "runs": False, "no_ci": False, "then": {}, "prs": {}, "log": [], **over}))
         return self
 
     # git
@@ -124,7 +131,7 @@ class Hub:
     def open(self, number, head, base="main", **over):
         pr = {"head": head, "base": base, "state": "OPEN", "title": f"Work {number}", "body": "", "draft": False,
               "author": "octocat", "fork": False, "decision": None, "merged": None, "was": [], "threads": [],
-              **over}
+              "comments": [], **over}
         self.st["prs"][str(number)] = pr
         self.sync()
         return self.url(number)
@@ -140,6 +147,8 @@ class Hub:
 
     def checks(self, sha, reading=False):
         """[(name, whether it passed, None while it runs)] on a commit."""
+        if self.st["no_ci"]:
+            return []
         there = set(self.files(sha))
         found = [("test", not any(there.issuperset(bad) for bad in self.st["fails"]))]
         for name, reads in self.st["late"].items():
@@ -185,15 +194,17 @@ class Hub:
             "viewerDidAuthor": pr["author"] == "octocat", "headRefName": pr["head"], "headRefOid": sha,
             "baseRefName": pr["base"], "createdAt": HOUR_AGO, "mergeable": mergeable, "mergeStateStatus": state,
             "reviewDecision": pr["decision"], "additions": 1, "deletions": 0, "author": {"login": pr["author"]},
-            "labels": {"nodes": []}, "reviews": {"nodes": []}, "comments": {"nodes": []},
+            "labels": {"nodes": []}, "reviews": {"nodes": []}, "comments": {"nodes": pr["comments"]},
             "baseRepository": {"nameWithOwner": self.name, "viewerPermission": "ADMIN", "marker": None,
+                               "mergeCommitAllowed": "merge" in self.st["methods"],
                                "defaultBranchRef": {"name": self.st["default"]}},
             "reviewThreads": {"pageInfo": {"hasNextPage": False}, "nodes": pr["threads"]},
             "files": {"totalCount": len(changed),
                       "nodes": [{"path": path, "additions": 1, "deletions": 0} for path in changed]},
             "commits": self.commits(pr, contexts, last),
             "history": {"totalCount": 1, "nodes": [{"commit": {
-                "oid": sha, "committedDate": HOUR_AGO, "messageHeadline": "Work", "author": {"name": "Octo Cat"},
+                "oid": sha, "committedDate": NOW if self.st["no_ci"] else HOUR_AGO, "messageHeadline": "Work",
+                "author": {"name": "Octo Cat"},
                 "parents": {"totalCount": len(parents)}}}]},
             "first": {"nodes": [{"commit": {"author": {"name": "Octo Cat"}}}]}}
 
@@ -269,6 +280,10 @@ class Hub:
             if self.st["instead"]:
                 self.commit(pr["head"], self.st["instead"])
                 return {"message": "Updating pull request branch."}
+            if self.st["brought"]:
+                made = self.join(pr["sha"], self.tip(self.st["brought"]), f"Merge branch '{self.st['brought']}'")
+                self.git("update-ref", f"refs/heads/{pr['head']}", made)
+                return {"message": "Updating pull request branch."}
             made = self.join(pr["sha"], self.tip(pr["base"]), f"Merge branch '{pr['base']}' into {pr['head']}")
             if not made:
                 raise Refused("gh: merge conflict between base and head (HTTP 422)")
@@ -291,24 +306,19 @@ def option(args, name):
 def graphql(root, given):
     query = given["query"]
     if "search(" in query:   # my_prs.find: the open PRs of some repos
-        nodes, reading = [], "statusCheckRollup" in query
+        nodes = []
         every = [str(f.relative_to(root))[:-5] for f in Path(root).glob("*/*.json")]
         for name in re.findall(r"repo:(\S+)", given["q"]) or every:
             with Hub(root, name) as hub:
-                nodes += [hub.node(n, reading) for n, pr in hub.st["prs"].items()
+                nodes += [hub.node(n) for n, pr in hub.st["prs"].items()
                           if pr["state"] == "OPEN" and pr["author"] == "octocat"]
-        for node in nodes if not reading else ():
-            del node["commits"]   # or a search beside this one would say what the checks were a moment ago
         return [{"data": {"search": {"nodes": nodes}}}]
     if "resource(url:" in query:   # my_prs.ask_for
         data = {}
         for key, name, number in re.findall(r'(p\d+):resource\(url:"https://github\.com/([^"]+)/pull/(\d+)"', query):
             with Hub(root, name) as hub:
-                if hub.st["fails_after"] and any(line.startswith(hub.st["fails_after"]) for line in hub.st["log"]):
-                    hub.st["fails_after"] = ""
-                    raise Refused("HTTP 502")
                 last = 20 if "commits(last:20)" in query else 1
-                data[key] = hub.node(number, last=last) if number in hub.st["prs"] else None
+                data[key] = hub.node(number, "statusCheckRollup" in query, last) if number in hub.st["prs"] else None
                 if data[key] and hub.st["unknown"] > 0 and "mergeStateStatus" in query:
                     data[key]["mergeStateStatus"] = "UNKNOWN"
                     hub.st["unknown"] -= 1
@@ -357,7 +367,7 @@ def api(root, args):
         if rest.startswith(("branches/", "rules/branches/")):
             return ""   # no check is required
         if rest.startswith("actions/runs?"):
-            return "1" if jq == ".total_count" else []
+            return str(int(not hub.st["no_ci"])) if jq == ".total_count" else []
         if rest.startswith("compare/") and jq:   # pr-flow's
             branch, sha = rest.removeprefix("compare/").partition("?")[0].split("...")
             tip = hub.tip(unquote(branch)) or branch
@@ -366,6 +376,25 @@ def api(root, args):
             return hub.git(*(["merge-base", tip, sha] if "merge_base" in jq else ["rev-list", f"{tip}..{sha}"]))
         out = hub.rest(option(args, "-X") or ("POST" if fields else "GET"), rest, given)
         return "" if out is None else out
+
+
+def lost(root, asked):
+    """"before" or "after" when this call is one that `lose` in test_software_factory_land.py named: GitHub does not
+    answer it, and has not done or has done what it asks for. Else ""."""
+    place = Path(root) / "lose.json"
+    if not place.exists():
+        return ""
+    with open(f"{place}.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        one = json.loads(place.read_text())
+        log = [line for file in Path(root).glob("*/*.json") for line in json.loads(file.read_text())["log"]]
+        if (one["times"] <= 0 or not re.search(one["call"], asked, re.S)
+                or not any(line.startswith(one["since"]) for line in ["", *log])):
+            return ""
+        one["skip"] -= 1
+        one["times"] -= one["skip"] < 0
+        put(place, one)
+    return one["when"] if one["skip"] < 0 else ""
 
 
 def program(root, args):
@@ -416,8 +445,13 @@ def program(root, args):
 if __name__ == "__main__":
     with open(Path(os.environ["HUB"]) / "asked.jsonl", "a") as f:
         f.write(json.dumps(sys.argv[1:]) + "\n")
+    when = lost(os.environ["HUB"], " ".join(sys.argv[1:]))
+    if when == "before":
+        sys.exit("HTTP 502: Bad Gateway")
     try:
         answer = program(os.environ["HUB"], sys.argv[1:])
     except Refused as e:
         sys.exit(str(e))
+    if when == "after":
+        sys.exit("HTTP 502: Bad Gateway")
     print(answer if isinstance(answer, str) else json.dumps(answer))

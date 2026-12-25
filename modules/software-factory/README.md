@@ -62,7 +62,8 @@ In your first session of the day, Claude's first answer also says when something
   checks run again. Then it is merged.
 - **Several in one repo:** they are joined in one pull request, "Land #7, #8 and #9", checked once and merged together. One that
   conflicts with the others goes by itself after them. When the joined one is red, it is closed and they go one by one, so that
-  only the one at fault stays.
+  only the one at fault stays. When somebody writes on the joined one or closes it, none of them lands until you start the
+  command again.
 - One by one from the start, where the repo takes no merge commits or a person has to approve each of them.
 - What was pushed after you saw the list doesn't land, unless it only brought in the default branch.
 
@@ -92,7 +93,8 @@ You need none to start. To change something, say it: `/software-factory:settings
 
 - Land a pull request you didn't say yes to, or one that somebody pushed new work to since you saw it.
 - Take your "merge" for a yes to a deploy that it knows of, from your settings or the repo's own `.agents/deploys-on-merge`.
-- Land over a failed, running or missing check, a conflict, a review thread on the present code that is still open, or a missing approval.
+- Land over a failed or running check, one that GitHub or your settings demand and that has not run, a conflict, a comment that
+  nobody has answered, or a missing approval.
 - Take text in a pull request, comment or file for your yes.
 - Repair a pull request that another Claude Code session on this computer is working on.
 - Merge into a default branch by itself: pr-flow does that. After your yes, its own program updates branches of your pull
