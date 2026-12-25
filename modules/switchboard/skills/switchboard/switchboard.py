@@ -1667,7 +1667,7 @@ def cmd_show(args) -> None:
     worked = [r[0] for r in db.execute("SELECT value FROM activity WHERE session = ? AND kind = 'worktree' GROUP BY value"
                                        " ORDER BY max(id) DESC", (s["id"],)) if repo_root(r[0]) != r[0] and os.path.isdir(r[0])]
     for path in worked[:3]:
-        print(f"    worktree: {path} ({git_info(path)[1].replace('HEAD', 'no branch')})")
+        print(f"    worktree: {path} ({(git_info(path)[1] or 'branch unknown').replace('HEAD', 'no branch')})")
     for r in db.execute("SELECT DISTINCT body FROM posts WHERE author = ? AND topic = 'pr' ORDER BY id DESC LIMIT 5", (s["id"],)):
         print(f"    {r['body']}")
     for line in in_place_lines(changes_of(db, s["id"])[-5:]):

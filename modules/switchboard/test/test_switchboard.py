@@ -731,6 +731,8 @@ class Switchboard(unittest.TestCase):
         got = self.cli("B", "show", "sid-A").stdout.partition("history:")[0]
         self.assertIn(f"worktree: {os.path.realpath(wt)} (fix/x)", got)
         self.assertIn("opened https://github.com/o/r/pull/5", got)
+        main.rename(self.home / "moved")  # git answers nothing in the worktree now, as when it takes too long
+        self.assertIn(f"worktree: {os.path.realpath(wt)} (branch unknown)", self.cli("B", "show", "sid-A").stdout)
 
     def test_who_keeps_the_worktree_of_a_session_that_sits_in_the_main_checkout(self):
         main = self.repo("main", "dev")
