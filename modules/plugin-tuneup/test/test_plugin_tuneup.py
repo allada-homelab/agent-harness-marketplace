@@ -202,6 +202,18 @@ def test_evidence_follows_a_session_that_loads_its_plugins_again(machine, row):
     assert versions(machine("evidence", "demo")) == {"1.0.0": 1, "1.0.0?": 1, "1.1.0?": 2}
 
 
+@pytest.mark.parametrize(("rows", "found"), [
+    ([typed("go on", ago(days=3), "t")], {"1.0.0": 1, "1.1.0?": 1}),
+    ([{"type": "user", "timestamp": ago(days=3), "message": {"content": [{"type": "tool_result", "tool_use_id": "x", "content": "lost"}]}},   # an answer to a turn that was cut off
+      typed("go on", ago(days=3), "t")], {"1.0.0": 1, "1.1.0?": 1}),
+    ([{"type": "system", "subtype": "local_command", "timestamp": ago(days=3), "content": "/fork"}, typed("go on", ago(days=3), "t")], {"1.0.0": 2}),   # still the same process
+])
+def test_evidence_sees_a_resume_in_a_setup_without_hooks(machine, rows, found):
+    said = typed(f"Base directory for this skill: {machine.cache}/demo/1.0.0/skills/demo\n\nRun it.", ago(days=6), "b") | {"isMeta": True}
+    machine.session("s", said, call("1", ago(days=5), command="demo go"), {"type": "cost-state", "totalCostUSD": 1}, *rows, call("2", ago(days=2), command="demo go"))
+    assert versions(machine("evidence", "demo")) == found
+
+
 def test_evidence_does_not_take_a_version_that_is_only_read_or_run_once_for_the_sessions(machine):
     machine.session("s", call("1", ago(days=1), command=f"ls {machine.cache}/demo/1.0.0/; demo go"),
                     call("2", ago(days=1), command=f"{machine.cache}/demo/1.0.0/bin/demo go"), call("3", ago(days=1), command="demo go"))

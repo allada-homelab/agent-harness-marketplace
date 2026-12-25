@@ -451,21 +451,27 @@ def message_of(row):
     return "user" if typed and not row.get("isMeta") else "harness", said
 
 
-LOADS = re.compile(rb'<command-name>/reload-plugins<|"hookName":\s*"SessionStart:(?:startup|resume)"')
+LOADS = re.compile(rb'<command-name>/reload-plugins<|"hookName":\s*"SessionStart:(?:startup|resume)"|"type":\s*"cost-state"')
 BASE = re.compile(r"Base directory for this skill: \S*?/plugins/cache/\S+")   # what Claude Code writes when it loads a skill
 
 
 def loads(path):
     """[time] at which a session took the plugins that were installed then: its start, and each time it was resumed or told to
-    reload them. (It is seen to be resumed only where a hook runs at the start of a session.)"""
-    found = []
+    reload them. A resume shows in a hook that runs at the start, else in the costs: Claude Code writes them down when it ends, so a
+    message after them is for a new process. At a /fork it writes them too, but a row of the kind `system` follows."""
+    found, ended = [], False
     with contextlib.suppress(OSError), open(path, "rb") as lines:
         for line in lines:
-            if (not found or LOADS.search(line)) and (at := re.search(rb'"timestamp":\s*"([^"]+)', line)):
-                with contextlib.suppress(ValueError):
-                    typed = SLASH.match(message_of(json.loads(line))[1])
-                    if not found or b"/reload-plugins<" not in line or typed and typed[1] == "reload-plugins":   # not one that is only quoted
-                        found.append(at[1].decode())
+            if found and not ended and not LOADS.search(line):
+                continue
+            with contextlib.suppress(ValueError):
+                row = json.loads(line)
+                kind, said, at = row.get("type"), message_of(row)[1], re.search(rb'"timestamp":\s*"([^"]+)', line)
+                hook = str((row.get("attachment") or {}).get("hookName")).startswith(("SessionStart:startup", "SessionStart:resume"))
+                typed = SLASH.match(said)
+                if at and (not found or hook or ended and said or typed and typed[1] == "reload-plugins"):
+                    found.append(at[1].decode())
+                ended = kind == "cost-state" or ended and not (hook or said or kind == "system")
     return sorted(found)
 
 
