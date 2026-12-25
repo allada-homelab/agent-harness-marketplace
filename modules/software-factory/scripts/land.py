@@ -30,8 +30,8 @@ LONGEST = 6 * 3600     # seconds that pr-flow waits for the checks: GitHub ends 
 RUNNING = set()        # the pr-flow of each repo, for `stop`
 MARK = "Joined by software-factory land"
 LOOK = """url state headRefOid headRefName baseRefName mergeStateStatus reviewDecision
-baseRepository{mergeCommitAllowed defaultBranchRef{name}}
-commits(last:20){nodes{commit{oid parents(first:2){nodes{oid}}}}}"""
+baseRepository{LANDING}
+commits(last:20){nodes{commit{oid parents(first:2){nodes{oid}}}}}""".replace("LANDING", my_prs.LANDING)
 EARLIER = """query($owner:String!,$name:String!,$branch:String!,$ref:String!,$default:String!){
 repository(owner:$owner,name:$name){
 ref(qualifiedName:$ref){target{... on Commit{message}} compare(headRef:$default){behindBy}}

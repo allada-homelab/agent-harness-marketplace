@@ -1,6 +1,6 @@
 import pytest
 from pr_flow_testlib import gh_calls, git, run
-from test_watch import check, job, last, opened, pr, run_check, status, wf_run
+from test_watch import check, job, last, only, opened, pr, run_check, status, wf_run
 
 
 def url(n):
@@ -35,6 +35,32 @@ def test_status_of_a_ready_pr(repo):
     _, wt = opened(repo)
     r = run("status", "7", cwd=wt, replay=replay(view(7, "feat/w"), refs=[("7", url(7))]))
     assert "  ready to merge\n" in r.stdout and "1 of 1 ready" in last(r)
+
+
+@pytest.mark.parametrize("says, github", [
+    ("GitHub cannot rebase this branch: ", {"merge_methods": ["rebase"], "rebaseable": [False]}),
+    ("GitHub cannot rebase this branch: ", {"base_rules": [only("REBASE")], "rebaseable": [False]}),
+    ("GitHub has not said yet whether it can rebase", {"merge_methods": ["rebase"], "rebaseable": [None]}),
+    ("takes none of the merge methods that this repo allows", {"merge_methods": ["merge"], "protection": {"requiresLinearHistory": True}}),
+    ("could not read whether this PR can land", {"merge_methods_fail": 1})])
+def test_status_is_not_ready_where_the_way_the_repo_merges_does_not_land_it(repo, says, github):
+    _, wt = opened(repo)
+    r = run("status", "7", cwd=wt, replay=replay(view(7, "feat/w"), refs=[("7", url(7))], **github))
+    assert says in r.stdout and r.stdout.count("\n  - ") == 1 and "0 of 1 ready" in last(r), r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("methods, can", [(["rebase"], True), (["rebase", "squash"], False), (["merge", "rebase"], False)])
+def test_status_is_ready_where_one_way_lands_it(repo, methods, can):
+    _, wt = opened(repo)
+    r = run("status", "7", cwd=wt, replay=replay(view(7, "feat/w"), refs=[("7", url(7))], merge_methods=methods, rebaseable=[can]))
+    assert "  ready to merge\n" in r.stdout, r.stdout + r.stderr
+
+
+def test_status_names_a_conflict_once(repo):
+    _, wt = opened(repo)
+    v = view(7, "feat/w", mergeable="CONFLICTING", mergeStateStatus="DIRTY")
+    r = run("status", "7", cwd=wt, replay=replay(v, refs=[("7", url(7))], merge_methods=["rebase"], rebaseable=[False]))
+    assert "conflicts with main" in r.stdout and r.stdout.count("\n  - ") == 1, r.stdout + r.stderr
 
 
 def test_status_of_a_pr_behind_a_base_that_requires_up_to_date_branches(repo):

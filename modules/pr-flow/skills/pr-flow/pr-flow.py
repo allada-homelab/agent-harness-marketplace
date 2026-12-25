@@ -1187,23 +1187,40 @@ def print_failed_logs(pr, cwd):
                 warn(f"could not fetch log for run {rid}: {e}")
 
 
-def merge_methods(cwd, pr=None):
-    """The `gh pr merge` methods the repo allows, in the order pr-flow prefers them: merge commit, rebase, squash.
-    Reads `pr`'s repo when given (it may not be the cwd's), else the cwd's."""
-    owner, repo = pr_owner_repo(pr or {})
-    allowed = json.loads(gh("repo", "view", *([f"{owner}/{repo}"] if owner else []),
-                            "--json", "mergeCommitAllowed,rebaseMergeAllowed,squashMergeAllowed", cwd=cwd))
-    methods = [method for method, key in (("merge", "mergeCommitAllowed"), ("rebase", "rebaseMergeAllowed"),
-                                          ("squash", "squashMergeAllowed")) if allowed.get(key)]
-    if not methods:
-        raise Fail("the repo allows no merge method")
-    return methods
+# refUpdateRule is the part of the classic branch protection that GitHub shows without admin rights; `rules` are the rulesets'.
+METHODS_Q = ("query($o:String!,$r:String!,$b:String!){repository(owner:$o,name:$r){mergeCommitAllowed rebaseMergeAllowed "
+             "squashMergeAllowed ref(qualifiedName:$b){refUpdateRule{requiresLinearHistory requiresSignatures}"
+             "rules(first:100){nodes{type parameters{... on PullRequestParameters{allowedMergeMethods}}}}}}}")
+# What forbids a method, in the words of the protection and of a ruleset. GitHub signs the commits that it makes itself,
+# but not those that a rebase copies.
+FORBIDS = {"merge": ("requiresLinearHistory", "REQUIRED_LINEAR_HISTORY"),
+           "rebase": ("requiresSignatures", "REQUIRED_SIGNATURES")}
 
 
+def merge_methods(cwd, base, pr=None):
+    """The `gh pr merge` methods that the repo allows and the rules of its branch `base` do not forbid, in the order
+    pr-flow prefers them: merge commit, rebase, squash. Reads `pr`'s repo when given (it may not be the cwd's), else the
+    cwd's."""
+    owner, name = pr_owner_repo(pr or {})
+    # gh fills in the cwd's repo with -F only, which would make a number of a repo named 2048.
+    where = ["-f", f"o={owner}", "-f", f"r={name}"] if owner else ["-F", "o={owner}", "-F", "r={repo}"]
+    repo = graphql(cwd, METHODS_Q, *where, "-f", f"b=refs/heads/{base}")["repository"]
+    ref = repo["ref"] or {}   # a rule that GitHub does not show forbids nothing here; the merge itself then says so
+    rules = (ref.get("rules") or {}).get("nodes") or []
+    on = {r["type"] for r in rules} | {name for name, value in (ref.get("refUpdateRule") or {}).items() if value}
+    limits = [some for r in rules if (some := (r["parameters"] or {}).get("allowedMergeMethods"))]
+    return [method for method, key in (("merge", "mergeCommitAllowed"), ("rebase", "rebaseMergeAllowed"),
+                                       ("squash", "squashMergeAllowed"))
+            if repo[key] and on.isdisjoint(FORBIDS.get(method, ())) and all(method.upper() in some for some in limits)]
+
+
+NO_METHOD = "the base branch takes none of the merge methods that this repo allows"
 NO_REBASE = ("GitHub cannot rebase this branch: one of its commits conflicts with the base by itself, a merge commit "
              "on it holds a conflict that was solved there, it has over 100 commits, or a rule of the base branch "
              "forbids it")
-ONLY_REBASE = "this repo merges by rebase only, and GitHub may refuse that once the base is merged in here"
+NOT_SAID = "GitHub has not said yet whether it can rebase this branch, which is how this repo merges"
+UNREAD = "could not read whether this PR can land the way the repo merges"
+ONLY_REBASE = "the base branch takes PRs by rebase only, and GitHub may refuse that once the base is merged in here"
 HOLDS_MERGED = "it holds commits of a merged PR, and this repo merges by rebase, which may land them again"
 
 
@@ -1216,10 +1233,22 @@ def rebaseable(cwd, pr):
                                                  f'select(.head.sha == "{pr["headRefOid"]}") | .rebaseable', cwd=cwd))
 
 
-def known_methods(cwd, pr=None):
+def method_for(cwd, pr, base):
+    """(the method that lands `pr` on `base`, why the one that pr-flow prefers there does not). Without a method the
+    reason says why none does; without a reason too, GitHub has not said yet whether it can rebase the branch."""
+    methods = merge_methods(cwd, base, pr)
+    if not methods:
+        return None, NO_METHOD
+    can = methods[0] != "rebase" or rebaseable(cwd, pr)
+    if can is False:
+        return "squash" if "squash" in methods else None, NO_REBASE
+    return methods[0] if can else None, ""
+
+
+def known_methods(cwd, base, pr=None):
     """`merge_methods`, or none when gh cannot say."""
     try:
-        return merge_methods(cwd, pr)
+        return merge_methods(cwd, base, pr)
     except Fail as e:
         warn(f"could not read the repo's merge methods ({e}); assuming that it takes a merge commit on the branch")
         return []
@@ -1731,7 +1760,7 @@ def cmd_sync(a):
     stop = None   # (layer, why, what to do in its worktree)
     why = "" if a.rebase else why_rewrite(root, branch, base)
     merges = not (a.rebase or why)
-    methods = known_methods(root)
+    methods = known_methods(root, base, own)
     for x in layers:
         below = x.parent.new if x.parent else onto
         below_name = x.parent.branch if x.parent else base
@@ -1958,11 +1987,27 @@ def devc_down(wt):
         warn(f"devc down {wt} failed (rc {p.returncode}): {err.strip()}; continuing")
 
 
+def an_agents(pid):
+    """Whether an agent's command started this process, by a variable of its harness. Only Linux shows
+    that; on macOS nothing speaks against it."""
+    try:
+        env = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return any(var.startswith((b"CLAUDECODE=", b"PI_SESSION_ID=", b"DSH_SESSION_ID=")) for var in env)
+
+
+# Started by an agent or not, an editor holds the user's own windows, of other projects too.
+EDITORS = re.compile(r"\.app/Contents/|^(\S*/)?(code|code-insiders|codium|cursor|windsurf|zed|zed-editor)( |$)")
+
+
 def stop_worktree_procs(wt):
     # A dev server or watcher started from the worktree and detached from its shell (parent pid
     # 1) outlives the worktree, holding its ports, with nothing left to find it by. Stop each such
-    # tree. A process with a live parent (an editor, a terminal) belongs to someone; a macOS .app
-    # opened on the worktree has parent pid 1 too, so it is spared by name.
+    # tree. A process with a live parent (an editor, a terminal) belongs to someone; an editor
+    # opened on the worktree can have parent pid 1 too, so it is spared by name.
     try:
         out = subprocess.run(["ps", "-axww", "-o", "pid=,ppid=,command="],
                              capture_output=True, text=True, timeout=10).stdout
@@ -1983,8 +2028,11 @@ def stop_worktree_procs(wt):
     while p in procs and p not in own:
         own.add(p)
         p = procs[p][0]
-    tops = [pid for pid, (ppid, cmd) in procs.items() if ppid == 1 and pid != os.getpid() and pid not in own
-            and here.search(cmd) and ".app/Contents/" not in cmd]
+    # A Linux desktop gives them to the user's systemd and not to pid 1. After an update of systemd its
+    # command goes on with ` --deserialize=22`.
+    adopts = {1, *(pid for pid, (_, cmd) in procs.items() if re.match(r"(\S*/)?systemd --user( |$)", cmd))}
+    tops = [pid for pid, (ppid, cmd) in procs.items() if ppid in adopts and pid != os.getpid() and pid not in own
+            and here.search(cmd) and not EDITORS.search(cmd) and an_agents(pid)]
     if not tops:
         return
     tree = []
@@ -2207,7 +2255,6 @@ def watch(a, events):
     deadline = time.time() + a.timeout
     awaiting = False
     into = a.into   # the one branch this may merge into; None when it does not merge
-    methods = []
     interval, last_head, pr, verdict = a.interval, None, {}, None
     threads = {"n": 0, "outdated": 0}
     consecutive_fails = 0
@@ -2459,21 +2506,18 @@ def watch(a, events):
             else:
                 no_checks_since = None
 
-            no_rebase = False
+            method = why_not = None
             if verdict in ("green", AWAITING):   # only a PR that is otherwise done needs these reads
                 try:
-                    methods = methods or merge_methods(cwd, pr)
-                    can = methods[0] != "rebase" or rebaseable(cwd, pr)
+                    method, why_not = method_for(cwd, pr, base)
                 except (Fail, subprocess.TimeoutExpired) as e:
-                    warn(f"could not read whether this PR can land the way the repo merges: {e}")
+                    warn(f"{UNREAD}: {e}")
                     verdict = None
                 else:
-                    no_rebase = can is False
-                    if can is None:
-                        warn("GitHub has not said yet whether it can rebase this branch, which is how this repo merges; "
-                             "waiting for that")
+                    if not (method or why_not):
+                        warn(f"{NOT_SAID}; waiting for that")
                         verdict = None
-                    elif no_rebase and "squash" not in methods:
+                    elif not method:
                         verdict = "conflict"
 
             # Last, so that no way to a green verdict goes around it.
@@ -2536,13 +2580,15 @@ def watch(a, events):
                       f"reviewDecision={pr.get('reviewDecision') or '-'}")
             if blocked:
                 print("blocked by branch protection (approval or required check missing)")
-        elif verdict == "conflict" and no_rebase and not rebase_helps(cwd, pr, base):
+        elif verdict == "conflict" and why_not == NO_METHOD:
+            print(f"{NO_METHOD}. That is for the user to decide: report it and stop")
+        elif verdict == "conflict" and why_not and not rebase_helps(cwd, pr, base):
             print("GitHub refuses to rebase this branch, and nothing was found here that a rebase by hand would mend. "
                   "Likely it has over 100 commits, or a rule of the base branch forbids a rebase. That is for the user "
                   "to decide: report it and stop")
         elif verdict == "conflict":
-            why = ONLY_REBASE if known_methods(cwd, pr) == ["rebase"] else ""
-            print(f"{NO_REBASE if no_rebase else 'conflicts with base'}; in the worktree: "
+            why = ONLY_REBASE if known_methods(cwd, base, pr) == ["rebase"] else ""
+            print(f"{why_not or 'conflicts with base'}; in the worktree: "
                   f"{sync_hint(ctx, cwd, branch_base(ctx.main_root, ctx.branch), why)}, watch again")
         if st["attempts"] > MAX_ATTEMPTS:
             print(f"{st['attempts'] - 1} fix rounds used on this PR and this {_ordinal(st['attempts'])} verdict is still {verdict}")
@@ -2567,8 +2613,8 @@ def watch(a, events):
             recorded = branch_base(ctx.main_root, ctx.branch)
             print(f"head is behind origin/{recorded}; a repo that requires up-to-date branches will refuse the merge "
                   f"— in the worktree: {sync_hint(ctx, cwd, recorded)}, watch again")
-        if verdict == "green" and no_rebase:
-            print(f"{NO_REBASE}. So it lands as one squashed commit")
+        if verdict == "green" and why_not:
+            print(f"{why_not}. So it lands as one squashed commit")
     if verdict == "green" and (a.merge or a.merge_if_only):
         if grace_expired:
             print("this head's checks are unverified (none reported, or the PR head lagged the push); "
@@ -2589,7 +2635,7 @@ def watch(a, events):
             elif brings_others(base):
                 verdict = "brings-others"
             else:
-                verdict = do_merge(cwd, pr, "squash" if no_rebase else methods[0], deadline)
+                verdict = do_merge(cwd, pr, method, deadline)
     elif verdict == "green" and not grace_expired:
         print("merge-ready. On the user's go, merge with `pr-flow watch --merge`, not `gh pr merge`: "
               "it merges exactly this commit and tears the worktree down")
@@ -2884,6 +2930,13 @@ def what_blocks(cwd, pr, required):
         out.append(f"behind {pr.get('baseRefName')}, which takes only up-to-date branches")
     elif "UNKNOWN" in (pr.get("mergeable"), pr.get("mergeStateStatus")):
         out.append("GitHub is still working out whether it can merge; ask again")
+    if pr.get("mergeable") == "MERGEABLE":   # one with a conflict cannot be rebased either
+        try:
+            method, why_not = method_for(cwd, pr, pr["baseRefName"])
+            if not method:
+                out.append(why_not or NOT_SAID)
+        except (Fail, subprocess.TimeoutExpired) as e:
+            out.append(f"{UNREAD} ({e})")
     try:
         if n := unresolved_threads(cwd, pr["number"], owner, repo)[0]:
             out.append(f"{n} unresolved review thread(s): pr-flow threads {pr['url']}")
