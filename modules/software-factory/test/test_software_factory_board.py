@@ -205,6 +205,14 @@ def test_without_items_it_is_the_table_of_pull_requests(board, node):
 
 # --- what the settings leave out
 
+def test_an_item_of_a_group_that_is_off_shows_only_with_a_pull_request(board, node):
+    board.settings(user='version = 1\n[groups]\nhome = ["octocat/*"]\nwork = ["example/*"]\n'
+                        '[on]\ngroups = ["home"]\nparts = ["linear"]\n')
+    lines = board.draw({"EX-1": item(repo="example/app"), "EX-2": item(repo="example/app"),
+                        "EX-3": item(repo="octocat/hello"), "EX-4": item()}, node(7, body="Part of EX-2"))
+    assert [key for key in ("EX-1", "EX-2", "EX-3", "EX-4") if cells(lines, key)] == ["EX-2", "EX-3", "EX-4"]
+
+
 def test_pull_requests_that_the_settings_hide_or_leave_alone(board, node):
     board.settings(user='version = 1\n[on]\nhide = ["octocat/old"]\nleave = ["octocat/notes"]\nparts = ["linear"]\n')
     lines = board.draw({"EX-1": item("started", "Doing")}, node(7, "octocat/old", body="Fixes EX-1"),

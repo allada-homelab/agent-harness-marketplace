@@ -7,7 +7,7 @@ user paused. What an agent would do is the user's turn while a line of their Foc
 stands the session that is at work there: the one with the claim on the item or its PR, or one in a clone of the PR's
 repo that has its branch open. No second worker starts there.
 
-Somebody else's item is listed only when a PR of the user's belongs to it."""
+Somebody else's item, or one of a repo whose group is off, is listed only when a PR of the user's belongs to it."""
 import argparse
 import re
 import time
@@ -151,7 +151,8 @@ def text(now):
             without.append(pr)
 
     counts, groups = Counter(), {}
-    shown = {key: t for key, t in tickets.items() if key in of_item or t["mine"] is not False}
+    shown = {key: t for key, t in tickets.items()
+             if key in of_item or t["mine"] is not False and setup.lists(t["repo"])}
     for key, t in sorted(shown.items(), key=lambda item: by_rank(*item)):
         linked = of_item.get(key, [])
         needs = [*blockers(t, tickets, linked)]
