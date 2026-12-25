@@ -67,6 +67,7 @@ def draft(load, world, node, monkeypatch, capsys):
     code and what `software-factory packet` prints in its folder."""
     repo, folder = world.tmp / "repo", world.tmp / "runs" / RUN
     world.settings(user=SETTINGS)
+    monkeypatch.setattr(load("tools"), "no_reviewer", lambda: "")
     repo.mkdir()
     monkeypatch.chdir(repo)
     for who in ("AUTHOR", "COMMITTER"):
@@ -368,6 +369,14 @@ def test_docs_and_tests_need_no_review(draft, files):
 def test_code_that_no_review_has_read(draft, files):
     only(draft, *files)
     assert "no review has read this branch" in refused(draft, "review")
+
+
+def test_code_that_nobody_can_review_here(draft, load, monkeypatch):
+    """The draft goes on without a review, and the user reads that it had none."""
+    monkeypatch.setattr(load("tools"), "no_reviewer", lambda: "the plugin is not there")
+    only(draft, "small.py")
+    code, out = draft.run()
+    assert code == 0 and "| review | NOT reviewed, although this repo asks for it: the plugin is not there |" in out
 
 
 @pytest.mark.parametrize("wants", ["off", "big"])

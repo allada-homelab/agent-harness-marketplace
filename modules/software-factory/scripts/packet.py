@@ -151,6 +151,8 @@ def review(pr, its, head):
         run["now"] = run["sha"] if is_ancestor(run["sha"], head) else run is last and rewritten(run, base, head)
     run = next((run for run in reversed(done) if run["now"]), None)
     if not run:
+        if why := tools.no_reviewer():
+            return f"NOT reviewed, although this repo asks for it: {why}", [], [], []
         raise ship.Fail("no review has read this branch, or a rebase changed the code that one had read. "
                         "Fix: have it reviewed, as the step `check` says")
     folder, read = run["folder"], run["now"]
