@@ -51,8 +51,9 @@ plugin-tuneup evidence <target>
 `begin` starts a run or goes on with an open one, and prints what the ledger
 knows: shipped fixes nobody has judged yet, open items, settled items, the last
 measures. Do not ask the user what is settled there, and do not bring it back
-without new evidence. The same holds for the ledgers of single skills that it
-names in a run on their whole plugin: read each with the `status` command shown.
+without new evidence. The same holds for the plugin's other ledgers that it
+names, those of single skills or that of the whole plugin: read each with the
+`status` command shown.
 
 | Depth | When | What it does |
 |---|---|---|

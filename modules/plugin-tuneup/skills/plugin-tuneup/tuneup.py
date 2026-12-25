@@ -924,10 +924,11 @@ def begin(target, depth, since, only=None):
     section(BUILT, [i for i in items if built(i)])
     section("OPEN from before", [i for i in items if i["status"] in OPEN and not built(i)])
     section("SETTLED. Do not bring these back without new evidence", [i for i in items if i["status"] in SETTLED])
-    if not target.part and (parts := [d for p in sorted(state_dir().glob("*/ledger.json"))
-                                      if (d := read_json(p)).get("items") and d["target"].startswith(f"{target.name}/")]):
-        print("\nITS SINGLE SKILLS HAVE LEDGERS OF THEIR OWN. Read them before you add: what is settled there is settled here too")
-        for d in parts:
+    # A plugin with one skill has one ledger for both. It stays the plugin's when a second skill comes.
+    if others := [d for p in sorted(state_dir().glob("*/ledger.json")) if (d := read_json(p)).get("items")
+                  and (d["target"] == target.name if target.part else d["target"].startswith(f"{target.name}/"))]:
+        print("\nOTHER LEDGERS OF THIS PLUGIN. Read them before you add: what is settled there is settled here too")
+        for d in others:
             count = Counter("open" if i["status"] in OPEN else "settled" if i["status"] in SETTLED else "" for i in d["items"])
             print(f"  {d['target']}: {count['open']} open, {count['settled']} dropped or refuted: `plugin-tuneup status {d['target']}`")
     if last:

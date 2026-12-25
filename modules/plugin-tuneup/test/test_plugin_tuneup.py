@@ -590,7 +590,19 @@ def test_begin_on_a_plugin_names_the_ledgers_of_its_single_skills(machine):
     assert "  demo/other: 1 open, 1 dropped or refuted: `plugin-tuneup status demo/other`\n" in out, out
     assert "demo/demo" not in out and "helper" not in out   # one has no items, one is another plugin
     assert "no, too much" in machine("status", "demo/other")
-    assert "LEDGERS OF THEIR OWN" not in machine("begin", "demo:other") + machine("begin", "helper")
+    assert "OTHER LEDGERS" not in machine("begin", "demo:other") + machine("begin", "helper")
+
+
+def test_begin_on_a_skill_names_the_ledger_of_its_plugin(machine):
+    skills = machine.cache / "helper/2.0.0/skills"
+    machine.write(skills / "help/SKILL.md", "---\nname: help\ndescription: helps\n---\n\nHi.\n")
+    machine("begin", "helper:help")
+    machine("add", "helper:help", "feature", "a table of all parts")
+    machine("set", "helper:help", "T1", "dropped", "--why", "no, too much")
+    machine.write(skills / "more/SKILL.md", "---\nname: more\ndescription: helps more\n---\n\nHi.\n")   # so each skill has a ledger of its own now
+    out = machine("begin", "helper:help")
+    assert "run 1 of helper/help" in out and "  helper: 0 open, 1 dropped or refuted: `plugin-tuneup status helper`\n" in out, out
+    assert "OTHER LEDGERS" not in machine("begin", "helper")   # the skill's has no items yet
 
 
 def test_begin_goes_on_with_an_open_run(machine):
