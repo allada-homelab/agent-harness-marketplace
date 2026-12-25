@@ -108,13 +108,12 @@ def begin(mine, readers, fresh):
     except ship.Fail as e:
         lines["GitHub"] = f"{e}. The open pull requests are those of the watcher's last look"
     named = dict.fromkeys([*(key for its in prs.values() for key in its), *typed(known, keys.values(), now)])
-    repos = mine.patterns()
 
     def still(key, item):
         """Whether an item that was listed is asked about again: until it is over, or its repo is off the list."""
         return item["state"] not in ("done", "dropped") and (
-            key in named or not item["repo"] or not repos or settings.fits(item["repo"], repos))
-    return {"asked": {"now": now, "me": me, "repos": repos, "prs": [*prs]},
+            key in named or mine.lists(item["repo"]))
+    return {"asked": {"now": now, "me": me, "repos": mine.patterns(), "prs": [*prs]},
             "known": {name: [*(key for key, item in known.items() if item.get("part") == name and still(key, item)),
                              *(word for word in named if word not in known and re.fullmatch(key, word))]
                       for name, key in keys.items()},

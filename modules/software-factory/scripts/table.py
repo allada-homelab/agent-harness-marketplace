@@ -120,11 +120,12 @@ SETTINGS = (
         some_of(is_repo)),
     Setting(
         "[on] groups",
-        "The groups whose pull requests the list shows. Without this line all groups are on.",
+        "The groups whose pull requests the list shows, and whose items are suggested and started by themselves. "
+        "Without this line all groups are on.",
         "a list of one or more names that stand under [groups]",
         None,
         '[on]\ngroups = ["personal"]',
-        "Take out a name and the pull requests of that group disappear from the list.",
+        "Take out a name and the pull requests of that group disappear from the list; none of its items is suggested.",
         some_of(is_text)),
     Setting(
         "[on] parts",

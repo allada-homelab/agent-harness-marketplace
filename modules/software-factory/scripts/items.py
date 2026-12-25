@@ -17,7 +17,7 @@ to propose for "next up", and when to ask the user to groom.
       "landed": false,         merged, but the tracker still wants something
       "cycle": "now"}},        its group's `when`: "now", "next" or null
    "groups": {"current", "next"},   the group that is now and the one after it, null without one
-   "pool": ["EX-21"],               the user's items that are up now and not in their order, best first
+   "pool": ["EX-21"],               the user's items that are up now, not in their order and with nobody on them, best first
    "suggested": ["EX-21"],          the first of them, proposed to fill "next up": the user confirms
    "unclear": [],                   the candidates when no due date or priority ranks them
    "lull_since": null,              since when nothing is ready, asked or worked on
@@ -129,20 +129,20 @@ def rank(t):
     return not t["trusted"], t["due"] or "9999", t["priority"] or 5
 
 
-def up_now(tickets):
-    """The items to go on with, the user's own or nobody's: those of the group that is now, or every open one of a part
-    that has none."""
+def up_now(tickets, setup):
+    """The items to go on with, the user's own or nobody's, in a repo whose group is on: those of the cycle that is now,
+    or every open one of a part that has none."""
     grouped = {t["part"] for t in tickets.values() if t["cycle"] == "now"}
     return {key: t for key, t in tickets.items()
-            if t["mine"] is not False and not t["done"] and (t["cycle"] == "now" or t["part"] not in grouped)}
+            if t["mine"] is not False and not t["done"] and setup.lists(t["repo"])
+            and (t["cycle"] == "now" or t["part"] not in grouped)}
 
 
-def suggest(tickets, order, paused, need):
-    """(pool, suggested, unclear): the items that are up now, wait for no other one and are not in the user's order, by
-    `rank`, and the first `need` of them; all unclear when nothing ranks them or a tie straddles the cut."""
-    named = {ref for one in order for ref in one["refs"]}
-    free = {key for key, t in up_now(tickets).items() if not t["blocked_by"]}
-    pool = sorted(free - named - paused, key=lambda key: (rank(tickets[key]), key))
+def suggest(up, taken, need):
+    """(pool, suggested, unclear): those of the items `up` that wait for no other one and are not `taken`, by `rank`,
+    and the first `need` of them; all unclear when nothing ranks them or a tie straddles the cut."""
+    tickets = {key: t for key, t in up.items() if not t["blocked_by"] and key not in taken}
+    pool = sorted(tickets, key=lambda key: (rank(tickets[key]), key))
     if need <= 0:
         return pool, [], []
     picks = pool[:need]
@@ -206,8 +206,12 @@ def write(answers, now):
     # moving; suggestions fill "next up", the user's own items first, up to NEXT_UP rows.
     view = sidebar.current(now, state)
     order = sidebar.focus_order(store.user(), known(state))
-    paused = pauses.active(store.load(store.PAUSES()), now)
-    pool, suggested, unclear = suggest(tickets, order, paused, NEXT_UP - len(view["next"]))
+    paused, up = pauses.active(store.load(store.PAUSES()), now), up_now(tickets, setup)
+    # A worker is on it, asks the user something or is gone; or it has an open PR.
+    at_work = [row["key"].split() for part in ("agents", "focus", "later", "stalled") for row in view[part]]
+    at_work += [pr["tickets"] for pr in store.load(store.WATCH()).values()]
+    taken = {*paused, *(key for keys in (*at_work, *(one["refs"] for one in order)) for key in keys)}
+    pool, suggested, unclear = suggest(up, taken, NEXT_UP - len(view["next"]))
     state.update(pool=pool, suggested=suggested, unclear=unclear)
     lull = not (view["ready"] or view["focus"] or view["agents"])
     state["lull_since"] = (state["lull_since"] or iso(now)) if lull else None
@@ -216,7 +220,7 @@ def write(answers, now):
                   and any(tickets.get(ref, {}).get("groomed") for ref in one["refs"]))
     lulled = lull and now - epoch(state["lull_since"]) >= LULL
     last = state["groom_prompt"]
-    bare = sum(1 for key, t in up_now(tickets).items() if not t["groomed"] and key not in paused)
+    bare = sum(1 for key, t in up.items() if not t["groomed"] and key not in paused)
     if not bare:
         state["groom_prompt"] = _gone(state)
     elif (groomed < GROOMED_MIN or lulled) and not (last and now - epoch(last["at"]) < PROMPT_EVERY):

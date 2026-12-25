@@ -837,7 +837,7 @@ def current(now, state=None):
         """Whether a worker takes this row by itself. The row of an item that has a PR has the PR's key."""
         rec = tickets.get(r["key"])
         return bool(rec and r.get("tags") == START_TAGS[kind] and rec["state"] == "open" and rec["trusted"]
-                    and rec["mine"] is not False and r["key"] not in taken
+                    and rec["mine"] is not False and mine.lists(rec["repo"]) and r["key"] not in taken
                     and not (settings.about(rec["repo"], unread) if rec["repo"] else unread))
 
     hushed, start = quiet.since(now, quiet.last_prompt()), {}

@@ -1211,6 +1211,14 @@ def test_nothing_starts_by_itself_where_a_line_of_the_settings_cannot_be_read(pl
     assert out["focus"][0]["key"] == "settings" and "nothing starts by itself" in out["focus"][0]["what"]
 
 
+def test_no_worker_starts_by_itself_on_an_item_of_a_group_that_is_off(places):
+    places.items(**{**ELIGIBLE, "EX_11": picked(repo="octocat/hello")})
+    places.settings(more='[groups]\nhome = ["mona/*"]\nwork = ["octocat/*"]')
+    assert keys(places()["start"]["build"]) == ["EX-11"]
+    places.world.settings(account='version = 1\n[on]\ngroups = ["home"]\n')
+    assert places()["start"]["build"] == []
+
+
 def test_an_item_that_nobody_is_assigned_to_may_start(places):
     places.items(**{**ELIGIBLE, "EX_11": picked(mine=None)})
     assert keys(places()["start"]["build"]) == ["EX-11"]

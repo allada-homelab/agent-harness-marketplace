@@ -33,7 +33,8 @@ def factory(load, world, monkeypatch):
                  "hold": "[hold]" in line, "you": "[you]" in line} for line in lines]
 
     def current(now, state):
-        known, view = items.known(state), {"next": [], "focus": [], "agents": [], **watched}
+        known, view = items.known(state), {**dict.fromkeys(("focus", "later", "agents", "stalled"), []),
+                                              "next": [], **watched}
         for one in focus_order(store.user(), known):
             key = one["refs"][0] if one["refs"] else ""
             tags = items.tags(known.get(key), one["hold"], one["you"])
@@ -52,8 +53,8 @@ def factory(load, world, monkeypatch):
     other.parent.mkdir(parents=True)
     other.write_text('contract = 1\nabout = "More"\n[read]\nrun = ["true"]\ngives = ["items"]\nkey = "DOC-[0-9]+"\n')
 
-    def on(*names):
-        world.settings(user=f"version = 1\n[on]\nparts = {json.dumps(names)}\n")
+    def on(*names, more=""):
+        world.settings(user=f"version = 1\n[on]\nparts = {json.dumps(names)}\n{more}")
     on("linear", "ticket-files")
 
     def write(answers, order=(), at=world.now):
@@ -329,6 +330,19 @@ def test_what_is_paused_is_not_proposed(factory, world):
     until = {"EX-21": world.now + HOUR, "EX-22": world.now - HOUR}
     factory.store.save(factory.store.PAUSES(), {key: {"until": at} for key, at in until.items()})
     assert factory.read(MINE + POOL, FOUR[:2])[0]["pool"] == ["EX-22", "EX-23", "EX-26"]
+
+
+def test_what_somebody_is_on_is_not_proposed(factory):
+    factory.watched.update(agents=[{"key": "EX-21"}], stalled=[{"key": "EX-22"}])
+    factory.store.save(factory.store.WATCH(), {"hello#7": {"tickets": ["EX-23"]}})
+    assert factory.read(MINE + POOL, FOUR[:2])[0]["pool"] == ["EX-26"]
+
+
+def test_what_is_in_a_group_that_is_off_is_neither_proposed_nor_counted_for_grooming(factory):
+    factory.on("linear", more='groups = ["mine"]\n[groups]\nmine = ["octocat/*"]\nwork = ["example/*"]\n')
+    listed = [item("EX-1", repo="octocat/hello", pri=1), item("EX-2", repo="example/app", pri=1), item("EX-3", pri=2)]
+    state, _ = factory.read(listed)
+    assert state["suggested"] == ["EX-1", "EX-3"] and state["groom_prompt"]["not_groomed"] == 2
 
 
 def test_what_waits_for_another_item_is_not_proposed(factory):

@@ -76,13 +76,14 @@ def reply(n, *prs, text="can you keep the old flag?"):
 
 def row(n, *could_tie, repo="octocat/hello"):
     """What the watcher saves of an open pull request, as far as it matters here."""
-    return {"url": f"https://github.com/{repo}/pull/{n}", "could_tie": [*could_tie]}
+    return {"url": f"https://github.com/{repo}/pull/{n}", "tickets": [],
+            "could_tie": [*could_tie]}
 
 
 @pytest.fixture
 def desk(load, world, monkeypatch):
     reads, items, store, sidebar = load("reads"), load("items"), load("store"), load("sidebar")
-    nothing = {"next": [], "ready": [], "focus": [], "agents": []}
+    nothing = dict.fromkeys(("next", "ready", "focus", "later", "agents", "stalled"), [])
     monkeypatch.setattr(sidebar, "current", lambda now, state: nothing)
     clock = SimpleNamespace(now=float(world.now), time=lambda: clock.now)
     monkeypatch.setattr(reads, "time", clock)
