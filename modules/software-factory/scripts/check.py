@@ -5,6 +5,7 @@ import platform
 import re
 import shutil
 import subprocess
+from pathlib import Path
 
 import facts
 import my_prs
@@ -75,6 +76,20 @@ def files(mine):
     return found
 
 
+def rule():
+    """Whether the user's yes is enough for Claude Code too. Both are fine, so this line is never a `!`."""
+    file = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "settings.json"
+    try:
+        allowed = any(re.fullmatch(r"Bash\(software-factory( land)?[ :]?\*\)", line)
+                      for line in json.loads(file.read_text())["permissions"]["allow"])
+    except (OSError, ValueError, KeyError, TypeError):
+        allowed = False
+    if allowed:
+        return True, f"Claude Code lands what you said yes to without a question of its own: {file} allows it"
+    return True, ("Claude Code asks you, or judges by itself, before it lands what you said yes to. If your yes is to "
+                  f'be enough, add "Bash(software-factory land *)" to permissions.allow in {file}')
+
+
 def count(mine, where, group=None):
     """How many open pull requests of yours there are, read the way the list reads them."""
     try:
@@ -115,5 +130,5 @@ def report():
         gh, yours = (True, f"gh is signed in to GitHub as {login}"), groups(mine, login, seen)
     except ship.Fail as e:
         gh, yours = (False, str(e)), []
-    found = [(True, f"Python {platform.python_version()}"), gh, pr_flow(), *files(mine), *yours]
+    found = [(True, f"Python {platform.python_version()}"), gh, pr_flow(), rule(), *files(mine), *yours]
     return "\n".join(("ok  " if fine else "!   ") + said for fine, said in found), all(fine for fine, _ in found)

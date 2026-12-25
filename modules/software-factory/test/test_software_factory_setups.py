@@ -196,9 +196,18 @@ def cell(text, name):
 
 
 def lands(text):
-    """The names of those whose command is printed, in that order."""
-    command = r"^ +pr-flow watch https://github\.com/[\w-]+/([\w-]+)/pull/(\d+) --merge --head [0-9a-f]{40}$"
-    return [f"{repo}#{number}" for repo, number in re.findall(command, text, re.M)]
+    """The names of those that the last line lands, in that order."""
+    below = text.partition("Lands now, repos side by side:\n")[2].splitlines()
+    found = [name for line in takewhile(lambda line: line.startswith("  "), below) for step in line.split(", then ")
+             for name in re.findall(r"[\w-]+#\d+", step.partition(" once ")[0])]
+    assert bool(found) == bool(re.fullmatch(r"software-factory land \d+", text.splitlines()[-1]))
+    return found
+
+
+def noted(world):
+    """{link: the commit that may land} of the last yes."""
+    lines = (world.state / "yes.jsonl").read_text().splitlines()
+    return {one["url"]: one["sha"] for one in json.loads(lines[-1])["lands"]}
 
 
 def asks(text):
@@ -322,12 +331,13 @@ def test_company_groups_keep_work_and_home_apart(world, company):
 
 
 def test_company_yes_lands_the_named_rows_at_the_commits_the_list_showed(world, company):
-    commits = saved(listed(world)[1], "sha")
+    rows = listed(world)[1]
+    commits, links = saved(rows, "sha"), saved(rows, "url")
     text = agreed(world, "1-3", said="merge 1-3")
     assert re.match(r'Understood: land .+   Your words: "merge 1-3"\n', text)
     assert [name for name in lands(text) if name != "site#3"] == ["app#1", "app#10"] and "site#3" in lands(text)
-    assert [name for name in lands(text) if f"--head {commits[name]}\n" not in text] == []
-    assert "\n  example/app\n" in text and "\n  example/site\n" in text and not asks(text)
+    assert noted(world) == {links[name]: commits[name] for name in lands(text)}
+    assert "\n  example/app: app#1, then app#10\n" in text and "\n  example/site: site#3\n" in text and not asks(text)
 
 
 def test_company_yes_asks_again_when_a_coworker_pushed_since_the_list(world, company, pull):

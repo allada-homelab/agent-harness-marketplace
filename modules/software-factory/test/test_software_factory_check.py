@@ -69,6 +69,8 @@ def test_all_is_well(computer):
         f"ok  Python {sys.version.split()[0]}",
         "ok  gh is signed in to GitHub as octocat",
         "ok  pr-flow is there",
+        f"ok  Claude Code asks you, or judges by itself, before it lands what you said yes to. If your yes is to be enough, "
+        f'add "Bash(software-factory land *)" to permissions.allow in {computer.world.claude}/settings.json',
         f"ok  settings file {computer.world.config}/user.toml",
         "ok  group personal: 3 open pull requests of yours",
     ]
@@ -137,6 +139,22 @@ def test_a_pr_flow_that_does_not_run_says_why(computer):
     assert "python3: not found" in line and "landing needs pr-flow, or merge on GitHub yourself" in line
 
 
+@pytest.mark.parametrize("settings, there", [
+    ('{"permissions": {"allow": ["Bash(ls *)", "Bash(software-factory land *)"]}}', True),
+    ('{"permissions": {"allow": ["Bash(software-factory land:*)"]}}', True),
+    ('{"permissions": {"allow": ["Bash(software-factory *)"]}}', True),
+    ('{"permissions": {"allow": ["Bash(software-factory list *)", "Bash(software-factory yes *)", "Bash(*)"]}}', False),
+    ('{"permissions": {"deny": ["Bash(software-factory land *)"]}}', False),
+    ('{"permissions": {"allow": null}}', False), ("[]", False), ("not JSON", False)])
+def test_it_says_whether_claude_code_lets_a_landing_through(computer, settings, there):
+    computer.github(octocat=SEES)
+    file = computer.world.claude / "settings.json"
+    file.write_text(settings)
+    lines, well = computer.lines()
+    assert well and (f"ok  Claude Code lands what you said yes to without a question of its own: {file} allows it" in lines) == there
+    assert there or any('add "Bash(software-factory land *)" to permissions.allow' in line for line in lines)
+
+
 def test_a_pr_flow_too_old_to_land_the_named_commit_is_not_well(computer):
     computer.github(octocat=SEES)
     computer.pr_flow.write_text("#!/bin/sh\necho 'usage: pr-flow watch [--merge]'\n")
@@ -161,7 +179,7 @@ def test_both_files_are_named_also_one_that_links_to_nothing(computer):
     computer.world.settings(user="version = 1\n")
     (computer.world.config / "account.toml").symlink_to(computer.world.tmp / "gone.toml")
     lines, _ = computer.lines()
-    assert lines[3:5] == [f"ok  settings file {computer.world.config}/{name}.toml" for name in ("user", "account")]
+    assert lines[4:6] == [f"ok  settings file {computer.world.config}/{name}.toml" for name in ("user", "account")]
 
 
 def test_no_files_and_no_groups_are_fine_and_every_repo_counts(computer):
@@ -169,7 +187,7 @@ def test_no_files_and_no_groups_are_fine_and_every_repo_counts(computer):
     computer.mine.groups, computer.mine.on, computer.prs = {}, (), {None: [{}]}
     lines, well = computer.lines()
     assert well
-    assert lines[3:] == [f"ok  no settings file in {computer.world.config}: none is needed",
+    assert lines[4:] == [f"ok  no settings file in {computer.world.config}: none is needed",
                          "ok  no groups set, so every repo counts: 1 open pull request of yours"]
 
 

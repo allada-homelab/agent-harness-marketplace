@@ -1,5 +1,5 @@
-"""The user's yes to a list: which pull requests (PRs) their words name, what changed since they saw them, the commands
-that land the rest, and what they have to be asked first.
+"""The user's yes to a list: which pull requests (PRs) their words name, what changed since they saw them, the command
+that lands the rest, and what they have to be asked first.
 
 It lands nothing itself. A yes covers what the list showed and no more: not a deploy, not another PR that comes along,
 not a commit that is newer than the list. What it doesn't cover is asked, and whatever needs that PR waits with it."""
@@ -26,7 +26,7 @@ class Landing(NamedTuple):
     ref: str
     repo: str
     sha: str                 # the commit the list showed: pr-flow lands no other
-    after: tuple[str, ...]   # refs that must have landed before this one is tried
+    after: tuple[str, ...]   # URLs of those that must have landed before this one is tried
     at_work: str             # why somebody still seems to be at work on it, or ""
 
 
@@ -35,9 +35,11 @@ class Answer(NamedTuple):
     yes: list[str]                 # refs, as `deploy`
     deploy: list[str]
     lands: list[Landing]
+    joined: list[str]              # URLs of those that `joined` puts together
     asks: list[tuple[str, str]]    # (ref, what is asked)
     cannot: list[tuple[str, str]]  # (ref, why not)
     left: list[tuple[str, str]]    # (ref, why "the green ones" does not cover it)
+    number: int                    # of its note, for `software-factory land`
 
 
 def chosen(words, listed):
@@ -63,17 +65,29 @@ def chosen(words, listed):
 
 
 def swept(words, listed):
-    """The URLs of drafts that only a range names: the user may not have noticed them, let alone read them. Those under
-    "Finished drafts" are meant when the range begins or ends there."""
+    """{url: what is asked} of what only a range names, and the user may not have noticed in it: a draft, or one that
+    their settings leave alone. Finished drafts are meant when the range begins or ends among them. What is left alone
+    comes last on the list, so there the whole range has to stand."""
     section = {pr["row"]: pr["section"] for pr in listed.values()}
-    found, meant = set(), set()
+    found, meant = {}, set()
     for word in words:
         m = re.fullmatch(r"(\d+)-(\d+)", word)
-        among = m and "drafts" in (section[int(m[1])], section[int(m[2])])
+        ends = {section[int(m[1])], section[int(m[2])]} if m else set()
         for url in chosen([word], listed):
-            fine = not m or not listed[url]["draft"] or among and listed[url]["section"] == "drafts"
-            (meant if fine else found).add(url)
-    return found - meant
+            pr = listed[url]
+            if m and pr["draft"] and not (pr["section"] == "drafts" and "drafts" in ends):
+                found[url] = "a draft, which your range took along: if you have read it, name it by itself"
+            elif m and pr["section"] == "left" and ends != {"left"}:
+                found[url] = "one that your settings leave alone, which your range took along: name it by itself"
+            else:
+                meant.add(url)
+    return {url: ask for url, ask in found.items() if url not in meant}
+
+
+def mistake(repo, its, mine):
+    """What is wrong in the settings about this repo, or "": nobody knows what such a line should have said."""
+    wrong = [m.text for m in settings.about(repo, mine.mistakes)] + its["wrong"]
+    return f"your settings have a mistake about its repo, mend it first: {wrong[0]}" if wrong else ""
 
 
 def named(word, repo, number, listed):
@@ -105,6 +119,13 @@ def missing(pr, its):
         # Naming a draft takes it out of draft, so what counts is what it lacks after that.
         action = my_prs.next_action({**pr, "isDraft": False}, its)
     return "" if action.step == "merge" else action.action
+
+
+def against(pr, its):
+    """What is against a PR but for its own checks and conflicts, or "". It lands joined with others, which are checked
+    together: what somebody wrote on it, or did with it, still holds."""
+    return missing({**pr, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "pushed": "2000-01-01T00:00:00+00:00",
+                    "commits": {"nodes": []}, "listed": None}, {**its, "must_run": []})
 
 
 def from_the_default_branch(title, pr):
@@ -192,7 +213,7 @@ class Check:
         """What the list did not show about this PR, and what a yes to it has to name."""
         pr, seen = self.known[url], self.listed[url]
         if url in self.unsaid:
-            yield "a draft, which your range took along: if you have read it, name it by itself"
+            yield self.unsaid[url]
         if change := changed(seen, pr):
             yield change
         if pr["isDraft"] and not seen["draft"]:
@@ -203,9 +224,8 @@ class Check:
         if pr["baseRefName"] == pr["default"] and seen["base"] not in {pr["default"], *merged}:
             yield (f'it aimed at branch "{seen["base"]}" when you saw it, and at {pr["default"]} now, so it lands what that '
                    f"branch holds too ({ON_A_NEW_LIST})")
-        general = [m.text for m in self.mine.mistakes if m.repos is None or settings.fits(pr["repo"], m.repos)]
-        if wrong := general + its["wrong"]:
-            yield f"your settings have a mistake about its repo, mend it first: {wrong[0]}"
+        if wrong := mistake(pr["repo"], its, self.mine):
+            yield wrong
         deploys = rows.deploys(pr, its["deploys"])
         if deploys and url not in self.agreed:
             # Not its row: a new list may have been shown before they answer, and there another one has that number.
@@ -250,6 +270,26 @@ class Check:
 
 def still_open(known):
     return {url: pr for url, pr in known.items() if pr["state"] == "OPEN"}
+
+
+def joined(prs, now, its):
+    """Those of one repo's `prs` that land together: joined in one branch and checked once. `prs` is as a note has
+    them, lower ones first, and `now` what GitHub says of each. Not one whose newest commit is another than the agreed
+    one, and none where the repo takes no merge commits or a person clears each PR: nobody has cleared a joined one."""
+    there, fit = {url for url, pr in now.items() if pr["state"] == "MERGED"}, []
+    for one in prs:
+        pr = now[one["url"]]
+        aims = {pr["baseRepository"]["defaultBranchRef"]["name"], *(now[url]["headRefName"] for url in one["after"])}
+        if (pr["state"] == "OPEN" and pr["headRefOid"] == one["sha"] and pr["baseRefName"] in aims
+                and there.issuperset(one["after"])):
+            there.add(one["url"])
+            fit.append(one)
+    by_a_person = its["approved_by"] != "github" or its["person_checks"] or its["before_merge"]
+    those = [now[one["url"]] for one in fit]
+    if (len(fit) < 2 or by_a_person or any(pr["reviewDecision"] for pr in those)
+            or not those[0]["baseRepository"]["mergeCommitAllowed"]):
+        return []
+    return fit
 
 
 def left_out(listed, known, green, now):
@@ -299,22 +339,35 @@ def read(words, but, deploy, said, now):
     name = {url: pr["ref"] for url, pr in listed.items()}
     others, sessions = list(check.open.values()), sets.sessions() if check.lands else {}
     lands = [Landing(url, name[url], known[url]["repo"], listed[url]["sha"],
-                     tuple(name[other] for other in check.lands[:place] if other in check.needs[url]),
+                     tuple(other for other in check.lands[:place] if other in check.needs[url]),
                      sets.at_work(known[url], others, sessions, now))
              for place, url in enumerate(check.lands)]
-    note({"at": now, "session": os.environ.get("CLAUDE_CODE_SESSION_ID", ""), "said": said,
-          "lands": [{"url": landing.url, "sha": landing.sha} for landing in lands],
-          "deploys": [url for url in check.lands if url in agreed],
-          "asked": [url for url in wanted if url in check.asks]})
-    return Answer(said, [name[url] for url in wanted], [name[url] for url in wanted if url in agreed], lands,
+    noted = [{"url": landing.url, "sha": landing.sha, "after": landing.after} for landing in lands]
+    together = []
+    for repo in dict.fromkeys(landing.repo for landing in lands):
+        its = [one for one, landing in zip(noted, lands) if landing.repo == repo]
+        together += [one["url"] for one in joined(its, known, facts.of(repo, mine))]
+    number = note({"at": now, "session": os.environ.get("CLAUDE_CODE_SESSION_ID", ""), "said": said, "lands": noted,
+                   "deploys": [url for url in check.lands if url in agreed],
+                   "asked": [url for url in wanted if url in check.asks]})
+    return Answer(said, [name[url] for url in wanted], [name[url] for url in wanted if url in agreed], lands, together,
                   [(name[url], ask) for url in wanted for ask in check.asks.get(url, ())],
                   [(name[url], check.cannot[url]) for url in wanted if url in check.cannot],
-                  [(name[url], left[url]) for url in listed if url in left.keys() - out - one_by_one])
+                  [(name[url], left[url]) for url in listed if url in left.keys() - out - one_by_one], number)
+
+
+def notes():
+    return settings.state() / "yes.jsonl"
 
 
 def note(yes):
-    with open(settings.state() / "yes.jsonl", "a") as f:
-        f.write(json.dumps(yes) + "\n")
+    """Writes it down and returns its number: its line in the file, which only grows."""
+    with open(notes(), "ab+") as f:
+        f.write(json.dumps(yes).encode() + b"\n")
+        f.flush()
+        end = f.tell()   # another session may write right behind it
+        f.seek(0)
+        return f.read(end).count(b"\n")
 
 
 def by_reason(found):
@@ -329,23 +382,24 @@ def text(answer):
     said = " ".join(answer.said.split())
     deploy = f"; deploy {', '.join(answer.deploy)}" if answer.deploy else ""
     lines = [f'Understood: land {", ".join(answer.yes) or "nothing"}{deploy}.   Your words: "{said}"']
-    if answer.lands:
-        lines.append("Lands now, repos side by side, within a repo one after the other:")
-    else:
-        lines.append("Nothing lands now.")
+    lines.append("Lands now, repos side by side:" if answer.lands else "Nothing lands now.")
+    name = {landing.url: landing.ref for landing in answer.lands}
     for repo in dict.fromkeys(landing.repo for landing in answer.lands):
-        lines.append(f"  {repo}")
-        for landing in (one for one in answer.lands if one.repo == repo):
-            indent = "    "
-            if landing.after:
-                lines.append(f"{indent}once {words_for(landing.after)} {'have' if landing.after[1:] else 'has'} landed:")
-                indent += "  "   # only what stands further in waits for it
-            if landing.at_work:
-                lines.append(f"{indent}({landing.at_work}; you named {landing.ref} all the same)")
-            lines.append(f"{indent}pr-flow watch {landing.url} --merge --head {landing.sha}")
+        its = [landing for landing in answer.lands if landing.repo == repo]
+        together = [landing.ref for landing in its if landing.url in answer.joined]
+        steps = [f"{words_for(together)} joined, checked once"] if together else []
+        for landing in its:
+            if landing.ref not in together:
+                lower = [name[url] for url in landing.after]
+                once = f" once {words_for(lower)} {'have' if lower[1:] else 'has'} landed" if lower else ""
+                steps.append(landing.ref + once)
+        lines.append(f"  {repo}: {', then '.join(steps)}")
+        lines += [f"    ({one.ref}: {one.at_work}; you named it all the same)" for one in its if one.at_work]
     for heading, found in (("Asks you first:", answer.asks), ("Can't land now:", answer.cannot)):
         if found:
             lines += [heading, *(f"  {refs}  {why}" for why, refs in by_reason(found))]
     if answer.left:
         lines.append(f'Left out of "the green ones": {"; ".join(f"{refs} ({why})" for why, refs in by_reason(answer.left))}')
+    if answer.lands:
+        lines.append(f"software-factory land {answer.number}")
     return "\n".join(lines)

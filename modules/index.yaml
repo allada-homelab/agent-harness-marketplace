@@ -608,7 +608,7 @@ modules:
     command: true
     summary: Tunes up an installed plugin or skill, again and again.
 - name: pr-flow
-  version: 0.7.0
+  version: 0.7.1
   kinds:
   - skills
   - dsh-plugin
@@ -730,7 +730,7 @@ modules:
     command, or a polling loop without a limit) and name the better way to wait.
   skills: []
 - name: software-factory
-  version: 0.1.0
+  version: 0.2.0
   kinds:
   - skills
   - dsh-plugin
