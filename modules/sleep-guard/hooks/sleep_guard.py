@@ -18,7 +18,7 @@ LITERAL = re.compile(r"\\.|'[^']*'|\"(?:\\.|[^\"\\])*\"|(?:^|(?<=\s))#[^\n]*", r
 # A clock or arithmetic that a test compares keeps its meaning in quotes: `[ "$(date +%s)" -ge "$end" ]`.
 CLOCK = re.compile(r"(\[[^\]\n]*?)\"\$(?:SECONDS|\(date [^\"()]*\)|\(\([^\"]*\)\))\"")
 DETACHED = re.compile(r"\((?:[^()]|\([^()]*\))*\)" + REDIRECTS + r"\s*&(?!&)")
-DO, DONE = r"[;\n]\s*do\b", r"[;&\n]\s*done\b"
+DO, DONE = r"[;\n]\s*do\b", r"[;&\n]\s*done\b(?!=)"  # `done=1` is a variable
 # A loop with no other loop in its body.
 LOOP = re.compile(r"(^|[;&|({\n]|\b(?:then|do|else)\s)\s*(for|until|while)\b((?:(?!" + DO + ").)*" + DO +
                   "(?:(?!" + DO + "|" + DONE + ").)*)" + DONE + BACKGROUND, re.S)

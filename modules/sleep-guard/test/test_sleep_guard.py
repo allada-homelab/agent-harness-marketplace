@@ -70,6 +70,7 @@ def test_blocks_a_fixed_wait_before_a_command(command):
     "(cat calls; for i in $(seq 60); do sleep 1; done) | server --stdin",
     "for i in $(seq 9); do if check; then echo done; exit 0; fi; sleep 10; done; echo late",
     "for i in $(seq 9); do for f in a b; do test -s $f; done && break; sleep 10; done; cat a b",
+    "for i in $(seq 9); do done=1; for p in 1 2; do busy $p && done=0; done; [ $done = 1 ] && break; sleep 60; done; ls",
     "cat > wait.sh <<'EOF'\nsleep 60\ncurl localhost\nEOF\nchmod +x wait.sh",
     "# sleep 60; then look\nls",
 ])
