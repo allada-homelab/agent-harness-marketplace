@@ -164,6 +164,8 @@ targets say, up to that limit.
 as `checking`, as `start` says. A line of `check` without an answer goes back to the worker. Then:
 
 - **A question:** ask the user, and give the answer to the same worker.
+- **Blocked,** by a check that also fails elsewhere or by another session: write what it waits for under "Waiting on
+  others". The same worker goes on when that is over.
 - **A gap,** something that goes wrong for a user in code outside the change: `software-factory words gap`, for each
   one.
 - **A push:** workers do not wait for the checks, the watcher does. Red: the same worker, with the names of the checks.
@@ -192,8 +194,9 @@ and nothing after it:
   that list instead.
 - **A `FIX FIRST:` line is yours:** do it, then run the command again.
 - **Finish each proof.** Put what the file says in place of `read <file>`: what was tried, at which commit, what failed
-  or was not run. Behind `not shown` or `NOT run` write `started now`, when it is allowed and worth a run, or why it is
-  missing. All four are owed only at the commit that will merge; no PR, ask or reply waits for them.
+  or was not run. A file may hold the runs of several PRs: take this one's. Behind `not shown` or `NOT run` write
+  `started now`, when it is allowed and worth a run, or why it is missing. All four are owed only at the commit that
+  will merge; no PR, ask or reply waits for them.
 - **No bare names:** `hello#7 (drop empty lines)`, everywhere. Above the list stands only what changed since their last
   message.
 - Another session that was active in the last hour (`switchboard who`) and works on an item or PR nobody here tracks is

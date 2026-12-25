@@ -107,12 +107,12 @@ def the(key):
 
 def state(w):
     """`working`, `waits (<on what>)` for a dialog that only the user can answer, `stopped` or `failed` in the middle of
-    its work, else `returned`: a finished turn, also one that ends with a question. Claude Code guesses `state` and can
-    leave it at `working` after a turn; its process's own `status` then says `idle`, and `busy` as long as a turn or a
-    command in the background runs. That a usage limit broke the turn off stands only in the transcript."""
+    its work, else `returned`: a finished turn, also one that ends with a question. Claude Code guesses `state`, at
+    times wrongly; its process's own `status` says `busy` as long as a turn or a command in the background runs, and
+    `idle` after it. That a usage limit broke the turn off stands only in the transcript."""
     if w.get("waitingFor"):
         return f"waits ({w['waitingFor']})"
-    if w["state"] == "working" and w.get("status") != "idle":
+    if w.get("status") == "busy" or w["state"] == "working" and w.get("status") != "idle":
         return "working"
     if w["error"]:
         return f"stopped ({w['error']})"

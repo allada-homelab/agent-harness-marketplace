@@ -146,6 +146,24 @@ def findings(folder):
     return [finding for file in files if file.exists() for finding in _json(file)["findings"]]
 
 
+def read_by(run):
+    """The code that a review read, as `code` gives it."""
+    return code((run["folder"] / "diff.patch").read_text(encoding="utf-8", errors="replace"))
+
+
+def code(patch):
+    """{path: its lines, without line numbers and hashes} for each file of a diff that runs before it or after it."""
+    files, lines = {}, []
+    for line in patch.splitlines():
+        if line.startswith("diff --git "):
+            paths, lines = line.split(" b/"), []
+            if not all(map(ship.NOT_RUN.search, paths)):
+                files[paths[-1]] = lines
+        elif not line.startswith(("@@", "index ", "similarity index ")):
+            lines.append(line)
+    return files
+
+
 def _newest(pr):
     return next((run for run in reversed(runs(pr)) if run["finished"]), None)
 
@@ -165,9 +183,9 @@ def _changed(pr, run):
     """Only added and removed lines count, so a rebase or a merge of the base is no change."""
     if run["sha"] == pr["headRefOid"]:
         return []
-    was = _code((run["folder"] / "diff.patch").read_text(encoding="utf-8", errors="replace"))
+    was = _edits(read_by(run))
     try:
-        now = _code(ship.run("pr", "diff", pr["url"]))
+        now = _edits(code(ship.run("pr", "diff", pr["url"])))
     except ship.Fail as e:
         if "HTTP 406" not in str(e):
             raise
@@ -175,16 +193,9 @@ def _changed(pr, run):
     return sorted(path for path in was | now if was.get(path) != now.get(path))
 
 
-def _code(patch):
-    """{path: its added and removed lines} for each file of a diff that changes what runs."""
-    files, path = {}, ""
-    for line in patch.splitlines():
-        if line.startswith("diff --git "):
-            path = line.rpartition(" b/")[2]
-            files[path] = []
-        elif line[:1] in ("+", "-"):   # also the two lines with the file's name, which are the same each time
-            files[path].append(line)
-    return {path: lines for path, lines in files.items() if not ship.NOT_RUN.search(path)}
+def _edits(files):
+    """Their added and removed lines, and the two with the file's name, which are the same each time."""
+    return {path: [line for line in lines if line[:1] in ("+", "-")] for path, lines in files.items()}
 
 
 def _json(file):

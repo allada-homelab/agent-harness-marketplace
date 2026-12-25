@@ -4,6 +4,7 @@ import json
 import shutil
 import subprocess
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -144,15 +145,25 @@ def only(draft, *files):
     draft.commit("small", *files)
 
 
-def rebase(draft, lines=60):
-    """The base has moved, and the reviewed commit (`lines` long now) stands on it under a new name. After it come a
-    test, which fixes CC-1, and a text."""
+def rebase(draft, lines=60, also=("status",)):
+    """The base has moved, and the reviewed commit stands on it under a new name: `lines` long, and with what the git
+    command `also` does. After it come the code that fixes CC-1, and a text."""
     draft.git("reset", "-q", "--hard", draft.base)
     draft.git("update-ref", "refs/remotes/origin/main", draft.commit("base moved", "other.py"))
     draft.commit("reviewed", "big.py", lines=lines)
-    tested = draft.commit("test it", "big_test.py")
+    draft.git(*also)
+    draft.git("commit", "-q", "--amend", "--no-edit")
+    fixed = draft.commit("fix it", "fix.py")
     draft.commit("describe it", "big.md")
-    draft.answers.write_text(draft.answers.read_text().replace(draft.fix, tested))
+    draft.answers.write_text(draft.answers.read_text().replace(draft.fix, fixed))
+
+
+def guard(draft, line):
+    """The change under review: a check goes into big.py, before this line."""
+    draft.git("reset", "-q", "--hard", "origin/main")
+    lines = Path("big.py").read_text().splitlines(keepends=True)
+    Path("big.py").write_text("".join([*lines[:line], "check(user)\n", *lines[line:]]))
+    draft.git("commit", "-q", "-a", "-m", "reviewed")
 
 
 def merge_the_base(draft):
@@ -406,24 +417,42 @@ def test_two_findings_fixed_by_one_commit(draft):
 
 
 def test_commits_after_the_review(draft):
-    """Without the merge of the base and what came with it."""
+    """With the merge of the base, which can undo reviewed code, and without what came with it."""
     more = draft.commit("polish")
-    merge_the_base(draft)
+    merged = merge_the_base(draft)
     code, out = draft.run()
-    assert code == 0 and f"no fix line names\n\n- {more[:12]} polish\n\n## Review bots" in out
+    listed = out.partition("no fix line names\n\n")[2].partition("\n\n## ")[0].splitlines()
+    assert code == 0 and [line[:14] for line in listed] == [f"- {merged[:12]}", f"- {more[:12]}"]
 
 
-def test_a_rebase_alone_needs_no_new_review(draft):
+def test_a_rebase_after_the_fixes_needs_no_new_review(draft):
     """Neither the reviewed commit under its new name nor those of the base count as commits after the review."""
     rebase(draft)
     code, out = draft.run()
     assert code == 0
-    assert f"(read {draft.read[:12]}, second reviewer: not recorded): 1 fixed, 1 declined |" in out
+    again = draft.git("rev-parse", "HEAD~2")
+    assert f"(read {again[:12]}, second reviewer: not recorded): 1 fixed, 1 declined |" in out
     assert f"no fix line names\n\n- {draft.git('rev-parse', 'HEAD')[:12]} describe it\n\n## Review bots" in out
 
 
-def test_a_rebase_that_changed_the_code(draft):
-    rebase(draft, lines=61)
+@pytest.mark.parametrize("change", [
+    {"lines": 61},
+    {"also": ("update-index", "--chmod=+x", "big.py")},
+    {"also": ("mv", "other.py", "other_test.py")},   # code that runs no more
+])
+def test_a_rebase_that_changed_the_code(draft, change):
+    rebase(draft, **change)
+    assert "or a rebase changed the code that one had read" in refused(draft, "review")
+
+
+def test_a_rebase_that_put_a_reviewed_line_elsewhere(draft):
+    """It adds the same line, but the check stands in another place now."""
+    draft.git("reset", "-q", "--hard", draft.base)
+    draft.git("update-ref", "refs/remotes/origin/main", draft.commit("base moved", "big.py", lines=60))
+    guard(draft, 5)
+    (draft.folder / "diff.patch").write_text(draft.git("diff", "origin/main...HEAD") + "\n")
+    guard(draft, 50)
+    draft.answers.write_text(f"run: {RUN}\nCC-1 | declined | by design\nCX-1 | declined | by design\n")
     assert "or a rebase changed the code that one had read" in refused(draft, "review")
 
 

@@ -111,19 +111,29 @@ def ci(pr, its):
     return f"{counts[0]} passed, {counts[1]} skipped; left to people: {', '.join(people) or 'none'}"
 
 
+def rewritten(run, base, head):
+    """The commit that a review read, after a rebase wrote it anew: the first since `base` whose changes are what it
+    read, with the lines around them. None when no commit holds that."""
+    read = tools.read_by(run)
+    for commit in git("rev-list", "--reverse", f"{base}..{head}").split():
+        # As GitHub prints it, and so as the review saved it, whatever the user's git is set to.
+        if tools.code(git("diff", "-M", "--diff-algorithm=myers", f"{base}...{commit}")) == read:
+            return commit
+
+
 def review(pr, its, head):
     """(the proof, the findings declined, those fixed, and the commits after the review that no finding explains)."""
     if not ship.asks_review(pr, its):
         return f'none needed for this change: `review` is "{its["review"]}" for this repo', [], [], []
-    done = tools.runs(pr)
+    done, base = tools.runs(pr), f"origin/{pr['baseRefName']}"
     last = next((run for run in reversed(done) if run["finished"]), None)
-    # A rebase writes the commit anew that a review read. The last finished one still counts while the code is the same.
-    run = next((run for run in reversed(done)
-                if is_ancestor(run["sha"], head) or (run == last and not tools.unreviewed(pr))), None)
+    for run in done:
+        run["now"] = run["sha"] if is_ancestor(run["sha"], head) else run is last and rewritten(run, base, head)
+    run = next((run for run in reversed(done) if run["now"]), None)
     if not run:
         raise ship.Fail("no review has read this branch, or a rebase changed the code that one had read. "
                         "Fix: have it reviewed, as the step `check` says")
-    folder, read = run["folder"], run["sha"]
+    folder, read = run["folder"], run["now"]
     if not run["finished"]:
         raise ship.Fail(f"the review in {folder} has not ended. Fix: finish it")
 
@@ -133,15 +143,13 @@ def review(pr, its, head):
         raise ship.Fail(f"{ANSWERS} does not start with `run: {folder.name}`, the last review. "
                         "Fix: answer the findings of that one below this line")
     answers = {name.strip(): said.strip() for name, _, said in (line.partition("|") for line in text[1:])}
-    # Without the commits of the base, and without those that a rebase only wrote anew.
-    later = git("log", "--no-merges", "--right-only", "--cherry-pick", "--format=%H %s",
-                f"{read}...{head}", f"^origin/{pr['baseRefName']}").splitlines()
+    # Without the commits of the base, but with its merges: one can undo code that was reviewed.
+    later = git("log", "--format=%H %s", f"{read}..{head}", f"^{base}").splitlines()
     problems, fixed, declined = [], [], []
     for f in tools.findings(folder):
         label, answer = f"{f['id']} ({f['severity']}) {f['file']}:{f['line']} {f['title']}", answers.get(f["id"], "")
         if m := re.fullmatch(r"fixed (\S+)", answer):
-            if (is_ancestor(m[1], head) and not is_ancestor(m[1], read)
-                    and (is_ancestor(read, head) or any(commit.startswith(m[1]) for commit in later))):
+            if is_ancestor(m[1], head) and not is_ancestor(m[1], read):
                 fixed.append((label, m[1]))
             else:
                 problems.append(f"{f['id']}: {m[1]} is no commit of this branch after the reviewed {read[:12]}")

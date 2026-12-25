@@ -14,4 +14,4 @@ stays, and there is no brief note.
 `asks` off. When the tracker has no such mark, don't make one: tell the user.
 
 **The status:** started when a worker starts, done at `close`, nothing in between. While the user is asked to approve it
-stays as it is. The board says when the tracker is behind.
+stays as it is. The board says which one still has to be marked as started.

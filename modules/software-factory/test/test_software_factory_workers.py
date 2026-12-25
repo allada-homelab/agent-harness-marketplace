@@ -218,6 +218,7 @@ def test_a_copy_that_starts_all_the_same_is_taken_away_and_said(desk):
 
 @pytest.mark.parametrize("more, state", [
     ({"state": "working", "status": "busy"}, "working"),
+    ({"state": "done", "status": "busy"}, "working"),   # its turn has ended, a command that it started runs on
     ({"state": "blocked", "status": "waiting", "waitingFor": "permission prompt"}, "waits (permission prompt)"),
 ])
 @pytest.mark.parametrize("verb", ["tell", "rm"])

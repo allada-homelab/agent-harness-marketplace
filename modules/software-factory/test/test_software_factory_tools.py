@@ -185,6 +185,13 @@ def test_code_that_changed_since_is_named_and_docs_and_tests_are_not(tools, pr, 
     assert (its["changed"], its["fits"], its["clean"]) == (["b.py", "q.sql"], False, True)
 
 
+def test_code_that_a_new_name_takes_out_of_use_is_named(tools, pr, world, reviewed):
+    reviewed("20261224-100000")
+    world.answers("diff --git a/a.py b/test_a.py\nsimilarity index 100%\nrename from a.py\nrename to test_a.py\n",
+                  "pr diff")
+    assert tools.unreviewed(pr()) == ["test_a.py"]
+
+
 def test_at_the_reviewed_commit_github_is_not_asked(tools, pr, world, reviewed):
     reviewed("20261224-100000", patch("a.py", "+x = 1"), sha=pr()["headRefOid"])
     assert tools.unreviewed(pr()) == [] and world.asked() == []
