@@ -36,6 +36,7 @@ STATUSES = {"found": None, "confirmed": "evidence", "refuted": "why", "approved"
 SAID = {"why": "the user's words or the reason; added to what is there", "evidence": "where it was seen; added to what is there",
         "version": "the version that has it", "pr": "its pull request; with one, an open item counts as built", "title": "a better title"}
 SETTLED = ("dropped", "refuted")
+OPEN = ("found", "confirmed", "approved", "later", "failed")
 SWEEPS = ("bugs", "features")   # a run that looks for one thing
 WINDOW = 30   # days of sessions a first run looks at
 
@@ -836,8 +837,14 @@ def begin(target, depth, since, only=None):
     print(f"keep this run's notes and plan in {notes}")
     section("SHIPPED, NOT YET SEEN IN USE. Judge these first: works or failed?", [i for i in items if i["status"] == "shipped"])
     section(BUILT, [i for i in items if built(i)])
-    section("OPEN from before", [i for i in items if i["status"] in ("found", "confirmed", "approved", "later", "failed") and not built(i)])
+    section("OPEN from before", [i for i in items if i["status"] in OPEN and not built(i)])
     section("SETTLED. Do not bring these back without new evidence", [i for i in items if i["status"] in SETTLED])
+    if not target.part and (parts := [d for p in sorted(state_dir().glob("*/ledger.json"))
+                                      if (d := read_json(p)).get("items") and d["target"].startswith(f"{target.name}/")]):
+        print("\nITS SINGLE SKILLS HAVE LEDGERS OF THEIR OWN. Read them before you add: what is settled there is settled here too")
+        for d in parts:
+            count = Counter("open" if i["status"] in OPEN else "settled" if i["status"] in SETTLED else "" for i in d["items"])
+            print(f"  {d['target']}: {count['open']} open, {count['settled']} dropped or refuted: `plugin-tuneup status {d['target']}`")
     if last:
         print("\nLAST MEASURES. Count them the same way again:" + "".join(
             f"\n  {k}: {m['value']}  ({m['how']})" for k, m in last["measures"].items()) if last["measures"] else "\nThe last run measured nothing.")

@@ -537,6 +537,20 @@ def test_the_only_skill_of_a_plugin_has_the_ledger_of_the_plugin(machine):
     assert "no, too much" in machine("begin", "helper:help")
 
 
+def test_begin_on_a_plugin_names_the_ledgers_of_its_single_skills(machine):
+    for target in ("demo:other", "demo:demo", "helper"):
+        machine("begin", target)
+    machine("add", "demo:other", "feature", "a table of all parts")
+    machine("add", "demo:other", "bug", "go fails")
+    machine("add", "helper", "bug", "nothing to do with it")
+    machine("set", "demo:other", "T1", "dropped", "--why", "no, too much")
+    out = machine("begin", "demo")
+    assert "  demo/other: 1 open, 1 dropped or refuted: `plugin-tuneup status demo/other`\n" in out, out
+    assert "demo/demo" not in out and "helper" not in out   # one has no items, one is another plugin
+    assert "no, too much" in machine("status", "demo/other")
+    assert "LEDGERS OF THEIR OWN" not in machine("begin", "demo:other") + machine("begin", "helper")
+
+
 def test_begin_goes_on_with_an_open_run(machine):
     machine("begin", "demo")
     assert "run 1, full, is still open" in machine("begin", "demo")
