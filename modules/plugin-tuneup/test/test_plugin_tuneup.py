@@ -308,6 +308,18 @@ def test_evidence_knows_a_hook_by_its_script_and_gives_its_time(machine):
     assert "1x in 1 session(s) PostToolUse:Edit said: looked at it" in out and "known for 1: 40 ms" in out, out
 
 
+def test_evidence_does_not_take_what_others_say_about_the_plugin_for_its_own(machine):
+    def said(ident, kind="hook_additional_context", **what):
+        return {"type": "attachment", "uuid": ident, "timestamp": ago(days=1), "attachment": {"type": kind, "hookName": "SessionStart", "toolUseID": ident} | what}
+    edit = "print('this command would remove the whole build, so say which part')"
+    machine.session("s", said("a", content=["board: two sessions are open. demo: a session about it"]),
+                    said("b", content=["board: hello. demo: busy", "demo: 3 parts are old"]),
+                    said("c", "hook_success", stdout=json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": {"command": edit}}})),
+                    call("1", ago(days=1), command="ls"), result("1", ago(days=1), "PreToolUse:Bash hook error: [command hook 4]: other: no. Ask demo: it knows"))
+    out = machine("evidence", "demo")
+    assert "its hooks acted 1 times in 1" in out and "SessionStart said: demo: N parts are old" in out, out
+
+
 def test_evidence_shows_a_denial_and_what_the_agent_did_next(machine):
     said = "PreToolUse:Bash hook error: this command would remove the whole build, so say which part"
     def blocked(name, *after, when=1):

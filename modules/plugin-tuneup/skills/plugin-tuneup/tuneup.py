@@ -381,17 +381,17 @@ def installs(target):
 
 
 def hook_marks(target):
-    """(names of the scripts its hooks run, fixed texts those print). A transcript numbers the hook that blocked a call
-    but does not name it, so the text is what tells whose it was."""
+    """(names of the scripts its hooks run, how their words can begin, fixed texts in them). A transcript numbers the hook that
+    blocked a call but does not name it, so the text is what tells whose it was."""
     declared = json.dumps(read_json(target.root / "hooks/hooks.json"))
     named = {w for w in re.findall(r"[\w.-]+", declared.replace("CLAUDE_PLUGIN_ROOT", "")) if len(w) > 3}
     scripts = {} if target.part else {p.name: p for p in target.files() if p.name in named and p.suffix in (".py", ".sh", ".js", ".mjs", "")}
     if scripts and set(scripts) <= set(target.commands()):   # a bare shim: the code behind it is what speaks
         scripts |= {p.name: p for p in target.files() if p.suffix in (".py", ".js", ".mjs") and not is_test(p.relative_to(target.root))}
-    texts = {f"{target.name}: "} if scripts else set()
+    texts = set()
     for path in scripts.values():
         texts |= {m.strip() for m in re.findall(r"[^\"'`{}\\\n]{30,}", path.read_text(errors="replace")) if " " in m.strip()}
-    return sorted(scripts), sorted(texts)
+    return sorted(scripts), (f"{target.name}: ",) if scripts else (), sorted(texts)
 
 
 def text_of(content):
@@ -414,7 +414,8 @@ def unwrap(said):
     if isinstance(said, dict):
         said = said.get("blockingError") or said.get("reason") or said.get("systemMessage") or said.get("hookSpecificOutput") or said
     if isinstance(said, dict):
-        said = said.get("additionalContext") or said.get("permissionDecisionReason") or json.dumps(said)
+        said = said.get("additionalContext") or said.get("permissionDecisionReason") or json.dumps(
+            {k: v for k, v in said.items() if not k.startswith("updated")})   # a command that it changed is the agent's text
     return " ".join(said) if isinstance(said, list) else str(said)
 
 
@@ -487,13 +488,13 @@ def came_next(lines, n, ident):
 
 def scan(job):
     """What one transcript file says about the target."""
-    path, loaded, since, name, part, versioned, commands, installed, (scripts, texts), instead = job
+    path, loaded, since, name, part, versioned, commands, installed, (scripts, begins_with, texts), instead = job
     needles = [w.encode() for w in {name, *commands}]
     data = Path(path).read_bytes()
     calls, prompts, replies, hooks, by_hand = {}, {}, {}, {}, {}
     seen = {"path": path, "calls": calls, "prompts": prompts, "replies": replies, "hooks": hooks, "by hand": by_hand,
             "tuning": False, "scripted": False}
-    if not instead and not any(w in data for w in needles) and not (texts and b"hook" in data):
+    if not instead and not any(w in data for w in needles) and not (scripts and b"hook" in data):
         return seen
     def installed_by(at):
         return next((v + "?" for came, v in reversed(installed) if came < at), f"before {installed[0][1]}" if installed else "?")
@@ -505,6 +506,9 @@ def scan(job):
 
     def ours(skill):
         return skill in (part or name, f"{name}:{part}") or not part and skill.startswith(f"{name}:")
+
+    def spoke(said):   # the plugin's name further on is somebody else's word about it
+        return said.startswith(begins_with) or any(x in said for x in texts)
 
     installed_at, theirs = scripts_of([name]), {} if part else dict.fromkeys(commands, name)
     lines, used, stopped = data.splitlines(), False, False   # used: since the user's last message
@@ -532,8 +536,9 @@ def scan(job):
             said = hook.get("blockingError") or hook.get("content") or hook.get("stdout") or hook.get("stderr")
             if not said or not str(hook.get("type")).startswith("hook_"):
                 continue
-            said, ident = unwrap(said), hook.get("toolUseID") or row.get("uuid")
-            if any(x in str(hook.get("command")) for x in scripts) or any(x in said for x in texts):
+            by_name, ident = any(x in str(hook.get("command")) for x in scripts), hook.get("toolUseID") or row.get("uuid")
+            # A list holds what several hooks said, one text each.
+            if said := " ".join(x for x in map(unwrap, said if isinstance(said, list) else [said]) if by_name or spoke(x)):
                 did = "blocked" if "blocking" in hook["type"] else "failed" if hook.get("exitCode") else "said"
                 hooks[ident] = {"when": when, "version": version, "did": f"{hook.get('hookName') or hook.get('hookEvent')} {did}", "text": said,
                                 "ms": hook.get("durationMs"), "next": came_next(lines, n, ident) if did == "blocked" else None}
@@ -579,7 +584,7 @@ def scan(job):
                 if ident in calls:   # what a shell command itself did wrong begins with its exit code
                     ran_it = error.startswith("Exit code") if calls[ident]["shell"] else not STOPPED.match(error)
                     calls[ident]["error" if ran_it else "stopped"] = error
-                if (m := HOOK_ERROR.match(error)) and any(x in error for x in texts):
+                if (m := HOOK_ERROR.match(error)) and spoke(error[m.end():]):
                     hooks[ident] = {"when": when, "version": version, "did": f"{m[1]} blocked", "text": error[m.end():],
                                     "ms": None, "next": came_next(lines, n, ident)}
     return seen
