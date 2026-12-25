@@ -32,6 +32,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+import check
 import items
 import names
 import packet
@@ -386,6 +387,9 @@ def end(pids):
 def start(key, title, brief):
     """Starts a worker for this item, pull request or ask. Gives its name and its id."""
     pauses.refuse()
+    for there, said in (check.pr_flow(), check.switchboard()):   # its first two steps need them
+        if not there:
+            raise ship.Fail(f"no worker starts: {said}")
     if not re.fullmatch(r"\S+", key):
         raise ship.Fail(f"{key!r} is no key: its worker is found again by it, so write one word, such as dark-mode")
     if had := on(key):

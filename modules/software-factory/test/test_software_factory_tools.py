@@ -188,7 +188,8 @@ def test_the_newest_finished_review_is_the_one_that_counts(tools, pr, world, rev
     reviewed("20261224-130000.old", sha="four")   # put aside by hand
     # A rebase moved it, and GitHub writes longer hashes.
     world.answers(patch("a.py", "+x = 1", at=90, base="33333334444", now="55555556666"), "pr diff")
-    assert tools.review_of(pr()) == {"sha": "one", "open": [], "changed": []}
+    assert tools.review_of(pr()) == {"folder": first, "sha": "one", "finished": True, "peer": "", "open": [],
+                                     "changed": []}
     assert [(run["sha"], run["finished"]) for run in tools.runs(pr())] == [("one", True), ("two", False)]
     assert tools.runs(pr())[0]["folder"] == first
 
@@ -269,6 +270,19 @@ def test_open_is_what_its_judge_left_to_act_on(tools, pr, reviewed):
 def test_when_nothing_says_what_became_of_the_findings_all_are_open(tools, pr, reviewed):
     reviewed("20261224-100000", sha=pr()["headRefOid"], claude=[finding("CC-1")], sonnet=[finding("SN-1")])
     assert [f["id"] for f in tools.review_of(pr())["open"]] == ["CC-1", "SN-1"]
+
+
+@pytest.mark.parametrize("name, said, missing", [
+    ("dual-review", "", False),
+    ("claude", '[{"id": "dual-agent-pr-review@shop", "enabled": true}]', False),   # installed after the session began
+    ("claude", '[{"id": "dual-agent-pr-review@shop", "enabled": false}]', True),
+    ("claude", "[]", True),
+    ("claude", "an error", False)])   # nobody knows, so no review is let off
+def test_whether_a_review_can_run_here(tools, tmp_path, monkeypatch, name, said, missing):
+    (tmp_path / name).write_text(f"#!/bin/sh\nprintf '%s' '{said}'\n")
+    (tmp_path / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    assert tools.no_reviewer() == (tools.NO_REVIEWER if missing else "")
 
 
 def test_a_run_names_its_second_reviewer(tools, pr, reviewed):

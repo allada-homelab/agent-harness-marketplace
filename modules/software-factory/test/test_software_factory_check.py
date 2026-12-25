@@ -1,11 +1,16 @@
-"""`software-factory check` against a fake `gh`, a fake `pr-flow`, and stand-ins for the settings and the search."""
+"""`software-factory check` against a fake `gh`, a fake `pr-flow`, and stand-ins for the settings and the search. Then
+what comes with the plugin, and what an old Python says."""
+import json
+import runpy
 import subprocess
 import sys
+from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
 
 SEES = {"repositories": {"totalCount": 8}, "viewerIsAMember": True}
+MODULE = Path(__file__).resolve().parent.parent
 
 
 @pytest.fixture
@@ -38,6 +43,9 @@ def computer(load, world):
     here.github, here.lines, here.pr_flow = github, lines, world.gh.parent / "pr-flow"
     here.pr_flow.write_text('#!/bin/sh\n[ "$*" = "watch --help" ] && echo "--into BRANCH"\n')
     here.pr_flow.chmod(0o755)
+    here.switchboard = here.pr_flow.with_name("switchboard")
+    here.switchboard.write_text("#!/bin/sh\n")
+    here.switchboard.chmod(0o755)
     with pytest.MonkeyPatch.context() as patch:   # undone before `load` puts other modules' names back
         for name, holds in {"settings": {"load": lambda: mine, "folder": lambda: world.config,
                                          "state": lambda: world.state, "FILES": ("user.toml", "account.toml"),
@@ -71,6 +79,7 @@ def test_all_is_well(computer):
         f"ok  Python {sys.version.split()[0]}",
         "ok  gh is signed in to GitHub as octocat",
         "ok  pr-flow is there",
+        "ok  switchboard is there",
         f"ok  Claude Code asks you, or judges by itself, before it lands what you said yes to. If your yes is to be enough, "
         f'add "Bash(software-factory land *)" to permissions.allow in {computer.world.claude}/settings.json',
         f"ok  settings file {computer.world.config}/user.toml",
@@ -134,6 +143,15 @@ def test_without_pr_flow_the_line_says_how_to_land(computer):
     assert "landing needs pr-flow, or merge on GitHub yourself" in line and "/plugin install pr-flow@" in line
 
 
+def test_without_switchboard_the_line_says_what_still_works(computer):
+    computer.github(octocat=SEES)
+    computer.switchboard.unlink()
+    lines, well = computer.lines()
+    assert not well
+    [line] = wrong(lines)
+    assert "/plugin install switchboard@" in line and "Only the list and landing work without it" in line
+
+
 def test_a_pr_flow_that_does_not_run_says_why(computer):
     computer.github(octocat=SEES)
     computer.pr_flow.write_text("#!/bin/sh\necho 'python3: not found' >&2\nexit 127\n")
@@ -182,7 +200,7 @@ def test_both_files_are_named_also_one_that_links_to_nothing(computer):
     computer.world.settings(user="version = 1\n")
     (computer.world.config / "account.toml").symlink_to(computer.world.tmp / "gone.toml")
     lines, _ = computer.lines()
-    assert lines[4:6] == [f"ok  settings file {computer.world.config}/{name}.toml" for name in ("user", "account")]
+    assert lines[5:7] == [f"ok  settings file {computer.world.config}/{name}.toml" for name in ("user", "account")]
 
 
 def test_each_part_that_is_on_is_named_and_whether_it_is_your_own(computer):
@@ -191,7 +209,7 @@ def test_each_part_that_is_on_is_named_and_whether_it_is_your_own(computer):
     computer.parts = [SimpleNamespace(name="slack", folder=own), SimpleNamespace(name="linear", folder=ours)]
     lines, well = computer.lines()
     assert well
-    assert lines[5:7] == [f"ok  part slack, your own: {own}", f"ok  part linear: {ours}"]
+    assert lines[6:8] == [f"ok  part slack, your own: {own}", f"ok  part linear: {ours}"]
 
 
 def test_the_last_read_of_a_part_is_told_and_one_that_failed_is_not_well(computer, load):
@@ -220,7 +238,7 @@ def test_no_files_and_no_groups_are_fine_and_every_repo_counts(computer):
     computer.mine.groups, computer.mine.on, computer.prs = {}, (), {None: [{}]}
     lines, well = computer.lines()
     assert well
-    assert lines[4:] == [f"ok  no settings file in {computer.world.config}: none is needed",
+    assert lines[5:] == [f"ok  no settings file in {computer.world.config}: none is needed",
                          "ok  no groups set, so every repo counts: 1 open pull request of yours"]
 
 
@@ -294,3 +312,21 @@ def test_an_owner_is_asked_for_once_and_all_in_one_call(computer):
     assert computer.lines()[1]
     [call] = [asked for asked in computer.world.asked() if "graphql" in asked]
     assert call.count("repositoryOwner") == 2
+
+
+# On a computer that has none of this yet
+
+def test_the_plugins_that_it_calls_are_installed_with_it_and_can_be_left_out():
+    """Under `dependencies` the whole plugin would stop loading without one of them, and the list needs neither."""
+    manifest = json.loads((MODULE / ".claude-plugin/plugin.json").read_text())
+    market = json.loads((MODULE.parent.parent / ".claude-plugin/marketplace.json").read_text())
+    assert manifest["optionalDependencies"] == ["pr-flow", "switchboard"] and "dependencies" not in manifest
+    assert {*manifest["optionalDependencies"]} <= {plugin["name"] for plugin in market["plugins"]}
+
+
+def test_a_python_that_is_too_old_says_where_to_get_a_newer_one(monkeypatch):
+    monkeypatch.setattr(sys, "version_info", (3, 9, 6))
+    with pytest.raises(SystemExit) as end:
+        runpy.run_path(str(MODULE / "bin/software-factory"))
+    assert "3.11 or newer" in end.value.code and "is 3.9" in end.value.code
+    assert "https://www.python.org/downloads" in end.value.code

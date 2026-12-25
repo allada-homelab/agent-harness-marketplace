@@ -32,8 +32,8 @@ PARTS = (
     """url files(first:100){totalCount nodes{path additions deletions changeType}}
     history:commits(last:100){totalCount nodes{commit{oid committedDate messageHeadline author{name} parents{totalCount}}}}
     first:commits(first:1){nodes{commit{author{name}}}}
-    author{login} reviews(last:100){nodes{author{__typename login} body state submittedAt}}
-    comments(last:100){nodes{author{__typename login} body createdAt}}
+    author{login} reviews(last:100){nodes{author{__typename login} body state submittedAt url}}
+    comments(last:100){nodes{author{__typename login} body createdAt updatedAt url}}
     reviewThreads(first:20){pageInfo{hasNextPage} nodes{isResolved isOutdated
     comments(last:1){nodes{author{login} body url}}}}""",
 )
@@ -96,7 +96,7 @@ def add_plain_keys(pr):
     pr["session"] = (SESSION.findall(pr["body"]) or [None])[-1]
     pr |= lines.read(pr["body"], pr["repo"])
     pr["reviews"], pr["comments"] = pr["reviews"]["nodes"], pr["comments"]["nodes"]
-    for said in (*pr["reviews"], *pr["comments"]):
+    for said in (pr, *pr["reviews"], *pr["comments"]):
         said["author"] = said["author"] or GHOST
     pr["approval"] = ship.approval_notes(pr)
 
@@ -255,8 +255,7 @@ def next_action(pr, facts):
         return Action("agent", f"answer {len(threads)} review comment{'s' if threads[1:] else ''}: {links}")
     if people := ship.unanswered_top_level(pr, facts):
         return Action("agent", f"answer what {' and '.join(people)} wrote on it")
-    start = (facts["start_ci"] or "").removeprefix("label:")
-    if missing and pr["isDraft"] and start and start not in pr["labels"]:
+    if missing and (start := ship.label_to_start(pr, facts)):
         return Action("agent", f"add the label `{start}`: {some(missing)} has not run")
     # GitHub lists the first check some time after the push.
     just_pushed = not checks and time.time() - datetime.fromisoformat(pr["pushed"]).timestamp() < 300

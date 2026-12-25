@@ -12,28 +12,53 @@ you want.
 
 ## What you need
 
-- Claude Code
-- Python 3.11 or newer, as `python3`
+- Claude Code, and `git`
+- Python 3.11 or newer, as `python3`. The one that comes with a Mac is older: get one from https://www.python.org/downloads or
+  with `brew install python`, and open a new terminal window.
 - GitHub's command line, `gh` 2.50 or newer, signed in with `gh auth login`. The one in Ubuntu's and Debian's own packages is
   older: take it from https://cli.github.com. With two GitHub accounts you see the pull requests of the one that is active in
   `gh`; `gh auth switch` changes that.
-- To land: the [pr-flow](../pr-flow/README.md) plugin from the same marketplace, 0.7.0 or newer, and `git`. You need no clone of
-  the repo. Without pr-flow you still get the list, and merge on GitHub yourself.
-- For the factory: the [switchboard](../switchboard/README.md) plugin, which tells Claude Code sessions on one computer apart,
-  and pr-flow. With [dual-agent-pr-review](../dual-agent-pr-review/README.md) it also has changes reviewed before you see them.
 
-## Install
+You need no clone of a repo to list or land its pull requests, and no settings.
 
-In Claude Code:
+## Install: from nothing to your first list
+
+**1. Look whether your computer is ready.** In a terminal, `gh auth status` names your account, and `python3 --version` says 3.11
+or more. If not, the lines above say what to do.
+
+**2. Install.** Read first [what comes along](#what-comes-along): one of the plugins changes how Claude works in all your repos.
+Then, in the terminal:
 
 ```
-/plugin marketplace add allada-homelab/agent-harness-marketplace
-/plugin install software-factory@agent-harness-marketplace
-/plugin install pr-flow@agent-harness-marketplace
-/plugin install switchboard@agent-harness-marketplace
+claude plugin marketplace add allada-homelab/agent-harness-marketplace
+claude plugin install software-factory@agent-harness-marketplace
 ```
+
+It answers "+ 2 optional dependencies: pr-flow, switchboard". A Claude Code older than 2.1.331 doesn't bring them; then also run:
+
+```
+claude plugin install pr-flow@agent-harness-marketplace
+claude plugin install switchboard@agent-harness-marketplace
+```
+
+Inside Claude Code the same commands start with `/plugin` in place of `claude plugin`.
+
+**3. Ask.** Start `claude` in any folder, or type `/reload-plugins` in a session that was open already. Then ask "which pull
+requests do I have open?".
 
 When something doesn't work, ask Claude to run `software-factory check`: it says what is missing and what to do about it.
+
+### What comes along
+
+| Plugin | What it does here | What it changes elsewhere | Without it |
+|---|---|---|---|
+| [pr-flow](../pr-flow/README.md), 0.7.0 or newer | It lands your pull requests, and gives each worker a folder of its own | **In every repo,** Claude doesn't commit or switch branches in the main folder while that is on the default branch, and works in a separate folder (a git worktree). You yourself can do all of it as before | You have the list, and merge on GitHub yourself |
+| [switchboard](../switchboard/README.md) | It keeps two sessions from doing the same work | Your Claude Code sessions on this computer see what the others are doing, and can write to each other | You have the list and landing, but not the factory |
+
+- `git config --global pr-flow.allowMainCheckout true` lets Claude commit in the main folder again, in all your repos.
+- `claude plugin uninstall pr-flow@agent-harness-marketplace` takes one away, and no update brings it back.
+- [dual-agent-pr-review](../dual-agent-pr-review/README.md) doesn't come along, because each of its reviews costs about $1 to $4.
+  With it, changes are reviewed before you see them, where your settings ask for that.
 
 ## The first list
 
@@ -123,6 +148,8 @@ the work moving until you close it; a new one goes on where it was, because all 
 Each stage can be left out for a group of repos, and has its own page of words, to which you add your own.
 
 - `/software-factory-sidebar` opens a pane beside the chat with everything that waits for you.
+- `software-factory evidence hello#7` says what came back on a pull request from its checks, your own review, the review
+  bots that your settings name and people, what still runs, and what is left to fix.
 - `software-factory board` is all of it as a table, `software-factory needs` only what waits for you.
 - It never merges, deploys, asks people for a review or writes to them without your yes or a rule of yours. A guard in each
   worker refuses the plain ways to do so in your place. It can't see all of them, such as what a script file does.

@@ -10,7 +10,8 @@ label it or comment on it.
 2. **Review them.** One agent for each (`subagent_type: "general-purpose"`, `model: "opus"`), at most four at a time and
    within the limit of tasks: "Run `/dual-agent-pr-review <PR url>` to its end in the foreground, and return the draft's
    link, which ends in `#pullrequestreview-<id>`, and the verdict, with each finding in one plain sentence." The draft
-   stays unsent; only the user sees it.
+   stays unsent; only the user sees it. No such skill on this computer: review none, and give the user the line that
+   installs it, `/plugin install dual-agent-pr-review@agent-harness-marketplace`.
 3. **One table** when all are done, or each one as soon as it is ready when they wait for it:
 
    | PR | What it does | Verdict | Why | Reply |

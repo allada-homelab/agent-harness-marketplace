@@ -1,5 +1,8 @@
 # start: claim an item and give it to a worker
 
+Without the command `switchboard` or `pr-flow` start nothing, no agent either: show the user what `software-factory
+check` says about it.
+
 ## Is somebody on it?
 
 One session of the factory is best. More may run: the claims keep them apart. Run `software-factory workers`, then

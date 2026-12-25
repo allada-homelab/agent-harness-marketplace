@@ -341,14 +341,16 @@ class Repo:
 
     def old(self, pr, failed):
         """Whether its checks have to run again: a file of it changed on the default branch since the two last had a
-        common commit, or GitHub takes only what is up to date. After joined ones that `failed`, any change counts."""
+        common commit, one that the user calls `shared` left out, or GitHub takes only what is up to date. After joined
+        ones that `failed`, any change counts."""
         there = self.compare(pr["headRefOid"], self.default)
         if not there["ahead_by"]:
             return False
         if failed or pr["mergeStateStatus"] == "BEHIND":
             return True
         its = self.compare(self.default, pr["headRefOid"])
-        return MOST_FILES in (len(there["files"]), len(its["files"])) or bool(paths(there) & paths(its))
+        both = paths(there) & paths(its)
+        return MOST_FILES in (len(there["files"]), len(its["files"])) or not both <= {*self.its["shared"]}
 
     def refresh(self, url, newest):
         """Has GitHub merge the default branch into it, on top of its `newest` commit."""

@@ -122,8 +122,9 @@ class Night:
         self.tracker.mkdir(parents=True)
         (self.tracker / "part.toml").write_text(TRACKER)
         (self.tracker / "read.py").write_text(READ)
-        (self.bin / "claude").write_text(CLAUDE.format(python=sys.executable))
-        (self.bin / "claude").chmod(0o755)
+        for name, does in {"claude": CLAUDE.format(python=sys.executable), "switchboard": "#!/bin/sh\n"}.items():
+            (self.bin / name).write_text(does)
+            (self.bin / name).chmod(0o755)
         (self.bin / "builders.json").write_text("[]")
         with closing(sqlite3.connect(world.tmp / "switchboard.db")) as db:
             db.executescript(TABLES)

@@ -58,8 +58,10 @@ def desk(load, world, monkeypatch, capsys):
     """A computer with the stand-in `claude`. `rows(...)`: the sessions it lists. `run(...)`: (exit code, what
     workers.py prints). `wrote(key, id, text)`: the next message in a transcript. `ran(verb)`: the last such call."""
     bin_ = world.tmp / "bin"
-    (bin_ / "claude").write_text(CLAUDE.replace("{python}", sys.executable))
-    (bin_ / "claude").chmod(0o755)
+    for name, does in {"claude": CLAUDE.replace("{python}", sys.executable), "pr-flow": "#!/bin/sh\necho --into\n",
+                       "switchboard": "#!/bin/sh\n"}.items():
+        (bin_ / name).write_text(does)
+        (bin_ / name).chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_}:/usr/bin:/bin")
     calls = {"claude.ai Example": ["ListIssues", "GetIssue"]}
     on = [SimpleNamespace(toml={"read": {"calls": calls}}), SimpleNamespace(toml={})]
@@ -124,6 +126,15 @@ def test_other_sessions_are_no_workers(desk):
     desk.rows(desk.row(name="my own session"), desk.row(name=None), desk.row(kind="interactive"),
               desk.row(name="factory EX-12"))   # another plugin's worker
     assert desk.run("ls") == (0, "no workers")
+
+
+@pytest.mark.parametrize("name", ["pr-flow", "switchboard"])
+def test_no_worker_starts_that_would_miss_a_command_of_its_first_steps(desk, name):
+    """It claims its work with switchboard and makes its folder with pr-flow: else a session ends at its first step."""
+    (desk.bin / name).unlink()
+    code, said = desk.run("start", "EX-12", "Say hello", desk.brief)
+    assert code == 1 and said.startswith("no worker starts: ") and f"/plugin install {name}@" in said
+    assert desk.ran("--bg") is None
 
 
 def test_a_worker_starts_in_the_clone_and_is_told_who_writes_what_to_read_and_its_claim(desk):

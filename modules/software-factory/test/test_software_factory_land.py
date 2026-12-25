@@ -132,6 +132,17 @@ def test_a_green_is_old_once_a_file_of_it_changed_on_the_default_branch(github, 
     assert (f"octocat/hello: hello#7 is brought up to date with main, its checks run again: {url}" in said) == old
 
 
+@pytest.mark.parametrize("shared, log", [(["d.py"], ["merge 7"]), (["a.py"], ["update 7", "merge 7"])])
+def test_a_shared_file_makes_no_green_old(github, shared, log):
+    github.settings(user=f'version = 1\n[repo."{HELLO}"]\nshared = {json.dumps(shared)}\n')
+    hub = github.repo()
+    github.pr(7, {"a.py": "a\nmine\n", "d.py": "d\n"})
+    hub.commit("main", {"d.py": "d\n"}, text="Meanwhile")
+    fine, said = github.land(github.agree(7))
+    assert fine, said
+    assert github.state().log == log
+
+
 def test_a_file_that_was_renamed_there_counts_with_its_old_name(github):
     hub = github.repo()
     hub.commit("main", {"long.py": "one\ntwo\nthree\nfour\nfive\nsix\n"})

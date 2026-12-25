@@ -38,14 +38,33 @@ def is_ancestor(a, b):
 
 
 def pull_request():
-    """The PR of this branch as `my_prs.reread` gives it, and all its comments, each with its link."""
+    """The PR of this branch as `my_prs.reread` gives it."""
     try:
-        seen = ship.read("pr", "view", "--json", "url,comments")
+        url = ship.read("pr", "view", "--json", "url")["url"]
     except ship.Fail as e:
         if "no pull requests found" not in str(e):
             raise
         raise ship.Fail("this branch has no pull request. Fix: open it as a draft, as the step `open` says") from e
-    return my_prs.reread([seen["url"]])[seen["url"]], seen["comments"]
+    return my_prs.reread([url])[url]
+
+
+def here(pr):
+    """The newest commit of this folder when it is a clone of the PR's repo and has its branch, else ""."""
+    try:
+        (head, branch), remotes = git("rev-parse", "HEAD", "--abbrev-ref", "HEAD").split(), git("remote", "-v")
+    except ship.Fail:
+        return ""
+    same = branch == pr["headRefName"] and re.search(rf"[:/]{re.escape(pr['repo'])}(\.git)?\s", remotes, re.I)
+    return head if same else ""
+
+
+def refusal(gate, *args):
+    """What this gate refuses for, as a list of one, or of none."""
+    try:
+        gate(*args)
+    except ship.Fail as e:
+        return [str(e)]
+    return []
 
 
 # The gates. Each returns its proof, or raises ship.Fail with what is missing and the fix.
@@ -107,14 +126,18 @@ def ci(pr, its):
     left = [f"{what}: {', '.join(which)}" for what, which in
             (("failed", failed), ("still running", pending), ("has not run", missing)) if which]
     if left:
-        label = (its["start_ci"] or "").removeprefix("label:")
-        start = f" (a draft needs the label `{label}`)" if missing and label and label not in pr["labels"] else ""
+        label = missing and ship.label_to_start(pr, its)
+        start = f" (a draft needs the label `{label}`)" if label else ""
         raise ship.Fail(f"{'; '.join(left)}{start}. Fix: mend what failed, and run this again when every check has "
                         "ended")
     counts = [sum(c["bucket"] == bucket for c in found) for bucket in ("pass", "skipping")]
-    people = [f"{c['name']} ({c['state'].lower()})" for c in found
-              if c["name"] in its["person_checks"] or c["name"] == its["owed_by"]]
-    return f"{counts[0]} passed, {counts[1]} skipped; left to people: {', '.join(people) or 'none'}"
+    return f"{counts[0]} passed, {counts[1]} skipped; left to people: {to_people(found, its) or 'none'}"
+
+
+def to_people(found, its):
+    """Those of these checks that people answer, each with its state."""
+    return ", ".join(f"{c['name']} ({c['state'].lower()})" for c in found
+                     if c["name"] in its["person_checks"] or c["name"] == its["owed_by"])
 
 
 def rewritten(run, base, head):
@@ -126,64 +149,97 @@ def rewritten(run, base, head):
             return commit
 
 
+def held(pr, head):
+    """The newest review of what this branch holds, with the commit it `read` by its present name, or None."""
+    base, done = f"origin/{pr['baseRefName']}", tools.runs(pr)
+    last = next((run for run in reversed(done) if run["finished"]), None)
+    for run in reversed(done):
+        if read := run["sha"] if is_ancestor(run["sha"], head) else run is last and rewritten(run, base, head):
+            return {**run, "read": read}
+
+
+def answers(folder):
+    """{finding: ("fixed", <sha>) or ("declined", <reason>)} from what the worker wrote about the review in `folder`, or
+    None when that is about another one: every review numbers its findings from 1 again, so the file starts with the
+    folder's name or path. A line that says anything else is no answer."""
+    text = ANSWERS.read_text(encoding="utf-8").splitlines() if ANSWERS.exists() else []
+    if not text or not text[0].startswith("run:") or Path(text[0][4:].strip()).name != folder.name:
+        return None
+    found = (re.fullmatch(r"\s*(\S+)\s*\|\s*(?:(fixed) (\S+)|(declined)\s*\|\s*(\S.*?))\s*", line) for line in text[1:])
+    return {m[1]: (m[2] or m[4], m[3] or m[5]) for m in found if m}
+
+
+def settled(run, head):
+    """(a line for each finding that still needs an answer, those fixed, those declined). One that the review's judge
+    dropped needs none. Without `head`, the newest commit of the PR's worktree, a fix is taken at its word."""
+    said, needed = answers(run["folder"]) or {}, {f["id"]: f for f in tools.still_open(run["folder"])}
+    left, fixed, declined = [], [], []
+    for name, f in {**{f["id"]: f for f in tools.findings(run["folder"])}, **needed}.items():
+        how, what = said.get(name, ("", ""))
+        if how == "declined":
+            declined.append(f"{label(f)}: {what}")
+        elif how and (not head or is_ancestor(what, head) and not is_ancestor(what, run["read"])):
+            fixed.append((label(f), what))
+        elif name in needed:
+            left.append(f"{label(f)}: " + (f"{what} is no commit of this branch after the reviewed {run['read'][:12]}"
+                                           if how else "no answer yet"))
+    return left, fixed, declined
+
+
+def label(finding):
+    """`CC-1 (blocking) a.py:3 <title>`, or its id alone when no reviewer's file has it."""
+    if "title" not in finding:
+        return finding["id"]
+    return f"{finding['id']} ({finding['severity']}) {finding['file']}:{finding['line']} {finding['title']}"
+
+
 def review(pr, its, head):
     """(the proof, the findings declined, those fixed, and the commits after the review that no finding explains)."""
     if not ship.asks_review(pr, its):
         return f'none needed for this change: `review` is "{its["review"]}" for this repo', [], [], []
-    done, base = tools.runs(pr), f"origin/{pr['baseRefName']}"
-    last = next((run for run in reversed(done) if run["finished"]), None)
-    for run in done:
-        run["now"] = run["sha"] if is_ancestor(run["sha"], head) else run is last and rewritten(run, base, head)
-    run = next((run for run in reversed(done) if run["now"]), None)
-    if not run:
+    if not (run := held(pr, head)):
+        why = tools.no_reviewer()
+        if why and not tools.runs(pr):
+            return f"NOT reviewed, although this repo asks for it: {why}", [], [], []
         raise ship.Fail("no review has read this branch, or a rebase changed the code that one had read. "
-                        "Fix: have it reviewed, as the step `check` says")
-    folder, read = run["folder"], run["now"]
+                        f"Fix: have it reviewed, as the step `check` says{why and f'. {why}'}")
+    folder, read = run["folder"], run["read"]
     if not run["finished"]:
         raise ship.Fail(f"the review in {folder} has not ended. Fix: finish it")
 
-    text = ANSWERS.read_text(encoding="utf-8").splitlines() if ANSWERS.exists() else []
-    # Every review numbers its findings from 1 again, so the file names the one that its lines answer.
-    if text[:1] != [f"run: {folder.name}"]:
+    left, fixed, declined = settled(run, head)
+    if left and answers(folder) is None:
         raise ship.Fail(f"{ANSWERS} does not start with `run: {folder.name}`, the last review. "
                         "Fix: answer the findings of that one below this line")
-    answers = {name.strip(): said.strip() for name, _, said in (line.partition("|") for line in text[1:])}
-    # Without the commits of the base, but with its merges: one can undo code that was reviewed.
-    later = git("log", "--format=%H %s", f"{read}..{head}", f"^{base}").splitlines()
-    problems, fixed, declined = [], [], []
-    for f in tools.findings(folder):
-        label, answer = f"{f['id']} ({f['severity']}) {f['file']}:{f['line']} {f['title']}", answers.get(f["id"], "")
-        if m := re.fullmatch(r"fixed (\S+)", answer):
-            if is_ancestor(m[1], head) and not is_ancestor(m[1], read):
-                fixed.append((label, m[1]))
-            else:
-                problems.append(f"{f['id']}: {m[1]} is no commit of this branch after the reviewed {read[:12]}")
-        elif m := re.fullmatch(r"declined\s*\|\s*(.+)", answer):
-            declined.append(f"{label}: {m[1]}")
-        else:
-            problems.append(f"{f['id']}: no answer that can be read")
-    if problems:
-        raise ship.Fail(f"{'; '.join(problems)}. Fix: write a line for each in {ANSWERS}, `<id> | fixed <sha>` or "
+    if left:
+        raise ship.Fail(f"{'; '.join(left)}. Fix: write a line for each in {ANSWERS}, `<id> | fixed <sha>` or "
                         f"`<id> | declined | <reason>`; what they found is in {folder}")
+    # Without the commits of the base, but with its merges: one can undo code that was reviewed.
+    later = git("log", "--format=%H %s", f"{read}..{head}", f"^origin/{pr['baseRefName']}").splitlines()
     unseen = [f"{commit[:12]}{commit[40:]}" for commit in later if not any(commit.startswith(sha) for _, sha in fixed)]
     proof = (f"{folder} (read {read[:12]}, second reviewer: {run['peer'] or 'not recorded'}): "
              f"{len(fixed)} fixed, {len(declined)} declined")
-    return proof, declined, [f"{label} → {sha}" for label, sha in fixed], unseen
+    return proof, declined, [f"{what} → {sha}" for what, sha in fixed], unseen
+
+
+def unanswered(pr, its):
+    """A line for each open review thread, and each person, that waits for an answer."""
+    threads = ship.unanswered(pr["reviewThreads"]["nodes"], pr["author"]["login"])
+    return [*(f"no answer in the review thread {url}" for url in threads),
+            *(f"no answer to what {who} wrote on the pull request" for who in ship.unanswered_top_level(pr, its))]
 
 
 def threads(pr, its):
     nodes = pr["reviewThreads"]["nodes"]
-    left = [f"no answer in the review thread {url}" for url in ship.unanswered(nodes, pr["author"]["login"])]
-    left += [f"no answer to what {who} wrote on the pull request" for who in ship.unanswered_top_level(pr, its)]
-    if left:
+    if left := unanswered(pr, its):
         raise ship.Fail(f"{'; '.join(left)}. Fix: answer with `Fixed in <sha>` or `Not acting: <reason>`; what a "
                         "person wrote outside a thread, in a comment that names them with `@`")
     return (f"{sum(not node['isResolved'] for node in nodes)} of {len(nodes)} threads are open, and each has its "
             "answer; so has what people wrote outside them")
 
 
-def bots(pr, its, comments):
-    said = [c["body"] for c in comments if c["author"]["login"] == pr["author"]["login"]]
+def bots(pr, its):
+    said = [c["body"] for c in pr["comments"] if c["author"]["login"] == pr["author"]["login"]]
     calls = {name: bot["call"] for name, bot in its["bots"].items() if "call" in bot}
     if left := {name: call for name, call in calls.items() if not any(call in body for body in said)}:
         how = " and ".join(f"`gh pr comment {pr['url']} --body '{call}'`" for call in left.values())
@@ -191,11 +247,13 @@ def bots(pr, its, comments):
     return f"called: {', '.join(calls) or 'none has to be'}"
 
 
-def last_word(bot, comments):
-    """The link of the bot's last comment."""
-    its = [c["url"] for c in comments
-           if c["author"]["login"] == bot["by"] and c["body"].startswith(bot.get("starts", ""))]
-    return its[-1] if its else "no comment yet"
+def last_word(bot, pr):
+    """(when, its link) of what the bot wrote last, ("", "") without a word. Some only edit the one comment they have,
+    and some write a review."""
+    said = [(c["updatedAt"], c["url"]) for c in pr["comments"]
+            if c["author"]["login"] == bot["by"] and c["body"].startswith(bot.get("starts", ""))]
+    said += [(r["submittedAt"] or "", r["url"]) for r in pr["reviews"] if r["author"]["login"] == bot["by"]]
+    return max(said, default=("", ""))
 
 
 def main(argv):
@@ -211,7 +269,7 @@ def main(argv):
     gate("spec", spec)
     try:
         head = git("rev-parse", "HEAD").strip()
-        pr, comments = pull_request()
+        pr = pull_request()
     except ship.Fail as e:
         failed["draft-pr"] = str(e)
     else:
@@ -224,7 +282,7 @@ def main(argv):
         gate("ci", ci, pr, its)
         gate("review", review, pr, its, head)
         gate("threads", threads, pr, its)
-        gate("bots", bots, pr, its, comments)
+        gate("bots", bots, pr, its)
         # What the user's list says beside all that, such as that no check has started yet: the two never disagree.
         if not failed and (left := my_prs.next_action(pr, its)).step != "draft":
             failed["draft-pr"] = f"it is not finished: {left.action}"
@@ -242,7 +300,8 @@ def main(argv):
               + "\n".join(f"- {said}" for said in wrong))
     for title, lines in (("Declined findings", declined), ("Fixed findings", fixed),
                          ("Commits after the review that no fix line names", unseen),
-                         ("Review bots", [f"{name}: {last_word(bot, comments)}" for name, bot in its["bots"].items()])):
+                         ("Review bots", [f"{name}: {last_word(bot, pr)[1] or 'no word yet'}"
+                                          for name, bot in its["bots"].items()])):
         print(f"\n## {title}\n\n" + ("\n".join(f"- {line}" for line in lines) or "None."))
     print("\n## Acceptance criteria\n\n| Criterion | Proof |\n|---|---|")
     print("\n".join(f"| {criterion} | |" for criterion in criteria))

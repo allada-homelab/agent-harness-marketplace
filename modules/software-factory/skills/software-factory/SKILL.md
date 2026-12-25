@@ -1,6 +1,6 @@
 ---
 name: software-factory
-description: Keeps the user's tickets moving until each one needs them. Shows a board of their tickets with who acts next, has workers study, build and repair the ones they name, and ends with what waits on them. Use when they name the software factory, ask to groom, start, continue or finish one of their tickets, or ask for their board, what needs them or what comes next. Not for a list of their open pull requests or for landing them (software-factory:prs does that), and not for changing the factory's settings (software-factory:settings).
+description: Keeps the user's tickets moving until each one needs them. Shows a board of their tickets with who acts next, has workers study, build and repair the ones they name, and ends with what waits on them. Use when they name the software factory, ask to groom, start, continue or finish one of their tickets or how one stands, or ask for their board, what needs them or what comes next. Not for a list of their open pull requests or for landing them (software-factory:prs does that), and not for changing the factory's settings (software-factory:settings).
 argument-hint: "[tickets or pull requests]"
 user-invocable: true
 harness: [claude]
@@ -60,8 +60,8 @@ for itself:
 - `close`, once it is merged.
 
 An item in their Focus order counts as named when a target starts a worker on it, and so does each item of a set that
-they started with one yes. With nothing named, show the board and stop. A repo that the settings don't list, or have
-under `leave`, stays untouched until they name something in it.
+they started. With nothing named, show the board and stop. A repo that the settings don't list, or have under `leave`,
+stays untouched until they name something in it.
 
 **Never without their yes to exactly that:** a PR leaves draft; a merge; a deploy, a second run of one too; closing a PR
 that did not land; stopping or resetting something shared on this computer; a check or step that the repo's settings
@@ -94,7 +94,7 @@ Run it now, never answer from memory or an earlier reply: the state has moved.
 | They ask | Run | Say |
 |---|---|---|
 | "what needs me?", "status?" | `software-factory needs`; `software-factory needs --all` for all their open work | [its list](#every-reply-ends-with-what-waits-on-them), and above it only what is new |
-| "is it reviewed, simplified, tested?" | `software-factory evidence <PR>` | its table, each proof finished as below |
+| "is it reviewed, tested?", "what came back?" | `software-factory evidence <PR>` | each proof, finished as below; its lists |
 | "is it live?", "is X in this deploy?" | `software-factory live <PR>` | its lines |
 | "which PRs are open?", "what do I merge next?" | the skill `/software-factory:prs` | its list; then, if asked, the order: a stack from the bottom, then what unblocks most, and why |
 | "do these eight tonight", several items at once | `software-factory words set` | what would happen, and one question |
@@ -127,7 +127,7 @@ Make the `notify_when_idle` call of `start` for each one that is working.
 |---|---|
 | a changed PR | find its stage above and take its next step now |
 | `may land without asking` | `software-factory alone`, then as `land` says |
-| `the set … is over` | what became of it, as `software-factory words set` says |
+| `set …`, `the set … is over` | what became of it, as `software-factory words set` says |
 | `Your last turn broke off` | what that turn had begun, and what came in since. Start the watcher if none runs |
 | `worker <key> returned`, an idle notice, an agent that finished | [a hand-back](#who-does-the-work) |
 | `worker <key> stopped` or `failed` | the computer, the session or a usage limit ended it: `software-factory tell` it to go on |
@@ -142,7 +142,7 @@ Make the `notify_when_idle` call of `start` for each one that is working.
 | `Suggest`, `Unclear`, `Groom prompt` | an offer: a line in your reply. A suggested item joins the Focus order only on their yes; with candidates, ask which is next, never guess |
 | `start build:`, `start groom:` | a free place under their targets: `start` a builder, or a groom as `pick` says, within the limit of tasks |
 | `stalled:` | a step of yours that nobody has been on for 15 minutes. Allowed above: claim it and `start` a worker. Else it is the user's ask |
-| `morning` | they were away, and the watcher held back what could wait. Refresh, take each line that follows as a wake, and tell them all of it in one reply that ends with `software-factory needs --all`. A line `set …`: `software-factory words set` |
+| `morning` | they were away. Refresh, take each line that follows as a wake, and tell them all of it in one reply that ends with `software-factory needs --all` |
 
 What `stalled:` and `start` would say is in `software-factory sidebar` at any time. On each wake pipe it through
 `python3 -c 'import json, sys; now = json.load(sys.stdin); print(now["stalled"], now["start"])'`, and read only that.
@@ -164,7 +164,7 @@ targets say, up to that limit.
 - **Code:** a worker, one per item, as `start` says.
 - **A row that is the user's or others':** nobody; say what it waits on. Only a green draft that they named goes to a
   worker, to finish it, once an approach is picked.
-- **A row that names another session** is that session's. Never claim, redirect or take over its work.
+- **A row that names another session** is that session's: never claim or redirect its work.
 
 **A hand-back is a claim, not a proof.** Read it (`software-factory report <key>` for a build worker) and claim the item
 as `checking`, as `start` says. A line of `check` without an answer goes back to the worker. Then:
@@ -174,7 +174,7 @@ as `checking`, as `start` says. A line of `check` without an answer goes back to
   others". The same worker goes on when that is over.
 - **A gap,** something that goes wrong for a user in code outside the change: `software-factory words gap`, for each
   one.
-- **A push:** workers do not wait for the checks, the watcher does. Red: the same worker, with the names of the checks.
+- **A push:** the watcher waits for the checks, a worker only beside its review. Red: the same worker, with their names.
   A green draft: `ready`. Out of draft: read its row on the board.
 - Only then `note` the result. When the tracker moved an item by itself that the user wanted to stay, put it back and
   say so.
@@ -199,6 +199,8 @@ and nothing after it:
   nothing waits on is a line above it. Only a reply that shows the numbered list of `/software-factory:prs` ends with
   that list instead.
 - **A `FIX FIRST:` line is yours:** do it, then run the command again.
+- **It has each PR as the watcher's last look had it,** up to 5 minutes ago. After a step of yours on one (`gh pr ready`,
+  a thread closed, a merge), run `software-factory watch --once` first, act on its lines, and start the watcher again.
 - **Finish each proof.** Put what the file says in place of `read <file>`: what was tried, at which commit, what failed
   or was not run. A file may hold the runs of several PRs: take this one's. Behind `not shown` or `NOT run` write
   `started now`, when it is allowed and worth a run, or why it is missing. All four are owed only at the commit that
@@ -206,7 +208,7 @@ and nothing after it:
 - **No bare names:** `hello#7 (drop empty lines)`, everywhere. Above the list stands only what changed since their last
   message.
 - Another session that was active in the last hour (`switchboard who`) and works on an item or PR nobody here tracks is
-  worth an offer: "web-2 is on hello#9 (chat titles); track it?". It is their call.
+  worth an offer: "web-2 is on hello#9 (chat titles); track it?".
 
 ## `user.md`: what they told you
 
@@ -249,7 +251,7 @@ ahead; ask for one when they gave none. Items paused together share the start of
 which folds them into one row. Until then take no step on them; after it, ask whether to resume, extend or clear.
 
 "Stop everything" is `software-factory pause all`: nothing starts or lands, and running workers stop. Stop your own
-agents too. Until the user's own words end it (`--end`, and do what that prints), take no step: only show and answer.
+agents too, and take no step until the user's own words end it (`--end`, and do what that prints).
 
 ## The board
 
@@ -259,9 +261,8 @@ When they say which item a PR belongs to, put the line that ties them into its t
 round (a cycle, a sprint), run `software-factory words read --repo <owner/repo>` first, then read the projects its items
 belong to: their dates, and what waits in their backlog.
 
-"Refresh the software-factory board", which the sidebar can put into the prompt, means now: in one message refresh,
-start a new watcher (it replaces the old one) and run `software-factory reviews refresh`. Act on what they print, or say
-in one line that nothing changed.
+"Refresh the software-factory board" means now: in one message refresh, start a new watcher (it replaces the old one)
+and run `software-factory reviews refresh`. Act on what they print, or say in one line that nothing changed.
 
-Asked about one item with a PR, say two things more without being asked: its proofs (`software-factory evidence <PR>`),
-finished as above, and how many findings its last review had, from that run's `final.md`.
+Asked about one item with a PR, add its proofs (`software-factory evidence <PR>`), finished as above, and how many
+findings its last review had.
