@@ -2203,6 +2203,17 @@ def test_a_claude_mid_turn_prompt_is_one_row_in_its_place(tmp_path):
     assert [m.ord for m in parsed.messages] == list(range(7))
 
 
+def test_a_claude_mid_turn_prompt_said_again_later_is_kept(tmp_path):
+    """Short replies repeat: "yes" at 01:00 is not a copy of the "yes" at 03:00."""
+    parsed = _parse_lines(tmp_path, [
+        _claude_rec("u1", None, content="start"),
+        _queued("q1", "u1", "yes", "human") | {"timestamp": "2026-01-01T01:00:00.000Z"},
+        _queued("q2", "q1", "yes", "human") | {"timestamp": "2026-01-01T02:59:00.000Z"},
+        _claude_rec("u2", "q2", content="yes", timestamp="2026-01-01T03:00:00.000Z"),
+    ])
+    assert [m.native_id for m in parsed.messages] == ["u1", "q1", "u2"]
+
+
 def test_a_claude_output_style_is_one_system_row_per_change(tmp_path):
     def style(uuid, parent, prompt):
         return _queued(uuid, parent, "") | {"attachment": {

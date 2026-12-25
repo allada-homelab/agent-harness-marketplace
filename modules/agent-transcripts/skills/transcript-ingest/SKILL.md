@@ -137,7 +137,7 @@ Options: `--dest DIR` overrides the cache root (default `$AGENT_TRANSCRIPT_DIR`,
   agent-instructions, subagent-settled, …). Older records without those fields stay
   `user`, so review still strips known boilerplate from user text (`signals.py`).
   A Claude prompt typed while the agent was working (`queued_command`) is a `user` row in
-  its place, unless the file also holds it as an ordinary user record. A dsh
+  its place, unless the file also holds it as an ordinary user record within 10 minutes. A dsh
   `compaction/summary` is a `system` row. A Claude API error's `stop_reason` is
   `api_error:<kind>`; an interrupted dsh response's is `interrupted`. A Claude custom title
   (`/rename`) wins over the generated one. A Claude message's `parent_native_id` skips the
