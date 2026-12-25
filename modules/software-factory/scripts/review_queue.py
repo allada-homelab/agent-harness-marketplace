@@ -25,7 +25,6 @@ import argparse
 import json
 import re
 import time
-from concurrent.futures import ThreadPoolExecutor
 
 import facts
 import items
@@ -63,14 +62,7 @@ def merge(changes, **stamps):
 
 def read(urls):
     """{url: that PR as it is now, or None when it can't be read}."""
-    try:
-        return my_prs.ask_for(urls, FIELDS)
-    except ship.Fail:
-        if len(urls) == 1:
-            return {urls[0]: None}
-    # One that the user may not see can fail the question about all of them.
-    with ThreadPoolExecutor() as pool:
-        return {url: pr for one in pool.map(read, ([url] for url in urls)) for url, pr in one.items()}
+    return {**dict.fromkeys(urls), **my_prs.ask_each(urls, FIELDS)}
 
 
 def look(tracked, checked, now):

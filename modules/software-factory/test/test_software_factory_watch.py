@@ -61,16 +61,17 @@ DRAFT = {"isDraft": True}                                             # you: a f
 @pytest.fixture
 def desk(load, world, pr, monkeypatch, capsys):
     """`look()`: the lines of one watcher, [] when it waits on; it is stopped after `wait` seconds. `open`: the user's
-    open pull requests, #7 with a thread to answer and #8 a finished draft. `gone`: what became of others. `says`: what
-    the other sources answer, an exception when they fail. `then`: {seconds of waiting: what happens then}."""
+    open pull requests, #7 with a thread to answer and #8 a finished draft. `gone`: what became of others; `refused`:
+    those about which GitHub gives no answer. `says`: what the other sources answer, an exception when they fail.
+    `then`: {seconds of waiting: what happens then}."""
     monkeypatch.setenv("TZ", "UTC")
     time.tzset()
     before = signal.getsignal(signal.SIGUSR1)
     scripts = SimpleNamespace(**{name: load(name) for name in (
         "watch", "my_prs", "store", "items", "reads", "review_queue", "live", "sidebar", "workers", "ship", "quiet")})
     s = scripts
-    d = SimpleNamespace(now=NOW, open=[pr(7, **ASKED), pr(8, **DRAFT)], gone={}, down=False, err="", then={}, waited=0,
-                        refreshed=[], awake=[], pr=pr, world=world, **vars(scripts),
+    d = SimpleNamespace(now=NOW, open=[pr(7, **ASKED), pr(8, **DRAFT)], gone={}, refused=(), down=False, err="",
+                        then={}, waited=0, refreshed=[], awake=[], pr=pr, world=world, **vars(scripts),
                         says={"reads": {}, "asks": {}, "live": {}, "rereviews": {}, "workers": {}, "approvals": [],
                               "stalled": [], "start": {}, "refresh": None})
 
@@ -97,7 +98,7 @@ def desk(load, world, pr, monkeypatch, capsys):
 
     def ask_for(urls, fields):
         """Only what it was asked for, as GitHub."""
-        if d.gone is None:
+        if {*urls} & {*d.refused}:
             raise s.ship.Fail("gh is not signed in")
         return {url: d.gone.get(url) and {name: value for name, value in d.gone[url].items() if name in fields}
                 for url in urls}
@@ -379,16 +380,40 @@ def test_what_became_of_it_and_of_its_items(desk, over, says, over_items):
     assert items["tickets"]["EX-14"]["blocked_by"] == ([] if over_items else ["EX-12"])
 
 
-@pytest.mark.parametrize("gone", [None, {}])
-def test_when_github_does_not_say_what_became_of_it(desk, gone):
-    """gh fails, or the repo is gone with it."""
+@pytest.fixture
+def missing(desk):
+    """hello#8, which finishes EX-12, is on the list no more; GitHub shows nothing of it."""
     desk.listed(EX_12={"title": "a"})
     desk.open[1] = desk.pr(8, body="Fixes EX-12")
     desk.look()
-    desk.gone = gone
     desk.open.pop()
-    assert desk.look() == [f"hello#8 is on the list of open PRs no more (EX-12): Say hello {HELLO}/8"]
-    assert desk.items.read()["done"] == []
+    return desk
+
+
+def test_one_that_github_shows_no_more_is_said_to_be_gone(missing):
+    assert missing.look() == [f"hello#8 is on the list of open PRs no more (EX-12): Say hello {HELLO}/8"]
+    assert missing.items.read()["done"] == []
+
+
+def test_when_github_gives_no_answer_the_next_look_asks_again(missing):
+    missing.refused = [f"{HELLO}/8"]
+    assert missing.look() == []
+    missing.refused, missing.gone = (), {f"{HELLO}/8": missing.pr(8, body="Fixes EX-12", state="MERGED")}
+    assert missing.look() == [f"hello#8 merged (EX-12): Say hello {HELLO}/8"]
+    assert missing.items.read()["done"] == ["EX-12"]
+
+
+def test_a_second_time_without_an_answer_it_is_said_to_be_gone(missing):
+    missing.refused = [f"{HELLO}/8"]
+    assert missing.look() == []
+    assert missing.look() == [f"hello#8 is on the list of open PRs no more (EX-12): Say hello {HELLO}/8"]
+    assert missing.look("--once") == ["nothing new (1 open PRs)"]
+
+
+def test_one_without_an_answer_does_not_keep_the_others_from_being_told(missing):
+    missing.refused, missing.gone = [f"{HELLO}/8"], {f"{HELLO}/7": missing.pr(7, state="MERGED")}
+    missing.open.clear()
+    assert missing.look() == [f"hello#7 merged: Say hello {HELLO}/7"]
 
 
 def test_a_merge_frees_what_it_blocked_before_the_starts_are_read(desk, monkeypatch):

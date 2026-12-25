@@ -62,6 +62,18 @@ def ask_for(urls, fields):
     return {url: data[f"p{i}"] for i, url in enumerate(urls)}
 
 
+def ask_each(urls, fields):
+    """The same, without those that GitHub gives no answer for: one that the user may not see fails the question about
+    all of them."""
+    try:
+        return ask_for(urls, fields)
+    except ship.Fail:
+        if len(urls) == 1:
+            return {}
+    with ThreadPoolExecutor() as pool:
+        return {url: pr for one in pool.map(lambda url: ask_each([url], fields), urls) for url, pr in one.items()}
+
+
 def author_of(node):
     return (node["commit"]["author"] or {}).get("name") or ""
 
