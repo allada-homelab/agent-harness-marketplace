@@ -39,6 +39,7 @@ def github(load, world, monkeypatch, capsys):
         monkeypatch.setenv(name, str(value))
     monkeypatch.setattr(load("land"), "PAUSE", 0)
     monkeypatch.setattr(load("land"), "LOOKS", 6)
+    monkeypatch.setattr(load("land"), "LONGEST", 60)   # a wait that never ends is a failed test, not six hours
     g = SimpleNamespace(root=root, world=world, settings=world.settings)
 
     def repo(name=HELLO, **over):
@@ -84,8 +85,8 @@ def github(load, world, monkeypatch, capsys):
 
     g.repo, g.pr, g.agree, g.land, g.start, g.state, g.change = repo, pr, agree, land, start, state, change
     g.lose, g.lost = lose, lambda: not json.loads((root / "lose.json").read_text())["times"]
-    calls = root / "asked.jsonl"
-    g.asked = lambda: [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
+    calls = root / "asked.jsonl"   # its last line may still be on its way
+    g.asked = lambda: [json.loads(line) for line in calls.read_text().split("\n")[:-1]] if calls.exists() else []
     return g
 
 
@@ -566,10 +567,12 @@ def land_and(github, number, meanwhile):
     """Lands, and does this to the repo while the checks of the joined one run."""
     with ThreadPoolExecutor() as pool:
         end = pool.submit(github.land, number)
-        until(lambda: 10 in watched(github))
-        with Hub(github.root, HELLO) as hub:
-            meanwhile(hub)
-            hub.st["runs"] = False
+        try:
+            until(lambda: 10 in watched(github))
+            with Hub(github.root, HELLO) as hub:
+                meanwhile(hub)
+        finally:
+            github.change(runs=False)   # else `land` waits for the checks for hours, and this test with it
         return end.result(40)
 
 

@@ -284,7 +284,9 @@ suites=()
 compgen -G "modules/*/test/test_*.py" >/dev/null && suites+=(modules/*/test)
 compgen -G "tests/test_*.py" >/dev/null && suites+=(tests)
 if [ "${#suites[@]}" -gt 0 ]; then
-    uv run --with pytest --with pyyaml --with zstandard --with 'mcp>=2.1,<3' --python 3.12 pytest -q "${suites[@]}" || fail=1
+    # Four at a time, as many as CI has cores: most of these tests wait for a git or gh they start.
+    uv run --with pytest --with pytest-xdist --with pyyaml --with zstandard --with 'mcp>=2.1,<3' --python 3.12 \
+        pytest -q -n 4 "${suites[@]}" || fail=1
 else
     echo "  (none)"
 fi
