@@ -203,8 +203,10 @@ def write(answers, now):
                   and any(tickets.get(ref, {}).get("groomed") for ref in one["refs"]))
     lulled = lull and now - epoch(state["lull_since"]) >= LULL
     last = state["groom_prompt"]
-    if (groomed < GROOMED_MIN or lulled) and not (last and now - epoch(last["at"]) < PROMPT_EVERY):
-        bare = sum(1 for key, t in up_now(tickets).items() if not t["groomed"] and key not in paused)
+    bare = sum(1 for key, t in up_now(tickets).items() if not t["groomed"] and key not in paused)
+    if not bare:
+        state["groom_prompt"] = last and {**last, "shown_until": last["at"]}   # `at` still holds the next one back
+    elif (groomed < GROOMED_MIN or lulled) and not (last and now - epoch(last["at"]) < PROMPT_EVERY):
         state["groom_prompt"] = {"at": iso(now), "not_groomed": bare, "shown_until": iso(now + PROMPT_SHOWN)}
     store.save(store.ITEMS(), state)
     return state

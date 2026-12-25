@@ -358,12 +358,29 @@ def test_it_is_asked_once_per_working_day_and_can_be_put_off(factory, world, cap
     assert not any(i.startswith("groom") for i in factory.items.asks(state, again + 2 * HOUR))
 
 
+def test_nobody_is_asked_to_groom_when_nothing_is_left_to_groom(factory, world):
+    factory.off.append(("groom", "octocat/notes"))
+    factory.read([item("EX-51", repo="octocat/notes")])
+    state, said = factory.read([item("EX-51", repo="octocat/notes")], at=world.now + 2 * HOUR)
+    assert (state["groom_prompt"], said) == (None, "")
+
+
+def test_the_question_goes_once_the_last_item_is_groomed_and_the_next_waits_its_day(factory, world):
+    first, _ = factory.read([item("EX-51")])
+    state, _ = factory.read([item("EX-51", marks=["groomed"])], at=world.now + HOUR)
+    assert first["groom_prompt"]["not_groomed"] == 1
+    assert not any(i.startswith("groom") for i in factory.items.asks(state, world.now + HOUR))
+    state, said = factory.read([item("EX-52")], at=world.now + 2 * HOUR)
+    assert state["groom_prompt"]["at"] == first["groom_prompt"]["at"] and "Groom prompt" not in said
+
+
 def test_there_may_be_no_question_to_put_off(factory, capsys):
     assert factory.cli(capsys, "dismiss") == "no groom prompt"
 
 
 def test_two_hours_with_nothing_going_on_ask_to_groom(factory, world):
-    listed, order, iso = [*MINE, READY], ["EX-1 one", "EX-2 two", "EX-27 three"], factory.items.iso
+    listed, order = [*MINE, READY, item("EX-51")], ["EX-1 one", "EX-2 two", "EX-27 three"]
+    iso = factory.items.iso
     state, _ = factory.read(listed, order)
     assert state["lull_since"] == iso(world.now) and not state["groom_prompt"]
     state, said = factory.read(listed, order, at=world.now + 2 * HOUR)
