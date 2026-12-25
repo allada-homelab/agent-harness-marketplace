@@ -304,6 +304,12 @@ def test_a_file_of_the_review_that_cannot_be_read_is_named(tools, load, pr, revi
         tools.review_of(pr())
 
 
+def test_without_ps_it_says_what_to_install(tools, load, monkeypatch):
+    monkeypatch.setenv("PATH", "/nowhere")
+    with pytest.raises(load("ship").Fail, match="install the package procps"):
+        tools.processes()
+
+
 @pytest.mark.parametrize("clock, seconds", [("00:05", 5), ("01:02:03", 3723), ("07-17:52:28", 669148)])
 def test_how_long_a_process_has_run(tools, monkeypatch, clock, seconds):
     line = f"  42     1 ??       {clock} sleep 1000000\n"
