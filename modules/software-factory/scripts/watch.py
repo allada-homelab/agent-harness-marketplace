@@ -7,8 +7,9 @@ GitHub and changes nothing there.
 - it went into draft or out of it, or GitHub's review decision moved;
 - whose turn it is, or what comes next, moved: to `agent` or `you`, or to `others` when that is no running check;
 - of two waits on `others`, only the end of the running checks, green or red.
-Of a PR that the settings leave alone, and of one that is paused or whose item is, only that it merged or closed. A PR
-that finishes an item and has merged also makes that item count as landed (items.py).
+Of a PR that the settings leave alone, and of one that is paused or whose item is, only that it merged or closed. Once
+one has merged, the item that it finishes counts as landed, and one that it is a part of does not start by itself
+(items.py).
 
 **What the other sources have for the main session**, each line once for as long as it holds:
 - `timer due:` a line of `## Timers` in user.md whose time has come, or a pause that is over;
@@ -170,7 +171,7 @@ def change(old, row):
 def left(rows, seen):
     """{address: what became of it, in words} for PRs that are on the list no more. Without those that the look before
     had `seen` and that GitHub still calls open or gives no answer for: its search can miss one, so the next look asks
-    once more. The items that a merged one finishes count as landed from now on."""
+    once more. `items.merged` hears of each merged one."""
     found = my_prs.ask_each(list(rows), "url state title body headRefName baseRefName "
                                         "baseRepository{defaultBranchRef{name}}") if rows else {}
     known, out = items.known(), {}
@@ -184,10 +185,10 @@ def left(rows, seen):
             base, default = pr["baseRefName"], pr["baseRepository"]["defaultBranchRef"]["name"]
             if what == "open":
                 what = "is still open, but not on your list any more"
-            elif what == "merged" and base != default:
-                what = f"merged into the branch {base}, not into {default}"
             elif what == "merged":
-                items.landed(names.finishes(pr, known))
+                items.merged(its, names.finishes(pr, known) if base == default else ())
+                if base != default:
+                    what = f"merged into the branch {base}, not into {default}"
         belongs = f" ({' '.join(its)})" if its else ""
         out[url] = f"{what}{belongs}: {row['title']}"
     return out
@@ -231,8 +232,9 @@ def asks(now):
 
 
 def owed(now):
-    """Each step of an agent that nobody is on, and each worker that a target of the user starts now."""
-    view = sidebar.current(now)
+    """Each step of an agent that nobody is on, and each worker that a target of the user starts now. Whether this look
+    missed a PR, `watch` knows better than its files, which still have one that has just merged."""
+    view = sidebar.current(now, missed=False)
     out = {f"stalled {row['key']} {row['what']}":
            f"stalled: {row['key']} {row['title']}: {row['what']} {row['url']}".rstrip() for row in view["stalled"]}
     for kind, rows in view["start"].items():

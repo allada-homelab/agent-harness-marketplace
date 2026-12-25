@@ -196,27 +196,30 @@ def test_a_draft_that_is_still_being_built_has_no_proof_and_a_ready_one_has(need
 
 @pytest.fixture
 def kept(needs, world):
-    """What `software-factory yes` finds of the last list: {number: (pull request, its commit)}."""
-    file = world.state / "lists/here.json"
-    return lambda: {row["n"]: (pr["ref"], pr["sha"]) for row in json.loads(file.read_text()) for pr in row["prs"]}
+    """What `software-factory yes` finds of the last list: {number: (pull request, its commit), or what it asks}."""
+    def read():
+        saved = json.loads((world.state / "lists/here.json").read_text())
+        return {row["n"]: next(((pr["ref"], pr["sha"]) for pr in row["prs"]), row["section"]) for row in saved}
+    return read
 
 
-def test_a_number_stands_for_the_commit_that_was_shown(needs, world, node, kept):
+def test_the_number_of_a_merge_is_for_the_commit_shown_and_any_other_for_what_it_asks(needs, world, node, kept):
     open_now = [node(n, headRefOid=f"{n}" * 40, isDraft=n == 2) for n in (1, 2, 3)]
     world.answers([{"data": {"search": {"pageInfo": {"hasNextPage": False}, "nodes": open_now}}}], "search(")
     needs.shows(ready=[needs.row(key="EX-9", what="say when"), needs.row(key="hello#1", what="merge")],
                 later=[needs.row(key="hello#2", what="read it and approve")])
     needs.run()
-    assert kept() == {2: ("hello#1", "1" * 40), 3: ("hello#2", "2" * 40)}
+    assert kept() == {1: "say when", 2: ("hello#1", "1" * 40), 3: "read it and approve"}
 
 
-@pytest.mark.parametrize("key, asked", [("EX-9", False), ("hello#2", False), ("hello#1", True)])
-def test_numbers_that_cannot_land_anything_stand_for_nothing(needs, world, kept, key, asked):
+@pytest.mark.parametrize("key, asked, left", [
+    ("EX-9", False, {1: "say when"}), ("hello#2", False, {1: "say when"}), ("hello#1", True, {})])
+def test_numbers_that_cannot_land_anything_name_no_pull_request(needs, world, kept, key, asked, left):
     """Those of the list before must not be left behind. For hello#1, which could be merged, GitHub is down."""
     (world.state / "lists").mkdir()
     (world.state / "lists/here.json").write_text('[{"n": 1, "prs": [{"ref": "hello#7", "sha": "a7"}]}]')
     needs.shows(ready=[needs.row(key=key, what="say when")])
-    assert len(needs.run()[0]) > 1 and kept() == {}
+    assert len(needs.run()[0]) > 1 and kept() == left
     assert any("search(" in call for call in needs.asked()) is asked
 
 

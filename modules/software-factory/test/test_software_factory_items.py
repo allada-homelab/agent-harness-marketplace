@@ -77,9 +77,9 @@ def factory(load, world, monkeypatch):
         items.main(list(args))
         return capsys.readouterr().out.strip()
 
-    def landed(*keys, at=world.now):
+    def landed(*keys, at=world.now, wholly=True):
         monkeypatch.setattr(items.time, "time", lambda: at)
-        items.landed(keys)
+        items.merged(keys, keys if wholly else ())
 
     return SimpleNamespace(items=items, store=store, ship=ship, read=read, write=write, landed=landed, cli=cli, off=off,
                            on=on, watched=watched)
@@ -508,6 +508,16 @@ def test_the_word_that_the_merge_itself_gives_an_item_takes_nothing_back(factory
     assert lands(50, "In Review")   # a read that was under way when it merged
     assert lands(90, "To release") and lands(120, "To release")
     assert not lands(150, "In Progress")
+
+
+def test_an_item_rests_from_the_merge_of_one_of_its_pull_requests_until_its_word_changes(factory):
+    def rests(word):
+        one = factory.read([item("EX-1", word=word)])[0]["tickets"]["EX-1"]
+        return one["state"] == "open" and one.get("rests", False)
+    assert not rests("Todo")
+    factory.landed("EX-1", wholly=False)
+    assert rests("Next") and rests("Next")   # the merge itself moved it
+    assert not rests("Todo")
 
 
 def test_a_landed_item_goes_when_its_tracker_closes_it(factory):

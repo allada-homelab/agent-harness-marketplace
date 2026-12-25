@@ -12,6 +12,8 @@ and `report` know its worker by the name of the PR too.
 - A build worker that is working, waits, stopped or failed still has its item, whatever the claim or the sidebar says.
   Follow it or tell it to go on, and start nothing else there.
 - One that came back gets the item's next turn too.
+- An item with an open PR goes on under the name of that PR, also for `tell`, `report` and `rm`: `start` refuses the
+  item itself, because a second PR would do the work twice.
 - Another live session holds the claim: leave the item, and say which session has it.
 - The watcher named the item (`start build` or `start groom`): `read` it again first, because the list may be hours old.
   When it is done, or somebody's open PR is on it, don't start it: ask the user.

@@ -25,8 +25,8 @@
 - `start`: {"build": rows, "groom": rows}, the workers to start now. Each free place (`Target <kind> agents: <n>` less
   the items claimed at that stage) takes the next row of the Focus order that `may_start`. Never an item that a line of
   "Waiting on you" or "Waiting on others" is about, or whose PR is paused: its row in `next` says so. Never one of a part
-  whose newest read failed: it may be done or somebody else's by now. Empty in quiet mode (quiet.py): workers that run
-  finish, no new one starts.
+  whose newest read failed: it may be done or somebody else's by now. Nothing when the watcher's last look missed a PR:
+  its item would look free. Empty in quiet mode (quiet.py): workers that run finish, no new one starts.
 - `next`: the rest of the Focus order, in order: what nobody holds and what waits for the user's go (`[hold]`), but no
   line whose items are all done, unless one still has an open PR; its dates are not in `coming` either. Due
   within DUE_SOON days sets `warn`. Then the items that items.py suggests, tagged `suggested`, until the user confirms
@@ -412,6 +412,8 @@ def tail(one, rec, read):
         return "say go: it is assigned to someone else"
     if not rec["trusted"]:
         return "say go: someone outside your team wrote it"
+    if rec.get("rests"):
+        return "say go: one of its pull requests has merged"
     return "needs grooming" if items.tags(rec) == ["not groomed"] else READY
 
 
@@ -459,14 +461,18 @@ def reviews(prs, now, repos):
 
 # The board
 
-def current(now, state=None):
-    """What `software-factory sidebar` prints. `state`: one of items.py that is not saved yet."""
+def current(now, state=None, missed=None):
+    """What `software-factory sidebar` prints. `state`: one of items.py that is not saved yet. `missed`: whether the
+    last look did not find a PR, though nobody says that it ended; None: as the watcher's files say."""
     text, every, mine = store.user(), items.known(state), settings.load()
     state = state or items.load(now)
     tickets, finished = (state["tickets"], state["done"]) if state else ({}, [])
     watched, prs = store.WATCH().exists(), store.load(store.WATCH())
     known, repos = {**every, **prs}, {names.PULL.match(pr["url"])[1] for pr in prs.values()}
     held, on_branch, sessions = claims(now, known, repos), tools.branches(now), tools.doing_sessions(now)
+    # A claim on an ask without an item is about its PR, as one on an item is.
+    prs = {key: {**pr, "tickets": [*dict.fromkeys([*pr["tickets"], *held.keys() & names.asks(pr["branch"])])]}
+           for key, pr in prs.items()}
     queue = review_queue.listed(mine) if store.REVIEWS().exists() else None
     # The repos that a PR without an owner in its name can be in.
     links = names.PULL.findall("\n".join([text, *(said for _, said, _ in sessions), *(queue or ())]))
@@ -569,10 +575,17 @@ def current(now, state=None):
         that is not is dropped."""
         return not watched or all(ref in covered for ref in refs if is_pull(ref))
 
-    # An ask is also about each PR it names or links. A wait on others is not: what its text names blocks it, and its
-    # link may lead to a PR of theirs.
+    def about(its, line, named):
+        """What a line of "Waiting on you" is about: also each PR it names or links, and an ask without an item that has
+        a claim. A gap is about none of them: it is a question beside the change (steps/gap.md), which no row of the PR
+        asks."""
+        if line["what"].startswith("Gap beside "):
+            return []
+        return [*its, *filter(is_pull, named), *(key for key in held if line["what"].startswith(f"{key}:"))]
+
+    # A wait on others is not about what its text names: that blocks it, and its link may lead to a PR of theirs.
     on_user = [(refs, line, owed) for its, line, owed, named in listed(text, "Waiting on you", now, known, repos)
-               if still_open(refs := [*its, *filter(is_pull, named)])]
+               if still_open(refs := about(its, line, named))]
     on_others = [(refs, line, named) for refs, line, _, named in listed(text, "Waiting on others", now, known, repos)
                  if still_open(line["key"].split())]
 
@@ -863,13 +876,16 @@ def current(now, state=None):
         """Whether a worker takes this row by itself. The row of an item that has a PR has the PR's key."""
         rec = tickets.get(r["key"])
         return bool(rec and r.get("tags") == START_TAGS[kind] and rec["state"] == "open" and rec["trusted"]
-                    and rec["mine"] is not False and mine.lists(rec["repo"]) and r["key"] not in taken
-                    and not reads.get(rec["part"], {}).get("error")
+                    and not rec.get("rests") and rec["mine"] is not False and mine.lists(rec["repo"])
+                    and r["key"] not in taken and not reads.get(rec["part"], {}).get("error")
                     and not (settings.about(rec["repo"], unread) if rec["repo"] else unread))
 
+    if missed is None:
+        told = store.load(store.REPORTED()).get("prs") or {}
+        missed = not {pr["url"] for pr in told.values()} <= {pr["url"] for pr in prs.values()}
     hushed, start = quiet.since(now, quiet.last_prompt()), {}
     for kind, stage in WORKER_STAGES.items():
-        free = 0 if hushed else max(0, agent_target(text, kind) - live_workers(held, stage))
+        free = 0 if hushed or missed else max(0, agent_target(text, kind) - live_workers(held, stage))
         start[kind] = [{"key": r["key"], "title": r["title"]} for r in upcoming if may_start(r, kind)][:free]
 
     board = {"ready": ready, "focus": focus, "later": later, "yours": yours, "stalled": stalled, "start": start,

@@ -8,8 +8,8 @@
   rm <key>                             once its work is over: take it off the list of `claude agents`
 
 A worker is the session named `software-factory <key>` in `claude agents --json`; that name is the only record of it. It
-outlives the session that started it, and holds the claim on its work itself. The branch of an ask has the ask's name,
-so its worker is found by its pull request too: `tell hello#8` reaches `dark-mode`.
+outlives the session that started it, and holds the claim on its work itself. The worker of an item or an ask has its
+pull requests too, so it is found by their names: `tell hello#8` reaches `EX-12` or `dark-mode`.
 
 Claude Code takes every prompt of a session for the user's own words. So each one sent from here starts with LEAD, which
 says who wrote it. The hook that notes when the user was last here knows LEAD's first words.
@@ -32,6 +32,7 @@ from pathlib import Path
 import items
 import names
 import parts
+import pauses
 import settings
 import ship
 import store
@@ -102,11 +103,20 @@ def last(session):
     return found
 
 
+def open_prs():
+    """{name: its row} of the user's open pull requests, as the watcher has them. One that its last look missed is among
+    those that it told of."""
+    return {**(store.load(store.REPORTED()).get("prs") or {}), **store.load(store.WATCH())}
+
+
 def on(key):
-    """The workers of an item, a pull request or an ask. `pr-flow start dark-mode` makes the branch `feat/dark-mode`,
-    and `fix-login` is `fix/login`."""
-    branch = store.load(store.WATCH()).get(key, {}).get("branch", "").replace("/", "-")
-    return [w for w in workers() if w["key"] in (key, branch, branch.removeprefix("feat-"))]
+    """The workers of an item, a pull request or an ask. That of an item or ask is also that of its pull requests."""
+    known, prs = items.known(), open_prs()
+    repos = {names.PULL.match(pr["url"])[1] for pr in prs.values()}
+    key = pauses.shown(key, known, repos)
+    found = [(pauses.shown(w["key"], known, repos), w) for w in workers()]
+    its = [*prs[key]["tickets"], *names.asks(prs[key]["branch"])] if key in prs else []
+    return [w for name, w in found if name == key] or [w for name, w in found if name in its]
 
 
 def the(key):
@@ -183,6 +193,9 @@ def start(key, title, brief):
     if had := on(key):
         raise ship.Fail(f"{key} has a worker already, {had[0]['key']} ({had[0]['id']} {state(had[0])}): tell it, or rm "
                         "it first")
+    if its := [name for name, pr in open_prs().items() if key in pr["tickets"]]:
+        raise ship.Fail(f"{key} has an open pull request: {', '.join(its)}. Start a worker for its next step under "
+                        f"that name; for more of {key}, wait until it has merged")
     if not (m := BRIEF.match(brief)):
         raise ship.Fail("the brief starts with `Work: <what the user agreed to>` and has a line "
                         "`Repo: <owner/repo>, clone: <its folder>`: the worker starts there")

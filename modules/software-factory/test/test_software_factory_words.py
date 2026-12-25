@@ -26,8 +26,8 @@ work = ["example/*"]
 parts = ["tickets"]
 """
 TICKET = {"title": "drop empty lines", "url": "https://tracker.example/EX-12", "part": "tickets", "status": "Todo",
-          "blocked_by": [], "prs": [], "trusted": True, "done": False, "needs_input": False, "groomed": True,
-          "picked": True}
+          "needs": [], "blocked_by": [], "prs": [], "trusted": True, "done": False, "needs_input": False,
+          "groomed": True, "picked": True}
 
 
 @pytest.fixture
@@ -66,7 +66,7 @@ def f(load, world, monkeypatch, tmp_path, capsys):
     world.settings(user=USER)
     part("tickets", TRACKER)
     return SimpleNamespace(words=words, settings=settings, ship=load("ship"), world=world, shipped=shipped, part=part,
-                           github=github, items=items, show=show,
+                           store=store, github=github, items=items, show=show,
                            ours=lambda step, text: write(steps / f"{step}.md", text),
                            mine=lambda name, step, text: write(world.config / "words" / name / f"{step}.md", text))
 
@@ -160,11 +160,20 @@ def test_a_text_that_cannot_be_read_is_an_error_and_not_left_out(f):
 
 def test_what_is_known_of_an_item(f):
     f.github()
-    f.items(EX_12={"blocked_by": ["EX-9", "EX-10"], "prs": [PULL], "picked": False})
+    needs = [{"key": "EX-9", "state": "open"}, {"key": "EX-10", "state": "open"}]
+    f.items(EX_12={"needs": needs, "blocked_by": ["EX-9", "EX-10"], "prs": [PULL], "picked": False})
     assert under(f.show("start", "--item", "EX-12"), "EX-12 drop empty lines").splitlines() == [
         "https://tracker.example/EX-12 · Todo · needs input", "Waits for: EX-9, EX-10", f"Its pull requests: {PULL}",
         "`closes`, the line of a pull request that finishes it: Fixes EX-12",
         "Read all of it before you act on it: software-factory words read --repo octocat/hello --item EX-12"]
+
+
+def test_a_sub_item_holds_up_an_item_only_until_it_has_a_pull_request(f):
+    f.github()
+    f.items(EX_12={"needs": [{"key": "EX-9", "state": "open", "sub": True}], "blocked_by": ["EX-9"]})
+    assert "Waits for: EX-9" in f.show("check", "--item", "EX-12")
+    f.store.save(f.store.WATCH(), {"hello#7": {"tickets": ["EX-12"]}})
+    assert "Waits for" not in f.show("check", "--item", "EX-12")
 
 
 def test_the_step_that_reads_an_item_does_not_send_to_itself(f):
