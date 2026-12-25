@@ -366,7 +366,6 @@ def test_left_alone_is_only_told_when_it_is_over_and_hidden_never(desk):
     ({"state": "MERGED"}, "merged", ["EX-12"]),
     ({"state": "CLOSED"}, "closed", []),
     ({"state": "MERGED", "baseRefName": "feat/base"}, "merged into the branch feat/base, not into main", []),
-    ({"state": "OPEN"}, "is still open, but not on your list any more", []),
 ])
 def test_what_became_of_it_and_of_its_items(desk, over, says, over_items):
     """Its text may have changed since the last look. Only a merge into the default branch lands what it finishes."""
@@ -407,6 +406,20 @@ def test_a_second_time_without_an_answer_it_is_said_to_be_gone(missing):
     missing.refused = [f"{HELLO}/8"]
     assert missing.look() == []
     assert missing.look() == [f"hello#8 is on the list of open PRs no more (EX-12): Say hello {HELLO}/8"]
+    assert missing.look("--once") == ["nothing new (1 open PRs)"]
+
+
+def test_one_that_the_search_missed_once_is_not_told(missing):
+    missing.gone = {f"{HELLO}/8": missing.pr(8)}
+    assert missing.look("--once") == ["nothing new (1 open PRs)"]
+    missing.open.append(missing.pr(8, body="Fixes EX-12"))
+    assert missing.look("--once") == LOOK
+
+
+def test_one_that_is_open_and_off_the_list_twice_is_told_once(missing):
+    missing.gone = {f"{HELLO}/8": missing.pr(8, body="Fixes EX-12")}
+    assert missing.look("--once") == ["nothing new (1 open PRs)"]
+    assert missing.look() == [f"hello#8 is still open, but not on your list any more (EX-12): Say hello {HELLO}/8"]
     assert missing.look("--once") == ["nothing new (1 open PRs)"]
 
 

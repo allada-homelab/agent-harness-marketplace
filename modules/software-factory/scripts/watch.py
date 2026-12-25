@@ -27,12 +27,12 @@ GitHub was last read. `who` is "" for a PR that is left alone. `approval`: what 
 about them. `since`: when `who` or `action` last changed.
 watch-state-reported.json has the same PRs as the session knows them, and is written after the lines are printed: a
 watcher that dies in between leaves the change to the next one. A move that needs no step is known at once; one that is
-held back, by a pause or for the digest, only when it is told. `unanswered` stands on one that is on the list no more
-and that GitHub gave no answer for. Beside them `timers`, the ids of the lines that were said and still hold, and three
-times: `quiet`, when the quiet mode that was last seen began; `digest`, when the last digest was given; `awake`, since
-when somebody had to read the trackers and chats: the start of this session's first watcher, the end of quiet mode, or
-the first look after AWAY without one, when the computer slept or the session was closed. At its very first look there
-is nothing to compare with, so it says nothing and waits on.
+held back, by a pause or for the digest, only when it is told. One that is on the list no more stays there for one look
+when GitHub does not say that it ended. Beside them `timers`, the ids of the lines that were said and still hold, and
+three times: `quiet`, when the quiet mode that was last seen began; `digest`, when the last digest was given; `awake`,
+since when somebody had to read the trackers and chats: the start of this session's first watcher, the end of quiet
+mode, or the first look after AWAY without one, when the computer slept or the session was closed. At its very first
+look there is nothing to compare with, so it says nothing and waits on.
 
 **Quiet mode** (quiet.py). It looks every quiet.QUIET_POLL seconds, asks nothing about reviews and deploys, and wakes
 the session only for what can't wait: a PR that merged or closed, one that moved to `agent` or got a request for
@@ -166,17 +166,19 @@ def change(old, row):
     return f"{row['title']}: {'; '.join(moved)}" if moved else ""
 
 
-def left(rows):
-    """{address: what became of it, in words} for PRs that are on the list no more, without those that GitHub gave no
-    answer for: the next look asks once more. The items that a merged one finishes count as landed from now on."""
+def left(rows, seen):
+    """{address: what became of it, in words} for PRs that are on the list no more. Without those that the look before
+    had `seen` and that GitHub still calls open or gives no answer for: its search can miss one, so the next look asks
+    once more. The items that a merged one finishes count as landed from now on."""
     found = my_prs.ask_each(list(rows), "url state title body headRefName baseRefName "
                                         "baseRepository{defaultBranchRef{name}}") if rows else {}
     known, out = items.known(), {}
     for url, row in rows.items():
-        if url not in found and "unanswered" not in row:
+        pr = found.get(url)
+        if url in seen and (url not in found or pr and pr["state"] == "OPEN"):
             continue
         its, what = row["tickets"], "is on the list of open PRs no more"
-        if pr := found.get(url):
+        if pr:
             its, what = names.tied(pr, known), pr["state"].lower()
             base, default = pr["baseRefName"], pr["baseRepository"]["defaultBranchRef"]["name"]
             if what == "open":
@@ -397,7 +399,7 @@ def watch(argv, once, parent, same):
         aside = pauses.active(paused, now)
         # One that was opened and is gone again may stand only in the look before: at night nobody was told of it yet.
         missing = {url: row for url, row in {**seen, **before}.items() if url not in after}
-        gone = left(missing)
+        gone = left(missing, seen)
         every = {*gone, *after}
         pending, untold = {}, set()   # `untold`: whose change waits for the end of a pause or for the digest
         for url in sorted(every, key=in_order):
@@ -425,7 +427,7 @@ def watch(argv, once, parent, same):
         if new is not None:   # what the next look compares with, also after a move that woke nobody
             old = {url: row for url, new_row in after.items()
                    if (row := before.get(url) if url in untold else new_row)}
-            old |= {url: {**row, "unanswered": True} for url, row in missing.items() if url not in gone}
+            old |= {url: row for url, row in missing.items() if url not in gone}
         report(told, old)
         if told:
             return
