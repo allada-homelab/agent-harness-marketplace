@@ -204,14 +204,25 @@ def test_no_second_worker_on_the_same_work(desk):
     assert code == 1 and "EX-12 has a worker already, EX-12 (EX-12-id returned)" in said and not desk.ran("--bg")
 
 
-@pytest.mark.parametrize("ask, branch", [("dark-mode", "feat/dark-mode"), ("fix-login", "fix/login")])
-def test_the_worker_of_an_ask_is_the_one_of_its_pull_request_too(desk, ask, branch):
+@pytest.mark.parametrize("key", ["hello#8", "octocat/hello#8"])
+@pytest.mark.parametrize("worker, branch", [("dark-mode", "feat/dark-mode"), ("fix-login", "fix/login"),
+                                            ("EX-12", "x"), ("hello#8", "x"), ("octocat/hello#8", "x")])
+def test_the_worker_of_an_item_or_an_ask_is_the_one_of_its_pull_request_too(desk, key, worker, branch):
     desk.world.state.mkdir(exist_ok=True)
-    (desk.world.state / "watch-state.json").write_text(json.dumps({"hello#8": {"branch": branch}}))
-    desk.rows(desk.row(ask), desk.row("mode"))
-    code, said = desk.run("start", "hello#8", "Dark mode", desk.brief)
-    assert code == 1 and f"hello#8 has a worker already, {ask} ({ask}-id returned)" in said
-    assert desk.run("tell", "hello#8", desk.brief)[1].startswith(f"worker {ask} goes on: ")
+    (desk.world.state / "watch-state.json").write_text(json.dumps({"hello#8": {
+        "url": "https://github.com/octocat/hello/pull/8", "tickets": ["EX-12"], "branch": branch}}))
+    desk.rows(desk.row(worker), desk.row("mode"), desk.row("mona/hello#8"), desk.row("hello#18"))
+    code, said = desk.run("start", key, "Dark mode", desk.brief)
+    assert code == 1 and f"{key} has a worker already, {worker} ({worker}-id returned)" in said
+    assert desk.run("tell", key, desk.brief)[1].startswith(f"worker {worker} goes on: ")
+
+
+def test_a_pull_request_with_a_worker_of_its_own_and_one_on_its_item_means_its_own(desk):
+    desk.world.state.mkdir(exist_ok=True)
+    (desk.world.state / "watch-state.json").write_text(json.dumps({"hello#8": {
+        "url": "https://github.com/octocat/hello/pull/8", "tickets": ["EX-12"], "branch": "x"}}))
+    desk.rows(desk.row("EX-12"), desk.row("hello#8"))
+    assert desk.run("tell", "hello#8", desk.brief)[1].startswith("worker hello#8 goes on: ")
 
 
 @pytest.mark.parametrize("key", ["dark mode", "EX-12 again", ""])
