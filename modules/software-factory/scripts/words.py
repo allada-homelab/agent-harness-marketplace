@@ -15,6 +15,7 @@ import names
 import parts
 import settings
 import ship
+import store
 import table
 from settings import about, fits
 
@@ -153,8 +154,9 @@ def about_item(step, repo, key, ticket, trackers):
     lines = []
     if ticket:
         lines.append(" · ".join([ticket["url"], ticket["status"], *items.tags(ticket)]))
-        if ticket["blocked_by"]:
-            lines.append(f"Waits for: {', '.join(ticket['blocked_by'])}")
+        has_pr = any(key in pr["tickets"] for pr in store.load(store.WATCH()).values())
+        if waits := items.still_needs(ticket, has_pr):
+            lines.append(f"Waits for: {', '.join(waits)}")
         if ticket["prs"]:
             lines.append(f"Its pull requests: {' '.join(ticket['prs'])}")
         if not ticket["trusted"]:

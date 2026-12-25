@@ -107,6 +107,12 @@ def test_every_option_it_names_by_itself_exists(doc, commands):
     assert named <= known
 
 
+@pytest.mark.parametrize("path", sorted(MODULE.glob("skills/**/*.md")), ids=lambda path: path.stem)
+def test_no_text_sends_claude_to_a_json_file_of_the_factory(path):
+    """Only a command leaves out what a part gave that is off now."""
+    assert not re.findall(r"[\w./~-]+\.json", path.read_text())
+
+
 @each_doc
 def test_every_skill_it_names_is_there(doc):
     named = set(re.findall(r"/software-factory:([a-z-]+)", DOCS[doc].read_text()))
