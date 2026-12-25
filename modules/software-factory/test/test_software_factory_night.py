@@ -11,6 +11,7 @@ import io
 import json
 import os
 import re
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -196,13 +197,25 @@ class Night:
         self.timer()
 
     def run(self, *args):
-        """What a command of the factory prints."""
-        p = subprocess.run([sys.executable, str(MODULE / "bin/software-factory"), *args], text=True, timeout=50,
-                           capture_output=True, start_new_session=True, stdin=subprocess.DEVNULL)
+        """What a command of the factory prints. One `land` starts some 40 programs, which takes a minute on a busy
+        computer. So a command hangs when it asks GitHub nothing for so long, or asks it without end."""
+        before = asked = len(self.github.asked())
+        p = subprocess.Popen([sys.executable, str(MODULE / "bin/software-factory"), *args], text=True,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+                             stdin=subprocess.DEVNULL)
+        while True:
+            try:
+                said, wrong = p.communicate(timeout=50)
+                break
+            except subprocess.TimeoutExpired:
+                last, asked = asked, len(self.github.asked())
+                if not last < asked < before + 500:
+                    os.killpg(p.pid, signal.SIGKILL)
+                    raise
         if p.returncode < 0:
             raise Crash
-        assert not p.stderr, p.stderr
-        return p.stdout.splitlines()
+        assert not wrong, wrong
+        return said.splitlines()
 
     def says(self, words, *items):
         """The user is shown a set of these items, and answers. It is their last prompt of the day."""

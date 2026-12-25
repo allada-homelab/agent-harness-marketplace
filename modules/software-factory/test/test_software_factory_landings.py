@@ -433,6 +433,16 @@ def test_a_yes_of_the_user_is_not_asked_again(desk):
     desk.alone.still(1)
 
 
+def test_the_command_land_starts_nothing_while_everything_is_paused(desk, load, monkeypatch):
+    desk.set_up()
+    desk.run()
+    load("store").save(load("store").PAUSES(), {"all": {"set": desk.now}})
+    monkeypatch.setattr("sys.argv", ["software-factory", "land", "1"])
+    monkeypatch.setattr(load("land"), "land", lambda number: pytest.fail("it began to land"))
+    with pytest.raises(SystemExit, match="nothing starts or lands now"):
+        load("cli").main()
+
+
 def test_the_command_land_asks_first(desk, monkeypatch):
     desk.set_up()
     desk.run()
