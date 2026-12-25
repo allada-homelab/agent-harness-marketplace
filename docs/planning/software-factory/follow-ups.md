@@ -43,3 +43,23 @@ Noted 2026-12-25.
 - **Worth doing when** one is called live, or something lands after it, that had been reverted.
 - **Where:** `brought` in `modules/software-factory/scripts/live.py` reads the commits of the default branch, without
   their messages.
+
+## Say "waits no longer" once for each merge
+
+Noted 2026-12-25.
+
+- **What:** one line for a merged pull request whose deploy can't be seen, however often that deploy runs.
+- **Today:** while the next deploy runs, the pull request waits again. When that one skips the step that would prove it
+  too, "waits no longer" is said again, for up to seven days. In a trial, five pushes gave five lines.
+- **Worth doing when** the lines annoy in a repo whose proving step is often skipped.
+- **Where:** `_round` in `modules/software-factory/scripts/live.py`, which compares with the last look only.
+
+## Go on with the other repos when one refuses to list its merges
+
+Noted 2026-12-25.
+
+- **What:** a repo that the login may no longer read is left out of the look at what is live, and named once.
+- **Today:** a live check leaves such a repo out, but the core reads the commits of the default branch itself. When
+  GitHub refuses that for one repo, the look ends there and the repos after it wait for the next one.
+- **Worth doing when** a login loses its access to one repo while it follows merges in others.
+- **Where:** `landed` in `modules/software-factory/scripts/live.py`.

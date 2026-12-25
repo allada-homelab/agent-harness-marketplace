@@ -184,7 +184,7 @@ def test_an_ask_that_no_tracker_holds_is_not_marked_done(factory, capsys):
 
 def test_an_ask_that_no_tracker_holds_can_be_groomed(factory, capsys):
     factory.read([item("EX-1")])
-    factory.cli(capsys, "groomed", "dark-mode")
+    assert factory.cli(capsys, "groomed", "dark-mode") == "dark-mode groomed"
     assert factory.items.read()["groomed"] == ["dark-mode"]
 
 

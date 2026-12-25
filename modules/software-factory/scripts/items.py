@@ -318,8 +318,9 @@ def mark(how, key):
         ticket.update(picked=True, needs_input=False)
         state["picked"] = {**state["picked"], key: ticket["status"]}
     store.save(store.ITEMS(), state)
-    listed = "" if key in state["tickets"] else ", but no open item on your lists is called so: is the key right?"
-    return f"{key} {how}{listed}"
+    # an ask without an item has a name of its own, which no tracker would give
+    unlisted = key not in state["tickets"] and words.trackers_of(key, None, settings.load())
+    return f"{key} {how}" + (", but no open item on your lists is called so: is the key right?" if unlisted else "")
 
 
 def dismiss():
