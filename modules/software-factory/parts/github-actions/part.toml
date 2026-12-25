@@ -5,8 +5,11 @@
 #   step = "Prove the new version is running"      the step's `name`, the same in all these repos
 #   [repo."octocat/hello"]
 #   live = "github-actions"
-# A merge that such a workflow leaves out by its `paths` counts as one that deploys nothing. Leave `live` out of the
-# table of a repo that has no such step: nobody proves there that a change runs.
+# It reads a workflow with `push:` on a line of its own below `on:`, for the default branch. A deploy by hand counts
+# too when the workflow takes no `inputs`, else run the failed one again. Leave `live` out of the table of any other
+# repo: nobody proves there that a change runs.
+# A merge that the `paths` of that `push:` leave out deploys nothing, which shows in the other workflows that it
+# started. One that started no workflow at all stays `waiting` until the next deploy.
 contract = 1
 about    = "Whether your merged changes run, read from a step of each repo's own GitHub Actions workflow"
 
