@@ -1,0 +1,17 @@
+# note: write an item's state back to it
+
+**One status note per item, changed in place,** whose first line is `**Factory status**`. In it: the stage, the PRs,
+what it waits on, the link of the request for review and later the approval, and the question for the user, if there is
+one. For a draft quote the packet's `Head:` line, or its `FAIL` lines, word for word. Wishes they give you in words go
+there too: `Feedback <date>: …`.
+
+**A second one for the brief,** whose first line is `**Factory brief**`: its lines above `--- detail ---`, its
+acceptance criteria, and the link of the item's page. After the pick its first line ends with
+`Picked: <letter> (<date>)`. An item without code gets its new text in place of a brief: above it the user's own text
+stays, and there is no brief note.
+
+**The marks:** `asks` while the item waits for the user; `picked` from the pick on, set in the same step that takes
+`asks` off. When the tracker has no such mark, don't make one: tell the user.
+
+**The status:** started when a worker starts, done at `close`, nothing in between. While the user is asked to approve it
+stays as it is. The board says when the tracker is behind.

@@ -8,6 +8,7 @@ import subprocess
 import cli
 import facts
 import my_prs
+import parts
 import settings
 import ship
 
@@ -55,13 +56,15 @@ def pr_flow():
 
 
 def files(mine):
-    """The settings files there are, then every mistake in them."""
+    """The settings files there are and the parts that are on, then every mistake in them."""
     folder = settings.folder()
     there = [folder / name for name in settings.FILES if os.path.lexists(folder / name)]
     found = [(True, f"settings file {path}") for path in there]
     if not there:
         found.append((True, f"no settings file in {folder}: none is needed"))
-    for mistake in (*mine.mistakes, *facts.mistakes(mine)):
+    for part in parts.active(mine):   # one of the user's own takes the place of the plugin's part of that name
+        found.append((True, f"part {part.name}{', your own' if folder in part.folder.parents else ''}: {part.folder}"))
+    for mistake in (*mine.mistakes, *facts.mistakes(mine), *parts.wrong(mine)):
         found.append((False, f"{mistake.text}. `/software-factory:settings` helps to mend it"))
     return found
 

@@ -1,0 +1,272 @@
+"""The user's items, as the readers of their parts list them (contract.md, section 2), and what follows from them: what
+to propose for "next up", and when to ask the user to groom.
+
+`write` saves in items.json what a round of reads gave:
+
+  {"written_at": "2026-12-15T17:40:00+00:00",
+   "tickets": {"EX-12": {
+      "title", "url", "part", "repo", "repo_path", "due", "needs", "group", "mine", "prs", "closes":
+                               as its part gives them, null for what it leaves out
+      "priority": 2,           1 most urgent to 4, 0 none
+      "state", "status",       the item's `state`, and its `word`, the tracker's own name for that
+      "trusted": true,         whether the one who wrote its text is
+      "groomed", "picked",     its marks; a step that is off for its repo counts as done
+      "needs_input": false,    its mark `asks`
+      "blocked_by": ["EX-9"],  the needs that are still open
+      "done": false,           it holds up nobody any more: landed, done or dropped
+      "landed": false,         merged, but the tracker still wants something
+      "cycle": "now"}},        its group's `when`: "now", "next" or null
+   "groups": {"current", "next"},   the group that is now and the one after it, null without one
+   "pool": ["EX-21"],               the user's items that are up now and not in their order, best first
+   "suggested": ["EX-21"],          the first of them, proposed to fill "next up": the user confirms
+   "unclear": [],                   the candidates when no due date or priority ranks them
+   "lull_since": null,              since when nothing is ready, asked or worked on
+   "groom_prompt": null,            or {"at", "not_groomed": 4, "shown_until"}
+   "groomed": ["EX-12"],            what `software-factory items groomed` recorded, kept over the reads
+   "done": ["EX-5"]}                each key known to be over, kept over the reads
+
+An item that is done or dropped leaves `tickets` with the next read and stays in `done`, until a read calls it open."""
+import argparse
+import time
+from datetime import UTC, datetime
+
+import names
+import pauses
+import settings
+import ship
+import store
+import words
+
+STALE = 2 * 3600          # a read older than this says nothing about what may start: no tags beat wrong ones
+NEXT_UP = 5               # rows "next up" shows at most: suggestions fill it up to this
+GROOMED_MIN = 2           # fewer groomed items in "next up" than this: ask to groom
+LULL = 2 * 3600           # nothing for the user or an agent this long: ask to groom
+PROMPT_EVERY = 20 * 3600  # at most one such question per working day
+PROMPT_SHOWN = 24 * 3600  # how long its row stays unless dismissed
+OVER = ("landed", "done", "dropped")   # the states of an item that holds up nobody
+# What there is before the first read.
+BEFORE = {"tickets": {}, "groomed": [], "done": [], "lull_since": None, "groom_prompt": None}
+
+
+def iso(t):
+    return datetime.fromtimestamp(t, UTC).isoformat(timespec="seconds")
+
+
+def epoch(s):
+    return datetime.fromisoformat(s).timestamp()
+
+
+def read():
+    return store.load(store.ITEMS(), lambda: None)
+
+
+def load(now):
+    """The state that tags and starts go by: without the items of a part whose last good read is older than STALE, and
+    None when that holds for all of them."""
+    state = read()
+    if not state or now - epoch(state["written_at"]) > STALE:
+        return None
+    parts = store.load(store.READS()).get("parts", {})
+    old = {name for name, part in parts.items() if now - (part.get("read") or 0) > STALE}
+    return {**state, "tickets": {key: t for key, t in state["tickets"].items() if t["part"] not in old}}
+
+
+def known(state=None):
+    """{key: its record, {} once it is over} of every item, for `names`: a name stays a name, however old the read.
+    `state`: one that is not saved yet."""
+    state = state or read() or BEFORE
+    return {**{key: {} for key in state["done"]}, **state["tickets"]}
+
+
+def tags(ticket, hold=False, you=False):
+    """A row's tags: one state, in order of what stops it first. `hold` and `you` (the user does this work, so no worker
+    starts it) are the user's own words in user.md, so they need no record. `blocked` is the sidebar's, which also reads
+    the blockers that user.md names."""
+    if hold:
+        return ["on hold"]
+    if you or not ticket or ticket["done"]:
+        return []
+    if ticket["needs_input"] or (ticket["groomed"] and not ticket["picked"]):
+        return ["needs input"]
+    return ["ready"] if ticket["picked"] else ["not groomed"]
+
+
+def record(item, part, groomed, setup):
+    """An item as items.json has it, but for `blocked_by`, which takes all items. `groomed`: the keys recorded as such;
+    `setup`: the user's settings."""
+    def off(step):
+        return bool(item.get("repo")) and words.off(step, item["repo"], setup)
+    marks, group, state = item.get("marks") or (), item.get("group"), item["state"]
+    no_grooming = off("groom")
+    is_groomed = no_grooming or bool(marks) or item["key"] in groomed   # `picked` and `asks` come after grooming
+    return {**{name: item.get(name) for name in ("title", "url", "repo", "repo_path", "due", "mine", "closes")},
+            "part": part, "priority": item.get("priority") or 0, "prs": item.get("prs") or [],
+            "groomed": is_groomed, "picked": "picked" in marks or no_grooming or (is_groomed and off("pick")),
+            "needs_input": "asks" in marks, "needs": item.get("needs") or [],
+            "state": state, "status": item["word"], "done": state in OVER, "landed": state == "landed",
+            "group": group, "cycle": group.get("when") if group else None, "trusted": item["by"]["trusted"]}
+
+
+def rank(t):
+    """The user's rule for what comes next: due date first, then priority."""
+    return t["due"] or "9999", t["priority"] or 5
+
+
+def up_now(tickets):
+    """The user's items to go on with: those of the group that is now, or every open one of a part that has none."""
+    grouped = {t["part"] for t in tickets.values() if t["cycle"] == "now"}
+    return {key: t for key, t in tickets.items()
+            if t["mine"] and not t["done"] and (t["cycle"] == "now" or t["part"] not in grouped)}
+
+
+def suggest(tickets, order, paused, need):
+    """(pool, suggested, unclear): the user's items that are up now and not in their order, by due date, then priority,
+    and the first `need` of them; all unclear when nothing ranks them or a tie straddles the cut."""
+    named = {ref for one in order for ref in one["refs"]}
+    pool = sorted(up_now(tickets).keys() - named - paused, key=lambda key: (rank(tickets[key]), key))
+    if need <= 0:
+        return pool, [], []
+    picks = pool[:need]
+    tie = len(pool) > need and rank(tickets[pool[need - 1]]) == rank(tickets[pool[need]])
+    if tie or any(rank(tickets[key]) == ("9999", 5) for key in picks):
+        return pool, [], pool[:need + 2]
+    return pool, picks, []
+
+
+def asks(state, now):
+    """{id: line}: what to put to the user, each while it holds (watch.py prints each id once). A candidate's id holds,
+    with no line, while "next up" has no room for it: workers taking and returning items change the room all day, and
+    must not ask the user again."""
+    def titled(keys):
+        return ", ".join(f"{key} {state['tickets'][key]['title']}" for key in keys)
+    out, prompt = {}, state["groom_prompt"]
+    if prompt and epoch(prompt["shown_until"]) > now:
+        out[f"groom {prompt['at']}"] = ("Groom prompt: ask the user to groom their backlog "
+                                        f"(up now and not groomed: {prompt['not_groomed']}).")
+    unclear = ("Unclear what is next (no due date or priority ranks them, or a tie): "
+               f"ask the user to pick from {titled(state['unclear'])}")
+    for key in state["pool"]:
+        out[f"suggest {key}"] = (f"Suggest (an offer: add to Focus order only on the user's yes): {titled([key])}"
+                                 if key in state["suggested"] else "")
+        out[f"unclear {key}"] = unclear if key in state["unclear"] else ""
+    return out
+
+
+def write(answers, now):
+    """Saves what a round of reads gave, one good read at least, and returns the new state. `answers`: for each part
+    that lists items its finished answer, or None when its read failed. What a failed read leaves out, or one that is
+    not whole, stays."""
+    import sidebar   # here, not at the top: sidebar imports this module on every pane refresh
+
+    prev, setup = read() or BEFORE, settings.load()
+    listed, kept = {}, {}
+    for part, answer in answers.items():
+        for item in answer["items"] if answer else ():
+            was = prev["tickets"].get(item["key"], {})
+            if was.get("landed") and was["status"] == item["word"] and item["state"] not in OVER:
+                item = {**item, "state": "landed"}   # see `landed`
+            listed[item["key"]] = part, item
+        if not (answer and answer["whole"]):
+            kept.update({key: t for key, t in prev["tickets"].items() if t["part"] == part})
+
+    over = {key for key, (_, item) in listed.items() if item["state"] in OVER}
+    going = {one["key"] for _, item in listed.values() for one in (item, *(item.get("needs") or ()))
+             if one["state"] in ("open", "started")}
+    done = {*prev["done"], *over} - (going - over)
+    tickets = {key: t for key, t in kept.items() if key not in listed}
+    tickets |= {key: record(item, part, prev["groomed"], setup) for key, (part, item) in listed.items()
+                if item["state"] not in ("done", "dropped")}
+    for t in tickets.values():
+        t["blocked_by"] = [need["key"] for need in t["needs"] if need["state"] not in OVER and need["key"] not in done]
+    groups = {name: next((t["group"] for t in tickets.values() if t["cycle"] == when), None)
+              for name, when in (("current", "now"), ("next", "next"))}
+    state = {"written_at": iso(now), "tickets": tickets, "groups": groups, "pool": [], "suggested": [], "unclear": [],
+             "lull_since": prev["lull_since"], "groom_prompt": prev["groom_prompt"],
+             "groomed": prev["groomed"], "done": sorted(done)}
+
+    # The sidebar, drawn from this state before any suggestion, says what "next up" shows and whether anything is
+    # moving; suggestions fill "next up", the user's own items first, up to NEXT_UP rows.
+    view = sidebar.current(now, state)
+    order = sidebar.focus_order(store.user(), known(state))
+    paused = pauses.active(store.load(store.PAUSES()), now)
+    pool, suggested, unclear = suggest(tickets, order, paused, NEXT_UP - len(view["next"]))
+    state.update(pool=pool, suggested=suggested, unclear=unclear)
+    lull = not (view["ready"] or view["focus"] or view["agents"])
+    state["lull_since"] = (state["lull_since"] or iso(now)) if lull else None
+    shown = {row["key"] for row in view["next"]}
+    groomed = sum(1 for one in order if shown.intersection(one["refs"])
+                  and any(tickets.get(ref, {}).get("groomed") for ref in one["refs"]))
+    lulled = lull and now - epoch(state["lull_since"]) >= LULL
+    last = state["groom_prompt"]
+    if (groomed < GROOMED_MIN or lulled) and not (last and now - epoch(last["at"]) < PROMPT_EVERY):
+        bare = sum(1 for key, t in up_now(tickets).items() if not t["groomed"] and key not in paused)
+        state["groom_prompt"] = {"at": iso(now), "not_groomed": bare, "shown_until": iso(now + PROMPT_SHOWN)}
+    store.save(store.ITEMS(), state)
+    return state
+
+
+def _end(state, key, how):
+    """Saves that an item is over, `how` as in OVER. Returns those it no longer holds up."""
+    freed = [other for other, t in state["tickets"].items() if key in t["blocked_by"]]
+    for t in state["tickets"].values():
+        t["blocked_by"] = [other for other in t["blocked_by"] if other != key]
+    state["done"] = sorted({*state["done"], key})
+    if key in state["tickets"]:
+        state["tickets"][key].update(done=True, landed=how == "landed", state=how)
+        if how == "done":
+            state["tickets"][key]["status"] = "Done"
+    store.save(store.ITEMS(), state)
+    return freed
+
+
+def done(key):
+    """An item is done in its tracker: says so here at once, not only with the next read. `written_at` stays, because
+    that is when the trackers were read."""
+    state = read()
+    if not state:
+        return "no items have been read yet: nothing to update"
+    return f"{key} done; no longer blocks: {', '.join(_end(state, key, 'done')) or 'none'}"
+
+
+def landed(keys):
+    """A PR that finishes these items (`names.finishes`) has merged. They count as landed from now on, whatever their
+    tracker says, until it gives them another word."""
+    for key in keys:
+        if (state := read()) and key in state["tickets"]:
+            _end(state, key, "landed")
+
+
+def mark_groomed(key):
+    state = read()
+    if not state:
+        raise ship.Fail("no items have been read yet, so none can be marked: `software-factory check` may say why")
+    state["groomed"] = sorted({*state["groomed"], key})
+    if key in state["tickets"]:
+        state["tickets"][key]["groomed"] = True
+    store.save(store.ITEMS(), state)
+    return f"{key} groomed"
+
+
+def dismiss():
+    """Hides the question to groom when the user grooms or puts it off. Its `at` still holds the next one back."""
+    state = read()
+    if not state or not state["groom_prompt"]:
+        return "no groom prompt"
+    state["groom_prompt"]["shown_until"] = iso(time.time())
+    store.save(store.ITEMS(), state)
+    return "groom prompt dismissed"
+
+
+def main(argv):
+    p = argparse.ArgumentParser(prog="software-factory items",
+                                description="Notes what happened to an item, before the next read of its tracker.")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    for name, about in (("groomed", "its brief is written"), ("done", "it is done in its tracker")):
+        sub.add_parser(name, help=about).add_argument("key", help="as its tracker writes it, such as EX-12")
+    sub.add_parser("dismiss", help="hide the question to groom the backlog")
+    a = p.parse_args(argv)
+    if a.cmd == "dismiss":
+        print(dismiss())
+    else:
+        key = next(iter(names.find(a.key, known())), a.key)   # hello#12 is the item octocat/hello#12
+        print(done(key) if a.cmd == "done" else mark_groomed(key))

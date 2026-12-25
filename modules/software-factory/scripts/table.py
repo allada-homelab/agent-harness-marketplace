@@ -13,6 +13,30 @@ LABEL = re.compile(r"label:.*\S")
 # would deploy without asking.
 FOLDER = re.compile(r"(?!\.?/)[^*]+")
 PLAIN = re.compile(r"[\w-]+", re.ASCII)
+CLONES = re.compile(r"~?/([^*]+/)?(\*|[^*/]+)")
+REPOS = 'a list of one or more repos, each "owner/name", "owner/start*" or "owner/*", or "*/*" for every repo'
+
+# The steps of the work, and what the words for each are about.
+STEPS = {
+    "read": "how a ticket is read in full, with its comments",
+    "groom": "where related work is found, before approaches are proposed",
+    "pick": "how the approaches are shown to you",
+    "start": "what to do when work starts",
+    "build": "how to set up, test and prove a change",
+    "open": "the pull request: its text, its labels, which bots to call",
+    "check": "what must be true before a worker hands its work back",
+    "ready": "what you are shown before a pull request leaves draft",
+    "ask": "how coworkers are asked for a review",
+    "note": "how the state of the work is written back to the ticket",
+    "file": "how a ticket is created",
+    "land": "what to do before and after a merge",
+    "live": "what to say when a merged change runs",
+    "tell": "when and how you are told that something waits for you",
+    "close": "what is owed when a ticket is done",
+    "review-others": "how you review a teammate's pull request",
+    "always": "what holds at every step",
+}
+CAN_BE_OFF = ("groom", "pick", "ask", "note", "file", "live", "tell", "review-others")
 
 
 class Setting(NamedTuple):
@@ -49,6 +73,18 @@ def some_of(ok):
     return lambda v: v != [] and list_of(ok)(v)
 
 
+def is_part(v):
+    """The name of a part that is there."""
+    from settings import part_folders   # settings.py needs this table, so it can't be loaded before it
+    return isinstance(v, str) and v in part_folders()
+
+
+def is_bots(v):
+    return isinstance(v, dict) and all(
+        is_text(name) and is_told(bot) and {"by"} <= set(bot) <= {"by", "starts", "call"} and PLAIN.fullmatch(bot["by"])
+        for name, bot in v.items())
+
+
 def is_told(v):
     """{"a check or a folder" = "what to tell you"}"""
     return isinstance(v, dict) and all(is_text(k) and is_text(said) for k, said in v.items())
@@ -64,10 +100,20 @@ SETTINGS = (
         "",
         lambda v: type(v) is int and v == VERSION),
     Setting(
+        "clones",
+        "Where the clones of your repos are on your computer. Work on a repo starts from its clone; a repo without one "
+        "is cloned into the first of these places. This line stands above every heading, as `version` does.",
+        'a list of one or more folders, each starting with "~/" or "/": "~/code/*" for every folder in ~/code, '
+        '"~/dotfiles" for that one alone',
+        None,
+        'clones = ["~/code/*", "~/dotfiles"]',
+        "",
+        some_of(lambda v: isinstance(v, str) and bool(CLONES.fullmatch(v)))),
+    Setting(
         "[groups] <name>",
         "A name of your choice for a set of repos, so that the list can show one set without the others. Without any"
         " group the list shows every repo in which you have an open pull request.",
-        'a list of one or more repos, each "owner/name", "owner/start*" or "owner/*", or "*/*" for every repo',
+        REPOS,
         None,
         '[groups]\npersonal = ["octocat/*"]\nwork = ["example/*", "octocat/day-job"]',
         "Take out a repo, or its whole group, and its pull requests disappear from the list, unless no group is left.",
@@ -80,6 +126,16 @@ SETTINGS = (
         '[on]\ngroups = ["personal"]',
         "Take out a name and the pull requests of that group disappear from the list.",
         some_of(is_text)),
+    Setting(
+        "[on] parts",
+        "The parts that are on. A part tells the factory about your tickets, or about what people say to you in a "
+        "chat. The parts there are stand below the settings. Without this line none is on.",
+        "a list of names of parts, [] for none",
+        (),
+        '[on]\nparts = ["linear", "slack"]',
+        "Take out a part and its tickets or messages are no longer shown, and what it says about your repos no "
+        "longer counts.",
+        list_of(lambda v: isinstance(v, str) and bool(PLAIN.fullmatch(v)))),
     Setting(
         "[on] leave",
         "Pull requests that are not yours to work on: the list shows them in a part of their own, and one lands only"
@@ -99,6 +155,69 @@ SETTINGS = (
         '[on]\nhide = ["(noisy-bot)", "octocat/archive"]',
         "Add an entry and its pull requests disappear from the list, also one that is broken or waits for you.",
         list_of(is_repo_or_author)),
+    Setting(
+        "[steps] <name>",
+        "The steps of the work that are left out in the repos of a group; <name> is that group. A step that is left "
+        "out counts as done.",
+        f"{{off = [...]}} with any of {', '.join(map(json.dumps, CAN_BE_OFF))}; [] for none",
+        None,
+        '[steps]\npersonal = {off = ["groom", "pick", "ask"]}',
+        'Add a step and nobody does it or tells you that it was skipped: with "pick", work starts without your choice '
+        "of an approach.",
+        lambda v: isinstance(v, dict) and set(v) == {"off"} and list_of(lambda step: step in CAN_BE_OFF)(v["off"])),
+    Setting(
+        "[part.*] <name>",
+        "What one part has to know, such as the channel it reads. It is handed on to the part as it is; what a part "
+        "takes stands in the files of its folder.",
+        "whatever the part takes, under a heading with its name; never a password, because these lines are shown",
+        None,
+        '[part.slack]\nchannel = "C0EXAMPLE"',
+        "Change what a part reads, such as its channel, and what it read before is no longer shown.",
+        lambda v: True),
+    Setting(
+        "[[alone]] do",
+        "What may happen without asking you. Each [[alone]] heading with its lines is one rule, and there may be "
+        "several. What no rule names waits for your yes. Whatever a rule says, so does a pull request that is a draft, "
+        "deploys, asks you something, lacks a review its repo wants, goes into another branch than the default one, "
+        "brings another one along, is still being worked on, or changes these settings.",
+        'one of "land" (merge a pull request of yours that is approved and green), "repair" (mend one of yours that '
+        'you never named: a failed check, a conflict, a review thread in which only bots wrote), "ask" (repeat in the '
+        'chat an approval you gave on GitHub), "file" (create a ticket for something found on the way) or '
+        '"review-others" (look again at a teammate\'s pull request when its author pushed after your review; only you '
+        "see the result)",
+        None,
+        '[[alone]]\ndo = "repair"\nrepos = ["octocat/*"]\nsaid = "you may fix red checks and conflicts on my PRs"',
+        "Add a rule, or mend one that does not count, and what it names happens without asking you.",
+        lambda v: v in ("land", "repair", "ask", "file", "review-others")),
+    Setting(
+        "[[alone]] repos",
+        "The repos in which the rule holds.",
+        REPOS,
+        None,
+        '[[alone]]\ndo = "file"\nrepos = ["example/*"]\nsaid = "file a ticket for what you find on the way"',
+        "Add a repo and the rule holds there too.",
+        some_of(is_repo)),
+    Setting(
+        "[[alone]] only",
+        'For "land", if you like: the rule then covers only a pull request that changes nothing but these. Hooks, '
+        "workflows and permission settings among them still wait for your yes.",
+        'a list of one or more files ("AGENTS.md") or folders ("docs/"), each written from the top of the repo, '
+        'without a "/" in front and without "*"',
+        None,
+        '[[alone]]\ndo = "land"\nrepos = ["octocat/*"]\nonly = ["docs/", "README.md"]\n'
+        'said = "changes to the docs may merge once they are green"',
+        "Take it out, or add a file or a folder, and more pull requests land without asking you.",
+        some_of(lambda v: isinstance(v, str) and bool(FOLDER.fullmatch(v)))),
+    Setting(
+        "[[alone]] said",
+        "The sentence in which you allowed this, word for word and with its exceptions. Claude reads it again, beside "
+        "the change, each time before something happens by this rule.",
+        "your own sentence, or that of a written rule you approved",
+        None,
+        '[[alone]]\ndo = "land"\nrepos = ["octocat/notes"]\n'
+        'said = "my notes merge once they are green, unless a change deletes one"',
+        "",
+        is_text),
     Setting(
         "[repo.*] must_run",
         "Checks that must be there and have passed before a pull request counts as green; until then it waits for "
@@ -165,6 +284,17 @@ SETTINGS = (
         "Take it out and a pull request can land although nobody did this; the list no longer reminds you.",
         lambda v: is_told(v) and set(v) == {"when", "unless", "say"}),
     Setting(
+        "[repo.*] bots",
+        "Programs that review pull requests in this repo. A worker calls each one that has a `call` on the pull "
+        "request it builds, and what each said last is shown with the finished work.",
+        '{"<name>" = {by = "<its GitHub account>", starts = "<how its comments start>", call = "<the comment that '
+        'asks it for a review>"}}, {} for none. The account stands without "@" and without "[bot]"; `starts` is needed '
+        "only where two of them write from one account, `call` only for one that waits to be asked",
+        {},
+        '[repo."octocat/hello"]\nbots = {"reviewer" = {by = "hubot", starts = "<!-- reviewer", call = "@reviewer"}}',
+        "Take out a bot and a worker no longer calls it: you are asked for your yes without what it would have found.",
+        is_bots),
+    Setting(
         "[repo.*] no_reply",
         "Accounts from which only a program writes, although GitHub shows them as people: their comments need no "
         "answer.",
@@ -186,6 +316,14 @@ SETTINGS = (
         " without this line, all do.",
         lambda v: v in ("each", "big", "off")),
     Setting(
+        "[repo.*] ask",
+        "The part through which people are asked to review your pull requests.",
+        '"off", or the name of a part there is, such as "slack"',
+        "off",
+        '[repo."octocat/hello"]\nask = "slack"',
+        "Name a part, and your yes to a finished draft also asks people there for a review.",
+        lambda v: v == "off" or is_part(v)),
+    Setting(
         "[repo.*] deploys",
         "What a merge changes that is running, such as a site or a service: the pull request is marked with it, and "
         "lands only when you agreed to that deploy too. A file .agents/deploys-on-merge in the repo itself says it "
@@ -197,20 +335,53 @@ SETTINGS = (
         "Take it out, or one of its folders, and such a merge deploys without asking you: the mark is gone, and a "
         "yes to the merge is enough.",
         lambda v: is_text(v) or is_told(v) and all(map(FOLDER.fullmatch, v))),
+    Setting(
+        "[repo.*] shared",
+        "Files that most changes touch, such as a changelog. When one of them has changed on the default branch, the "
+        "checks of a pull request that touches it too still count.",
+        'a list of whole paths of files from the top of the repo, without a "/" in front and without "*", [] for none',
+        [],
+        '[repo."octocat/hello"]\nshared = ["CHANGELOG.md"]',
+        "Add a file and a pull request can land on checks that ran before somebody else changed that file.",
+        list_of(lambda v: isinstance(v, str) and bool(FOLDER.fullmatch(v)) and not v.endswith("/"))),
+    Setting(
+        "[repo.*] live",
+        "The part that can tell whether a merged change of this repo runs yet.",
+        "the name of a part there is",
+        None,
+        '[repo."octocat/hello"]\nlive = "my-deploys"',
+        "Take it out and you are no longer told when a merged change runs, or that its deploy failed.",
+        is_part),
 )
+
+# Not a line in a file but a file of its own, so it is no part of SETTINGS.
+WORDS = Setting(
+    "words/<name>/<step>.md",
+    "Your own words for a step of the work: what Claude has to do or to know there, beside what the plugin itself "
+    "says. Where the two differ, yours win. Each is a file of its own, in the folder in which the two files stand; "
+    "<name> is one of your groups, or `all` for every repo.",
+    "text, as you would say it. In build, open and check, a line that starts with `- [ ] ` has to be answered by the "
+    "worker before it hands its work back: done, or skipped and why",
+    None,
+    "words/personal/check.md, with the line\n- [ ] update the changelog",
+    "Take out what your words ask for, or write that something may be left out, and it is no longer done. Words can't "
+    "say what may happen without asking you: only [[alone]] does.",
+    is_text)
 
 HOW = """\
 The settings of software-factory stand in two text files (TOML): user.toml for all your computers, account.toml for this
 account. Neither has to be there; where they belong stands at the end.
 - The first line of a file is `version = 1`, above every heading.
 - A heading, such as [on] or [repo."octocat/hello"], stands once in a file: a new line goes under the one that is there.
+  Only [[alone]] stands there once for each rule, and the rules of both files count.
 - [repo."owner/name"] is about one repo, [repo."owner/*"] about all of an owner, [repo."*/*"] about every repo. The
   quotes are needed. Inside a file an exact name wins over a pattern, and of two patterns the lower one wins.
 - A line in account.toml wins over the same line in user.toml, and takes its place whole: lists are not joined.
 - What stands in {} stays on one line.
 - Under "Now" stands each line that counts today, with its file; of two about the same thing the lower one wins.
 - To take a setting out, delete its line, and its heading when nothing is left below it.
-- A line with a mistake counts as not there, and is named on top of the list until it is mended."""
+- A line with a mistake counts as not there, and is named on top of the list until it is mended. In a rule under
+  [[alone]] one mistake takes the whole rule out."""
 
 
 def under(heading):
@@ -244,24 +415,47 @@ def fault(place, heading, word, value):
 def text(settings, repo=None):
     """For `software-factory settings`: all there is to know to write a correct line. With a repo: what holds there."""
     import facts   # facts.py and settings.py need the table above, so they can't be loaded before it
-    from settings import FILES, folder
+    import parts
+    from settings import FILES, fits, folder, part_folders
     if repo and (not is_repo(repo) or "*" in repo):
         return f"{repo} is not the name of a repo: write owner/name, such as octocat/hello"
-    paths, link = {file: folder() / file for file in FILES}, {}
-    for file, path in paths.items():
-        real = os.path.realpath(path)
-        link[file] = "" if real == os.path.abspath(path) else f", a link to {real}"
+    paths = {file: folder() / file for file in FILES}
+    facts_of = {f"parts/{name}/repos.toml": path / "repos.toml" for name, path in part_folders().items()}
+    link = {file: _link(path) for file, path in (paths | facts_of).items()}
+    mistakes = [*settings.mistakes, *parts.wrong(settings)]
     if repo:
+        mistakes = [m for m in mistakes if m.repos is None or fits(repo, m.repos)]
         held, wrong = facts.held(repo, settings)
         blocks = ["\n".join(_repo(repo, settings, held, link))]
     else:
         wrong = [m.text for m in facts.mistakes(settings)]
-        blocks = [HOW, *("\n".join(_setting(s, _now(s, settings, link))) for s in SETTINGS)]
-    if wrong := [*(m.text for m in settings.mistakes), *wrong]:
-        blocks.append("\n".join(["Mistakes, to be mended:", *(f"- {said}" for said in wrong)]))
+        blocks = [HOW, *("\n".join(_setting(s, _now(s, settings, link))) for s in SETTINGS),
+                  "\n".join(_words(settings)), "\n".join(_parts(settings))]
+    if wrong := [*(m.text for m in mistakes), *wrong]:
+        blocks.append("\n".join(["Mistakes, to be mended. Until then nothing happens without asking you: in the repos "
+                                 "that one names, or in all when it names none.", *(f"- {said}" for said in wrong)]))
     places = [f"{file}: {path}{link[file]}{'' if os.path.exists(path) else ' (not there yet)'}"
               for file, path in paths.items()]
     return "\n\n".join([*blocks, "\n".join(["The files:", *places])])
+
+
+def _link(path):
+    real = os.path.realpath(path)
+    return "" if real == os.path.abspath(path) else f", a link to {real}"
+
+
+def _words(settings):
+    yield from _setting(WORDS, [f"{path}{_link(path)}" for path in settings.words.values()])
+    yield "  The steps:"
+    yield from (f"    {step}: {what}" for step, what in STEPS.items())
+
+
+def _parts(settings):
+    from settings import part_folders, toml_of
+    yield "The parts there are:"
+    for name, path in part_folders().items():
+        about = (toml_of(f"{name}/part.toml", path / "part.toml")[0] or {}).get("about", "it doesn't say what it does")
+        yield f"- {name} ({'on' if name in settings.parts else 'off'}): {about}. Its folder: {path}{_link(path)}"
 
 
 def _setting(s, now):
@@ -282,6 +476,12 @@ def _now(s, settings, link):
         return [f"[repo.{toml(repo)}] {line(word, facts[word])}   {file}{link[file]}"
                 for file, tables in settings.tables for repo, facts in tables.items()
                 if word in facts and s.ok(facts[word])]
+    if heading == "[[alone]]":
+        return [f"{line(word, value)}   rule {rule.n} of {rule.file}{link[rule.file]}" for rule in settings.alone
+                if (value := getattr(rule, word))]
+    if heading == "[part.*]":
+        return [f"[part.{name}] {line(key, value)}   {file}{link[file]}" for file, head, name, its in settings.lines
+                if head == heading for key, value in its.items()]
     return [f"{line(key, value)}   {file}{link[file]}" for file, head, key, value in settings.lines
             if head == heading and word in (key, "<name>")]
 
@@ -298,6 +498,17 @@ def _repo(repo, settings, held, link):
     else:
         yield "On the list: " + ("yes" if not shown or fits(repo, shown) else "no, it is in no group that is on")
     yield "Left alone: " + ("yes, [on] leave names it" if fits(repo, settings.leave) else "no")
+    yield f"Steps left out: {', '.join(settings.off(repo)) or 'none'}"
+    words = [f"{name}/{step}.md" for name, step in settings.words
+             if name == "all" or fits(repo, settings.groups.get(name, ()))]
+    yield f"Your own words: {', '.join(words) or 'none'}"
+    alone = [rule for rule in settings.alone if fits(repo, rule.repos)]
+    for rule in alone:
+        only = f", when nothing but {', '.join(rule.only)} changes" if rule.only else ""
+        yield (f"Without asking you: {rule.do}{only}, because you said {toml(rule.said)}   rule {rule.n} of "
+               f"{rule.file}{link[rule.file]}")
+    if not alone:
+        yield "Without asking you: nothing"
     for word, s in under("[repo.*]").items():
         if word in held:
             value, file, name = held[word]

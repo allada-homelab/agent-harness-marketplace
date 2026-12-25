@@ -1,0 +1,189 @@
+"""What two tools of the user know: which session works on what (switchboard), and what their own reviews of a pull
+request (PR) said (the skill dual-agent-pr-review). No other file names these two, so that others can take their place.
+Each answer is plain data, or ship.Fail when the tool can't be asked."""
+import json
+import os
+import re
+import shlex
+import sqlite3
+import subprocess
+from contextlib import closing
+from pathlib import Path
+
+import ship
+
+# switchboard
+
+PIDLESS_LIVE = 12 * 3600   # a session without a process id counts as open this long after it was last seen
+QUIET_AFTER = 3600         # a session that says what it does, seen longer ago than this, is not shown
+
+
+def claims(now):
+    """{"ticket:EX-12", "pr:hello#7" or "task:demo": its claim}. A claim has a `purpose` and a `holder` in words,
+    `since`, `alive`, and `lapsed`, the seconds since its time ran out: 0 for one that is alive or that ended with its
+    session. A task counts only when its purpose starts with `factory:`. `pr:7` could be in any repo and is left out."""
+    found = {}
+    for r in _rows("SELECT l.*, s.id AS session, s.pid, s.ended_at, s.last_seen FROM leases l"
+                   " LEFT JOIN sessions s ON s.id = l.holder WHERE l.resource LIKE 'ticket:%'"
+                   " OR l.resource LIKE 'pr:%#%' OR (l.resource LIKE 'task:%' AND l.purpose LIKE 'factory:%')"):
+        # The user can hold one themselves, from a terminal: `human:mona`.
+        held = r["holder"].startswith("human:") or (r["session"] is not None and _open(r, now))
+        found[r["resource"]] = {"purpose": r["purpose"] or "", "holder": r["holder_name"], "since": r["since"],
+                                "alive": held and r["expires"] > now, "lapsed": now - min(r["expires"], now)}
+    return found
+
+
+def claim(name, purpose):
+    """The command that claims `name`, as `claims` writes it. A session has to run it itself: the claim is its own and
+    ends with it. 72 hours, because one that waits at a dialog makes no call that would renew a shorter claim."""
+    return f"switchboard lease {shlex.quote(name)} acquire --ttl 72h --purpose {shlex.quote(purpose)}"
+
+
+def branches(now):
+    """{branch: session name} for every open session, so a PR's head branch says who is on it."""
+    return {r["branch"]: r["name"] for r in _rows("SELECT * FROM sessions WHERE branch IS NOT NULL") if _open(r, now)}
+
+
+def doing_sessions(now):
+    """[(name, what it says it does, branch)] for each open session but this one that has no claim on an item or PR."""
+    rows = [r for r in _rows("SELECT * FROM sessions s WHERE coalesce(doing, '') != '' AND last_seen > ? AND NOT EXISTS"
+                             " (SELECT 1 FROM leases l WHERE l.holder = s.id AND l.expires > ?"
+                             " AND (l.resource LIKE 'ticket:%' OR l.resource LIKE 'pr:%'))", now - QUIET_AFTER, now)
+            if _open(r, now)]
+    mine = _lineage() if rows else set()
+    return [(r["name"], r["doing"], r["branch"]) for r in rows if r["pid"] not in mine]
+
+
+def _rows(sql, *values):
+    """Reads its file, because its commands print sentences, and its own way to open the file may change it."""
+    file = Path(os.environ.get("SWITCHBOARD_HOME") or Path.home() / ".switchboard") / "switchboard.db"
+    if not file.exists():
+        raise ship.Fail("switchboard is not in use on this computer, so nobody can say which session works on what: "
+                        "`/plugin install switchboard@agent-harness-marketplace`")
+    # mode=ro can't make the -wal and -shm files, and switchboard's last writer deletes them. Without a -wal file every
+    # change is in the main file, which `immutable` reads exactly.
+    how = "mode=ro" if file.with_name(f"{file.name}-wal").exists() else "immutable=1"
+    try:
+        with closing(sqlite3.connect(f"{file.as_uri()}?{how}", uri=True)) as db:
+            db.row_factory = sqlite3.Row
+            return db.execute(sql, values).fetchall()
+    except sqlite3.Error as e:
+        raise ship.Fail(f"{file} can't be read ({e}), so nobody can say which session works on what: "
+                        "try again, then see what `switchboard who` says") from e
+
+
+def _open(session, now):
+    if session["ended_at"] is not None:
+        return False
+    if not session["pid"]:
+        return now - session["last_seen"] < PIDLESS_LIVE
+    try:
+        os.kill(session["pid"], 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:   # it runs, as another user
+        pass
+    return True
+
+
+def _lineage():
+    """This process and those above it: the session that asks is one of them."""
+    out = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True, timeout=10).stdout
+    above = dict(tuple(map(int, line.split())) for line in out.splitlines() if line.strip())
+    pid, seen = os.getpid(), set()
+    while pid > 1 and pid not in seen:
+        seen.add(pid)
+        pid = above.get(pid, 0)
+    return seen
+
+
+# The dual review. Each run has a folder `<repo>-pr7-YYYYmmdd-HHMMSS`; one that somebody renamed counts no more.
+
+STAYS_OPEN = ("blocking", "unresolved", "needs-check", "non-blocking")   # what its judge writes for a finding to act on
+
+
+def review_of(pr):
+    """The newest finished review of the PR, or None without one: the `sha` it read, its `open` findings, `clean` when
+    there is none, the files that `changed` since, and whether it still `fits` the code."""
+    if not (last := _newest(pr)):
+        return None
+    still, changed = _still_open(last["folder"]), _changed(pr, last)
+    return {"sha": last["sha"], "open": still, "clean": not still, "changed": changed, "fits": not changed}
+
+
+def unreviewed(pr):
+    """The files whose code differs from what the PR's newest finished review read, or None when none read it."""
+    last = _newest(pr)
+    return _changed(pr, last) if last else None
+
+
+def runs(pr):
+    """Each review of the PR, oldest first: its `folder`, the `sha` it read, whether it is `finished`, and its `peer`,
+    the second reviewer, "" when it does not say."""
+    home = Path("~/.claude/dual-review").expanduser()
+    own = home / "settings.json"
+    place = os.environ.get("DUAL_REVIEW_RUNS") or own.exists() and _json(own).get("runs") or home / "runs"
+    found = []
+    for about in Path(place).expanduser().glob(f"*-pr{pr['number']}-????????-??????/pr.json"):
+        said, folder = _json(about), about.parent
+        if said["url"] == pr["url"]:
+            config = folder / "config.env"
+            peer = re.search(r"^PEER=(\w+)", config.read_text(), re.M) if config.exists() else None
+            # final.md is written last.
+            found.append({"folder": folder, "sha": said["headRefOid"], "finished": (folder / "final.md").exists(),
+                          "peer": peer[1] if peer else ""})
+    return sorted(found, key=lambda run: run["folder"].name[-15:])
+
+
+def findings(folder):
+    """What the reviewers of a run found: dicts with `id`, `severity`, `file`, `line`, `title`."""
+    files = [folder / "round1" / f"{side}.json" for side in ("claude", "codex", "agy", "sonnet")]
+    return [finding for file in files if file.exists() for finding in _json(file)["findings"]]
+
+
+def _newest(pr):
+    return next((run for run in reversed(runs(pr)) if run["finished"]), None)
+
+
+def _still_open(folder):
+    raised = {f["id"]: f for f in findings(folder)}
+    decisions, pairs = folder / "decisions.json", folder / "pairs.json"
+    if not decisions.exists():
+        return list(raised.values())   # nothing says what became of them
+    if pairs.exists():   # the last review's findings that nobody reported again
+        raised.update((f["id"], f) for f in _json(pairs).get("carried", []))
+    return [raised.get(name, {"id": name}) for name, said in _json(decisions).items()
+            if isinstance(said, dict) and said.get("as") in STAYS_OPEN]
+
+
+def _changed(pr, run):
+    """Only added and removed lines count, so a rebase or a merge of the base is no change."""
+    if run["sha"] == pr["headRefOid"]:
+        return []
+    was = _code((run["folder"] / "diff.patch").read_text(encoding="utf-8", errors="replace"))
+    try:
+        now = _code(ship.run("pr", "diff", pr["url"]))
+    except ship.Fail as e:
+        if "HTTP 406" not in str(e):
+            raise
+        return sorted(was)   # GitHub shows no diff this large: nobody can say what stayed the same
+    return sorted(path for path in was | now if was.get(path) != now.get(path))
+
+
+def _code(patch):
+    """{path: its added and removed lines} for each file of a diff that changes what runs."""
+    files, path = {}, ""
+    for line in patch.splitlines():
+        if line.startswith("diff --git "):
+            path = line.rpartition(" b/")[2]
+            files[path] = []
+        elif line[:1] in ("+", "-"):   # also the two lines with the file's name, which are the same each time
+            files[path].append(line)
+    return {path: lines for path, lines in files.items() if not ship.NOT_RUN.search(path)}
+
+
+def _json(file):
+    try:
+        return json.loads(file.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise ship.Fail(f"{file} can't be read ({e}): the dual review wrote it, so mend it or move it away") from e
