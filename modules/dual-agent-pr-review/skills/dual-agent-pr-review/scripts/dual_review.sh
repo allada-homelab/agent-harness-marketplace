@@ -1059,7 +1059,7 @@ Every other shell command (ls, cat, grep, find, rg, sed) is denied — read and 
     --add-dir "$RUN_DIR")
   local context_dirs=()
   if [[ -f "$run_dir/context_repos.txt" ]]; then
-    local d; while IFS= read -r d; do [[ -n "$d" ]] && context_dirs+=(--add-dir "$d"); done < "$run_dir/context_repos.txt"
+    local d; while IFS= read -r d; do [[ ! -d "$d" ]] || context_dirs+=(--add-dir "$d"); done < "$run_dir/context_repos.txt"
   fi
   # A Claude reviewer on <who>'s prompt, answering into <who>.raw.json; an optional
   # fourth argument is a path pattern its Read is denied.

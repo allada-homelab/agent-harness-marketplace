@@ -168,6 +168,11 @@ class Run:
                                   self.worktree, self.pr["headRefOid"]], check=False, capture_output=True, text=True)
             if add.returncode:
                 stop(f"The checkout {self.worktree} is gone, and git did not make it again: {add.stderr.strip()}")
+        # A pull request of another repository may have moved since, so its checkout is not made again.
+        others = self.dir / "context_repos.txt"
+        gone = [path for path in (others.read_text().splitlines() if others.exists() else []) if path and not Path(path).is_dir()]
+        if gone:
+            print(f"WARNING: tidied away since the start, so the reviewers go on without it: {', '.join(gone)}", flush=True)
         print(f"running {' and '.join(rounds)}: usually 1 to 6 minutes", flush=True)
         processes = []
         for name, sides in rounds.items():

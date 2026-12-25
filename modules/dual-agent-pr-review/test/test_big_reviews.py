@@ -419,6 +419,20 @@ def test_a_linked_pr_is_read_at_its_own_commit(linked):
     assert not folder.parent.exists()
 
 
+def test_a_linked_pr_that_was_tidied_away_is_left_out_and_named(linked):
+    linked.found([finding("CC-1")])
+    linked.call("start", URL, rc=1)  # nobody answers round 2 yet
+    folder = Path(f"{linked.checkout(linked.run)}-linked/till-3")
+    shutil.rmtree(linked.checkout(linked.run))
+    shutil.rmtree(folder.parent)
+    linked.argue(2, "peer", verdict("CC-1", "CONFIRM", "blocking"))
+    claude = linked.root / "bin/claude"
+    claude.write_text(claude.read_text().replace("prompt, model", "print(sys.argv, file=sys.stderr)\nprompt, model", 1))
+    out = linked.call("next", linked.run)
+    assert f"WARNING: tidied away since the start, so the reviewers go on without it: {folder}\n" in out and "Your step: decide" in out
+    assert "--add-dir" in (given := (linked.run / "round2/sonnet.log").read_text()) and str(folder) not in given
+
+
 def test_three_linked_prs_are_read_and_the_rest_is_named(linked):
     linked.pull(body=" ".join(f"acme/till#{n}" for n in range(3, 9)))
     out = linked.call("start", URL)
