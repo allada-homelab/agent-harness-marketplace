@@ -250,6 +250,9 @@ Mistakes in your settings:
 
 7 open PRs · 2 wait only for your yes · read 15:43
 
+A number that stands at several PRs means all of them, which come from one session. One alone goes by its name, \
+such as notes#5.
+
 ## Merge on your yes: 3, 1 still being worked on
 
 | # | PR | What it is | Size | To know |

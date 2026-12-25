@@ -191,6 +191,9 @@ def text(rows, settings, now):
              f"{rows.hidden} hidden by your settings" if rows.hidden else "",
              time.strftime("read %H:%M", time.localtime(now))]
     blocks.append(" · ".join(filter(None, first)))
+    if several := next((row.prs for row in rows if row.prs[1:]), None):
+        blocks.append("A number that stands at several PRs means all of them, which come from one session. One alone "
+                      f"goes by its name, such as {several[0]['ref']}.")
     for section, heading in SECTIONS.items():
         if mine := [row for row in rows if row.section == section]:
             listed = [pr for row in mine for pr in row.prs]
