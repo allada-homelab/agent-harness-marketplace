@@ -46,7 +46,7 @@
       "name": "local-workers",
       "description": "Explicitly requested delegation to self-hosted models: the pi agent through the pi-run script (resumable, forkable sessions), the d3-ultra decision model for batched yes/no, choice and score questions, a mixed local+cloud fleet skill, and a replay benchmark against merged fixes",
       "category": "development",
-      "version": "0.2.2",
+      "version": "0.2.3",
       "source": "./modules/local-workers"
     },
     {
@@ -144,7 +144,7 @@
       "name": "software-factory",
       "description": "Every open pull request of yours in one list, with what each one lacks, and one answer lands the ones you pick. It also takes your tickets from an idea to a merged change, with a Claude Code session for each, and comes back only for what needs you. What is special about a repo, an account or a computer is a settings file, and you change it by saying what you want.",
       "category": "development",
-      "version": "0.3.1",
+      "version": "0.3.2",
       "source": "./modules/software-factory"
     }
   ]

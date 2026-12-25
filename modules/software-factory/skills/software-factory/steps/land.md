@@ -4,9 +4,9 @@
 waits for it: "merge hello#6 first".
 
 **Before it.** What `before_merge` above says is the user's to do, after the approval. A merge that `deploys` something
-needs their yes to that deploy as well. When the row says `changed after its review: review it again`, code
-differs from what the last finished review read. That shows only once a PR is approved and green, and nothing earlier
-waits for it. Run `/dual-agent-pr-review <PR url>` in the PR's worktree, with `force` behind the link when it answers
+needs their yes to that deploy as well. When the row says `changed after its review: review it again`, code differs from
+what the last finished review read. That shows only once a PR is approved and green, and nothing earlier waits for it.
+Have an agent run `/dual-agent-pr-review <PR url>` in the PR's worktree, with `force` behind the link when it answers
 ALREADY REVIEWED, and treat what it finds as `check` says. `software-factory yes` does not land it before that: a user
 who wants it in without a review merges it on GitHub themselves. A fix changes the code, so the row comes back once; a
 rebase, a merge of the default branch, docs and tests don't bring it back. In a file that the default branch changed

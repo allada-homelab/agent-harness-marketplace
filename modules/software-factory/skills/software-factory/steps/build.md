@@ -12,7 +12,7 @@ user's main session, not from the user; it reads your last message, and nobody w
   a tracker or chat, notify the user, or stop or reset anything shared on this computer.
 - **You ask by coming back.** A product or design choice is a question to return; for one that is easy to take back,
   take the best and name it. When a tool, skill or command that you need is missing, stop and say which step the main
-  session must do.
+  session must do. Only without the skill for the review of your change you go on, as `check` says.
 - **You hold the claim on this work.** Take it with the command in your first prompt before you start, and again at the
   start of each next turn. When another session has it, come back with "blocked", with one exception: the user typed
   this turn, and the claim says `factory: question` or `factory: checking`. That is the main session waiting for you: go
@@ -35,8 +35,8 @@ user's main session, not from the user; it reads your last message, and nobody w
 4. **Make the change.** Run the tests of what you changed, and the lint and type checks that the repo names, before you
    push. Each in a call of its own, whose exit code you read before you commit; commit, `pr-flow open` and push also
    each in their own.
-5. **Don't wait for the checks on GitHub.** The main session watches them, and gives you a next turn with the names of
-   the red ones.
+5. **Don't wait for the checks on GitHub,** but beside a review, as `check` says. The main session watches them, and
+   gives you a next turn with the names of the red ones.
 
 **A PR that exists:** do its next step, or what the user said about it, then push and come back. One that the user
 opened needs no pick. A conflict: `pr-flow sync`, as its page says. A red check: first look for the same check failing

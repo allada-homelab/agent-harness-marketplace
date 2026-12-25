@@ -2,7 +2,8 @@
 no record on this computer shows it, never a guess.
 
   software-factory evidence             each open PR of yours
-  software-factory evidence hello#7     this one, also somebody else's: a name or a link, one or more
+  software-factory evidence hello#7     this one, also somebody else's: a name or a link, one or more; and what came
+                                        back on it, what still runs, and what is to fix
 
 - Dual review: its newest finished run is `at the head`, `code same as the head` (only rebased, or docs and tests
   changed since), or `<n> file(s) changed since`. `not needed` when no code that runs changed.
@@ -13,18 +14,24 @@ no record on this computer shows it, never a guess.
   That is where to look and no result: the file may hold failures, steps that were not run or another PR's runs, so read
   it before saying what was tested.
 - Live: the line `Live:` of the PR's text, as its author wrote it: `NOT run` and why, or what was tried for real. It may
-  be about an older commit."""
+  be about an older commit.
+
+Below the table, for a PR that was named, three lists put together what its checks, the user's own review, the review
+bots that the settings name and people say. Run it for a draft in its worktree: only there it knows which findings
+dispositions.md answers, and names all that `software-factory packet` would refuse for."""
 import argparse
 import glob
 import re
 import textwrap
 from concurrent.futures import ThreadPoolExecutor
-from functools import cache
+from functools import cache, partial
 from pathlib import Path
 
+import facts
 import items
 import my_prs
 import names
+import packet
 import sets
 import settings
 import ship
@@ -147,6 +154,79 @@ def each(ask, urls):
         return list(pool.map(ask, urls))
 
 
+def own_review(pr, its, head):
+    """What the user's own review adds to each of the three lists. `head` is what `packet.here` says about a draft."""
+    back, runs, fix, done = [], [], [], tools.runs(pr)
+    if done and not done[-1]["finished"]:
+        folder = done[-1]["folder"]
+        if tools.stopped(done[-1]):
+            fix.append(f"your review stopped halfway: `dual-review next {folder}` goes on with it")
+        else:
+            runs.append(f"your review in {folder}")
+    last = packet.held(pr, head) if head else tools.review_of(pr)
+    if last and last["finished"]:
+        folder, left = last["folder"], packet.settled(last, head)[0]
+        back.append(f"your review of {last['sha'][:9]}, {len(tools.still_open(folder))} of "
+                    f"{len(tools.findings(folder))} findings to act on: {folder}/final.md")
+        if left and not head and packet.answers(folder) is None and last["changed"]:
+            left = [f"{len(left)} finding(s) of your review, and the code has changed since: only in the worktree of the pull "
+                    "request this command sees which have their answer, so run it there"]
+        fix += left
+    if (head or not done) and not runs and not fix:
+        try:
+            proof = packet.review(pr, its, head)[0]
+        except ship.Fail as e:
+            fix.append(str(e))
+        else:
+            back += [] if done or not ship.asks_review(pr, its) else [proof]   # none here can review it
+    return back, runs, fix
+
+
+def came_back(url):
+    """What came back on this PR, what still runs, and what is to fix or to answer, as lines. In the worktree of a draft
+    the last two hold whatever `packet` would refuse for, so when both are empty, it passes."""
+    [pr] = my_prs.reread_alone([url]).values()
+    its = facts.of(pr["repo"], settings.load(), pr["marker"])
+    head = packet.here(pr) if pr["isDraft"] else ""
+    found, failed, pending, missing = ship.checks(pr, its)
+    red = [c for c in found if ship.ended(c) in failed]
+    back = [f"checks: {sum(c['bucket'] == 'pass' for c in found)} passed, {len(red)} failed"]
+    if people := packet.to_people(found, its):
+        back.append(f"left to people: {people}")
+    back += [f"an approval with a text, {said}" for said in pr["approval"]]
+
+    runs = list(pending)
+    fix = [" · ".join(filter(None, (f"{ship.ended(c)} is red", ship.aside(its, c["name"]), c["link"]))) for c in red]
+    if pr["mergeable"] == "CONFLICTING":
+        fix.append(f"{my_prs.CONFLICT} {pr['baseRefName']}")
+    if missing and (label := ship.label_to_start(pr, its)):
+        fix.append(f"{', '.join(missing)} has not run: a draft needs the label `{label}`")
+    else:
+        runs += [f"{name}, which has not started" for name in missing]
+    fix += packet.unanswered(pr, its)
+    # What the user's list says beside all that, such as that no check has started yet.
+    if not runs and not fix and not (left := my_prs.next_action(pr, its)).step:
+        (runs if left.who == "others" else fix).append(left.action)
+
+    for name, bot in its["bots"].items():
+        at, where = packet.last_word(bot, pr)
+        if at < max((c["createdAt"] for c in pr["comments"] if c["author"]["login"] == pr["author"]["login"]
+                     and "call" in bot and bot["call"] in c["body"]), default=""):
+            runs.append(f"{name}, which has written nothing since it was called")
+        elif at:
+            back.append(f"{name}: {where}")
+    fix += packet.refusal(packet.bots, pr, its)
+    if head:
+        fix += packet.refusal(packet.pushed, pr, head)
+        fix += packet.refusal(packet.spec) or packet.refusal(packet.ticket, pr)
+    for those, more in zip((back, runs, fix), own_review(pr, its, head)):
+        those += more
+    if pr["state"] != "OPEN":   # only what somebody wrote can still have its answer
+        back, runs, fix = [f"it is {pr['state'].lower()}", *back], pending, packet.unanswered(pr, its)
+    return [line for title, those in (("Came back", back), ("Still running", runs), ("To fix or to answer", fix))
+            for line in (f"{title} ({len(those)}):" if those else f"{title}: nothing", *(f"- {one}" for one in those))]
+
+
 def link(said):
     """The address of the PR that `said` is or names. A name without its owner must be one that the watcher follows."""
     if pull := names.PULL.match(said):
@@ -169,10 +249,14 @@ def main(argv):
     p = argparse.ArgumentParser(prog="software-factory evidence", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("prs", nargs="*", metavar="PR")
-    urls = [link(said) for said in p.parse_args(argv).prs]
+    urls = named = [link(said) for said in p.parse_args(argv).prs]
     if not urls:
         setup = settings.load()
         urls = [pr["url"] for pr in my_prs.search(setup) if not sets.hidden(pr, setup)]
     among = [names.PULL.match(url)[1] for url in urls]
+    rows, lists = [partial(row, url, among) for url in urls], [partial(came_back, url) for url in named]
+    found = each(lambda ask: ask(), rows + lists)
     print("\n".join(["| PR | Dual review | /simplify | Local test | Live |", "|---|---|---|---|---|",
-                     *each(lambda url: row(url, among), urls)]))
+                     *found[:len(urls)]]))
+    for url, lines in zip(named, found[len(urls):]):
+        print("\n".join(["", names.ref(url, among), *lines]))

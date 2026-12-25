@@ -71,7 +71,7 @@ by side, and several of one repo joined and checked once where that works. Land 
 - "On the one that joins them": somebody wrote on the pull request that joins several, or closed it, and that is about all of
   them. Show the user what it says, and wait. Once it is settled, the same line goes on; when the joined one is closed, they go one
   by one.
-- It says that landing needs pr-flow: tell the user, and give the links for their own click on GitHub.
+- It says that landing needs pr-flow: show the sentence, and give the links for their own click on GitHub. Merge none yourself.
 
 When it has ended, report once, one line for each with its link: landed, or why not in plain words. One that somebody pushed to
 in the meantime needs a new list and a new yes. A red one stays open; offer to repair it (section 5). End with what still waits
@@ -95,6 +95,8 @@ What stands under "Can't land now" you don't land either. Offer to repair what a
 
 They mean the rows under "To fix", or those they name. The pr-flow skill says how: `pr-flow -C <folder of the clone> start --pr <url>`
 gives you a worktree on its branch; mend what the row says, push, and watch it until it is green.
+Without pr-flow, `git -C <folder of the clone> fetch` and then `git -C <folder of the clone> worktree add <new folder> <its branch>`
+give you one, `gh pr checks <url> --watch` watches it, and `git -C <folder of the clone> worktree remove <new folder>` ends it.
 
 - **Never one that another session is on**, or that was pushed minutes ago; its row says so. Leave it alone, and tell the user
   which session has it. The same goes for rows under "Left alone", and for one that is paused or on hold, unless they named it.

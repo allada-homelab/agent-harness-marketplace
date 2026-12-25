@@ -5,8 +5,10 @@ import json
 import os
 import re
 import shlex
+import shutil
 import sqlite3
 import subprocess
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -16,6 +18,8 @@ import ship
 
 PIDLESS_LIVE = 12 * 3600   # a session without a process id counts as open this long after it was last seen
 QUIET_AFTER = 3600         # a session that says what it does, seen longer ago than this, is not shown
+NO_CLAIMS = ("switchboard is not in use on this computer, so nobody can say which session works on what: "
+             "`/plugin install switchboard@agent-harness-marketplace`, then `/reload-plugins`")
 
 
 def claims(now):
@@ -69,8 +73,7 @@ def _rows(sql, *values):
     """Reads its file, because its commands print sentences, and its own way to open the file may change it."""
     file = Path(os.environ.get("SWITCHBOARD_HOME") or Path.home() / ".switchboard") / "switchboard.db"
     if not file.exists():
-        raise ship.Fail("switchboard is not in use on this computer, so nobody can say which session works on what: "
-                        "`/plugin install switchboard@agent-harness-marketplace`")
+        raise ship.Fail(NO_CLAIMS)
     # mode=ro can't make the -wal and -shm files, and switchboard's last writer deletes them. Without a -wal file every
     # change is in the main file, which `immutable` reads exactly.
     how = "mode=ro" if file.with_name(f"{file.name}-wal").exists() else "immutable=1"
@@ -111,14 +114,36 @@ def _lineage():
 # The dual review. Each run has a folder `<repo>-pr7-YYYYmmdd-HHMMSS`; one that somebody renamed counts no more.
 
 STAYS_OPEN = ("blocking", "unresolved", "needs-check", "non-blocking")   # what its judge writes for a finding to act on
+STOPPED_AFTER = 3600   # a reviewer has 40 minutes for a round, and writes nothing before its end
+NO_REVIEWER = ("the plugin dual-agent-pr-review is not there: "
+               "`/plugin install dual-agent-pr-review@agent-harness-marketplace`")
+
+
+def stopped(run):
+    """Whether an unfinished review goes on no more: nothing has been written in its folder for STOPPED_AFTER."""
+    return time.time() - max(file.stat().st_mtime for file in run["folder"].rglob("*")) > STOPPED_AFTER
+
+
+def no_reviewer():
+    """NO_REVIEWER when nobody can run a dual review here, else "", also when Claude Code does not say. A session keeps
+    the PATH that it began with, so a missing command alone does not show it."""
+    if shutil.which("dual-review"):
+        return ""
+    try:
+        said = subprocess.run(["claude", "plugin", "list", "--json"], stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, timeout=60).stdout
+        there = [one["id"].partition("@")[0] for one in json.loads(said) if one["enabled"]]
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return ""
+    return "" if "dual-agent-pr-review" in there else NO_REVIEWER
 
 
 def review_of(pr):
-    """The newest finished review of the PR, or None without one: the `sha` it read, its `open` findings, and the files
-    that `changed` since."""
+    """The newest finished one of `runs`, or None without one, with its `open` findings and the files that `changed`
+    since."""
     if not (last := _newest(pr)):
         return None
-    return {"sha": last["sha"], "open": _still_open(last["folder"]), "changed": _changed(pr, last)}
+    return {**last, "open": still_open(last["folder"]), "changed": _changed(pr, last)}
 
 
 def unreviewed(pr):
@@ -192,7 +217,8 @@ def _newest(pr):
     return next((run for run in reversed(runs(pr)) if run["finished"]), None)
 
 
-def _still_open(folder):
+def still_open(folder):
+    """The findings of a run that its judge did not drop: those to act on."""
     raised = {f["id"]: f for f in findings(folder)}
     decisions = folder / "decisions.json"
     if not decisions.exists():

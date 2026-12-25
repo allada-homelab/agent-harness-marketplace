@@ -193,3 +193,11 @@ def test_a_part_that_is_missing_holds_everything(factory):
     assert factory("land", ALL)
     factory.missing.append("the part day-job is not there")
     assert factory("land", ALL) == ""
+
+
+def test_a_rule_for_repair_covers_a_draft_and_one_that_deploys_as_the_print_says(factory, load):
+    broken = {"mergeable": "CONFLICTING", "mergeStateStatus": "DIRTY"}
+    for over in ({"isDraft": True}, {"marker": "the public blog\n"}):
+        assert factory("repair", REPAIR, **broken, **over)
+    about = next(setting.about for setting in load("table").SETTINGS if setting.name == "[[alone]] do")
+    assert 'A rule for "repair" also covers a draft, and one that deploys.' in about

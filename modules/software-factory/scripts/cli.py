@@ -18,7 +18,7 @@ OWN = {
     "report": ("workers", ("report",), "what a worker said last"),
     "workers": ("workers", (), "every worker and its state, or `rm <key>` to end one"),
     "packet": ("packet", (), "whether a draft is finished, with the proof or what is missing"),
-    "evidence": ("evidence", (), "which reviews and tests a pull request has had"),
+    "evidence": ("evidence", (), "which reviews and tests a pull request has had, and what is left to fix on it"),
     "live": ("live", (), "which of your merged changes do not run yet"),
     "items": ("items", (), "note what happened to an item before its tracker is read again"),
     "pause": ("pauses", (), "put items and pull requests aside until a date"),

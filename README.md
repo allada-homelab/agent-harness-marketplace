@@ -96,3 +96,8 @@ major, and the next automatic tag continues from it.
 Until 2026-09-01 this repository held a `~/.agents` tree of skills and shared
 policy; that tree was folded into its owner's dotfiles, and the marketplace was
 rebuilt here from scratch on 2026-09-06 with the layout above.
+
+## License
+
+[MIT](LICENSE), except for folders with a license file of their own, such as
+[`modules/feature-dev/`](modules/feature-dev/LICENSE).

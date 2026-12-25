@@ -115,6 +115,18 @@ def newest_runs(pr):
             for r in sorted(runs, key=lambda r: r["id"])}
 
 
+def ended(check):
+    """The name of a failed check, with how it ended when it did not simply fail."""
+    plain = check["state"] in ("FAILURE", "ERROR")
+    return check["name"] if plain else f"{check['name']} ({check['state'].lower().replace('_', ' ')})"
+
+
+def label_to_start(pr, facts):
+    """The label that starts the repo's checks on a draft, when this one lacks it, else ""."""
+    label = (facts["start_ci"] or "").removeprefix("label:")
+    return label if pr["isDraft"] and label not in pr["labels"] else ""
+
+
 def aside(facts, name):
     """What you are told about a failed check that is not CI, or None for a CI check."""
     return next((say for start, say in facts["not_ci"].items() if name.startswith(start)), None)
@@ -138,9 +150,7 @@ def checks(pr, facts):
                 c["bucket"] = "replaced"
     found = [c for c in found if c["bucket"] != "replaced"]
     gated = [c for c in found if c["name"] not in facts["person_checks"] and c["name"] != facts["owed_by"]]
-    failed = list(dict.fromkeys(
-        c["name"] if c["state"] in ("FAILURE", "ERROR") else f"{c['name']} ({c['state'].lower().replace('_', ' ')})"
-        for c in gated if c["bucket"] in ("fail", "cancel")))
+    failed = list(dict.fromkeys(ended(c) for c in gated if c["bucket"] in ("fail", "cancel")))
     # The step you owe before the merge waits for you, so it is not running.
     step = (facts["before_merge"] or {}).get("unless")
     pending = list(dict.fromkeys(
