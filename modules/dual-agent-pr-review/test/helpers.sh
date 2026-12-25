@@ -116,7 +116,7 @@ echo 1 > "$D/codex.exit"
 got=$(run codex_failure_cause "$D")
 [[ -z "$got" ]] && pass "quoted code alone is not read as an auth failure" || fail "quoted code alone is not read as an auth failure" "got: $got"
 echo "2026-10-12T20:25:23Z ERROR codex_api: HTTP error: 401 Unauthorized" >> "$D/codex.log"
-check "codex's own 401 error line is named" "not logged in" "$(run codex_failure_cause "$D")"
+check "codex's own 401 error line is named, with a command that is there" "not logged in (401) — run 'codex login', then \`dual-review next\`" "$(run codex_failure_cause "$D")"
 S="$SANDBOX/sbx"; mkdir -p "$S"; echo 0 > "$S/codex.exit"
 printf '%s\n' 'exec' "/bin/bash -lc 'ls' in /wt" ' exited 1 in 2ms:' \
   '{"summary":"Every file-read command failed: the sandbox requires bubblewrap, which is unavailable.","findings":[]}' > "$S/codex.log"

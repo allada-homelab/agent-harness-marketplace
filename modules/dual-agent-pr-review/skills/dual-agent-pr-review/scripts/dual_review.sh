@@ -214,7 +214,7 @@ codex_failure_cause() {
     echo "codex account is out of credits/quota — refill it"; return
   fi
   if grep -qiE '401 Unauthorized|not logged in|please (log|sign) in' <<<"$errs"; then
-    echo "codex is not logged in (401) — run 'codex login', then re-run this round with --only codex"; return
+    echo "codex is not logged in (401) — run 'codex login', then \`dual-review next\`"; return
   fi
   # A sandbox that cannot start fails each command, not codex itself; the clearest
   # trace is codex's own final answer, echoed into the log as a {"summary": line.
@@ -222,7 +222,7 @@ codex_failure_cause() {
   answer=$( { grep -h '^{"summary"' "$dir/codex.log" "$dir/codex.stdout"; cat "$dir/codex.raw.json"; } 2>/dev/null || true)
   if grep -qiE 'bubblewrap|use_legacy_landlock|panicked' <<<"$errs" \
      || grep -qiE 'requires bubblewrap|bubblewrap.*(unavailable|not available)' <<<"$answer"; then
-    echo "codex could not start its sandbox (bubblewrap) — run preflight; it picks the right mode for this machine"; return
+    echo "codex could not start its sandbox (bubblewrap); see codex.log"; return
   fi
   # When it gave up by itself, its last word says why: a model that the account has not, for one.
   if [[ "$(cat "$dir/codex.exit" 2>/dev/null)" != 0 ]]; then
@@ -294,7 +294,7 @@ agy_failure_cause() {
     echo "agy account is out of quota (see 'agy usage') — wait or refill"; return
   fi
   if grep -qiE 'not logged in|unauthenticated|401|agy login' "$dir/agy.log" 2>/dev/null; then
-    echo "agy is not logged in — run 'agy login', then re-run this round with --only agy"; return
+    echo "agy is not logged in — run 'agy login', then \`dual-review next\`"; return
   fi
   local status
   status=$(jq -r 'select(.event == "result") | .result.status' "$dir/agy.stream.jsonl" 2>/dev/null | tail -1)
