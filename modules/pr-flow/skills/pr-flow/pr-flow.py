@@ -26,6 +26,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import quote
 
 GH = os.environ.get("PR_FLOW_GH", "gh")
 GIT = os.environ.get("PR_FLOW_GIT", "git")
@@ -35,7 +36,8 @@ DEVC_DOWN_TIMEOUT = float(os.environ.get("PR_FLOW_DEVC_TIMEOUT", "300"))
 BRANCH_PREFIXES = {"feat", "fix", "docs", "chore", "refactor", "test", "perf", "ci", "build"}
 PROTECTED = {"main", "master", "dev", "develop", "production", "release"}
 EXIT = {"ok": 0, "green": 0, "merged": 0, "checks-failed": 10, "conflict": 11, "review": 12,
-        "closed": 13, "timeout": 14, "attempts-exhausted": 15, "ci-green-awaiting-review": 16}
+        "closed": 13, "timeout": 14, "attempts-exhausted": 15, "ci-green-awaiting-review": 16,
+        "other-base": 17, "not-landed": 18}
 MAX_ATTEMPTS = 5
 FIX_CLASS = {"checks-failed", "conflict", "review"}
 
@@ -1199,6 +1201,34 @@ def merge_method(cwd, pr=None):
     raise Fail("the repo allows no merge method")
 
 
+def default_branch(cwd, pr):
+    """The default branch of `pr`'s own repo, asked of GitHub: the checkout can be another repo's, or older than a rename."""
+    owner, repo = pr_owner_repo(pr)
+    return gh("repo", "view", f"{owner}/{repo}", "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name", cwd=cwd)
+
+
+def compare(cwd, pr, branch, commit, jq):
+    """What GitHub says of `commit` beside `branch` in `pr`'s own repo; origin here can be a fork, or another repo."""
+    owner, repo = pr_owner_repo(pr)
+    return gh("api", f"repos/{owner}/{repo}/compare/{quote(branch)}...{commit}", "--jq", jq, cwd=cwd)
+
+
+def landed(cwd, pr, branch):
+    """(the commit that the merged `pr` became, whether `branch` has it: None when GitHub does not say)."""
+    commit, there = None, None
+    for _ in range(5):   # the branch can lag the merge, as the PR object does
+        try:
+            commit = gh("pr", "view", pr["url"], "--json", "mergeCommit", "--jq", ".mergeCommit.oid", cwd=cwd)
+            there = compare(cwd, pr, branch, commit, ".status") in ("behind", "identical")
+        except (Fail, subprocess.TimeoutExpired) as e:
+            there = None
+            warn(f"could not look for the merge on {branch} ({e}); retrying")
+        if there:
+            break
+        time.sleep(2 * SLEEP_SCALE)
+    return commit, there
+
+
 def stacked_on(cwd, branch):
     """URLs of open PRs whose base is `branch`; [] when gh cannot say."""
     try:
@@ -2062,10 +2092,13 @@ def watch(a, events):
         raise Fail("--await-approval says when to merge, so it needs --merge (or --merge-if-only)")
     if a.head and not (a.merge and re.fullmatch("[0-9a-f]{7,40}", a.head)):
         raise Fail("--head takes the commit (7 to 40 hex digits) that --merge may merge")
+    if a.into and not (a.merge or a.merge_if_only):
+        raise Fail("--into names the branch to merge into, so it needs --merge (or --merge-if-only)")
     if a.timeout is None:
         a.timeout = 86400 if a.await_approval else 3600
     deadline = time.time() + a.timeout
     awaiting = False
+    into = a.into   # the one branch this may merge into; None when it does not merge
     interval, last_head, pr, verdict = a.interval, None, {}, None
     threads = {"n": 0, "outdated": 0}
     consecutive_fails = 0
@@ -2137,6 +2170,8 @@ def watch(a, events):
     while True:
         try:
             pr = poll(cwd, a.pr)
+            if (a.merge or a.merge_if_only) and not into:
+                into = default_branch(cwd, pr)
         except _Gone:
             # The worktree was torn down under a running watch (another session, a second watch
             # that merged first). The PR is what is being watched, so carry on by its URL.
@@ -2161,6 +2196,9 @@ def watch(a, events):
             if a.pr:
                 ctx.branch = pr.get("headRefName") or ctx.branch
             base = pr.get("baseRefName") or branch_base(ctx.main_root, ctx.branch)
+            if into and base != into and pr.get("state") == "OPEN":
+                verdict = "other-base"
+                break
             if not required_read and pr.get("state") == "OPEN":
                 required, required_read = required_checks(cwd, base, owner, repo), True
             if pr.get("headRefOid") != last_head:
@@ -2351,6 +2389,10 @@ def watch(a, events):
         print(f"CI is green; waiting on {', '.join(waits) or nothing} — a person's step, not a fix: report it and stop"
               + ("; if the user already said to merge it, `pr-flow watch --merge --await-approval` waits for it"
                  if a.merge and not a.await_approval else ""))
+    elif verdict == "other-base":
+        print(f"not merged: this PR targets {base}, not {into}, so {into} would not get its change. If {base} is another PR's "
+              f"branch, merge that PR first, then retarget this one: gh pr edit {pr.get('url')} --base {into}. If the user "
+              f"means it to go into {base}: --into {base}")
     elif verdict in ("green", "merged"):
         st["attempts"] = 0
         save_state(ctx, ctx.branch, st)
@@ -2380,6 +2422,17 @@ def watch(a, events):
     elif verdict == "green" and not grace_expired:
         print("merge-ready. On the user's go, merge with `pr-flow watch --merge`, not `gh pr merge`: "
               "it merges exactly this commit and tears the worktree down")
+    if verdict == "merged" and into:
+        commit, there = landed(ctx.main_root, pr, into)   # another session may have removed the worktree by now
+        if there:
+            print(f"on {into} as {commit}")
+        else:
+            verdict = "not-landed"
+            print(f"GitHub merged this PR into {base}, but "
+                  + (f"did not say whether {into} has it; keeping the worktree — run this again" if there is None else
+                     f"{into} does not have the commit it became ({commit[:12]}); keeping the worktree. A PR merges only once: "
+                     f"merge the branch that has it, or take its commits to a new branch and PR. If {base} was squash-merged "
+                     f"since, look on {into} for the change first: it is there under another commit"))
     if verdict == "merged" and (not ctx.is_main or worktree_for_branch(ctx.main_root, ctx.branch)):
         # Ruling 1: a PR merged by someone else may not yet be an ancestor of the base in
         # this worktree — teardown failing here must never turn a merged verdict into exit 2.
@@ -2873,6 +2926,8 @@ def main(argv=None):
                    help="watch a draft PR's CI; reports ci-green-awaiting-review, never green, so it never merges")
     w.add_argument("--head", metavar="SHA", help="with --merge: merge only this commit, the one that was reviewed or approved; "
                                                  "a newer push ends the watch unmerged")
+    w.add_argument("--into", metavar="BRANCH", help="with --merge: the branch the PR may merge into (default: the repo's default "
+                                                    "branch); a PR that targets another one ends the watch unmerged")
     w.add_argument("--await-approval", action="store_true",
                    help="with --merge: once CI is green, wait for a person's approval and then merge, even in a repo that "
                         "does not require one")

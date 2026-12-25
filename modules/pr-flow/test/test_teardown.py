@@ -657,6 +657,103 @@ def test_explicit_merge_still_merges_a_repo_that_deploys_on_merge(repo):
     assert last(r).startswith("pr-flow: watch merged")
 
 
+def stacked_pr(repo, **view):
+    """A PR on feat/a, opened from a worktree of `start --base feat/a`; return (worktree, its view)."""
+    root, _ = repo
+    pushed_pr_branch(repo, "a", ["a.py"])
+    assert run("start", "b", "--base", "feat/a", cwd=root).returncode == 0
+    wt = root / ".claude" / "worktrees" / "feat-b"
+    (wt / "b.py").write_text("x\n")
+    git("add", "b.py", cwd=wt)
+    git("commit", "-q", "-m", "b", cwd=wt)
+    git("push", "-q", "-u", "origin", "feat/b", cwd=wt)
+    return wt, dict(pr(checks=[check("SUCCESS")], head=git("rev-parse", "HEAD", cwd=wt), **view), baseRefName="feat/a")
+
+
+@pytest.mark.parametrize("flags, into", [(["--merge"], "main"), (["--merge-if-only", "b.py"], "main"),
+                                         (["--merge", "--into", "dev"], "dev")])
+def test_merge_stops_at_a_base_that_nobody_named(repo, flags, into):
+    # The base that `start --base` recorded says where the branch was cut, not that a merge into it is meant.
+    wt, view = stacked_pr(repo, isDraft=True)
+    r = run("watch", *flags, cwd=wt, replay={"pr_view": [view]})
+    assert r.returncode == 17, r.stdout + r.stderr
+    assert last(r) == "pr-flow: watch other-base https://github.com/o/r/pull/7"
+    assert f"not {into}" in r.stdout and "--into feat/a" in r.stdout and f"--base {into}" in r.stdout
+    assert merge_calls(wt) == [] and not any(c[:2] == ["pr", "ready"] for c in gh_calls(wt)) and wt.exists()
+
+
+def test_merge_stops_at_a_pr_that_is_retargeted_while_it_waits(repo):
+    wt, view = stacked_pr(repo)
+    running = dict(view, baseRefName="main", statusCheckRollup=[check("", "IN_PROGRESS")])
+    r = run("watch", "--merge", "--interval", "0", cwd=wt, replay={"pr_view": [running, view]})
+    assert r.returncode == 17 and "next poll" in r.stderr and merge_calls(wt) == [], r.stdout + r.stderr
+
+
+def test_merge_into_a_named_base_or_the_default_branch_of_the_prs_own_repo(repo):
+    wt, view = stacked_pr(repo)
+    r = run("watch", "--merge", "--into", "feat/a", cwd=wt, replay={"pr_view": [view]})
+    assert last(r).startswith("pr-flow: watch merged"), r.stdout + r.stderr
+    wt, head = pushed_pr_branch(repo, "d", ["d.py"])
+    view = dict(pr(checks=[check("SUCCESS")], head=head), baseRefName="dev")
+    r = run("watch", "--merge", "--interval", "0", cwd=wt,
+            replay={"pr_view": [view], "default_branch": "dev", "default_branch_fails": 2})
+    assert last(r).startswith("pr-flow: watch merged") and "poll failed (2 consecutive)" in r.stderr, r.stdout + r.stderr
+    assert all("o/r" in c for c in gh_calls(wt) if "defaultBranchRef" in c)
+
+
+def test_a_base_nobody_named_only_stops_a_merge(repo):
+    wt, view = stacked_pr(repo)
+    assert last(run("watch", cwd=wt, replay={"pr_view": [view]})).startswith("pr-flow: watch green")
+    assert run("watch", "--merge", cwd=wt, replay={"pr_view": [dict(view, state="CLOSED")]}).returncode == 13
+    r = run("watch", "--into", "feat/a", cwd=wt, replay={"pr_view": [view]})
+    assert r.returncode == 2 and "--merge" in r.stderr
+
+
+@pytest.mark.parametrize("state", ["OPEN", "MERGED"])
+def test_a_merge_that_the_base_does_not_have_is_not_landed_and_keeps_the_worktree(repo, state):
+    root, _ = repo
+    wt, head = pushed_pr_branch(repo, "w", ["w.py"])   # on origin, as its own branch only
+    r = run("-C", str(wt), "watch", "--merge", cwd=root,
+            replay={"pr_view": [pr(state=state, checks=[check("SUCCESS")], head=head)], "merge_commit": head})
+    assert r.returncode == 18 and last(r) == "pr-flow: watch not-landed https://github.com/o/r/pull/7", r.stdout + r.stderr
+    assert f"main does not have the commit it became ({head[:12]})" in r.stdout and wt.exists()
+
+
+def test_a_pr_that_merged_into_another_base_earlier_is_not_landed(repo):
+    root, _ = repo
+    wt, view = stacked_pr(repo)
+    git("push", "-q", "origin", "feat/b:feat/a", cwd=wt)
+    view = dict(view, state="MERGED")
+    r = run("-C", str(wt), "watch", "--merge", cwd=root, replay={"pr_view": [view], "merge_commit": view["headRefOid"]})
+    assert last(r).startswith("pr-flow: watch not-landed") and "merged this PR into feat/a" in r.stdout and wt.exists(), r.stdout + r.stderr
+    r = run("-C", str(wt), "watch", "--merge", "--into", "feat/a", cwd=root,
+            replay={"pr_view": [view], "merge_commit": view["headRefOid"]})
+    assert last(r).startswith("pr-flow: watch merged") and not wt.exists(), r.stdout + r.stderr
+
+
+def test_a_landed_merge_names_its_commit(repo):
+    root, _ = repo
+    wt, head = pushed_pr_branch(repo, "w", ["w.py"])
+    git("push", "-q", "origin", "feat/w:main", cwd=wt)
+    r = run("-C", str(wt), "watch", "--merge", cwd=root,
+            replay={"pr_view": [pr(state="MERGED", head=head)], "merge_commit": head})
+    assert last(r).startswith("pr-flow: watch merged") and f"on main as {head}" in r.stdout, r.stdout + r.stderr
+    assert any(f"repos/o/r/compare/main...{head}" in a for c in gh_calls(root) for a in c)
+
+
+@pytest.mark.parametrize("fails, rc", [(4, 0), (5, 18)])
+def test_a_merge_that_github_cannot_place_is_asked_about_again_and_never_called_landed(repo, fails, rc):
+    root, _ = repo
+    wt, head = pushed_pr_branch(repo, "w", ["w.py"])
+    view = pr(checks=[check("SUCCESS")], head=head)
+    r = run("-C", str(wt), "watch", "--merge", cwd=root, replay={"pr_view": [view], "compare_fails": fails})
+    assert r.returncode == rc and wt.exists() == bool(rc), r.stdout + r.stderr
+    if rc:
+        assert "did not say whether main has it" in r.stdout and "run this again" in r.stdout
+        r = run("-C", str(wt), "watch", "--merge", cwd=root, replay={"pr_view": [dict(view, state="MERGED")]})
+        assert last(r).startswith("pr-flow: watch merged") and not wt.exists(), r.stdout + r.stderr
+
+
 def test_merge_and_merge_if_only_are_exclusive(repo):
     root, _ = repo
     r = run("watch", "--merge", "--merge-if-only", ".wiki/", cwd=root)

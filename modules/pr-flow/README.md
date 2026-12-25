@@ -15,7 +15,7 @@ Global option: `-C <path>` (before the verb, like `git -C`) runs any verb as if 
 
 - `pr-flow start (<slug> [--base <branch>] | --pr <number|url>) [--carry [<path>...] | --leave-dirty]`
 - `pr-flow open [--title <title>] --body-file <path|-> [--draft] [--simplify-skipped <reason>]`
-- `pr-flow watch [<number|url>] [--merge [--head <sha>] | --merge-if-only <prefix>... | --draft] [--await-approval]`
+- `pr-flow watch [<number|url>] [--merge [--head <sha>] | --merge-if-only <prefix>... | --draft] [--into <branch>] [--await-approval]`
 - `pr-flow sync [<branch>] [--rebase]`
 - `pr-flow status [<number|url>...]`
 - `pr-flow threads [<number|url>] [--reply <id> --body-file <path|->] [--resolve <id>...]`
@@ -24,7 +24,7 @@ Global option: `-C <path>` (before the verb, like `git -C`) runs any verb as if 
 
 Exit codes: `0` green/merged/ok · `10` checks-failed · `11` conflict · `12` review ·
 `13` closed · `14` timeout · `15` attempts-exhausted · `16` ci-green-awaiting-review ·
-`2` refusal.
+`17` other-base · `18` not-landed · `2` refusal.
 
 Every non-refusal verdict prints `pr-flow: <verb> <verdict> [<url-or-path>]` as its final
 stdout line; refusals print `pr-flow: <reason>` to stderr and exit 2.
@@ -167,6 +167,13 @@ number or URL (`pr-flow watch 42`). On main without a PR named, it refuses and n
   that PR ends `green` and unmerged, waiting for an explicit `--merge`. After a merge the worktree is torn down, unless the
   calling shell's cwd is inside it: then it is kept and the `cd <main> && pr-flow teardown <branch>` to
   run is printed. A plain `green` (no merge flag) names `pr-flow watch --merge` as the way to merge on the user's go.
+- **Where it lands**: with a merge flag, a PR that targets another branch than the default one of its repo
+  ends `other-base` (17) at the first look, unmerged and still a draft if it was one. `--into <branch>` names
+  the branch that is meant; the base that `start --base` recorded does not count as that. Once merged, GitHub is
+  asked (`compare/<branch>...<commit>`, so it works from a fork's or another repo's checkout) whether the branch
+  has the commit the PR became. If not after five reads, or if GitHub does not say, the verdict is `not-landed`
+  (18) and the worktree stays; `watch --merge` run again asks again. A PR that merged into another branch
+  before the watch began ends there too.
 - **Sync hints**: conflict and behind-base hints name the `pr-flow sync` command, with `--rebase` (and the
   user's go) on rebase-only repos and stacked branches.
 - **A named commit**: `--merge --head <sha>` merges only the commit that was reviewed or approved. When the open
