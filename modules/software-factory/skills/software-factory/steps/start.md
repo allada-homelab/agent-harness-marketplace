@@ -29,7 +29,7 @@ switchboard lease ticket:<key> release --result "pass: <what was done>" --state 
 The purpose has the number and name of its stage, which the sidebar shows, and no PR in the title. Each tool call of
 yours renews the claim; it ends after 60 minutes without one, and with your session.
 
-- **The next stage:** release, then acquire again; acquiring what you hold changes nothing.
+- **The next stage:** release, then acquire again. Acquiring what you still hold only gives it the new purpose.
 - While you check a hand-back, the purpose is `factory: checking · <title>`. While a worker's question waits for the
   user it is `factory: question · <the question>`, with `--ttl 72h`.
 - An agent on no item or PR gets `task:<name>` with `factory: checking · <what>`, which you release when it is back. It

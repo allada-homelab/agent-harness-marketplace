@@ -142,7 +142,7 @@ def test_its_settings_hold_the_guard_and_no_second_worktree(desk):
     its = json.loads(desk.ran("--bg")[7])
     assert its["worktree"] == {"bgIsolation": "none"}
     (group,), = its["hooks"].values()
-    assert group["matcher"] == "^Bash$|mcp__claude_ai_Example__"
+    assert group["matcher"] == "^(Bash|Monitor|PowerShell|RemoteTrigger)$|mcp__claude_ai_Example__"
     (hook,) = group["hooks"]
     assert (hook["command"], hook["onFailure"]) == ("python3", "block")
     # The plugin's folder goes away after an update: the guard is a copy in the state folder.
@@ -158,7 +158,7 @@ def test_its_settings_hold_the_guard_and_no_second_worktree(desk):
 def test_without_a_part_that_reads_a_connector_the_guard_sees_shell_commands_only(desk):
     desk.parts.clear()
     desk.run("start", "EX-12", "Say hello", desk.brief)
-    assert json.loads(desk.ran("--bg")[7])["hooks"]["PreToolUse"][0]["matcher"] == "^Bash$"
+    assert json.loads(desk.ran("--bg")[7])["hooks"]["PreToolUse"][0]["matcher"] == "^(Bash|Monitor|PowerShell|RemoteTrigger)$"
 
 
 def test_nobody_starts_while_a_mistake_may_hide_which_connectors_are_read(desk):
@@ -213,6 +213,14 @@ def test_the_worker_of_an_ask_is_the_one_of_its_pull_request_too(desk, ask, bran
     code, said = desk.run("start", "hello#8", "Dark mode", desk.brief)
     assert code == 1 and f"hello#8 has a worker already, {ask} ({ask}-id returned)" in said
     assert desk.run("tell", "hello#8", desk.brief)[1].startswith(f"worker {ask} goes on: ")
+
+
+def test_a_brief_about_another_repo_of_the_same_name_is_refused(desk):
+    desk.world.state.mkdir(exist_ok=True)
+    pull = {"branch": "feat/x", "url": "https://github.com/example/hello/pull/9"}
+    (desk.world.state / "watch-state.json").write_text(json.dumps({"hello#9": pull}))
+    code, said = desk.run("start", "hello#9", "Say hello", desk.brief)
+    assert code == 1 and "example/hello/pull/9" in said and "names octocat/hello" in said and not desk.ran("--bg")
 
 
 @pytest.mark.parametrize("key", ["dark mode", "EX-12 again", ""])

@@ -26,8 +26,9 @@ if argv[0] == "event":
             with open(script + ".new", "w") as f:
                 json.dump(step["view"], f)
             os.replace(script + ".new", script + ".view")
-    with open(script + ".pid", "w") as f:
+    with open(script + ".new", "w") as f:   # a test reads the file as soon as it is there
         json.dump([os.getpid(), argv, os.getcwd()], f)
+    os.replace(script + ".new", script + ".pid")
     signal.pause()
 replay_path = os.environ.get("FAKE_GH_REPLAY")
 replay = json.load(open(replay_path)) if replay_path and os.path.exists(replay_path) else {}
@@ -102,9 +103,11 @@ elif argv[:2] == ["repo", "view"]:
             sys.exit(1)
         print(replay.get("visibility", "PUBLIC"))
     elif any("mergeCommitAllowed" in a for a in argv):
+        # merge_methods_fail: how many reads fail before one works.
         if replay.get("merge_methods_fail"):
-            print("boom", file=sys.stderr)
-            sys.exit(1)
+            replay["merge_methods_fail"] -= 1
+            save()
+            sys.exit("boom")
         allowed = replay.get("merge_methods", ["merge", "squash", "rebase"])
         print(json.dumps({"mergeCommitAllowed": "merge" in allowed, "squashMergeAllowed": "squash" in allowed,
                           "rebaseMergeAllowed": "rebase" in allowed}))
@@ -134,6 +137,11 @@ elif argv[0] == "api" and any("/compare/" in a for a in argv):
     print({".status": "behind" if reached else "diverged",
            ".merge_base_commit.sha": in_origin("merge-base", branch, commit).stdout.strip(),
            ".commits[].sha": in_origin("rev-list", f"{branch}..{commit}").stdout.strip()}[asked])
+elif argv[0] == "api" and "/pulls/" in argv[1]:
+    # rebaseable: whether GitHub can rebase the PR, one answer per read; the last repeats. None: not known yet.
+    answers = replay.get("rebaseable", [True])
+    print({True: "true", False: "false", None: ""}[answers[0] if len(answers) == 1 else answers.pop(0)])
+    save()
 elif argv[0] == "api" and "/branches/" in argv[1]:
     # required_checks / ruleset_checks: check names branch protection / a ruleset requires (post --jq).
     if replay.get("required_fail"):

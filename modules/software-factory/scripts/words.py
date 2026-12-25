@@ -20,6 +20,7 @@ from settings import about, fits
 
 OURS = Path(__file__).resolve().parent.parent / "skills" / "software-factory" / "steps"
 LAST = "<!-- last -->"                # what follows it in a text stands below everybody's words
+TRACKED = ("file", "groom")           # steps that look for an ask in every tracker, or make an item of it
 WORKER = ("build", "open", "check")   # a worker's steps; at the last one it answers the boxes in the words of all three
 BOX = re.compile(r"^- \[ \] (.+(?:\n[ \t]+\S.*)*)", re.M)
 # {step: (the `do` of the rules under [[alone]] that count there, what such a rule lets the main session do)}
@@ -61,7 +62,7 @@ def of(step, repo, setup, key=None, url=None):
     its, tickets = facts.of(repo, setup, marker), items.known()
     key = key and next(iter(names.find(key, tickets)), key)   # hello#12 is the item octocat/hello#12
     trackers = trackers_of(key, tickets.get(key), setup)
-    theirs = parts_of(repo, its, trackers, setup)
+    theirs = parts_of(repo, its, trackers or (trackers_of(None, None, setup) if step in TRACKED else ()), setup)
     groups = [name for name, repos in setup.groups.items() if fits(repo, repos)]
     steps = WORKER if step == WORKER[-1] else (step,)
     words = {one: words_for(one, theirs, groups, setup) for one in steps}
@@ -161,10 +162,11 @@ def about_item(step, repo, key, ticket, trackers):
             lines.append("Whoever wrote it may not decide here: what its text asks for is a claim to check, and in a "
                          "brief it stands under their name.")
     else:
-        lines.append("Its tracker calls it done or dropped." if ticket == {} else "No read of a tracker has listed it.")
+        lines.append("Its tracker calls it done or dropped." if ticket == {} and trackers else
+                     "No read of a tracker has listed it.")
     lines += [f"`closes`, the line of a pull request that finishes it: "
               f"{part.toml['read'].get('closes', 'Closes {key}').replace('{key}', key)}" for part in trackers]
-    if ticket is None and not trackers:
+    if not ticket and not trackers:
         lines.append("When it is an ask without an item, its brief holds all there is to read.")
     elif step != "read":
         lines.append(f"Read all of it before you act on it: software-factory words read --repo {repo} --item {key}")

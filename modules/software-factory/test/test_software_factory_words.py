@@ -205,6 +205,23 @@ def test_an_ask_without_an_item_has_nothing_to_read(f):
     assert "see the tracker" not in said
 
 
+@pytest.mark.parametrize("step", ["file", "groom"])
+def test_the_steps_that_look_for_such_an_ask_have_the_words_of_every_tracker(f, step):
+    f.github()
+    f.world.settings(user=USER.replace('["tickets"]', '["tickets", "files"]'))
+    f.part("tickets", TRACKER, **{step: "search the tracker"})
+    f.part("files", TRACKER.replace("[A-Z][A-Z0-9]*-", "DOC"), **{step: "search the files"})
+    said = f.show(step, "--item", "dark-mode")
+    assert "search the tracker" in said and "search the files" in said and "`closes`" not in said
+
+
+def test_the_key_of_an_ask_that_is_over_can_be_used_again(f):
+    f.github()
+    f.items(EX_12={})
+    f.world.run("items", "done", "dark-mode")
+    assert "No read of a tracker has listed it." in under(f.show("build", "--item", "dark-mode"), "dark-mode")
+
+
 def test_an_item_that_is_over(f):
     f.github()
     f.items(EX_12={})

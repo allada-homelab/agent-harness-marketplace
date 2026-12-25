@@ -124,7 +124,7 @@ Each stage can be left out for a group of repos, and has its own page of words, 
 - `/software-factory-sidebar` opens a pane beside the chat with everything that waits for you.
 - `software-factory board` is all of it as a table, `software-factory needs` only what waits for you.
 - It never merges, deploys, asks people for a review or writes to them without your yes or a rule of yours. A guard in each
-  worker keeps it from doing so in your place.
+  worker refuses the plain ways to do so in your place. It can't see all of them, such as what a script file does.
 
 ### Several at once, also at night
 
