@@ -17,6 +17,7 @@ import sets
 import settings
 import ship
 
+NUMBERS = re.compile(r"(\d+)(?:-(\d+))?")
 URL = re.compile(rf"{names.PULL.pattern}(?:[/?#].*)?", re.I)
 NAME = re.compile(r"((?:[\w.-]+/)?[\w.-]+)#(\d+)")
 FORMS = "Name a row (4), rows (1-4), a pull request (hello#7), its URL, or `green`"
@@ -52,7 +53,7 @@ def chosen(words, listed):
     for word in words:
         if word == "green":
             found |= {url for url, pr in listed.items() if pr["ok"]}
-        elif m := re.fullmatch(r"(\d+)(?:-(\d+))?", word):
+        elif m := NUMBERS.fullmatch(word):
             first, last = int(m[1]), int(m[2] or m[1])
             numbers = {pr["row"] for pr in listed.values()}
             if first > last or not {first, last} <= numbers:
@@ -65,6 +66,15 @@ def chosen(words, listed):
         else:
             raise ship.Fail(f"can't read {word!r}. {FORMS}")
     return found
+
+
+def only_merges(words, shown):
+    """Raises ship.Fail for a number whose row asks for something else (`rows.save`)."""
+    for m in filter(None, map(NUMBERS.fullmatch, words)):
+        for row in shown:
+            if not row["prs"] and int(m[1]) <= row["n"] <= int(m[2] or m[1]):
+                raise ship.Fail(f'row {row["n"]} asks for no merge but says "{row["section"]}": a yes to it lands '
+                                "nothing")
 
 
 def swept(words, listed):
@@ -322,6 +332,7 @@ def read(words, but, deploy, said, now):
     shown = rows.shown()
     if shown is None:
         raise ship.Fail("No list was shown in this session. Run: software-factory list")
+    only_merges([*words, *but, *deploy], shown)
     listed = {pr["url"]: {**pr, "row": row["n"], "section": row["section"]}
               for row in shown for pr in row["prs"]}
     one_by_one, out = chosen([word for word in words if word != "green"], listed), chosen(but, listed)

@@ -141,6 +141,17 @@ def test_one_word_that_names_nothing_stops_the_whole_answer(desk, word, sentence
     assert nothing_happened(desk)
 
 
+@pytest.mark.parametrize("word", ["2", "1-3"])
+def test_a_number_whose_row_asks_for_no_merge_is_refused_with_what_it_asks(desk, word):
+    desk.put("merge", desk.pr(7))
+    desk.rows.append({"n": 2, "section": "read it and approve", "prs": []})
+    desk.put("merge", desk.pr(8))
+    with pytest.raises(desk.refused, match='row 2 asks for no merge but says "read it and approve"'):
+        desk.say(word)
+    assert nothing_happened(desk)
+    assert lands(desk.say("1", "3")) == ["hello#7", "hello#8"]
+
+
 def test_a_name_is_the_whole_name_of_a_repo(desk):
     desk.put("merge", desk.pr(7, "octocat/othello"))
     desk.put("merge", desk.pr(7))

@@ -209,7 +209,8 @@ def place():
 
 
 def save(rows):
-    """Saves the list for `yes`, in place of the session's last one."""
+    """Saves the list for `yes`, in place of the session's last one. A row of `needs` that asks for no merge has no PRs,
+    and what it asks as its section."""
     place().parent.mkdir(parents=True, exist_ok=True)
     place().write_text(json.dumps([{"n": row.n, "section": row.section, "prs": [{key: pr[key] for key in SAVED}
                                                                                for pr in row.prs]} for row in rows], indent=1))

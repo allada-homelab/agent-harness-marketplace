@@ -3,7 +3,8 @@ so that they can answer by number. That is the sidebar's `ready`, `focus` and `l
 teammate's pull request (PR) whose drafted review is theirs to send.
 
 - Every item and PR stands there with what it is in words, also one that an ask only mentions.
-- Its numbers answer to `software-factory yes`, as those of `software-factory list` do: at the commit that stood there.
+- The numbers of its merges answer to `software-factory yes`, as those of `software-factory list` do: at the commit that
+  stood there. Any other number is refused there with what its row asks.
 - A PR of the user's that waits for them, or that is no draft any more, has a line `proof:`, the checks of
   `software-factory evidence`. When GitHub does not answer for one, that line says so and the list goes on.
 - A line `FIX FIRST:`, on standard error, is what the main session has to put right before the list counts. It is never
@@ -112,18 +113,20 @@ def fix_first(view, asks, lines, paused):
 
 
 def keep(asks, mine, now):
-    """Saves which PR stands at which number, and at which commit, for `software-factory yes`. With none to merge there
-    is nothing that a yes could land, so GitHub is not asked."""
-    numbers = {mine[r["key"]]["url"]: n for n, r in enumerate(asks, 1) if r["key"] in mine}
+    """Saves for `software-factory yes` which PR to merge stands at which number, and at which commit, and what each
+    other row asks. With none to merge there is nothing that a yes could land, so GitHub is not asked."""
+    merges = {n: mine[r["key"]]["url"] for n, r in enumerate(asks, 1) if mine.get(r["key"], {}).get("step") == "merge"}
     found = []
-    if any(pr["step"] == "merge" for pr in mine.values() if pr["url"] in numbers):
+    if merges:
         its = settings.load()
         try:
             found = rows.build(my_prs.search(its), its, sets.sessions(), now, old=True)
         except ship.Fail:   # the line `proof:` says so, and `yes` refuses the numbers
             pass
-    rows.save([rows.Row(numbers[pr["url"]], row.section, [pr])
-               for row in found for pr in row.prs if pr["url"] in numbers])
+    numbers = {url: n for n, url in merges.items()}
+    rows.save([*(rows.Row(numbers[pr["url"]], row.section, [pr])
+                 for row in found for pr in row.prs if pr["url"] in numbers),
+               *(rows.Row(n, r["what"], []) for n, r in enumerate(asks, 1) if n not in merges)])
 
 
 def main(argv):
