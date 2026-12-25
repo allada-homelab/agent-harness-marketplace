@@ -82,7 +82,8 @@ It leaves your folders and local branches as they are. Was it stopped halfway? T
 ### What a pull request says itself
 
 What a pull request still needs from you can stand in its text. Then every session on every computer sees it, and the list
-shows it. Your sessions write these lines, each alone on its line, and so can you:
+shows it. Your sessions write these lines, and so can you. Each starts a line of its own, and goes on until an empty
+line or until something else begins:
 
 | Line in the text | What it does |
 |---|---|

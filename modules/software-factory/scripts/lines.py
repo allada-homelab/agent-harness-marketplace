@@ -4,21 +4,27 @@
   After: <PR>               it lands after that one; `After: <PR> live`: once that one runs
   Then: <command or step>   somebody still has to do this after the merge
 
-Each is a line of its own, which may be a list item or bold. In a code block or a quote it is only text, and so is one
-that is ticked off: `- [x] Then: …`. Whoever wrote the text wrote the line, so it can hold back or ask, never allow."""
+Each starts a line of its own, which may be a list item or bold, and goes on in the lines below it until one that is
+empty or begins something else (ELSE). In a code block or a quote it is only text, and so is one that is ticked off:
+`- [x] Then: …`. Whoever wrote the text wrote the line, so it can hold back or ask, never allow."""
 import re
 
 import names
 
 # What stands in front may be any marks but those of a quote or of code.
 LINE = re.compile(r"([^\w>`]*(?:\d+[.)][^\w>`]*)?)(Asks|After|Then|Before)[*_]*:[*_]*(.*)", re.I)
+# What begins something else below such a line, beside a code block: a heading, a quote, a comment, a list item, or a
+# line with a word of its own in front, such as `Verified by: …`.
+ELSE = re.compile(r"\s*(?:$|#{1,6}\s|>|<!--|(?:[-*+]|\d+[.)])(?:\s|$)"
+                  r"|[*_]{0,3}[A-Z][\w-]*(?: [\w-]+){0,2}[*_]{0,3}:[*_]{0,3}(?:\s|$))")
 FENCE = re.compile(r"\s*(?:(?:[-*+]|\d+[.)])\s+)*(`{3,}(?!.*`)|~{3,})")
 PR = re.compile(rf"{names.PULL.pattern}(?:[/?#][^\s,<>()\[\]]*)?|(?:([\w.-]+)/)?([\w.-]+)?#(\d+)", re.I)
 EMPTY = "see its text"
 
 
 def _found(body):
-    """(place in `parts`, match) of each such line, and `parts`: the text cut into its lines and what ends each."""
+    """(place in `parts`, match, what it says) of each such line, and `parts`: the text cut into its lines and what ends
+    each."""
     parts = re.split(r"(\r\n?|\n)", body)
     outside, block, fence = [], [], ""
     for i in range(0, len(parts), 2):
@@ -31,12 +37,20 @@ def _found(body):
         else:
             outside.append(i)
     # When in doubt a line counts: a block that nobody closed hides nothing.
-    return [(i, m) for i in outside + block if (m := LINE.match(parts[i]))], parts
+    found, text = [], {*outside, *block}
+    for i in outside + block:
+        if m := LINE.match(parts[i]):
+            said, below = [m[3]], i + 2
+            while below in text and not ELSE.match(parts[below]) and not LINE.match(parts[below]):
+                said.append(parts[below])
+                below += 2
+            found.append((i, m, _text(" ".join(line.strip() for line in said))))
+    return found, parts
 
 
-def _text(m):
-    """What stands behind the word: one line, whatever is in it."""
-    text = "".join(c if c.isprintable() else " " for c in m[3]).strip()
+def _text(said):
+    """The same as one line, whatever is in it."""
+    text = "".join(c if c.isprintable() else " " for c in said).strip()
     return re.sub(r"^`([^`]+)`$", r"\1", text) or EMPTY
 
 
@@ -52,7 +66,7 @@ def read(body, repo):
     """What the text of a PR of `repo` says. `asks`: its questions. `after`: the PRs it lands after, each with its
     `url`, the whole `line`, and whether that one has to be `live`. `then`: its steps. `holds`: the lines that hold it
     back, so that a new one can be told."""
-    said = [(m[2].capitalize(), _text(m)) for _, m in _found(body)[0]]
+    said = [(m[2].capitalize(), text) for _, m, text in _found(body)[0]]
     asks, after, holds = [], [], []
     for word, text in said:
         line = f"{word}: {text}"
@@ -89,8 +103,8 @@ def runs_first(pr):
 def tick(body, step):
     """The text with this step ticked off."""
     found, parts = _found(body)
-    for i, m in found:
-        if m[2].lower() == "then" and _text(m) == step:
+    for i, m, text in found:
+        if m[2].lower() == "then" and text == step:
             indent, bold = re.match(r"\s*", m[1])[0], re.search(r"[*_]*$", m[1])[0]
             parts[i] = f"{indent}- [x] {bold}{parts[i][m.start(2):]}"
     return "".join(parts)

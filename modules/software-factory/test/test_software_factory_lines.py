@@ -53,6 +53,30 @@ def test_a_line_can_not_make_a_second_one_in_what_we_print(read):
 
 def test_a_text_as_long_as_github_allows_is_read_at_once(read):
     assert read("-" * 65000)["asks"] == read("```js\n" * 10000)["asks"] == []
+    assert read("Asks: x\nA" + "_" * 65000)["asks"]
+
+
+# One that goes on in the lines below it
+
+@pytest.mark.parametrize("end", [
+    "", "\n\nBye", "\n- Bye", "\n1. Bye", "\n  * [ ] Bye", "\n## Bye", "\n```\nmake\n```", "\n> Bye", "\n<!-- Bye -->",
+    "\nVerified by: pytest", "\n**Test plan:** none", "\n**Not tested**: the rest", "\nafter: #3"])
+def test_a_line_goes_on_until_something_else_begins(read, end):
+    body = f"Then: make seed, only after\r\n  the backup has been checked{end}"
+    assert read(body)["then"] == ["make seed, only after the backup has been checked"]
+
+
+@pytest.mark.parametrize("more", ["#4 and 5 more", "https://example.com", "2 times", "the blog: yes", "*all* of it"])
+def test_what_only_looks_like_something_else_belongs_to_it(read, more):
+    assert read(f"Asks: may it\n{more}")["asks"] == [f"may it {more}"]
+
+
+def test_its_words_may_all_stand_below(read):
+    assert read("Then:\nmake seed")["then"] == ["make seed"]
+
+
+def test_in_a_block_that_nobody_closed_it_goes_on_too(read):
+    assert read("```\nThen: make seed\ntwice")["then"] == ["make seed twice"]
 
 
 # After:
@@ -85,6 +109,12 @@ def test_without_a_pull_request_it_is_a_question(read):
         "asks": ["After: the migration ran"], "after": [], "then": [], "holds": ["After: the migration ran"]}
 
 
+def test_the_lines_below_name_more_and_may_say_what_no_program_can_tell(read):
+    found = read("After: #3,\n#4 live, and\nthe migration ran")
+    assert [(one["url"], one["live"]) for one in found["after"]] == [(url(3), True), (url(4), True)]
+    assert found["asks"] == found["holds"] == ["After: #3, #4 live, and the migration ran"]
+
+
 def test_beside_a_line_before_it_compares_and_holds_nothing(read):
     assert read("- Before: 3.4 s\n- After: 1.2 s")["holds"] == []
     assert read("Before: 3.4 s\nAfter: #3")["after"]
@@ -107,7 +137,7 @@ def test_a_step_is_shown_as_code_so_that_markdown_hides_nothing_of_it(load, step
 
 
 @pytest.mark.parametrize("body, ticked", [
-    ("Hello\r\nThen: make seed\r\nBye", "Hello\r\n- [x] Then: make seed\r\nBye"),
+    ("Hello\r\nThen: make\r\n seed\r\n\r\nBye", "Hello\r\n- [x] Then: make\r\n seed\r\n\r\nBye"),
     ("- [ ] Then: make seed", "- [x] Then: make seed"), ("  * **Then:** `make seed`", "  - [x] **Then:** `make seed`"),
     ("```\nThen: make seed\n```\nThen: make seed", "```\nThen: make seed\n```\n- [x] Then: make seed"),
     ("Then: make seed\nThen: tell mona", "- [x] Then: make seed\nThen: tell mona")])
