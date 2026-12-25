@@ -398,7 +398,7 @@ uv run --script ./excerpt.py --next 18651 --term 'devcontainer' --offset 30 --co
 ```
 
 Each excerpt file has a header (session id, native id, title, project, started, matching
-count, `truncated`), the first main-path user message, a **head** sample and a **tail** sample
+count, `truncated`), the first user message, a **head** sample and a **tail** sample
 of the matching messages, and a `… [N messages omitted between head and tail]` marker when the
 sample was truncated. The manifest records the query, caps, and per-session `truncated` /
 `total_matches` so a follow-up agent knows when an excerpt is incomplete and can pull the next

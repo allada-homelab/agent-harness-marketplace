@@ -261,6 +261,16 @@ def test_excerpt_writes_files_and_manifest(index, tmp_path):
     assert "Always check" not in text  # standing instruction was excluded
 
 
+def test_excerpt_opens_with_the_first_request_of_a_compacted_session(index, tmp_path):
+    conn = ti.open_db(index)
+    conn.execute("UPDATE messages SET on_main_path = 0 WHERE session_id = 10 AND ord < 2")
+    conn.commit()
+    conn.close()
+    ex.main(["--ids", "10", "--dest", str(index), "--work", str(tmp_path / "w")])
+    text = (tmp_path / "w" / "excerpts" / "10.txt").read_text()
+    assert text.split("## FIRST USER MESSAGE\n", 1)[1].splitlines()[1] == "Fix this."
+
+
 def test_excerpt_of_a_term_nobody_used_says_so(index, tmp_path, capsys):
     work = tmp_path / "new" / "run"
     assert ex.main(["--term", "zeppelin", "--dest", str(index), "--work", str(work)]) == 0

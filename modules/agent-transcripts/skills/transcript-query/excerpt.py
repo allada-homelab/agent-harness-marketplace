@@ -7,7 +7,7 @@
 This is the "give me a readable, capped look at each of these sessions" step that sits
 between `search.py` (which sessions) and a human/subagent judgement (what happened).
 It generalizes the one-off script used to audit devcontainer sessions: for every session
-it writes one file with a header, the first main-path user message, a **head** sample and a
+it writes one file with a header, the first user message, a **head** sample and a
 **tail** sample of the matching messages, plus truncation flags so an auditor knows when an
 excerpt is incomplete.
 
@@ -153,7 +153,7 @@ def matching_rows(conn, sid: int, term: str | None, args):
 def first_user_message(conn, sid: int) -> tuple | None:
     return conn.execute(
         "SELECT ts, text FROM messages WHERE session_id = ? AND role = 'user'"
-        " AND on_main_path = 1 ORDER BY ord LIMIT 1",
+        " ORDER BY ord LIMIT 1",  # not on_main_path: that starts at the last compaction
         (sid,),
     ).fetchone()
 
@@ -228,7 +228,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--exclude-injected", action="store_true",
                     help="drop messages flagged `injected` (standing instructions)")
     ap.add_argument("--include-user", action="store_true", default=True,
-                    help="include the first main-path user message (default)")
+                    help="include the first user message (default)")
     ap.add_argument("--no-user", action="store_true", help="omit the first user message")
     ap.add_argument("--head", type=int, default=30, help="matching messages to take from the start (default 30)")
     ap.add_argument("--tail", type=int, default=10, help="matching messages to take from the end (default 10)")
