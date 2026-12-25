@@ -31,6 +31,7 @@ import time
 from datetime import UTC, datetime
 
 import names
+import parts
 import pauses
 import settings
 import ship
@@ -58,7 +59,22 @@ def epoch(s):
 
 
 def read():
-    return store.load(store.ITEMS(), lambda: None)
+    """What items.json holds, or None before the first read. The items of a part that is off are not there."""
+    state = store.load(store.ITEMS(), lambda: None)
+    counts = parts.counts(settings.load())
+    return state and _only(state, lambda ticket: counts(ticket["part"]))
+
+
+def _only(state, wanted):
+    """The state with those items that `wanted` takes."""
+    tickets = {key: t for key, t in state["tickets"].items() if wanted(t)}
+    return {**state, "tickets": tickets, "groom_prompt": state["groom_prompt"] if tickets else _gone(state),
+            **{name: [key for key in state[name] if key in tickets] for name in ("pool", "suggested", "unclear")}}
+
+
+def _gone(state):
+    """The question to groom, shown no more: nothing is left to groom. Its `at` still holds the next one back."""
+    return (last := state["groom_prompt"]) and {**last, "shown_until": last["at"]}
 
 
 def load(now):
@@ -67,11 +83,9 @@ def load(now):
     state = read()
     if not state or now - epoch(state["written_at"]) > STALE:
         return None
-    parts = store.load(store.READS()).get("parts", {})
-    old = {name for name, part in parts.items() if now - (part.get("read") or 0) > STALE}
-    tickets = {key: t for key, t in state["tickets"].items() if t["part"] not in old}
-    return {**state, "tickets": tickets,
-            **{name: [key for key in state[name] if key in tickets] for name in ("pool", "suggested", "unclear")}}
+    old = {name for name, part in store.load(store.READS()).get("parts", {}).items()
+           if now - (part.get("read") or 0) > STALE}
+    return _only(state, lambda ticket: ticket["part"] not in old)
 
 
 def known(state=None):
@@ -158,21 +172,20 @@ def asks(state, now):
 
 
 def write(answers, now):
-    """Saves what a round of reads gave, one good read at least, and returns the new state. `answers`: for each part
-    that lists items its finished answer, or None when its read failed. What a failed read leaves out, or one that is
-    not whole, stays."""
+    """Saves what a round of reads gave, and returns the new state. `answers`: the finished answer of each part that
+    lists items. What an answer that is not whole leaves out stays, and so do the items of a part that is on and gave
+    no answer."""
     import sidebar   # here, not at the top: sidebar imports this module on every pane refresh
 
     prev, setup = read() or BEFORE, settings.load()
-    listed, kept = {}, {}
+    listed = {}
     for part, answer in answers.items():
-        for item in answer["items"] if answer else ():
+        for item in answer["items"]:
             was = prev["tickets"].get(item["key"], {})
             if was.get("landed") and was["status"] == item["word"] and item["state"] not in OVER:
                 item = {**item, "state": "landed"}   # see `landed`
             listed[item["key"]] = part, item
-        if not (answer and answer["whole"]):
-            kept.update({key: t for key, t in prev["tickets"].items() if t["part"] == part})
+    kept = {key: t for key, t in prev["tickets"].items() if t["part"] not in answers or not answers[t["part"]]["whole"]}
 
     over = {key for key, (_, item) in listed.items() if item["state"] in OVER}
     going = {one["key"] for _, item in listed.values() for one in (item, *(item.get("needs") or ()))
@@ -205,7 +218,7 @@ def write(answers, now):
     last = state["groom_prompt"]
     bare = sum(1 for key, t in up_now(tickets).items() if not t["groomed"] and key not in paused)
     if not bare:
-        state["groom_prompt"] = last and {**last, "shown_until": last["at"]}   # `at` still holds the next one back
+        state["groom_prompt"] = _gone(state)
     elif (groomed < GROOMED_MIN or lulled) and not (last and now - epoch(last["at"]) < PROMPT_EVERY):
         state["groom_prompt"] = {"at": iso(now), "not_groomed": bare, "shown_until": iso(now + PROMPT_SHOWN)}
     store.save(store.ITEMS(), state)

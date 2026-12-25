@@ -48,6 +48,14 @@ def factory(load, world, monkeypatch):
         monkeypatch.setitem(sys.modules, name, stand_in)
     items = load("items")
 
+    other = world.config / "parts/ticket-files/part.toml"
+    other.parent.mkdir(parents=True)
+    other.write_text('contract = 1\nabout = "More"\n[read]\nrun = ["true"]\ngives = ["items"]\nkey = "DOC-[0-9]+"\n')
+
+    def on(*names):
+        world.settings(user=f"version = 1\n[on]\nparts = {json.dumps(names)}\n")
+    on("linear", "ticket-files")
+
     def write(answers, order=(), at=world.now):
         store.USER().parent.mkdir(exist_ok=True)
         store.USER().write_text("## Focus order\n\n" + "".join(f"- {line}\n" for line in order))
@@ -67,7 +75,7 @@ def factory(load, world, monkeypatch):
         items.main(list(args))
         return capsys.readouterr().out.strip()
 
-    return SimpleNamespace(items=items, store=store, ship=ship, read=read, write=write, cli=cli, off=off,
+    return SimpleNamespace(items=items, store=store, ship=ship, read=read, write=write, cli=cli, off=off, on=on,
                            watched=watched)
 
 
@@ -178,10 +186,34 @@ def test_a_landed_item_holds_up_nobody_and_stays_until_it_is_done(factory):
 def test_a_failed_read_leaves_the_items_of_its_part_and_no_others(factory):
     files = {"items": [item("DOC-1", when=None)], "whole": True}
     factory.write({"linear": {"items": MINE, "whole": True}, "ticket-files": files})
-    state, _ = factory.write({"linear": None, "ticket-files": {"items": [item("DOC-2", when=None)], "whole": True}})
+    state, _ = factory.write({"ticket-files": {"items": [item("DOC-2", when=None)], "whole": True}})
     assert sorted(state["tickets"]) == ["DOC-2", "EX-1", "EX-2"]
-    state, _ = factory.write({"ticket-files": files})   # `linear` is not used any more
-    assert sorted(state["tickets"]) == ["DOC-1"]
+
+
+def test_the_items_of_a_part_that_is_switched_off_are_gone_at_once(factory, world):
+    factory.write({"linear": {"items": [*MINE, item("EX-51")], "whole": True}})
+    assert factory.items.read()["groom_prompt"]
+    factory.on("ticket-files")
+    state = factory.items.load(world.now)
+    assert (state["tickets"], state["pool"], factory.items.asks(state, world.now)) == ({}, [], {})
+    assert factory.items.known() == {}
+
+
+def test_a_part_that_is_switched_on_again_has_its_items_with_the_next_read(factory):
+    factory.read(MINE)
+    factory.on("ticket-files")
+    factory.write({"ticket-files": {"items": [item("DOC-1")], "whole": True}})
+    factory.on("linear", "ticket-files")
+    assert sorted(factory.read(MINE)[0]["tickets"]) == ["DOC-1", "EX-1", "EX-2"]
+
+
+@pytest.mark.parametrize("line", ["parts = [", 'parts = ["liner", "ticket-files"]'])
+def test_a_mistake_in_the_settings_takes_no_items_away(factory, world, line):
+    """While it stands, nobody can say which parts are off."""
+    factory.read(MINE)
+    world.settings(user=f"version = 1\n[on]\n{line}\n")
+    state, _ = factory.write({"ticket-files": {"items": [item("DOC-1")], "whole": True}})
+    assert sorted(state["tickets"]) == ["DOC-1", "EX-1", "EX-2"]
 
 
 def test_what_a_half_answer_leaves_out_stays(factory):
@@ -193,7 +225,7 @@ def test_what_a_half_answer_leaves_out_stays(factory):
 
 def test_what_a_failed_read_left_is_blocked_by_nothing_that_is_done_now(factory):
     factory.write({"linear": {"items": [item("EX-1", needs=[("DOC-1", "open")])], "whole": True}})
-    state, _ = factory.write({"linear": None, "ticket-files": {"items": [item("DOC-1", state="done")], "whole": True}})
+    state, _ = factory.write({"ticket-files": {"items": [item("DOC-1", state="done")], "whole": True}})
     assert state["tickets"]["EX-1"]["blocked_by"] == []
 
 
@@ -202,7 +234,7 @@ def test_tags_go_by_a_fresh_read_only_names_by_any(factory, world):
     factory.write({"linear": {"items": MINE, "whole": True}, "ticket-files": {"items": [item("DOC-1")], "whole": True}})
     assert factory.items.load(late) and factory.items.load(late + 1) is None
     # One part answers, the other has not for more than two hours.
-    factory.write({"linear": None, "ticket-files": {"items": [item("DOC-1")], "whole": True}}, at=late + 1)
+    factory.write({"ticket-files": {"items": [item("DOC-1")], "whole": True}}, at=late + 1)
     assert sorted(factory.items.load(late + 1)["tickets"]) == ["DOC-1", "EX-1", "EX-2"]
     reads = {"linear": {"read": now, "error": "signed out"}, "ticket-files": {"read": late + 1}}
     factory.store.save(factory.store.READS(), {"parts": reads})

@@ -17,7 +17,8 @@ def desk(load, world, monkeypatch, capsys):
     time.tzset()
     pauses, items, store, ship = load("pauses"), load("items"), load("store"), load("ship")
     monkeypatch.setattr(pauses, "time", SimpleNamespace(time=lambda: world.now))
-    store.save(store.ITEMS(), {**items.BEFORE, "tickets": {"EX-1": {}, "EX-2": {}}})
+    world.settings(user='version = 1\n[on]\nparts = ["linear"]\n')
+    store.save(store.ITEMS(), {**items.BEFORE, "tickets": {key: {"part": "linear"} for key in ("EX-1", "EX-2")}})
     store.save(store.WATCH(), {name: {"url": f"https://github.com/octocat/{name.replace('#', '/pull/')}"}
                                for name in ("hello#7", "notes#9")})
 

@@ -60,7 +60,7 @@ def f(load, world, monkeypatch, tmp_path, capsys):
         return capsys.readouterr().out.removesuffix("\n")
 
     def items(**tickets):
-        store.save(store.ITEMS(), {"done": ["EX-5"], "tickets": {
+        store.save(store.ITEMS(), {**load("items").BEFORE, "done": ["EX-5"], "tickets": {
             key.replace("_", "-"): {**TICKET, **over} for key, over in tickets.items()}})
 
     world.settings(user=USER)

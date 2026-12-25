@@ -19,7 +19,8 @@ for the open pull requests (PRs) in place of the watcher's last look, and ends w
 has not said.
 
 What a part gives is saved as soon as it has finished: its items by items.py, the reviews by review_queue.py, the rest
-in reads.json. A part that fails keeps what its last good read gave, and never stops another.
+in reads.json. A part that fails keeps what its last good read gave, and never stops another. What a part gave goes
+when the part is taken off, but not while nobody can say which parts are on (parts.counts).
 
   {"parts": {"linear": {"read": <time of the last good read>, "error": <why the newest one failed, while it does>,
                         "said", "keep": <as the part gave them>, "left_out": {"EX-12": <what is wrong with it>}}},
@@ -154,22 +155,22 @@ def save(got, mine, now):
         except Exception as e:
             failed.update(dict.fromkeys(whose, (f"{e}" if isinstance(e, (ValueError, ship.Fail)) else repr(e))[:300]))
     if lists := {name: answer for name, answer in good.items() if "items" in answer}:
-        # None: a part that failed, or that has not finished yet. Its items stay; those of a part that is off go.
-        hand(lists, items.write, {**dict.fromkeys(mine.parts), **lists}, now)
+        hand(lists, items.write, lists, now)
     for name, answer in good.items():
         if "reviews" in answer:
             listed = hand([name], review_queue.ingest, answer["reviews"], now)
             said[name] = "; ".join(filter(None, (said[name], listed)))
 
     state = store.load(store.READS())   # now, not before the parts ran: another session may have read meanwhile
-    read = {name: one for name, one in state.get("parts", {}).items() if name in mine.parts}
+    counts = parts.counts(mine)
+    read = {name: one for name, one in state.get("parts", {}).items() if counts(name)}
     read |= {name: {**read.get(name, {"read": None}), "error": failed[name]} if name in failed else
              {"read": now, "said": said[name], "keep": got[name]["keep"], "left_out": got[name]["left_out"]}
              for name in got}
     new = {name: answer for name, answer in good.items() if name not in failed}
     replaced = {name for name, answer in new.items() if answer["whole"]}
     signals = {i: one for i, one in state.get("signals", {}).items()
-               if one["part"] in mine.parts and one["part"] not in replaced}
+               if counts(one["part"]) and one["part"] not in replaced}
     signals |= {f"{name} {one['id']}": {**one, "part": name} for name, answer in new.items()
                 for one in answer.get("signals", ())}
     store.save(store.READS(), {"parts": read, "signals": signals})
@@ -195,11 +196,11 @@ def due(now, awake):
             more = f" and {len(left) - 3} more" if len(left) > 3 else ""
             out[f"left out {name} {' '.join(left)}"] = f"left out of the items of {name}: {some}{more}"
     prs = {pr["url"] for pr in store.load(store.WATCH()).values()}
-    repos = {names.PULL.match(url)[1] for url in prs}
+    repos, counts = {names.PULL.match(url)[1] for url in prs}, parts.counts(mine)
     for i, one in state.get("signals", {}).items():
         its = one.get("prs", ())
-        if one["kind"] != "words" or its and prs.isdisjoint(its):   # `asked` is the user's own request
-            continue
+        if one["kind"] != "words" or not counts(one["part"]) or its and prs.isdisjoint(its):
+            continue   # `asked` is the user's own request
         who = one.get("by", {}).get("name", "someone")
         words = f'{who}: "{one["text"][:160]}"' if "text" in one else f"{who} wrote there"
         where = (f"reply about {', '.join(names.ref(url, repos) for url in its)}" if its else

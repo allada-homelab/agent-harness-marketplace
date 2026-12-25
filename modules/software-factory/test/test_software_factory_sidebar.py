@@ -62,9 +62,10 @@ class Board:
         self.people()
         self.prs()
 
-    def settings(self, parts=(), more=""):
+    def settings(self, parts=("my-list",), more=""):
         self.world.settings(user=f"version = 1\n{more}\n[on]\nparts = {json.dumps(parts)}\n")
-        for name, gives in {"my-list": '["items"]', "my-chat": '["reviews"]', "their-chat": '["reviews"]'}.items():
+        for name, gives in {"my-list": '["items"]', "other-list": '["items"]', "my-chat": '["reviews"]',
+                            "their-chat": '["reviews"]'}.items():
             folder = self.world.config / "parts" / name
             folder.mkdir(parents=True, exist_ok=True)
             (folder / "part.toml").write_text(
@@ -366,6 +367,7 @@ def test_a_watcher_that_stopped_comes_first(busy):
 
 
 def test_no_files_at_all_is_only_the_watchers_row(board):
+    board.settings(parts=[])
     board.store.WATCH().unlink()
     watcher = {"key": "PR watcher", "title": "", "what": "has not run: no PR rows", "why": "", "age": "", "url": ""}
     assert board() == {
@@ -665,6 +667,7 @@ def test_old_reads_give_no_tags_but_the_users_own(tags):
 
 
 def test_one_part_that_is_not_read_any_more_costs_only_its_items(tags):
+    tags.settings(parts=["my-list", "other-list"])
     records = {**tags.records, "EX_13": picked(part="other-list"), "EX_20": item(part="other-list")}
     tags.items(suggested=["EX-20", "EX-21"], **records)
     tags.store.save(tags.store.READS(), {"parts": {"other-list": {"read": NOW - 3 * HOUR}, "my-list": {"read": NOW}}})
@@ -676,7 +679,6 @@ def test_one_part_that_is_not_read_any_more_costs_only_its_items(tags):
 
 def test_before_the_first_read_the_tags_are_missing_only_where_a_list_is_on(tags):
     tags.store.ITEMS().unlink()
-    assert "tagsNote" not in tags()
     tags.settings(parts=["my-chat"])
     assert "tagsNote" not in tags()
     tags.settings(parts=["my-list"])

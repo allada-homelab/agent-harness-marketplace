@@ -87,6 +87,14 @@ def wrong(settings):
     return out
 
 
+def counts(settings):
+    """A test for the name of a part: whether what it gave counts. That of a part that is off does not. While a mistake
+    in the settings is about everything, or `parts` has a name that no part has, nobody can say which parts are off: so
+    that of every part does."""
+    unsure = any(mistake.repos is None for mistake in settings.mistakes) or not {*settings.parts} <= {*part_folders()}
+    return lambda name: unsure or name in settings.parts
+
+
 def _on(settings):
     """(the Part, [what is wrong with it]) for each that is on."""
     there = part_folders()

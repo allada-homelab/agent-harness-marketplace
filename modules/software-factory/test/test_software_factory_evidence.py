@@ -14,7 +14,7 @@ def link(number, repo="octocat/hello"):
 
 @pytest.fixture
 def evidence(load, world):
-    world.settings(user=f'version = 1\nclones = ["{world.tmp}/code/*"]\n')
+    world.settings(user=f'version = 1\nclones = ["{world.tmp}/code/*"]\n[on]\nparts = ["linear"]\n')
     return load("evidence")
 
 
@@ -83,8 +83,9 @@ def row(evidence, world, capsys):
 def listed(load, evidence):
     """listed("EX-700"): a part listed these items."""
     def save(*keys):
-        ticket = {"prs": [], "repo_path": None, "closes": None}
-        load("store").save(load("store").ITEMS(), {"tickets": {key: ticket for key in keys}, "done": []})
+        ticket = {"part": "linear", "prs": [], "repo_path": None, "closes": None}
+        tickets = {key: ticket for key in keys}
+        load("store").save(load("store").ITEMS(), {**load("items").BEFORE, "tickets": tickets})
     return save
 
 

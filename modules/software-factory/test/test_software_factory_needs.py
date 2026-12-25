@@ -43,8 +43,8 @@ def needs(load, world, monkeypatch, capsys):
     clone = world.tmp / "code/hello/.git/config"
     clone.parent.mkdir(parents=True)
     clone.write_text('[remote "origin"]\n\turl = git@github.com:octocat/hello.git\n')
-    world.settings(user=f'version = 1\nclones = ["{world.tmp}/code/*"]\n')
-    ticket = {"url": "", "part": "tracker", "prs": [], "repo": None, "repo_path": None, "closes": None, "due": None,
+    world.settings(user=f'version = 1\nclones = ["{world.tmp}/code/*"]\n[on]\nparts = ["linear"]\n')
+    ticket = {"url": "", "part": "linear", "prs": [], "repo": None, "repo_path": None, "closes": None, "due": None,
               "priority": 0, "mine": True, "trusted": True, "state": "open", "status": "Todo", "done": False,
               "landed": False, "groomed": True, "picked": True, "needs_input": False, "needs": [], "blocked_by": [],
               "group": None, "cycle": None}
@@ -53,7 +53,7 @@ def needs(load, world, monkeypatch, capsys):
         key: {**ticket, "title": title} for key, title in
         (("EX-6", "Page size"), ("EX-7", "The tracker's title of seven"), ("EX-8", "Retry a failed import"),
          ("EX-9", "Rotate the key"))}})
-    store.save(store.READS(), {"parts": {"tracker": {"read": world.now}}})
+    store.save(store.READS(), {"parts": {"linear": {"read": world.now}}})
     store.save(store.WATCH(), {
         "hello#1": pull(1, "api: keep the healthy tools", "you", step="merge", action="approved and green: merge"),
         "hello#2": pull(2, "fix(chat): drop empty lines", "you", True, "draft", "a finished draft", ["EX-8"]),

@@ -348,6 +348,24 @@ def test_a_part_that_can_not_run_keeps_its_items_and_one_that_is_off_loses_them(
     assert [*desk.saved()["parts"]] == ["files"]
 
 
+def test_what_a_part_gave_is_said_no_more_once_it_is_off(desk):
+    desk.posts = {**desk.posts, "signals": [reply(1, 1)]}
+    desk.drive()
+    desk.on("tracker")
+    assert desk.due() == {}
+
+
+@pytest.mark.parametrize("text", ["version = 1\n[on\n", 'version = 1\n[on]\nparts = ["trakcer", "chat"]\n'])
+def test_a_slip_in_the_settings_takes_nothing_away(desk, world, text):
+    desk.tickets = [[ticket("EX-1", said=[{"id": "c1", "kind": "words", "key": "EX-1"}])], []]
+    desk.drive()
+    kept = desk.saved()["parts"]["tracker"]
+    world.settings(user=text)
+    desk.drive(at=5 * MINUTE)
+    assert desk.saved()["parts"]["tracker"] == kept and "tracker c1" in desk.saved()["signals"]
+    assert sorted(desk.items.read()["tickets"]) == ["EX-1", "EX-7"]
+
+
 def test_a_part_that_takes_longer_keeps_its_items_until_it_has_finished(desk):
     desk.drive()
     desk.part("files", TRACKER, """print('{"items": [], "signals": [], "whole": true}')""")

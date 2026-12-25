@@ -65,6 +65,7 @@ def desk(load, world, pr, monkeypatch, capsys):
     the other sources answer, an exception when they fail. `then`: {seconds of waiting: what happens then}."""
     monkeypatch.setenv("TZ", "UTC")
     time.tzset()
+    world.settings(account='version = 1\n[on]\nparts = ["linear"]\n')
     before = signal.getsignal(signal.SIGUSR1)
     scripts = SimpleNamespace(**{name: load(name) for name in (
         "watch", "my_prs", "store", "items", "reads", "review_queue", "live", "sidebar", "workers", "ship", "quiet")})
@@ -159,7 +160,7 @@ def desk(load, world, pr, monkeypatch, capsys):
 
     def listed(**items):
         s.store.save(s.store.ITEMS(), {**s.items.BEFORE, "tickets": {
-            key.replace("_", "-"): {"blocked_by": [], **item} for key, item in items.items()}})
+            key.replace("_", "-"): {"part": "linear", "blocked_by": [], **item} for key, item in items.items()}})
     d.typed, d.user, d.paused, d.listed = typed, user, paused, listed
     yield d
     signal.signal(signal.SIGUSR1, before)

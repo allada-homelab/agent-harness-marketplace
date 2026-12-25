@@ -36,6 +36,7 @@ def item(state="open", word="Todo", priority=0, group=NOW_IS, needs=(), **over):
 def board(load, world, monkeypatch, capsys):
     """board({"EX-1": item()}, node(7)): the lines of the board with these items and open pull requests."""
     part = SimpleNamespace(name="linear", toml={"read": {"gives": ["items"], "key": "[A-Z]+-[0-9]+"}})
+    world.settings(user='version = 1\n[on]\nparts = ["linear"]\n')
     chat = SimpleNamespace(name="slack", toml={"read": {"gives": ["signals"]}})
     monkeypatch.setattr(load("parts"), "active", lambda setup: [part, chat])
     monkeypatch.setenv("SWITCHBOARD_HOME", str(world.tmp))
@@ -193,7 +194,7 @@ def test_without_items_it_is_the_table_of_pull_requests(board, node):
 # --- what the settings leave out
 
 def test_pull_requests_that_the_settings_hide_or_leave_alone(board, node):
-    board.settings(user='version = 1\n[on]\nhide = ["octocat/old"]\nleave = ["octocat/notes"]\n')
+    board.settings(user='version = 1\n[on]\nhide = ["octocat/old"]\nleave = ["octocat/notes"]\nparts = ["linear"]\n')
     lines = board.draw({"EX-1": item("started", "Doing")}, node(7, "octocat/old", body="Fixes EX-1"),
                        node(8, "octocat/notes"))
     assert cells(lines, "EX-1")[4] == "" and "old#7" not in "\n".join(lines)
