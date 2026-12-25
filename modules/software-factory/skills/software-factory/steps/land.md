@@ -3,7 +3,8 @@
 **The merge is the user's.** An approved, green PR gets one notification, as `tell` says. One that is stacked on another
 waits for it: "merge hello#6 first".
 
-**Before it.** When the row says `review what changed since the last dual review`, code differs from what the last
+**Before it.** What `before_merge` above says is the user's to do, after the approval. A merge that `deploys` something
+needs their yes to that deploy as well. When the row says `review what changed since the last dual review`, code differs from what the last
 finished review read. That shows only once a PR is approved and green, nothing earlier waits for it, and the user may
 merge without it. Run `/dual-agent-pr-review <PR url>` in the PR's worktree, and treat what it finds as `check` says. A
 fix changes the code, so the row comes back once; a rebase, a merge of the default branch, docs and tests don't bring it

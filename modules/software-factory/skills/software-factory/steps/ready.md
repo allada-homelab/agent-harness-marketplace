@@ -1,6 +1,6 @@
 # ready: show a finished draft, and ask for the approval
 
-When its checks are green, or only a person's checks are left:
+When its checks are green, those of `must_run` among them, or only those of `person_checks` are left:
 
 1. Run `software-factory packet` in its worktree: it collects the proof, and refuses while something is missing. Have
    fixed what it names, and run it again; never write it by hand.

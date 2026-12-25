@@ -8,7 +8,7 @@ With the draft open, make each of these true. Each needs an answer in your last 
   it. One that this branch had before counts, also when it was rebased since and the changed lines are the same. When
   they are not, it needs a new one.
 - [ ] **Everything it found, each red check and each open review thread is fixed in one pass,** or declined with the
-  proof.
+  proof. A check that `person_checks` or `not_ci` above names is the user's: name it in your last message.
 - [ ] **`.local-dev/ship/dispositions.md` answers each finding of that review.** First line: `run: <folder of the run>`,
   since every run counts its findings from 1. Then a line for each finding (`CC-1`, `CX-2`, …): `<id> | fixed <sha>` or
   `<id> | declined | <reason>`. The commit named is newer than the reviewed one; after a rebase, write the new ones in.
@@ -16,7 +16,7 @@ With the draft open, make each of these true. Each needs an answer in your last 
 - [ ] **Each review thread has its answer,** and so does each comment or review text that a person wrote on the PR. It
   starts with `Fixed in <sha>` or `Not acting: <reason, with the commit or PR it points to>`; a person gets it as a
   comment on the PR that names them with `@`. A thread that GitHub calls outdated, or whose last comment is by the PR's
-  author, needs none.
+  author or an account under `no_reply`, needs none.
 - [ ] **You tried the change as the person who uses it does,** once, after what the review found is fixed and pushed, if
   it changes code that runs. Do what they do, and the case it fixes, on the surface it ships on. Write it to
   `.local-dev/pr-<number>-e2e/results.md` in the repo's main checkout: the PR as `hello#7`, the full sha of its newest

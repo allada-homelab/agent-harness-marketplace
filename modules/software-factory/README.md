@@ -1,8 +1,14 @@
 # software-factory
 
 It shows all your open pull requests in one list, with what each one still lacks. You answer once, such as "merge 1-4", and
-the ones you picked land. What is special about a repo, an account or a computer stands in a settings file of yours, and you
-change that by saying what you want.
+the ones you picked land.
+
+It also takes your tickets from an idea to a running change, when you ask for that: a ticket is studied, you pick an approach,
+a Claude Code session of its own builds it, and the work comes back to you only where it needs you. See
+[The factory](#the-factory).
+
+What is special about a repo, an account or a computer stands in a settings file of yours, and you change that by saying what
+you want.
 
 ## What you need
 
@@ -13,6 +19,8 @@ change that by saying what you want.
   `gh`; `gh auth switch` changes that.
 - To land: the [pr-flow](../pr-flow/README.md) plugin from the same marketplace, 0.7.0 or newer, and `git`. You need no clone of
   the repo. Without pr-flow you still get the list, and merge on GitHub yourself.
+- For the factory: the [switchboard](../switchboard/README.md) plugin, which tells Claude Code sessions on one computer apart,
+  and pr-flow. With [dual-agent-pr-review](../dual-agent-pr-review/README.md) it also has changes reviewed before you see them.
 
 ## Install
 
@@ -22,6 +30,7 @@ In Claude Code:
 /plugin marketplace add allada-homelab/agent-harness-marketplace
 /plugin install software-factory@agent-harness-marketplace
 /plugin install pr-flow@agent-harness-marketplace
+/plugin install switchboard@agent-harness-marketplace
 ```
 
 When something doesn't work, ask Claude to run `software-factory check`: it says what is missing and what to do about it.
@@ -75,6 +84,32 @@ Claude Code asks before it runs a command you haven't allowed. In its permission
 lands. With that last one, no session asks again before it lands what your yes covers. `Bash(software-factory *)` allows all
 three; in version 0.1.0, which could not land, it allowed only reading.
 
+## The factory
+
+Say `/software-factory:software-factory` and name a ticket or a pull request, or ask "what needs me?". That session then keeps
+the work moving until you close it; a new one goes on where it was, because all it knows lies in files.
+
+| Stage | Who | |
+|---|---|---|
+| study | an agent | it reads the code, compares approaches, tries the best one and has it attacked |
+| pick | you | which approach |
+| build | a worker, a Claude Code session of its own | a draft pull request, reviewed, tested and tried for real |
+| approve | you | the draft, with its proofs beside it |
+| ask, review | the factory, then your coworkers | only where your repos have that |
+| land | you | the merge, and each deploy by itself |
+| live, close | the factory | it says when the change runs, and closes the ticket |
+
+Each stage can be left out for a group of repos, and has its own page of words, to which you add your own.
+
+- `/software-factory-sidebar` opens a pane beside the chat with everything that waits for you.
+- `software-factory board` is all of it as a table, `software-factory needs` only what waits for you.
+- It never merges, deploys, asks people for a review or writes to them without your yes. A guard in each worker keeps it from
+  doing so in your place.
+
+**Your tickets and chats** come from parts. `linear` and `slack` are here, and read through the connectors of claude.ai. For
+another tracker or chat, Claude can write a part of your own: [parts/README.md](parts/README.md) says how. Without one the
+factory works on pull requests and on what you ask for in words.
+
 ## Settings
 
 You need none to start. To change something, say it: `/software-factory:settings merging the blog repo deploys it`.
@@ -83,10 +118,17 @@ You need none to start. To change something, say it: `/software-factory:settings
 |---|---|
 | `[groups]` | Names for sets of repos, such as personal and work |
 | `[on]` | Which groups are listed (`groups`), whose pull requests are shown but left alone (`leave`), and which ones are not shown (`hide`) |
-| `[repo."octocat/hello"]` | What holds in one repo, or in all that fit a pattern: checks that must have passed (`must_run`), what counts as an approval (`approved_by`), what a merge deploys (`deploys`), when you want a review of your own first (`review`), and more |
+| `[repo."octocat/hello"]` | What holds in one repo, or in all that fit a pattern: checks that must have passed (`must_run`), what counts as an approval (`approved_by`), what a merge deploys (`deploys`), when you want a review of your own first (`review`), who is asked for one (`ask`), what knows when a change runs (`live`), and more |
+| `clones` | Where the clones of your repos are, for the workers |
+| `[on]` `parts`, `[part.linear]` | Which parts are on, and what each has to know, such as your team or a channel |
+| `[steps]` | Which stages are left out for a group of repos |
+| `[[alone]]` | What may happen without asking you, each with the sentence in which you allowed it. Without any, everything waits for your yes |
 
 `software-factory settings` prints all of them with their meaning, default, an example and the value they have now. They stand in
 `~/.config/software-factory/`: `user.toml` for all your computers, `account.toml` for your user account on this one, which wins.
+
+**Your own words for a stage** go into `words/<all, or a group>/<step>.md` there, such as `words/all/check.md`. A line that starts
+with `- [ ] ` in the words for `build`, `open` or `check` is one that every worker has to answer: done, or skipped and why.
 
 ## What it never does
 

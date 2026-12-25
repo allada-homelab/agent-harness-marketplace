@@ -1,7 +1,7 @@
 # ask: ask people for a review, and answer them
 
-**Ask only when the PR is done:** out of draft, green but for the approval, and no open thread, a bot's neither. Before
-that neither post, nor tell the user to ask somebody; with open threads it goes to a worker first. Then make the one
+**Ask only when the PR is done:** out of draft, green but for the approval (`approved_by` above says what counts as one,
+and the text of the check `owed_by` who still owes it), and no open thread, a bot's neither. Before that neither post, nor tell the user to ask somebody; with open threads it goes to a worker first. Then make the one
 request that the approval of the draft allowed, in the place and the form given below: look for it first, since the user
 may have posted it, and never repeat it. Nothing below says where: ask the user.
 
