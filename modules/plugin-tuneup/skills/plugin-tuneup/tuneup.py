@@ -419,10 +419,11 @@ def begins(command, name):
     """Whether a shell command starts a run of this skill on the plugin. `set` and `finish` do not tell: the user's session records
     decisions and merges with them in the middle of other work."""
     loops = {}   # {"$p": the words of `for p in ...`}
+    own = {m[1] for m in re.finditer(r"""([\w-]+)\s*(?:\(\))?\s*\{[^}]*?\b(?:plugin-tuneup|tuneup\.py)["']?\s+"?\$[@*]""", command)}   # `T() { tuneup.py "$@"; }`
     for words in programs(command):
         if words[0] == "for" and words[2:3] == ["in"]:
             loops[f"${words[1]}"] = loops[f"${{{words[1]}}}"] = words[3:]
-        elif re.search(r"(?:^|/)(?:plugin-tuneup|tuneup\.py)$", words[0]) and words[1:2] == ["begin"]:
+        elif (words[0] in own or re.search(r"(?:^|/)(?:plugin-tuneup|tuneup\.py)$", words[0])) and words[1:2] == ["begin"]:
             if any(re.fullmatch(rf"{re.escape(name)}(?:[@:/].*)?", w) for word in words[2:] for w in loops.get(word, [word])):
                 return True
     return False
