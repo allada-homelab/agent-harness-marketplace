@@ -16,14 +16,17 @@ from settings import fits, load, scope
 
 SEARCH = """query($q:String!,$endCursor:String){search(query:$q,type:ISSUE,first:100,after:$endCursor){
 pageInfo{hasNextPage endCursor} nodes{... on PullRequest{FIELDS}}}}"""
+# How PRs may land on the default branch: what the repo allows, and the rules that GitHub shows without admin rights.
+LANDING = """mergeCommitAllowed defaultBranchRef{name refUpdateRule{requiresLinearHistory}
+    rules(first:100){nodes{type parameters{... on PullRequestParameters{allowedMergeMethods}}}}}"""
 # One search each, side by side: GitHub gives up on a question after ten seconds. For 75 PRs each of these takes it five
 # to seven, and all of it in two searches eight. A search counts as if it found a hundred PRs with all that is asked of
-# each: these take 1, 2 and 26 of the 5,000 points that GitHub gives an hour. With 50 threads the last one takes 56.
+# each: these take 2, 2 and 26 of the 5,000 points that GitHub gives an hour. With 50 threads the last one takes 56.
 PARTS = (
     """url number title state isDraft body createdAt headRefName baseRefName headRefOid isCrossRepository
     additions deletions mergeable mergeStateStatus reviewDecision labels(first:100){nodes{name}}
-    baseRepository{nameWithOwner viewerPermission mergeCommitAllowed defaultBranchRef{name}
-    marker:object(expression:"HEAD:.agents/deploys-on-merge"){... on Blob{text}}}""",
+    baseRepository{nameWithOwner viewerPermission LANDING
+    marker:object(expression:"HEAD:.agents/deploys-on-merge"){... on Blob{text}}}""".replace("LANDING", LANDING),
     """url commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100){pageInfo{hasNextPage endCursor}
     nodes{CHECK}}}}}}""".replace("CHECK", ship.CHECK),
     """url files(first:100){totalCount nodes{path additions deletions changeType}}

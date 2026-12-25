@@ -199,7 +199,8 @@ class Hub:
             "labels": {"nodes": []}, "reviews": {"nodes": []}, "comments": {"nodes": pr["comments"]},
             "baseRepository": {"nameWithOwner": self.name, "viewerPermission": "ADMIN", "marker": None,
                                "mergeCommitAllowed": "merge" in self.st["methods"],
-                               "defaultBranchRef": {"name": self.st["default"]}},
+                               "defaultBranchRef": {"name": self.st["default"], "refUpdateRule": None,
+                                                    "rules": {"nodes": []}}},
             "reviewThreads": {"pageInfo": {"hasNextPage": False}, "nodes": pr["threads"]},
             "files": {"totalCount": len(changed),
                       "nodes": [{"path": path, "additions": 1, "deletions": 0} for path in changed]},
@@ -357,6 +358,11 @@ def graphql(root, given):
             pr = hub.st["prs"][given["n"]]
         return {"data": {"repository": {"pullRequest": {
             "state": pr["state"], "isInMergeQueue": pr["queued"], "mergeQueueEntry": None, "autoMergeRequest": None}}}}
+    if "allowedMergeMethods" in query:   # pr-flow's: here no branch has rules of its own
+        with Hub(root, f"{given['o']}/{given['r']}") as hub:
+            allowed = {f"{method}{'Merge' if method != 'merge' else 'Commit'}Allowed": method in hub.st["methods"]
+                       for method in ("merge", "squash", "rebase")}
+        return {"data": {"repository": {**allowed, "ref": None}}}
     if "history(first:10)" in query:
         return {"data": {"repository": {"ref": {"target": {"history": {"nodes": []}}}}}}
     raise AssertionError(f"the stand-in does not know this question: {query}")
@@ -412,10 +418,7 @@ def program(root, args):
         raise Refused("unknown command")
     if args[:2] == ["repo", "view"]:
         with Hub(root, args[2]) as hub:
-            if "--jq" in args:
-                return hub.st["default"]
-            return {f"{method}{'Merge' if method != 'merge' else 'Commit'}Allowed": method in hub.st["methods"]
-                    for method in ("merge", "squash", "rebase")}
+            return hub.st["default"]
     if args[:2] == ["run", "view"]:
         return ""
     if args[:2] == ["pr", "list"]:

@@ -136,8 +136,9 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
      A check that GitHub itself failed (an API rate limit, an outage) is rerun
      once by `watch` when nothing else failed; a failing test never is, so find its
      cause and do not rerun it.
-   - `conflict` (11): the PR conflicts with its base, or the repo merges by rebase only and
-     GitHub cannot rebase the branch. Run the `pr-flow sync` command the output names, then resolve
+   - `conflict` (11): the PR conflicts with its base, the repo merges by rebase only and
+     GitHub cannot rebase the branch, or the base branch takes no merge method that the
+     repo allows. Run the `pr-flow sync` command the output names, then resolve
      what it stops at; when it names none, report what it says and stop. When it asks where a
      commit belongs and this task does not tell you, ask the user. `sync` merges the base in
      and pushes. With `--rebase` it rebases the branch and the user's PRs stacked above it, and force-pushes them with a

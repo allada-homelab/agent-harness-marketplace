@@ -316,10 +316,22 @@ def still_open(known):
     return {url: pr for url, pr in known.items() if pr["state"] == "OPEN"}
 
 
+def takes_merge_commits(repo):
+    """Whether the repo allows merge commits and no rule of its default branch forbids them. A rule that GitHub does not
+    show stops pr-flow later."""
+    branch = repo["defaultBranchRef"]
+    rules = (branch["rules"] or {"nodes": []})["nodes"]
+    linear = (branch["refUpdateRule"] or {}).get("requiresLinearHistory") or any(
+        rule["type"] == "REQUIRED_LINEAR_HISTORY" for rule in rules)
+    limits = [some for rule in rules if (some := (rule["parameters"] or {}).get("allowedMergeMethods"))]
+    return repo["mergeCommitAllowed"] and not linear and all("MERGE" in some for some in limits)
+
+
 def joined(prs, now, its):
     """Those of one repo's `prs` that land together: joined in one branch and checked once. `prs` is as a note has
     them, lower ones first, and `now` what GitHub says of each. Not one whose newest commit is another than the agreed
-    one, and none where the repo takes no merge commits or a person clears each PR: nobody has cleared a joined one."""
+    one, and none where the default branch takes no merge commits or a person clears each PR: nobody has cleared a
+    joined one."""
     there, fit = {url for url, pr in now.items() if pr["state"] == "MERGED"}, []
     for one in prs:
         if not there.issuperset(one["after"]):
@@ -332,7 +344,7 @@ def joined(prs, now, its):
     by_a_person = its["approved_by"] != "github" or its["person_checks"] or its["before_merge"]
     those = [now[one["url"]] for one in fit]
     if (len(fit) < 2 or by_a_person or any(pr["reviewDecision"] for pr in those)
-            or not those[0]["baseRepository"]["mergeCommitAllowed"]):
+            or not takes_merge_commits(those[0]["baseRepository"])):
         return []
     return fit
 

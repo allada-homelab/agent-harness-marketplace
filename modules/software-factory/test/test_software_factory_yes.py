@@ -1051,6 +1051,24 @@ def test_several_of_a_repo_are_joined_unless_each_needs_more_than_a_check(desk, 
     assert change == {} or "octocat/hello: hello#7, then hello#8\n" in desk.text
 
 
+def rules(*those):
+    return {"rules": {"nodes": [{"type": kind, "parameters": given} for kind, given in those]}}
+
+
+@pytest.mark.parametrize("branch, together", [
+    (rules(("PULL_REQUEST", {"allowedMergeMethods": ["SQUASH"]})), False),
+    (rules(("REQUIRED_LINEAR_HISTORY", None)), False),
+    ({"refUpdateRule": {"requiresLinearHistory": True}}, False),
+    (rules(("PULL_REQUEST", {"allowedMergeMethods": ["MERGE", "SQUASH"]}), ("REQUIRED_STATUS_CHECKS", {})), True)],
+    ids=["squash only", "a linear history", "a linear history, protected", "merge commits among others"])
+def test_the_default_branch_too_has_to_take_merge_commits(desk, branch, together):
+    three(desk)
+    for pr in desk.github.values():
+        pr["baseRepository"]["defaultBranchRef"].update(branch)
+    desk.say("1-2")
+    assert ("hello#7 and hello#8 joined, checked once" in desk.text) == together
+
+
 def test_every_yes_is_noted(desk):
     first, second, third = three(desk)
     desk.push(second, commit("b1" * 20))
