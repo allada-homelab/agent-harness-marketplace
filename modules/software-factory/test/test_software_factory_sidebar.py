@@ -305,6 +305,15 @@ def test_an_ask_is_not_about_the_item_that_its_link_leads_to(board):
     assert where(out, "EX-1") == ["focus"] and where(out, "EX-9") == ["agents"]
 
 
+def test_a_gap_beside_a_pr_is_an_ask_of_its_own_until_it_is_answered(board):
+    gap = "Gap beside hello#7: renaming a file has the same mistake. this PR / new PR / item"
+    board.user(f"## Waiting on you\n\n- {gap} | https://github.com/octocat/hello/pull/7 (since 2026-12-24)\n")
+    board.prs(hello_7=pr(7, say=REVIEW))
+    assert [row["what"] for row in board()["focus"]] == [gap] and keys(board()["waiting"]) == ["hello#7"]
+    board.prs()   # merged
+    assert [row["what"] for row in board()["focus"]] == [gap]
+
+
 def test_a_question_of_a_worker_is_an_ask_and_a_result_being_checked_is_work(board):
     board.items(EX_1=picked(), EX_2=picked(), EX_3=item())
     board.user("## Focus order\n\n- EX-1 lint\n- EX-2 key rotation\n- EX-3 ramp\n\n## Waiting on you\n\n"
