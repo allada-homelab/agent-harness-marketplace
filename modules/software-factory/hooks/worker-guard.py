@@ -153,6 +153,8 @@ def calls(line):
 
 def refused(line, start):
     """Why this shell command may not run in a worker's session, or "". `start`: the folder it runs in."""
+    if re.search(r"/write-key\b", line):   # the token with which the main session writes to a tracker
+        return ISSUE
     folder, outside = start, []
     for name, args in calls(line):
         plain = [w for w, before in zip(args, ["", *args]) if w[:1] != "-" and before not in VALUED]
