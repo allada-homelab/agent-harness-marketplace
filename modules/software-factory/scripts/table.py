@@ -116,7 +116,8 @@ SETTINGS = (
         REPOS,
         None,
         '[groups]\npersonal = ["octocat/*"]\nwork = ["example/*", "octocat/day-job"]',
-        "Take out a repo, or its whole group, and its pull requests disappear from the list, unless no group is left.",
+        "Take out a repo, or its whole group, and its pull requests disappear from the list, unless no group is left. "
+        "Put in a repo, and the steps that [steps] leaves out for this group are left out there too.",
         some_of(is_repo)),
     Setting(
         "[on] groups",
@@ -178,9 +179,10 @@ SETTINGS = (
     Setting(
         "[[alone]] do",
         "What may happen without asking you. Each [[alone]] heading with its lines is one rule, and there may be "
-        "several. What no rule names waits for your yes. Whatever a rule says, so does a pull request that is a draft, "
-        "deploys, asks you something, lacks a review its repo wants, goes into another branch than the default one, "
-        "brings another one along, is still being worked on, or changes these settings.",
+        "several. What no rule names waits for your yes. Whatever a rule says, so does the merge of a pull request "
+        "that is a draft, deploys, asks you something, lacks a review its repo wants, goes into another branch than "
+        "the default one, brings another one along, or changes these settings, and so does work on one that somebody "
+        "is at work on. A rule for \"repair\" also covers a draft, and one that deploys.",
         'one of "land" (merge a pull request of yours that is approved and green; not in use yet, so it still asks), '
         '"repair" (mend one of yours that you never named: a failed check, a conflict, a review thread in which only '
         'bots wrote), "ask" (repeat in the chat an approval you gave on GitHub), "file" (create a ticket for something '
@@ -217,7 +219,7 @@ SETTINGS = (
         None,
         '[[alone]]\ndo = "land"\nrepos = ["octocat/notes"]\n'
         'said = "my notes merge once they are green, unless a change deletes one"',
-        "",
+        "Take out an exception or a condition, and what it held back happens without asking you.",
         is_text),
     Setting(
         "[repo.*] must_run",
@@ -421,20 +423,20 @@ def text(settings, repo=None):
     if repo and (not is_repo(repo) or "*" in repo):
         return f"{repo} is not the name of a repo: write owner/name, such as octocat/hello"
     paths = {file: folder() / file for file in FILES}
-    facts_of = {f"parts/{name}/repos.toml": path / "repos.toml" for name, path in part_folders().items()}
-    link = {file: _link(path) for file, path in (paths | facts_of).items()}
+    facts_of = {f"parts/{name}/repos.toml": path / "repos.toml" for name, path in part_folders().items()
+                if (path / "repos.toml").exists()}
     mistakes = parts.mistakes(settings)
     if repo:
         mistakes = about(repo, mistakes)
-        blocks = ["\n".join(_repo(repo, settings, facts.held(repo, settings)[0], link))]
+        blocks = ["\n".join(_repo(repo, settings, facts.held(repo, settings)[0]))]
     else:
-        blocks = [HOW, *("\n".join(_setting(s, _now(s, settings, link))) for s in SETTINGS),
+        blocks = [HOW, *("\n".join(_setting(s, _now(s, settings))) for s in SETTINGS),
                   "\n".join(_words(settings)), "\n".join(_parts(settings))]
     if mistakes:
         blocks.append("\n".join(["Mistakes, to be mended. Until then nothing happens without asking you: in the repos "
                                  "that one names, or in all when it names none.", *(f"- {m.text}" for m in mistakes)]))
-    places = [f"{file}: {path}{link[file]}{'' if os.path.exists(path) else ' (not there yet)'}"
-              for file, path in paths.items()]
+    places = [f"{file}: {path}{_link(path)}{'' if os.path.exists(path) else ' (not there yet)'}"
+              for file, path in (paths | facts_of).items()]
     return "\n\n".join([*blocks, "\n".join(["The files:", *places])])
 
 
@@ -468,24 +470,24 @@ def _setting(s, now):
     yield "  Now: " + ("\n       ".join(now) or "not set")
 
 
-def _now(s, settings, link):
+def _now(s, settings):
     """The lines about a setting that count today, each with its file, the weakest first."""
     heading, _, word = s.name.rpartition(" ")
     if heading == "[repo.*]":
-        return [f"[repo.{toml(repo)}] {line(word, facts[word])}   {file}{link[file]}"
+        return [f"[repo.{toml(repo)}] {line(word, facts[word])}   {file}"
                 for file, tables in settings.tables for repo, facts in tables.items()
                 if word in facts and s.ok(facts[word])]
     if heading == "[[alone]]":
-        return [f"{line(word, value)}   rule {rule.n} of {rule.file}{link[rule.file]}" for rule in settings.alone
+        return [f"{line(word, value)}   rule {rule.n} of {rule.file}" for rule in settings.alone
                 if (value := getattr(rule, word))]
     if heading == "[part.*]":
-        return [f"[part.{name}] {line(key, value)}   {file}{link[file]}" for file, head, name, its in settings.lines
+        return [f"[part.{name}] {line(key, value)}   {file}" for file, head, name, its in settings.lines
                 if head == heading for key, value in its.items()]
-    return [f"{line(key, value)}   {file}{link[file]}" for file, head, key, value in settings.lines
+    return [f"{line(key, value)}   {file}" for file, head, key, value in settings.lines
             if head == heading and word in (key, "<name>")]
 
 
-def _repo(repo, settings, held, link):
+def _repo(repo, settings, held):
     from settings import fits
     groups = [f"{name} ({'on' if name in settings.on else 'off'})" for name, repos in settings.groups.items()
               if fits(repo, repos)]
@@ -504,14 +506,13 @@ def _repo(repo, settings, held, link):
     for rule in alone:
         only = f", when nothing but {', '.join(rule.only)} changes" if rule.only else ""
         lead = "Not in use yet, so it still asks you" if rule.do == "land" else "Without asking you"
-        yield (f"{lead}: {rule.do}{only}, because you said {toml(rule.said)}   rule {rule.n} of "
-               f"{rule.file}{link[rule.file]}")
+        yield f"{lead}: {rule.do}{only}, because you said {toml(rule.said)}   rule {rule.n} of {rule.file}"
     if all(rule.do == "land" for rule in alone):
         yield "Without asking you: nothing"
     for word, s in under("[repo.*]").items():
         if word in held:
             value, file, name = held[word]
-            yield f"{line(word, value)}   {file}{link[file]}, [repo.{toml(name)}]"
+            yield f"{line(word, value)}   {file}, [repo.{toml(name)}]"
         else:
             yield f"{line(word, s.default)}   the default" if s.default else f"{word}: not set"
     yield "If the repo itself has a file .agents/deploys-on-merge, that counts and not the line `deploys`."

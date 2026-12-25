@@ -546,7 +546,7 @@ def test_any_value_a_file_can_hold_gets_a_yes_or_a_no(table, value):
 
 def test_each_setting_says_what_its_change_lets_through(table):
     silent = {setting.name for setting in table.SETTINGS if not setting.loosens}
-    assert silent == {"version", "clones", "[[alone]] said", "[repo.*] start_ci", "[repo.*] person_checks"}
+    assert silent == {"version", "clones", "[repo.*] start_ci", "[repo.*] person_checks"}
     hide = next(setting for setting in table.SETTINGS if setting.name == "[on] hide")
     assert hide.loosens.startswith("Add an entry") and "disappear" in hide.loosens
 
@@ -581,15 +581,17 @@ must_run = ["test"]
     (world.config / "account.toml").symlink_to(real)
     text = table.text(read(user=USER))
     assert block(text, "version").endswith(
-        f"Now: version = 1   user.toml\n       version = 1   account.toml, a link to {real}")
+        "Now: version = 1   user.toml\n       version = 1   account.toml")
     assert block(text, "[groups] <name>").endswith(
         'Now: personal = ["octocat/*"]   user.toml\n       work = ["example/*"]   user.toml')
     assert block(text, "[on] leave").endswith(
-        f'Now: leave = ["(my-bot)", "octocat/notes"]   user.toml\n       leave = []   account.toml, a link to {real}')
+        'Now: leave = ["(my-bot)", "octocat/notes"]   user.toml\n       leave = []   account.toml')
     assert block(text, "[repo.*] must_run").endswith(
-        f'Now: [repo."octocat/*"] must_run = ["test"]   account.toml, a link to {real}\n'
-        f'       [repo."octocat/hello"] must_run = ["lint"]   account.toml, a link to {real}')
-    assert f"account.toml: {world.config}/account.toml, a link to {real}\n" in text + "\n"
+        'Now: [repo."octocat/*"] must_run = ["test"]   account.toml\n'
+        '       [repo."octocat/hello"] must_run = ["lint"]   account.toml')
+    for shown in (text, table.text(read(user=USER), "octocat/hello")):   # once: a longer print is cut for Claude
+        assert f"account.toml: {world.config}/account.toml, a link to {real}\n" in shown + "\n"
+        assert shown.count(str(real)) == 1
     assert "Mistakes" not in text
 
 
@@ -657,6 +659,7 @@ channel = "C0EXAMPLE"
     assert block(text, "[part.*] <name>").endswith('Now: [part.slack] channel = "C0EXAMPLE"   account.toml')
     assert block(text, "[repo.*] live").endswith(
         'Now: [repo."octocat/blog"] live = "my-deploys"   parts/my-deploys/repos.toml')
+    assert f"parts/my-deploys/repos.toml: {folder}/repos.toml" in text.splitlines()
     assert f"  Now: {check}\n" in block(text, "words/<name>/<step>.md")
     assert all(f"\n    {step}: {what}\n" in text for step, what in table.STEPS.items())
     assert f"- my-deploys (on): Deploys of the blog. Its folder: {folder}\n" in text
