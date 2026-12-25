@@ -145,6 +145,15 @@ def test_evidence_counts_uses_and_failures_per_version(machine):
     assert "run demo for me" in out
 
 
+def test_evidence_counts_every_command_of_a_call(machine):
+    machine.session("s", call("1", ago(days=1), command=f"demo go && demo stop; {machine.demo}/skills/other/x.sh; demo go"),
+                    result("1", ago(days=1), "Exit code 1\nwent\nx.sh: no such part"))
+    out = machine("evidence", "demo")
+    assert "1 uses in 1 sessions" in out and "uses: demo go 2, demo stop 1, other/x.sh 1" in out, out
+    assert "demo go + demo stop + other/x.sh: Exit code 1: x.sh: no such part" in out, out
+    assert "uses: other/x.sh 1 " in machine("evidence", "demo/other")
+
+
 def test_evidence_does_not_take_a_call_that_never_ran_for_a_failure(machine):
     said = ["PreToolUse:Bash hook error: [command hook 2]: other-guard: no sleep here", "The user doesn't want to proceed with this tool use.",
             "Permission for this action was denied", 'Working directory "/x" no longer exists, so this command was not run.']

@@ -533,7 +533,7 @@ def scan(job):
             continue
         typed = SLASH.match(words)
         if typed and ours(typed[1]):   # no tool call is written for it
-            calls[row.get("uuid")] = {"when": when, "what": typed[1], "version": version, "error": None, "scheduled": who == "schedule"}
+            calls[row.get("uuid")] = {"when": when, "what": [typed[1]], "version": version, "error": None, "scheduled": who == "schedule"}
             args = re.search(r"<command-args>(.*?)</command-args>", words, re.S)
             words = f"/{typed[1]} {args[1] if args else ''}"
         elif typed:   # a command of something else, such as /clear, says nothing about this one
@@ -554,16 +554,16 @@ def scan(job):
                 skill = str(given.get("skill") or given.get("subagent_type") or "")
                 seen["tuning"] |= "tuneup" in command and bool(re.search(rf"\b(?:begin|add|set|finish) [\"']?{re.escape(name)}(?![\w-])", command))
                 if ours(skill):
-                    what = skill
-                elif mine := next((what for _, of, what in ran(command, installed_at, theirs) if not part or of == part), None):
-                    what = mine
+                    what = [skill]
+                elif mine := [what for _, of, what in ran(command, installed_at, theirs) if not part or of == part]:
+                    what = mine   # one call can run several
                 elif block.get("name", "").startswith(f"mcp__plugin_{name}_"):
-                    what = block["name"]
+                    what = [block["name"]]
                 else:
                     if instead and (m := instead.search(command or block.get("name", ""))):
                         by_hand[block["id"]] = (when, m[0])
                     continue
-                named = versioned.search(what.split()[0])   # one that is run by its path can be another version than the session's
+                named = versioned.search(what[0].split()[0])   # one that is run by its path can be another version than the session's
                 calls[block["id"]] = {"when": when, "what": what, "version": named[1] if named else version, "error": None,
                                       "shell": bool(command)}
                 used = True
@@ -593,11 +593,11 @@ def alike(text):
     return re.sub(r"\d+", "N", re.sub(r"(?<!\w)~?/[\w.~-]\S*|[\w.@-]+/[\w.@-]+/\S*", "<path>", " ".join(text.split())))
 
 
-def reason(error, command):
-    """The line of a failure that says what went wrong: the command's own, else the first that sounds like it."""
+def reason(error, commands):
+    """The line of a failure that says what went wrong: one of the commands' own, else the first that sounds like it."""
     lines = [x.strip() for x in error.splitlines() if x.strip()]
     code = lines.pop(0) + ": " if lines and lines[0].startswith("Exit code") else ""
-    own = [x for x in lines if x.startswith(f"{command}:")]
+    own = [x for x in lines if x.startswith(tuple(f"{c}:" for c in commands))]
     bad = [x for x in lines if re.search(r"(?i)error|fail|refus|denied|blocked|not |cannot|invalid|usage:", x)]
     return code + alike((own or bad or lines[-1:] or [""])[0])[:140]
 
@@ -674,12 +674,13 @@ def evidence(target, since, excluded, projects, instead=None):
             per.items(), key=lambda v: ([int(x) for x in re.findall(r"\d+", v[0])], not v[0].startswith("before"))):
         print(f"  {version}: {uses}, {failures}, {acts}, {len(sessions)}")
     if calls:
-        print("\nuses: " + ", ".join(f"{what} {n}" for what, n in Counter(short(c["what"]) for _, _, c in calls).most_common(20)))
+        print("\nuses: " + ", ".join(f"{what} {n}" for what, n in Counter(short(what) for _, _, c in calls for what in c["what"]).most_common(20))
+              + "   (one call that runs several counts for each)")
     failed, stopped, acted, then = defaultdict(list), defaultdict(list), defaultdict(list), defaultdict(list)
     for _, place, c in calls:
         if error := c["error"] or c.get("stopped"):
-            what = short(c["what"])
-            (failed if c["error"] else stopped)[f"{what}: {reason(error, what.split()[0].rsplit('/', 1)[-1])}"].append((c["when"], place))
+            what = list(dict.fromkeys(map(short, c["what"])))
+            (failed if c["error"] else stopped)[f"{' + '.join(what)}: {reason(error, [w.split()[0].rsplit('/', 1)[-1] for w in what])}"].append((c["when"], place))
     for _, place, h in hooks:
         what = f"{h['did']}: {alike(h['text'])[:140]}"
         acted[what].append((h["when"], place))
