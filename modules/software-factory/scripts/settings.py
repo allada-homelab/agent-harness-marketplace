@@ -78,6 +78,11 @@ def fits(repo, patterns):
     return any(fnmatchcase(repo.lower(), pattern.lower()) for pattern in patterns)
 
 
+def about(repo, mistakes):
+    """Those of these mistakes that are about `repo`, or about everything."""
+    return [m for m in mistakes if m.repos is None or fits(repo, m.repos)]
+
+
 def scope(patterns):
     """These repos for a GitHub search; "" for every repo. A search doesn't know the start of a name, so such a pattern
     takes in all of its owner."""

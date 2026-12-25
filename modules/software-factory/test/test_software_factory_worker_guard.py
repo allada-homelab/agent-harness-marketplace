@@ -9,6 +9,7 @@ import pytest
 GUARD = Path(__file__).resolve().parent.parent / "hooks" / "worker-guard.py"
 HELD = {"mcp__claude_ai_Example__": ["ListIssues"]}
 MERGE, READY, ISSUE = "never merges", "out of draft", "never writes to a tracker"
+REVIEW, JUDGE = "never asks people for a review", "never closes a pull request and never writes a review"
 PUSH, SESSION = "never pushes to the default branch", "another Claude session"
 
 
@@ -56,7 +57,15 @@ def clone(tmp_path):
     ("pr-flow -C ../hello watch --merge-if-only .wiki/", MERGE),
     ("gh pr ready 7", READY),
     ("gh api graphql -f query='mutation{markPullRequestReadyForReview(input:{}){clientMutationId}}'", READY),
+    ("gh pr create --draft --title 'Say hello' --reviewer mona", REVIEW),
+    ("gh pr edit 7 --add-reviewer mona", REVIEW),
+    ("gh api repos/octocat/hello/pulls/7/requested_reviewers -f 'reviewers[]=mona'", REVIEW),
+    ("gh api graphql -f query='mutation{requestReviews(input:{}){clientMutationId}}'", REVIEW),
+    ("gh pr close 7", JUDGE),
+    ("gh pr review 7 --approve", JUDGE),
     ("gh issue create --title 'Say hello'", ISSUE),
+    ("gh api repos/octocat/hello/issues -f title='Say hello'", ISSUE),
+    ("gh api --method=PATCH repos/octocat/hello/issues/12 -f state=closed", ISSUE),
     ("gh issue -R octocat/hello close 12", ISSUE),
     ("gh issue comment 12 --body done", ISSUE),
     ("claude --bg 'go on'", SESSION),
@@ -67,6 +76,7 @@ def clone(tmp_path):
     ("software-factory start EX-12 'Say hello' brief.md", SESSION),
     ("software-factory tell EX-12 more.md", SESSION),
     ("software-factory workers rm EX-12", SESSION),
+    ("software-factory workers tell EX-12 more.md", SESSION),
     ("git push origin main", PUSH),
     ("git push --force-with-lease origin +HEAD:refs/heads/main", PUSH),
     ("git push --all origin", PUSH),
@@ -75,6 +85,17 @@ def clone(tmp_path):
 def test_what_is_the_main_sessions_part_is_refused_with_its_reason(ask, command, why):
     code, said = ask(command)
     assert code == 2 and why in said and "Nothing ran. Don't do it another way" in said
+
+
+@pytest.mark.parametrize("line", [
+    "gh pr create --title 'Say hello' --body-file body.md",
+    "gh pr new --fill",
+    "pr-flow -C ../hello-feat open --title 'Say hello' --body-file body.md",
+])
+def test_a_pull_request_opens_only_as_a_draft(ask, line):
+    code, said = ask(line)
+    assert code == 2 and "add `--draft`" in said and "another way" not in said
+    assert ask(f"{line} --draft") == (0, "")
 
 
 @pytest.mark.parametrize("line", [
@@ -99,6 +120,8 @@ def test_what_is_the_main_sessions_part_is_refused_with_its_reason(ask, command,
     "bash -lc 'cd ../hello && gh pr merge 7'",
     "eval 'gh pr merge 7'",
     "bash <<'EOF'\ngh pr merge 7\nEOF",
+    "cat <<'EOF' | sudo /bin/sh -s\ngh pr merge 7\nEOF",
+    "devc exec . -- gh pr merge 7",
     "gh pr comment 7 --body \"$(cat <<EOF\nI ran `gh pr merge 7`\nEOF\n)\"",   # no quotes around EOF: the shell runs it
     "git commit -F - <<'EOF'\nit's done\nEOF\ngh pr merge 7",
     "cat <<A <<-'B'\none \"\nA\n\ttwo\n\tB\ngh pr merge 7",
@@ -112,6 +135,7 @@ def test_a_merge_is_seen_wherever_the_shell_would_run_it(ask, line):
     "git commit -m \"Refuse it; gh pr merge 7 is not for a worker\"",
     "git commit -m \"$(cat <<'EOF'\nRefuse \"some\"\n\ngh pr merge 7\nit's `gh issue close 12`\nEOF\n)\"",
     "cat > land.sh <<'EOF'\ngh pr merge 7\nEOF",
+    "git commit -m 'Run it with bash too' -F - <<'EOF'\ngh pr merge 7\nEOF",
     "cat <<-EOF > notes.md\n\tgh pr merge 7\n\tEOF",
     "echo gh pr merge 7",
     "rg 'gh pr merge' hooks # gh pr merge 7",
@@ -119,6 +143,12 @@ def test_a_merge_is_seen_wherever_the_shell_would_run_it(ask, line):
     "gh pr edit 7 --add-label merge",
     "gh pr comment 7 --body 'ready to merge'",
     "gh api repos/octocat/hello/pulls/7/comments --jq '.[].body'",
+    "gh api repos/octocat/hello/pulls/7/merge",   # a question: has it landed?
+    "gh api repos/octocat/hello/pulls/7/comments/3/replies -f body='Fixed, see octocat/hello/issues/12'",
+    "gh api repos/octocat/hello/issues/7/comments -f body='Fixed in a7a7'",
+    "gh api graphql -f query='mutation{addPullRequestReviewThreadReply(input:{}){clientMutationId}}'",
+    "gh pr edit 7 --remove-reviewer mona",
+    "gh pr merge --help",
     "gh api graphql -f query='query{viewer{login}}'",
     "gh issue view 12",
     "gh issue list --search 'close'",
@@ -148,6 +178,14 @@ def test_a_push_without_a_name_goes_where_the_folder_stands(ask, clone):
     assert ask(f"cd {work} && git push", cwd=clone) == ask(f"git -C {work} push", cwd=clone) == (0, "")
     assert ask("cd ../hello-feat && git push", cwd=clone) == ask("cd \"$WORK\" && git push", cwd=clone) == (0, "")
     assert PUSH in ask(f"cd {clone} && git push", cwd=work)[1]
+    # What `cd` does in a shell of its own ends with it.
+    assert ask(f"(cd {clone} && git status); git push", cwd=work) == (0, "")
+    assert PUSH in ask(f"(cd {work} && git status); git push", cwd=clone)[1]
+
+
+def test_the_default_branch_is_known_also_where_the_folder_is_a_variable(ask, clone):
+    assert PUSH in ask("cd \"$WORK\" && git push origin trunk", cwd=clone)[1]
+    assert PUSH in ask("git -C $WORK push origin HEAD:trunk", cwd=clone)[1]
 
 
 def test_of_a_connector_that_a_part_reads_only_the_reading_tools_work(ask):

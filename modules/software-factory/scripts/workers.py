@@ -21,6 +21,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import time
@@ -66,7 +67,7 @@ def workers():
     """The workers' rows of `claude agents --json`, each with its `key` and what `last` reads."""
     return [{**row, "key": row["name"].removeprefix(NAME), **last(row["sessionId"])}
             for row in json.loads(claude("agents", "--json", "--all"))
-            if row["kind"] == "background" and (row.get("name") or "").startswith(NAME)]
+            if row["kind"] == "background" and re.fullmatch(rf"{NAME}\S+", row.get("name") or "")]
 
 
 def last(session):
@@ -175,9 +176,9 @@ def start(key, title, brief):
         raise ship.Fail(f"{clone} is no folder: the brief's `Repo:` line has to name the clone of {repo}")
     title = " ".join(title.split())
     is_pr = re.fullmatch(names.PULL_NAME, key) and key not in store.load(store.ITEMS()).get("tickets", {})
-    about = f"--pr https://github.com/{repo}/pull/{key.rpartition('#')[2]}" if is_pr else f"--item {key}"
+    about = f"--pr https://github.com/{repo}/pull/{key.rpartition('#')[2]}" if is_pr else f"--item {shlex.quote(key)}"
     claim = tools.claim(f"{'pr' if is_pr else 'ticket'}:{key}", f"factory: 3 build · {title}")
-    first = FIRST.format(about=f"--repo {repo} {about}", claim=claim)
+    first = FIRST.format(about=f"--repo {shlex.quote(repo)} {about}", claim=claim)
     prompt = "\n\n".join((LEAD.format(key=key, title=title), first, brief))
     return begun(claude("--bg", "--name", NAME + key, "--model", "opus", "--settings", own_settings(), prompt,
                         cwd=clone))
@@ -185,8 +186,12 @@ def start(key, title, brief):
 
 def own_settings():
     """What a worker's session has beside the user's settings: the guard, and no worktree, since it makes its own."""
-    held = {}
-    for part in parts.active(settings.load()):
+    held, mine = {}, settings.load()
+    # A connector is held for the parts that are on, so nobody may be wrong about which are.
+    if wrong := [m.text for m in (*(m for m in mine.mistakes if not m.lands), *parts.wrong(mine)) if m.repos is None]:
+        raise ship.Fail("no worker starts while a mistake in your settings may leave out what it must not touch: "
+                        f"{wrong[0]}")
+    for part in parts.active(mine):
         for connector, reads in part.toml.get("read", {}).get("calls", {}).items():
             # As Claude Code names a connector's tools: mcp__claude_ai_Example__ListIssues.
             held.setdefault(f"mcp__{re.sub(r'[^A-Za-z0-9_-]', '_', connector)}__", []).extend(reads)

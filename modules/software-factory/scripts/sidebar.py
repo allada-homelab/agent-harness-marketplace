@@ -64,6 +64,7 @@ import time
 from datetime import date, datetime, timedelta
 from glob import glob
 
+import facts
 import items
 import live
 import names
@@ -527,6 +528,10 @@ def current(now, state=None):
             first=True)
     if wrong := mistakes(text, order):
         ask(row(key="user.md", what="; ".join(wrong)), None, 0, first=True)
+    if unread := [*mine.mistakes, *facts.mistakes(mine), *parts.wrong(mine)]:
+        where = "" if any(m.repos is None for m in unread) else " in some repos"
+        ask(row(key="settings", what=f"nothing starts by itself{where} until this is mended: "
+                                     f"{'; '.join(m.text for m in unread)}"), None, 0, first=True)
     ended = {}
     for name, pause in sorted(paused_all.items()):
         if name not in active:
@@ -829,11 +834,11 @@ def current(now, state=None):
     taken = {name for name, claim in held.items() if claim["alive"]} | {line["key"] for line in later}
 
     def may_start(r, kind):
-        """Whether a worker takes this row by itself. The row of an item that has a PR has the
-        PR's key."""
+        """Whether a worker takes this row by itself. The row of an item that has a PR has the PR's key."""
         rec = tickets.get(r["key"])
         return bool(rec and r.get("tags") == START_TAGS[kind] and rec["state"] == "open" and rec["trusted"]
-                    and rec["mine"] is not False and r["key"] not in taken)
+                    and rec["mine"] is not False and r["key"] not in taken
+                    and not (settings.about(rec["repo"], unread) if rec["repo"] else unread))
 
     hushed, start = quiet.since(now, quiet.last_prompt()), {}
     for kind, stage in WORKER_STAGES.items():

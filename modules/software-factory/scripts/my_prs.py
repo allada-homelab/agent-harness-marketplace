@@ -35,6 +35,8 @@ PARTS = (
 )
 SESSION = re.compile(r"https://claude\.ai/code/(session_\w+)")
 GHOST = {"__typename": "User", "login": "ghost"}   # GitHub's name for an account that is gone
+CONFLICT = "conflicts with"
+UNSURE = "GitHub is still working out whether it can be merged"
 
 
 # Reading them
@@ -181,7 +183,7 @@ def told(names):
 def next_action(pr, facts):
     """The Action of the first line that fits."""
     if pr["mergeable"] == "CONFLICTING":
-        return Action("agent", f"conflicts with {pr['baseRefName']}")
+        return Action("agent", f"{CONFLICT} {pr['baseRefName']}")
     checks, failed, pending, missing = ship.checks(pr, facts)
     # These catch every state of the checks that is not green, so all that follows sees green CI.
     fixable = [c for c in failed if ship.aside(facts, c) is None]
@@ -253,7 +255,7 @@ def next_action(pr, facts):
             label = facts["approved_by"].partition(":")[2].replace("-", " ")
             return Action("others", f"waits for a review: {label}, but GitHub still wants an approval")
         if state == "UNKNOWN":
-            return Action("others", "GitHub is still working out whether it can be merged")
+            return Action("others", UNSURE)
         if state == "BEHIND":
             return Action("agent", f"GitHub wants the newest {pr['baseRefName']} in it first")
         return Action("you", f"GitHub does not let it merge ({state.lower()}): look at its page")

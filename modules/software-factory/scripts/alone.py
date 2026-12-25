@@ -5,7 +5,7 @@ import re
 from pathlib import PurePosixPath
 
 import parts
-from settings import fits, folder
+from settings import about, fits, folder
 
 SECTION = {"land": "merge", "repair": "fix"}   # where the list has the pull requests that a rule can be about
 ASKS = re.compile(r"^\W*Asks:", re.M | re.I)   # a line of a pull request's text that the user has to answer first
@@ -24,8 +24,8 @@ def may(do, what, settings, facts):
     about it counts here too; for the others anything with its `repo`. `facts` are those of that repo. The caller still
     has to see that nothing is paused, and Claude reads the sentence beside the change: it may hold an exception."""
     repo = what["repo"]
-    mistakes = [m for m in settings.mistakes if m.repos is None or fits(repo, m.repos)]
-    if mistakes or facts["wrong"] or parts.wrong(settings):   # nobody knows what that line should have said
+    # Nobody knows what a line with a mistake should have said.
+    if about(repo, settings.mistakes) or facts["wrong"] or parts.wrong(settings):
         return ""
     if do in SECTION and (what["section"] != SECTION[do] or what["at_work"]):
         return ""

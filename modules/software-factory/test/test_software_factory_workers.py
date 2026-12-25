@@ -56,7 +56,7 @@ def desk(load, world, monkeypatch, capsys):
     monkeypatch.setenv("PATH", f"{bin_}:/usr/bin:/bin")
     calls = {"claude.ai Example": ["ListIssues", "GetIssue"]}
     on = [SimpleNamespace(toml={"read": {"calls": calls}}), SimpleNamespace(toml={})]
-    monkeypatch.setitem(sys.modules, "parts", SimpleNamespace(active=lambda settings: on))
+    monkeypatch.setitem(sys.modules, "parts", SimpleNamespace(active=lambda settings: on, wrong=lambda settings: []))
     workers = load("workers")
     ship = load("ship")
     clone = world.tmp / "code" / "hello"
@@ -158,10 +158,21 @@ def test_without_a_part_that_reads_a_connector_the_guard_sees_shell_commands_onl
     assert json.loads(desk.ran("--bg")[7])["hooks"]["PreToolUse"][0]["matcher"] == "^Bash$"
 
 
+def test_nobody_starts_while_a_mistake_may_hide_which_connectors_are_read(desk):
+    desk.world.settings(user='version = 1\n[on]\nparts = "my-list"\n')
+    code, said = desk.run("start", "EX-12", "Say hello", desk.brief)
+    assert code == 1 and "no worker starts while a mistake in your settings" in said and not desk.ran("--bg")
+
+
+def test_a_key_is_quoted_in_the_first_commands(desk):
+    desk.run("start", "EX-1;ls", "Say hello", desk.brief)
+    assert "words build --repo octocat/hello --item 'EX-1;ls'\n" in desk.ran("--bg")[8]
+
+
 @pytest.mark.parametrize("key, tickets, claim, about", [
     ("hello#7", {}, "'pr:hello#7'", "--pr https://github.com/octocat/hello/pull/7"),
     ("octocat/hello#7", {}, "'pr:octocat/hello#7'", "--pr https://github.com/octocat/hello/pull/7"),
-    ("octocat/hello#12", {"octocat/hello#12": {}}, "'ticket:octocat/hello#12'", "--item octocat/hello#12"),
+    ("octocat/hello#12", {"octocat/hello#12": {}}, "'ticket:octocat/hello#12'", "--item 'octocat/hello#12'"),
 ])
 def test_a_pull_request_without_an_item_has_a_claim_and_words_of_its_own(desk, key, tickets, claim, about):
     desk.world.state.mkdir(exist_ok=True)
