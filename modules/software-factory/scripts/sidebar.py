@@ -467,6 +467,9 @@ def current(now, state=None):
     watched, prs = store.WATCH().exists(), store.load(store.WATCH())
     known, repos = {**every, **prs}, {names.PULL.match(pr["url"])[1] for pr in prs.values()}
     held, on_branch, sessions = claims(now, known, repos), tools.branches(now), tools.doing_sessions(now)
+    # A claim on an ask without an item is about its PR, as one on an item is.
+    prs = {key: {**pr, "tickets": [*dict.fromkeys([*pr["tickets"], *held.keys() & names.asks(pr["branch"])])]}
+           for key, pr in prs.items()}
     queue = review_queue.listed(mine) if store.REVIEWS().exists() else None
     # The repos that a PR without an owner in its name can be in.
     links = names.PULL.findall("\n".join([text, *(said for _, said, _ in sessions), *(queue or ())]))

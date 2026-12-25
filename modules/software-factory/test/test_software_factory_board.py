@@ -289,6 +289,11 @@ def test_the_session_at_work_stands_behind_whose_turn_it_is(board, node):
     assert cells(lines, "hello#7")[3] == "you · hello-1"
 
 
+def test_the_session_with_the_claim_on_an_ask_is_at_work_on_its_pull_request(board, node):
+    board.sessions(("hello-1", "main"), claims=[("ticket:dark-mode", "hello-1")])
+    assert cells(board.draw({}, node(7, headRefName="feat/dark-mode")), "hello#7")[3] == "you · hello-1"
+
+
 def test_a_session_in_another_repo_is_not_at_work_on_a_branch_of_that_name(board, node, clone):
     board.sessions(("notes-1", "dev"), folder=clone("octocat/notes"))
     lines = board.draw(None, node(7, headRefName="dev"), node(8, "octocat/notes", headRefName="dev"))

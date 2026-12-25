@@ -126,7 +126,8 @@ def text(now):
 
     def on(linked, key=""):
         """' · <session>' for the one at work on this item or these PRs, or ''."""
-        found = [claims.get(name) for name in (key, *(pr["ref"] for pr in linked))]
+        found = [claims.get(name) for name in (key, *(pr["ref"] for pr in linked),
+                                               *(ask for pr in linked for ask in names.asks(pr["headRefName"])))]
         found += [on_branch.get((pr["repo"].lower(), pr["headRefName"])) for pr in linked]
         return next((f" · {session}" for session in found if session), "")
 

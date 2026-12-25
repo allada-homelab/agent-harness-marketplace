@@ -102,10 +102,9 @@ def last(session):
 
 
 def on(key):
-    """The workers of an item, a pull request or an ask. `pr-flow start dark-mode` makes the branch `feat/dark-mode`,
-    and `fix-login` is `fix/login`."""
-    branch = store.load(store.WATCH()).get(key, {}).get("branch", "").replace("/", "-")
-    return [w for w in workers() if w["key"] in (key, branch, branch.removeprefix("feat-"))]
+    """The workers of an item, a pull request or an ask."""
+    branch = store.load(store.WATCH()).get(key, {}).get("branch", "")
+    return [w for w in workers() if w["key"] in (key, *names.asks(branch))]
 
 
 def the(key):

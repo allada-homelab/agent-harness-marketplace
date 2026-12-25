@@ -333,6 +333,16 @@ def test_a_claim_on_an_item_puts_its_pr_among_the_agents_in_the_claims_words(boa
     assert get(out["stalled"], "hello#58")["meta"] == "no agent on it" and everywhere(out) == ["hello#58"]
 
 
+@pytest.mark.parametrize("say", [DRAFT, RED])
+def test_a_claim_on_an_ask_without_an_item_puts_its_pr_among_the_agents(board, say):
+    board.prs(hello_8=pr(8, "", say, 20 * MIN, branch="feat/dark-mode"))
+    board.people([lease("ticket:dark-mode", "factory: 3 build · dark mode")])
+    out = board()
+    assert [of(row, "key", "title", "what", "who") for row in out["agents"]] == [
+        ("hello#8", "dark mode", "building", "hello-1")]
+    assert everywhere(out) == ["hello#8"]
+
+
 def test_the_first_of_two_claims_is_shown(board):
     board.prs(hello_7=pr(7, "EX-1", since=HOUR))
     for first, second in ((20, 10), (10, 20)):
