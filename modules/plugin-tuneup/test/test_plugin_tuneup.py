@@ -504,6 +504,17 @@ def test_the_second_run_starts_from_the_first(machine):
     assert "not comparable" in machine("measure", "demo", "failures", 1, "--how", "per day")
 
 
+def test_the_only_skill_of_a_plugin_has_the_ledger_of_the_plugin(machine):
+    machine.write(machine.cache / "helper/2.0.0/skills/help/SKILL.md", "---\nname: help\ndescription: helps\n---\n\nHi.\n")
+    machine("begin", "helper")
+    machine("add", "helper", "feature", "a table of all parts")
+    machine("set", "helper", "T1", "dropped", "--why", "no, too much")
+    (machine.state / "helper--help").mkdir()                            # a refused change leaves such a folder
+    assert "no, too much" in machine("begin", "helper:help")
+    (machine.state / "helper").rename(machine.state / "helper--help")   # one from an earlier version is still found
+    assert "no, too much" in machine("begin", "helper:help")
+
+
 def test_begin_goes_on_with_an_open_run(machine):
     machine("begin", "demo")
     assert "run 1, full, is still open" in machine("begin", "demo")

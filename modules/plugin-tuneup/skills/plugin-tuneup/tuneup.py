@@ -103,9 +103,12 @@ class Target:
         self.repo = " ".join(filter(None, [source.get("repo") or source.get("url") or source.get("path"),
                                            (entry.get("entryDeclarations") or {}).get("relativeSource")]))
         if self.part:
-            self.key = f"{self.name}/{self.part}"
             if self.part not in self.skills():
                 raise Fail(f"{whole} has no skill {self.part}; it has {', '.join(self.skills()) or 'none'}")
+            if len(self.skills()) == 1 and not (folder(f"{self.name}/{self.part}") / "ledger.json").exists():   # its only skill, as Claude Code names it
+                self.part = None
+            else:
+                self.key = f"{self.name}/{self.part}"
 
     def skills(self):
         """{name: its SKILL.md}; a folder that is one skill has it at the top"""
