@@ -4,7 +4,7 @@ or "build and land". `software-factory set`:
   set "<name>" EX-1 EX-2 …                 show what would happen, and the question to ask them. It starts nothing
   set "<name>" --said "<words>" [--land]   their yes to what this session was shown last under that name
   set "<name>" --end                       end it: nothing more starts or lands. What runs goes on
-  set                                      every set that goes on, item by item
+  set                                      every set that goes on, item by item, and those that ended in the last week
 
 sets.jsonl only grows, so that no write is lost. The newest line of a name says how that set stands:
 
@@ -20,6 +20,7 @@ import os
 import shlex
 import time
 from collections import Counter
+from datetime import datetime
 from pathlib import Path
 
 import evidence
@@ -77,7 +78,8 @@ def news(now):
     known = items.known()
     for one in live():
         if not left(one, known):
-            write({"at": now, "name": one["name"], "over": f"all {len(one['items'])} items are done"})
+            many = len(one["items"])
+            write({"at": now, "name": one["name"], "over": f"all {many} items are done" if many > 1 else "it is done"})
     return {f"over {name} {one['at']}": f'the set "{name}" is over: {one["over"]}' for name, one in every().items()
             if one.get("over") and now - one["at"] < rows.WEEK}
 
@@ -268,20 +270,39 @@ def end(name, now):
             "A landing that runs already goes on; `software-factory pause all` stops it"]
 
 
+def ended(now):
+    """[(the line with which a set began, the one with which it ended)] for the last week, the newest first."""
+    lines = store.SETS().read_text(encoding="utf-8").splitlines() if store.SETS().exists() else []
+    began = {line["name"]: line for line in map(json.loads, lines) if "items" in line}
+    over = sorted((one for one in every().values() if "over" in one), key=lambda one: one["at"], reverse=True)
+    return [(began[one["name"]], one) for one in over if now - one["at"] < rows.WEEK]
+
+
+def block(heading, said, its):
+    """How a set stands. `its`: (item, its title, its link, how it stands) for each."""
+    return ["", f"## {heading}", "", said, "", "| Item | What it is | Now |", "|---|---|---|",
+            *(f"| {f'[{key}]({url})' if url else key} | {rows.cell(title)} | {rows.cell(how)} |"
+              for key, title, url, how in its)]
+
+
 def progress(now):
-    """Every set that goes on, item by item."""
+    """Every set that goes on, item by item, then what became of those that ended lately."""
     import sidebar
 
-    lines = []
+    lines, known = [], items.known()
     for one in sidebar.current(now)["sets"]:
-        lines += [f"## {one['key']}: {one['what']}", "", one["detail"], "",
-                  "| Item | What it is | Now |", "|---|---|---|"]
-        for item in one["items"]:
-            key = f"[{item['key']}]({item['url']})" if item["url"] else item["key"]
-            how = f"{item['how']}: {item['what']}" if item["what"] else item["how"]
-            lines.append(f"| {key} | {rows.cell(item['title'])} | {rows.cell(how)} |")
-        lines.append("")
-    return lines or ["No set goes on."]
+        lines += block(f"{one['key']}: {one['what']}", one["detail"], [
+            (item["key"], item["title"], item["url"], f"{item['how']}: {item['what']}" if item["what"] else item["how"])
+            for item in one["items"]])
+    lines = lines[1:] or ["No set goes on."]
+    for one, end in ended(now):
+        about = {key: one["about"].get(key, {"title": "", "url": ""}) for key in one["items"]}
+        when = f"{datetime.fromtimestamp(end['at']):%m-%d %H:%M}"
+        lines += block(f"{one['name']}: {end['over'] or 'ended by the user'}, {when}",
+                       f'{answer(one)}: "{one["said"]}"',
+                       [(key, its["title"], its["url"], "done" if is_over(key, known, {}) else "not done")
+                        for key, its in about.items()])
+    return lines
 
 
 def main(argv):

@@ -30,4 +30,5 @@ that runs already goes on: stop its command when they mean that one too. "Stop e
 all`, which ends that and the running workers as well.
 
 **In the morning,** or whenever they ask, run `software-factory set`. For each set say in one reply what landed, what
-failed and why, what could not start, and what waits on them, with links. It ends by itself when nothing of it is left.
+failed and why, what could not start, and what waits on them, with links. It ends by itself when nothing of it is left,
+and is shown there for a week more.

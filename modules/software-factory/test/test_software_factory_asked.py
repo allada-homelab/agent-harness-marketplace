@@ -1,6 +1,7 @@
 """scripts/asked.py: what the user is shown before a set starts, that only their words start one, and how one ends. The
 items, claims and pull requests lie in the files of `Board`; whether an item may start is tested with the sidebar."""
 import json
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -287,7 +288,7 @@ def test_the_user_ends_it_and_what_runs_goes_on(desk):
     desk.board.set("notes", "EX-1")
     lines, _ = desk.run("notes", "--end")
     assert lines[0].startswith('"notes" has ended. Nothing more starts or lands for it.')
-    assert desk.asked.live() == [] and desk.run() == (["No set goes on."], "")
+    assert desk.asked.live() == [] and desk.run()[0][0] == "No set goes on."
     assert 'no set called "notes" goes on' in desk.run("notes", "--end")[1]
 
 
@@ -308,7 +309,30 @@ def test_it_goes_on_while_a_pull_request_of_a_landed_item_is_open(desk):
     assert desk.asked.news(NOW) == {} and desk.asked.going(NOW)
     assert table(desk.run()[0])[0][2].startswith("you: ")
     desk.board.prs()
-    assert not desk.asked.going(NOW) and "all 1 items are done" in str(desk.asked.news(NOW))
+    assert not desk.asked.going(NOW) and "it is done" in str(desk.asked.news(NOW))
+
+
+def test_one_that_ended_in_the_last_week_is_shown_with_what_became_of_it(desk):
+    desk.board.items(EX_1=picked(title="Read faster", url=URL), EX_2=picked(title="Write"))
+    for name, item_ in (("notes", "EX-1"), ("more", "EX-2")):
+        desk.run(name, item_)
+        desk.run(name, "--said", "go on, good night")
+    desk.board.items(done=["EX-1"], EX_2=picked(title="Write"))
+    desk.asked.news(NOW - 60)
+    desk.run("more", "--end")
+    lines, _ = desk.run()
+    assert [re.sub(r", [\d-]+ [\d:]+$", "", line) for line in lines] == [
+        "No set goes on.", "",
+        "## more: ended by the user", "", 'build: "go on, good night"', "",
+        "| Item | What it is | Now |", "|---|---|---|", "| EX-2 | Write | not done |", "",
+        "## notes: it is done", "", 'build: "go on, good night"', "",
+        "| Item | What it is | Now |", "|---|---|---|", f"| [EX-1]({URL}) | Read faster | done |"]
+
+
+def test_after_a_week_it_is_shown_no_more(desk):
+    desk.board.set("notes", "EX-1")
+    desk.asked.write({"at": NOW - 7 * DAY - 1, "name": "notes", "over": "it is done"})
+    assert desk.run()[0] == ["No set goes on."]
 
 
 def test_an_item_that_is_opened_again_does_not_bring_its_set_back(desk):
