@@ -412,6 +412,8 @@ def tail(one, rec, read):
         return "say go: it is assigned to someone else"
     if not rec["trusted"]:
         return "say go: someone outside your team wrote it"
+    if rec.get("rests"):
+        return "say go: one of its pull requests has merged"
     return "needs grooming" if items.tags(rec) == ["not groomed"] else READY
 
 
@@ -873,8 +875,8 @@ def current(now, state=None):
         """Whether a worker takes this row by itself. The row of an item that has a PR has the PR's key."""
         rec = tickets.get(r["key"])
         return bool(rec and r.get("tags") == START_TAGS[kind] and rec["state"] == "open" and rec["trusted"]
-                    and rec["mine"] is not False and mine.lists(rec["repo"]) and r["key"] not in taken
-                    and not reads.get(rec["part"], {}).get("error")
+                    and not rec.get("rests") and rec["mine"] is not False and mine.lists(rec["repo"])
+                    and r["key"] not in taken and not reads.get(rec["part"], {}).get("error")
                     and not (settings.about(rec["repo"], unread) if rec["repo"] else unread))
 
     hushed, start = quiet.since(now, quiet.last_prompt()), {}

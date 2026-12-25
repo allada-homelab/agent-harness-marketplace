@@ -756,15 +756,17 @@ def test_a_question_about_points_has_its_buttons(board):
 
 
 def test_what_an_item_of_the_order_says_when_nobody_is_on_it(board):
-    board.user("## Focus order\n\n" + "".join(f"- EX-{n} x\n" for n in range(1, 8)))
+    board.user("## Focus order\n\n" + "".join(f"- EX-{n} x\n" for n in range(1, 9)))
     board.items(EX_1=item(), EX_2=picked(state="started", status="In Progress"), EX_3=picked(),
                 EX_4=picked(blocked_by=["EX-9"]), EX_5=picked(mine=False), EX_6=picked(trusted=False),
-                EX_7=picked(state="landed", status="In Review", done=True, landed=True), EX_9=item(status="In Review"))
+                EX_7=picked(state="landed", status="In Review", done=True, landed=True), EX_8=picked(rests=True),
+                EX_9=item(status="In Review"))
     assert [of(row, "tags", "what") for row in board()["next"]] == [
         (["not groomed"], "needs grooming"), (["ready"], "in progress"), (["ready"], "ready to start"),
         (["blocked"], ""),
         (["ready"], "say go: it is assigned to someone else"),
-        (["ready"], "say go: someone outside your team wrote it"), (None, "merged: close it")]
+        (["ready"], "say go: someone outside your team wrote it"), (None, "merged: close it"),
+        (["ready"], "say go: one of its pull requests has merged")]
 
 
 def test_a_line_of_the_order_whose_items_are_all_done_is_no_row_and_no_date(board):
@@ -1263,7 +1265,7 @@ def test_each_free_place_takes_the_next_row_of_the_order(places):
     assert places()["start"]["build"] == [{"key": "EX-11", "title": "one"}]
 
 
-@pytest.mark.parametrize("more", [{"state": "started"}, {"trusted": False}, {"mine": False}])
+@pytest.mark.parametrize("more", [{"state": "started"}, {"trusted": False}, {"mine": False}, {"rests": True}])
 def test_no_worker_starts_by_itself_on_what_is_not_open_trusted_and_theirs(places, more):
     places.items(**{**ELIGIBLE, "EX_11": picked(**more)})
     assert places()["start"]["build"] == []

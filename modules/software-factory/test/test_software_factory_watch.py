@@ -378,6 +378,7 @@ def test_what_became_of_it_and_of_its_items(desk, over, says, over_items):
     items = desk.items.read()
     assert items["done"] == over_items
     assert items["tickets"]["EX-14"]["blocked_by"] == ([] if over_items else ["EX-12"])
+    assert items["tickets"]["EX-13"].get("rests", False) == (over["state"] == "MERGED")
 
 
 @pytest.fixture
