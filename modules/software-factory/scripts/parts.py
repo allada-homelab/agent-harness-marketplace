@@ -39,8 +39,9 @@ class Part(NamedTuple):
 # part.toml: each heading with its lines, as {word: (what may stand there, in words, and as a check)}
 
 def is_pattern(v):
+    """Whether names.py can look for it: within a larger pattern, and it never fits an empty word."""
     try:
-        return table.is_text(v) and bool(re.compile(v))
+        return table.is_text(v) and bool(re.compile(v)) and not names.candidates("", [v])
     except re.error:
         return False
 
@@ -62,7 +63,8 @@ TOML = {
                   table.some_of(lambda v: v in ("items", "signals", "reviews"))),
         "calls": ('for each connector its tools that only read, such as {"Example Connector" = ["ListIssues"]}',
                   is_calls),
-        "key": (r"a regular expression in '…' that fits the keys of its items, such as '[A-Z]+-\d+'", is_pattern),
+        "key": (r"a regular expression in '…' that fits the keys of its items, such as '[A-Z]+-\d+'. It has "
+                "no flags at its start: write (?i:…) for (?i)…", is_pattern),
         "closes": ('a line with {key} in it, such as "Fixes {key}"', lambda v: table.is_text(v) and "{key}" in v)},
     "live": {"run": RUN},
 }
@@ -271,8 +273,9 @@ def _round(part, what, ask):
                 raise ship.Fail(f"its {SPEAKS[what]} names no call and gives no answer either")
             return {"calls": calls}
         return _finished(part, what, said)
-    except ship.Fail as e:
-        return {"error": str(e)[:400]}
+    except Exception as e:   # whatever a part gives, it stops no other
+        why = str(e) if isinstance(e, ship.Fail) else f"its {SPEAKS[what]} could not be asked: {e!r}"
+        return {"error": why[:400]}
 
 
 def _run(part, what, ask):
@@ -289,7 +292,8 @@ def _run(part, what, ask):
         raise ship.Fail(f"its {its} does not start: {e}") from e
     with ran:
         try:
-            out, complaint = ran.communicate(json.dumps(ask), timeout=SECONDS)
+            # str: the user's settings for a part may hold a date.
+            out, complaint = ran.communicate(json.dumps(ask, default=str), timeout=SECONDS)
         except subprocess.TimeoutExpired:
             os.killpg(ran.pid, signal.SIGKILL)   # with all that it started, such as the Python below a `uv run`
             raise ship.Fail(f"its {its} did not end within {SECONDS} seconds") from None

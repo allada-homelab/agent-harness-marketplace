@@ -102,6 +102,8 @@ def test_a_part_that_can_not_be_read_is_named_and_stops_no_other(desk, world):
     ('["ListIssues", "GetIssue"]', '"ListIssues"', "`calls = "),
     ("key = '[A-Z]+-\\d+'\n", "", "it gives items, so it needs a `key`"),
     ("key = '[A-Z]+-\\d+'", "key = '[A-Z'", "`key = "),
+    ("key = '[A-Z]+-\\d+'", "key = '(?i)ex-\\d+'", "write (?i:…) for (?i)…"),
+    ("key = '[A-Z]+-\\d+'", "key = '[A-Z]*'", "`key = "),
     ("[read]", 'read = "read.py"\n[other]', "`read = "),
     ("[read]", "[live]\n[read]", "[live]: it has no `run`"),
     ("key = ", 'closes = "Fixes it"\nkey = ', "`closes = "),
@@ -138,6 +140,13 @@ def test_a_reader_gets_the_contract_its_own_settings_and_the_question(desk, monk
     assert "SECRET" not in told["env"] and "SOFTWARE_FACTORY_STATE" not in told["env"]
     assert told["env"]["GH_TOKEN"] == "for gh"   # else gh is signed out in the part, though not in the core
     assert told["env"]["HOME"] == os.environ["HOME"] and told["env"]["PATH"] == os.environ["PATH"]
+
+
+def test_a_date_in_the_settings_of_a_part_reaches_it_as_text(desk):
+    desk.write().joinpath("says.json").write_text('{"items": [], "whole": true}')
+    part, = desk.parts.active(desk.settings("tracker", more="[part.tracker]\nsince = 2026-12-01\n"))
+    desk.parts.step(part, {})
+    assert json.loads((part.folder / "told.json").read_text())["ask"]["settings"] == {"since": "2026-12-01"}
 
 
 def test_python3_is_the_python_that_the_factory_runs_with(desk, monkeypatch):
@@ -246,7 +255,8 @@ def test_an_answer_that_can_not_count_is_an_error_in_one_line(desk, says, why):
 @pytest.mark.parametrize("program, why", [
     ("import sys\nsys.exit('no such team')", "broke off with exit code 1: no such team"),
     ("raise SystemExit(3)", "exit code 3: it does not say why"),
-    ("print('hello')", "did not print one JSON object, but")])
+    ("print('hello')", "did not print one JSON object, but"),
+    ("print('[' * 200_000)", "its reader could not be asked: RecursionError")])
 def test_a_program_that_breaks_off_is_an_error(desk, program, why):
     desk.write(program=program)
     part, = desk.parts.active(desk.settings("tracker"))
