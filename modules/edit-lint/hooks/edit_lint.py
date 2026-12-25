@@ -127,7 +127,7 @@ def pick(path):
         info = os.path.join(cache_dir("tsc"), hashlib.sha1(root.encode()).hexdigest()[:16] + ".tsbuildinfo")
         rel = os.path.relpath(path, root)
         return ("tsc", [tsc, "--noEmit", "--pretty", "false", "-p", tsconfig,
-                        "--incremental", "--tsBuildInfoFile", info],
+                        "--incremental", "--tsBuildInfoFile", info, "--listFiles"],
                 root, {1, 2}, lambda line: line.startswith(rel + "("), None)
     return None
 
@@ -176,6 +176,18 @@ def caused_by_edit(lines, after, old_lines, before):
     return kept
 
 
+def missed_by_tsc(lines, keep, path):
+    """Why tsc says nothing about this file although it ran, or None: its settings decide what it checks."""
+    if any(map(keep, lines)):
+        return None
+    settings = next((ln for ln in lines if re.match(r"([^(]*\.json\(\d+,\d+\): )?error TS", ln)), None)
+    if settings:
+        return f"found a problem in the project's settings ({settings[:200]})"
+    if os.path.realpath(path) not in lines:
+        return "found that the nearest tsconfig.json leaves this file out"
+    return None
+
+
 def not_linted(ev, label, why, path):
     """Said once per session and linter, so that silence is not read as "clean"."""
     marker = re.sub(r"\W+", "-", f"{ev.get('session_id')}-{label}")
@@ -219,6 +231,10 @@ def lint(ev):
         p.kill()
         p.wait()  # not communicate(): a child of the linter can hold the pipes open
         return not_linted(ev, label, f"took longer than {seconds} s", fp)
+    if label == "tsc" and p.returncode in (0, *finding_codes):
+        why = missed_by_tsc((out + err).splitlines(), keep, fp)
+        if why:
+            return not_linted(ev, label, why, fp)
     if p.returncode == 0:
         return None
     def split(text):

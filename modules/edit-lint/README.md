@@ -23,7 +23,8 @@ file.
 It never blocks and always exits 0. A linter that is not installed, takes too long
 (5 s; 25 s for tsc) or fails for its own reasons (bad config, no
 network for schemas) is named once per session, so that silence is not read as
-"clean". Install the linters you want; the hook never installs anything.
+"clean". So is a `tsconfig.json` that does not cover the edited file, for example
+one that only names others. Install the linters you want; the hook never installs anything.
 
 **Not covered:** files changed through Bash (`sed`, a heredoc, a script), and
 Ansible files: ansible-lint runs the rules that the edited repo names.

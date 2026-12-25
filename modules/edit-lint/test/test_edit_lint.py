@@ -153,6 +153,23 @@ exit 2
     assert "TS2322" in fire(tmp_path, tmp_path / "link" / "a.ts", stubs)
 
 
+def test_a_ts_file_that_tsc_did_not_check_is_said_once(tmp_path, stubs):
+    write(tmp_path / "tsconfig.json", "{}")
+    f = write(tmp_path / "a.ts", "const x: number = 's'\n")
+    stubs("tsc", out=f"/lib/lib.d.ts\\n{f}", rc=0)
+    assert fire(tmp_path, f, stubs) is None  # checked, and clean
+    stubs("tsc", out=f"{f}\\nb.ts(1,1): error TS2322: bad", rc=2)
+    assert fire(tmp_path, f, stubs) is None  # only another file is wrong
+    # a tsconfig.json that only names other ones, or a file outside its "include"
+    stubs("tsc", out="/lib/lib.d.ts", rc=0)
+    assert "the nearest tsconfig.json leaves this file out" in fire(tmp_path, f, stubs)
+    assert fire(tmp_path, f, stubs) is None
+    # tsc stops at settings that it does not take, and checks no file
+    for n, error in enumerate(("tsconfig.json(1,44): error TS5110: Option module", "error TS18003: No inputs were found")):
+        stubs("tsc", out=f"{error}\\n{f}", rc=2)
+        assert error in fire(tmp_path, f, stubs, session=f"other{n}")
+
+
 def test_ts_without_tsconfig_is_skipped(tmp_path, stubs):
     stubs("tsc", out="x", rc=2)
     assert fire(tmp_path, write(tmp_path / "loose.ts", "let a = 1\n"), stubs) is None
