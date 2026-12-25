@@ -28,11 +28,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import sqlite3
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+
+from search import quote_term
 
 DEFAULT_DEST_NAME = "agent-transcripts"
 DEFAULT_WORK_NAME = "work"
@@ -82,18 +83,6 @@ def require_fresh_fts(conn: sqlite3.Connection) -> None:
         ingest = Path(__file__).resolve().parent.parent / "transcript-ingest" / "transcripts.py"
         print(f"full-text index is stale; run: uv run --script {ingest} fts", file=sys.stderr)
         raise SystemExit(2)
-
-
-def quote_term(term: str) -> str:
-    """Quote each bare token containing a hyphen/punctuation so FTS5 does not parse it as
-    an operator; already-quoted tokens are left alone."""
-    out = []
-    for tok in term.split():
-        if (tok.startswith('"') and tok.endswith('"')) or re.fullmatch(r"\w+", tok):
-            out.append(tok)
-        else:
-            out.append('"%s"' % tok.replace('"', '""'))
-    return " ".join(out)
 
 
 def cap(s: str | None, n: int) -> str:

@@ -5,6 +5,7 @@ helpers, against a synthetic index built through the real ingest schema so the F
 index, foreign keys and the `injected` column match production.
 """
 
+import json
 import sys
 from pathlib import Path
 
@@ -175,6 +176,20 @@ def test_search_ranks_by_error_context(index, capsys):
     first = lines[0]
     assert first.startswith("10 |")  # session 10 has the most error-context matches
     assert first.split(" | ")[5] == "2"  # error_hits (col 5)
+
+
+@pytest.mark.parametrize("term,ids", [
+    ('"docker sock"', {10}),  # the words next to each other
+    ('"sock docker"', set()),  # both words are there, the phrase is not
+    ('"sock docker" OR shopping', {13}),
+    ("sock docker", {10}),
+])
+def test_a_quoted_phrase_is_searched_as_a_phrase(index, tmp_path, capsys, term, ids):
+    s.main(["--term", term, "--dest", str(index)])
+    found = {int(l.split(" | ")[0]) for l in capsys.readouterr().out.splitlines() if l[0].isdigit()}
+    ex.main(["--term", term, "--dest", str(index), "--work", str(tmp_path / "w")])
+    manifest = json.loads((tmp_path / "w" / "manifest.json").read_text())
+    assert (found, {row["id"] for row in manifest["sessions"]}) == (ids, ids)
 
 
 def _stale(conn) -> None:
