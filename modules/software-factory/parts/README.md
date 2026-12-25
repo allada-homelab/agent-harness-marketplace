@@ -1,6 +1,6 @@
 # Write a part
 
-A part tells the factory about one tracker, one chat or one way of deploying. `linear/` and `slack/` here are two of them. Yours
+A part tells the factory about one tracker, one chat or one way of deploying. `linear/`, `plane/` and `slack/` are here. Yours
 lies in `~/.config/software-factory/parts/<name>/`; one there wins over one of the same name here. It runs only when your
 settings name it under `parts`, and `software-factory check` says whether it can.
 

@@ -107,9 +107,10 @@ Each stage can be left out for a group of repos, and has its own page of words, 
 - It never merges, deploys, asks people for a review or writes to them without your yes. A guard in each worker refuses the
   plain ways to do so in your place. It can't see all of them, such as what a script file does.
 
-**Your tickets and chats** come from parts. `linear` and `slack` are here, and read through the connectors of claude.ai. For
-another tracker or chat, Claude can write a part of your own: [parts/README.md](parts/README.md) says how. Without one the
-factory works on pull requests and on what you ask for in words.
+**Your tickets and chats** come from parts. `linear` and `slack` are here, and read through the connectors of claude.ai.
+`plane` reads a Plane that you host yourself; [its first lines](parts/plane/part.toml) say how to set it up. For another
+tracker or chat, Claude can write a part of your own: [parts/README.md](parts/README.md) says how. Without one the factory
+works on pull requests and on what you ask for in words.
 
 ## Settings
 
