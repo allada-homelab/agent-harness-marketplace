@@ -15,7 +15,7 @@ Global option: `-C <path>` (before the verb, like `git -C`) runs any verb as if 
 
 - `pr-flow start (<slug> [--base <branch>] | --pr <number|url>) [--carry [<path>...] | --leave-dirty]`
 - `pr-flow open [--title <title>] --body-file <path|-> [--draft] [--simplify-skipped <reason>]`
-- `pr-flow watch [<number|url>] [--merge [--head <sha>] | --merge-if-only <prefix>... | --draft] [--into <branch>] [--await-approval]`
+- `pr-flow watch [<number|url>] [--merge [--head <sha>] | --merge-if-only <prefix>... | --draft] [--into <branch>] [--with <number|url>...] [--await-approval]`
 - `pr-flow sync [<branch>] [--rebase]`
 - `pr-flow status [<number|url>...]`
 - `pr-flow threads [<number|url>] [--reply <id> --body-file <path|->] [--resolve <id>...]`
@@ -24,7 +24,7 @@ Global option: `-C <path>` (before the verb, like `git -C`) runs any verb as if 
 
 Exit codes: `0` green/merged/ok · `10` checks-failed · `11` conflict · `12` review ·
 `13` closed · `14` timeout · `15` attempts-exhausted · `16` ci-green-awaiting-review ·
-`17` other-base · `18` not-landed · `2` refusal.
+`17` other-base · `18` not-landed · `19` brings-others · `2` refusal.
 
 Every non-refusal verdict prints `pr-flow: <verb> <verdict> [<url-or-path>]` as its final
 stdout line; refusals print `pr-flow: <reason>` to stderr and exit 2.
@@ -174,6 +174,12 @@ number or URL (`pr-flow watch 42`). On main without a PR named, it refuses and n
   has the commit the PR became. If not after five reads, or if GitHub does not say, the verdict is `not-landed`
   (18) and the worktree stays; `watch --merge` run again asks again. A PR that merged into another branch
   before the watch began ends there too.
+- **What comes along**: a branch that had another PR's branch merged into it, or was built on one, lands that PR's
+  change too. Before a merge, and before a draft is marked ready for one, `watch` looks for other open PRs whose
+  newest commit is among the commits that would land, and ends `brings-others` (19) unless `--with <number|url>`
+  names each of them. A mention in the PR's text is no permission: "stacked on #8" names #8 as well. If GitHub cannot be
+  asked, it exits 2 and merges nothing. A plain `green` lists the same PRs. Not seen: a PR that got more commits
+  since its branch was merged in, of which only the older ones land.
 - **Sync hints**: conflict and behind-base hints name the `pr-flow sync` command, with `--rebase` (and the
   user's go) on rebase-only repos and stacked branches.
 - **A named commit**: `--merge --head <sha>` merges only the commit that was reviewed or approved. When the open

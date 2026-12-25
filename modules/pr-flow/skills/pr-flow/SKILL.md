@@ -12,7 +12,7 @@ The main checkout of every repo stays on its default branch. Work that changes
 files happens on a branch in a worktree, goes up as a PR, and the PR is watched
 until green. `pr-flow` is on `PATH` in Claude Code, pi, and dsh. Every
 non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
-[<url-or-path>]` (including non-zero verdicts 10–18); a refusal exits 2 with
+[<url-or-path>]` (including non-zero verdicts 10–19); a refusal exits 2 with
 `pr-flow: <reason>` on stderr. Act on the verdict.
 
 ## Procedure
@@ -159,6 +159,10 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
    - `not-landed` (18): GitHub calls the PR merged, but the branch does not have its
      commit, or GitHub did not say. Never report it as merged: the worktree is kept, and
      the output says whether to run it again or how to bring the change over.
+   - `brings-others` (19): `--merge` merged nothing, because the branch holds the newest
+     commit of other open PRs, so their change would land with it. The output lists them.
+     Add `--with <number>` for each one that the user's go covers; for the others ask, or
+     merge them first.
    `green` needs every check finished: the newest run of each check counts (a
    cancelled or failed run that a newer run replaced does not), a workflow run
    that has not ended and a check the base branch requires count as
@@ -175,7 +179,8 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
    (no check ever reported) still exits 0 with `watch green`, but `--merge` does
    not merge it and says so: run it again once checks report; with no CI for the change, the merge is the user's by hand.
 6. **Merge only when told.** Use `pr-flow watch --merge` only when the user
-   explicitly authorized merging this task ahead of time; silence means no. For
+   explicitly authorized merging this task ahead of time; silence means no. When you ask,
+   name the other open PRs that a `green` lists as landing too. For
    a standing approval on specific paths (e.g. wiki-only PRs), use repeatable
    `pr-flow watch --merge-if-only <prefix>` (matches an exact file or directory
    prefix); any changed file outside those prefixes leaves the PR `green` and

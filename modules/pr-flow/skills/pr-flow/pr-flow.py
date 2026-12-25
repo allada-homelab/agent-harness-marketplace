@@ -37,7 +37,7 @@ BRANCH_PREFIXES = {"feat", "fix", "docs", "chore", "refactor", "test", "perf", "
 PROTECTED = {"main", "master", "dev", "develop", "production", "release"}
 EXIT = {"ok": 0, "green": 0, "merged": 0, "checks-failed": 10, "conflict": 11, "review": 12,
         "closed": 13, "timeout": 14, "attempts-exhausted": 15, "ci-green-awaiting-review": 16,
-        "other-base": 17, "not-landed": 18}
+        "other-base": 17, "not-landed": 18, "brings-others": 19}
 MAX_ATTEMPTS = 5
 FIX_CLASS = {"checks-failed", "conflict", "review"}
 
@@ -1210,7 +1210,19 @@ def default_branch(cwd, pr):
 def compare(cwd, pr, branch, commit, jq):
     """What GitHub says of `commit` beside `branch` in `pr`'s own repo; origin here can be a fork, or another repo."""
     owner, repo = pr_owner_repo(pr)
-    return gh("api", f"repos/{owner}/{repo}/compare/{quote(branch)}...{commit}", "--jq", jq, cwd=cwd)
+    return gh("api", "--paginate", f"repos/{owner}/{repo}/compare/{quote(branch)}...{commit}?per_page=100", "--jq", jq, cwd=cwd)
+
+
+def brought_along(cwd, pr, base):
+    """The other open PRs whose newest commit a merge of `pr` into `base` lands, so that their change goes in with it."""
+    owner, repo = pr_owner_repo(pr)
+    head = pr["headRefOid"]
+    lands = set(compare(cwd, pr, base, head, ".commits[].sha").split())
+    rows = json.loads(gh("pr", "list", "-R", f"{owner}/{repo}", "--state", "open", "--limit", "1000", "--json",
+                         "number,url,title,headRefOid,baseRefName", cwd=cwd))
+    # A PR that takes this very commit to another branch, as a backport does, is the same change and not another one.
+    return [r for r in rows if r["number"] != pr["number"] and r["headRefOid"] in lands
+            and (r["headRefOid"] != head or r["baseRefName"] == base)]
 
 
 def landed(cwd, pr, branch):
@@ -2092,8 +2104,8 @@ def watch(a, events):
         raise Fail("--await-approval says when to merge, so it needs --merge (or --merge-if-only)")
     if a.head and not (a.merge and re.fullmatch("[0-9a-f]{7,40}", a.head)):
         raise Fail("--head takes the commit (7 to 40 hex digits) that --merge may merge")
-    if a.into and not (a.merge or a.merge_if_only):
-        raise Fail("--into names the branch to merge into, so it needs --merge (or --merge-if-only)")
+    if (a.into or a.with_prs) and not (a.merge or a.merge_if_only):
+        raise Fail("--into and --with say what a merge may do, so they need --merge (or --merge-if-only)")
     if a.timeout is None:
         a.timeout = 86400 if a.await_approval else 3600
     deadline = time.time() + a.timeout
@@ -2166,6 +2178,24 @@ def watch(a, events):
                 continue
             if ended and attempt > before:
                 del rerunning[run]   # from the next poll on, whose snapshot is newer than the end of the run
+
+    def brings_others(base):
+        """Whether a merge would bring along open PRs that --with does not name. Prints all that it would."""
+        try:
+            others = brought_along(cwd, pr, base)
+        except (Fail, subprocess.TimeoutExpired) as e:
+            what = f"could not check which other open PRs a merge would bring along ({e})"
+            if into:
+                raise Fail(f"{what}; not merged, run this again") from e
+            warn(what)
+            return False
+        for o in others:
+            print(f"a merge of this PR also lands {o['url']} ({o['title']})")
+        unnamed = [o["number"] for o in others if not {str(o["number"]), o["url"]} & set(a.with_prs)]
+        if unnamed:
+            print(f"a go for this PR alone does not cover {', '.join(f'#{n}' for n in unnamed)}. If the user's go does, add "
+                  f"{' '.join(f'--with {n}' for n in unnamed)} to the merge; else merge them first, or take their commits off this branch")
+        return bool(unnamed)
 
     while True:
         try:
@@ -2240,6 +2270,9 @@ def watch(a, events):
             readied = bool(pr.get("isDraft") and pr.get("state") == "OPEN" and (a.merge or (
                 a.merge_if_only and paths_outside(ctx, cwd, pr.get("headRefOid"), base, a.merge_if_only) == []
                 and deploys_on_merge(cwd, base, pr.get("headRefOid")) is None)))
+            if readied and brings_others(base):
+                verdict = "brings-others"
+                break
             if readied:
                 gh("pr", "ready", pr.get("url") or str(pr["number"]), cwd=cwd)
                 print(f"marked draft PR {pr.get('url', '')} ready for review: its merge is authorized")
@@ -2417,11 +2450,14 @@ def watch(a, events):
                 print(f"this repo deploys on merge ({DEPLOY_MARKER}: {deploys}); a standing approval "
                       "(--merge-if-only) does not cover a deploy — not merging; it needs the user's explicit go "
                       "(then: pr-flow watch --merge)")
+            elif brings_others(base):
+                verdict = "brings-others"
             else:
                 verdict = do_merge(ctx, cwd, pr, deadline)
     elif verdict == "green" and not grace_expired:
         print("merge-ready. On the user's go, merge with `pr-flow watch --merge`, not `gh pr merge`: "
               "it merges exactly this commit and tears the worktree down")
+        brings_others(base)
     if verdict == "merged" and into:
         commit, there = landed(ctx.main_root, pr, into)   # another session may have removed the worktree by now
         if there:
@@ -2928,6 +2964,9 @@ def main(argv=None):
                                                  "a newer push ends the watch unmerged")
     w.add_argument("--into", metavar="BRANCH", help="with --merge: the branch the PR may merge into (default: the repo's default "
                                                     "branch); a PR that targets another one ends the watch unmerged")
+    w.add_argument("--with", dest="with_prs", metavar="PR", action="append", default=[],
+                   help="with --merge: another open PR (number or URL) that this merge may bring along, because the branch holds "
+                        "its commits; repeat for several. One that is not named ends the watch unmerged")
     w.add_argument("--await-approval", action="store_true",
                    help="with --merge: once CI is green, wait for a person's approval and then merge, even in a repo that "
                         "does not require one")

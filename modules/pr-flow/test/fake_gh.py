@@ -119,9 +119,10 @@ elif argv[:2] == ["repo", "view"]:
     else:
         print("o r")
 elif argv[0] == "api" and any("/compare/" in a for a in argv):
-    # <branch>...<commit>, worked out in the test's origin as GitHub does. compare_fails: how many reads fail before one works.
-    if replay.get("compare_fails"):
-        replay["compare_fails"] -= 1
+    # <branch>...<commit>, worked out in the test's origin as GitHub does. compare_fails: {what is asked: how many reads of it fail before one works}.
+    asked = argv[argv.index("--jq") + 1]
+    if replay.get("compare_fails", {}).get(asked):
+        replay["compare_fails"][asked] -= 1
         save()
         sys.exit("boom")
     branch, commit = next(a for a in argv if "/compare/" in a).split("/compare/")[1].split("?")[0].split("...")
@@ -129,9 +130,10 @@ elif argv[0] == "api" and any("/compare/" in a for a in argv):
 
     def in_origin(*args):
         return subprocess.run(["git", "-C", origin, *args], capture_output=True, text=True)
-    known = in_origin("cat-file", "-e", f"{commit}^{{commit}}").returncode == 0
-    reached = not known or in_origin("merge-base", "--is-ancestor", commit, f"refs/heads/{unquote(branch)}").returncode == 0
-    print({".status": "behind" if reached else "diverged"}[argv[argv.index("--jq") + 1]])
+    known, branch = in_origin("cat-file", "-e", f"{commit}^{{commit}}").returncode == 0, f"refs/heads/{unquote(branch)}"
+    reached = not known or in_origin("merge-base", "--is-ancestor", commit, branch).returncode == 0
+    print({".status": "behind" if reached else "diverged",
+           ".commits[].sha": in_origin("rev-list", f"{branch}..{commit}").stdout.strip()}[asked])
 elif argv[0] == "api" and "/branches/" in argv[1]:
     # required_checks / ruleset_checks: check names branch protection / a ruleset requires (post --jq).
     if replay.get("required_fail"):
