@@ -64,6 +64,10 @@ if argv[:2] == ["pr", "view"]:
     if argv[3:] == ["--json", "body"]:
         print(json.dumps({"body": replay.get("live_body", "")}))
         sys.exit(0)
+    if argv[3:5] == ["--json", "mergeCommit"]:
+        # merge_commit: what the merge became. By default a commit that git does not have, so it is on every branch (compare).
+        print(replay.get("merge_commit", "c" * 40))
+        sys.exit(0)
     if "by_url" in replay:
         # by_url: {PR url or number: its view}, for commands that read several PRs; "" is the branch's own.
         print(json.dumps(replay["by_url"][argv[2] if argv[2] != "--json" else ""]))
@@ -104,8 +108,32 @@ elif argv[:2] == ["repo", "view"]:
         allowed = replay.get("merge_methods", ["merge", "squash", "rebase"])
         print(json.dumps({"mergeCommitAllowed": "merge" in allowed, "squashMergeAllowed": "squash" in allowed,
                           "rebaseMergeAllowed": "rebase" in allowed}))
+    elif "defaultBranchRef" in argv:
+        # default_branch_fails: how many reads fail before one works.
+        if replay.get("default_branch_fails"):
+            replay["default_branch_fails"] -= 1
+            save()
+            sys.exit("boom")
+        print(replay.get("default_branch", "main"))
     else:
         print("o r")
+elif argv[0] == "api" and any("/compare/" in a for a in argv):
+    # <branch>...<commit>, worked out in the test's origin as GitHub does. compare_fails: {what is asked: how many reads of it fail before one works}.
+    asked = argv[argv.index("--jq") + 1]
+    if replay.get("compare_fails", {}).get(asked):
+        replay["compare_fails"][asked] -= 1
+        save()
+        sys.exit("boom")
+    branch, commit = next(a for a in argv if "/compare/" in a).split("/compare/")[1].split("?")[0].split("...")
+    origin = subprocess.run(["git", "config", "remote.origin.url"], capture_output=True, text=True).stdout.strip()
+
+    def in_origin(*args):
+        return subprocess.run(["git", "-C", origin, *args], capture_output=True, text=True)
+    known, branch = in_origin("cat-file", "-e", f"{commit}^{{commit}}").returncode == 0, f"refs/heads/{branch}"
+    reached = not known or in_origin("merge-base", "--is-ancestor", commit, branch).returncode == 0
+    print({".status": "behind" if reached else "diverged",
+           ".merge_base_commit.sha": in_origin("merge-base", branch, commit).stdout.strip(),
+           ".commits[].sha": in_origin("rev-list", f"{branch}..{commit}").stdout.strip()}[asked])
 elif argv[0] == "api" and "/branches/" in argv[1]:
     # required_checks / ruleset_checks: check names branch protection / a ruleset requires (post --jq).
     if replay.get("required_fail"):
@@ -152,6 +180,15 @@ elif argv[:2] == ["api", "graphql"] and any("latestOpinionatedReviews" in a for 
     print(json.dumps({"data": {"repository": {"pullRequest": {"latestOpinionatedReviews": {"nodes": [
         {"state": state, "author": {"__typename": kind}, "commit": {"oid": (commit or ["h1"])[0]}}
         for state, kind, *commit in cur]}}}}}))
+elif argv[:2] == ["api", "graphql"] and any("BASE_REF_CHANGED_EVENT" in a for a in argv):
+    # targeted: {a branch the PR targets or targeted before: the commits the branch's own PR ended in, the last one first}.
+    print(json.dumps({"data": {"repository": {"pullRequest": {"timelineItems": {"nodes": [
+        {"was": branch} for branch in replay.get("targeted", {}) if branch != replay["pr_view"][0]["baseRefName"]]}}}}}))
+elif argv[:2] == ["api", "graphql"] and any("HEAD_REF_FORCE_PUSHED_EVENT" in a for a in argv):
+    ends = replay.get("targeted", {}).get(next(a[2:] for a in argv if a.startswith("b=")))
+    print(json.dumps({"data": {"repository": {"pullRequests": {"nodes": [
+        {"isCrossRepository": False, "headRefOid": ends[0],
+         "timelineItems": {"nodes": [{"beforeCommit": {"oid": sha}} for sha in ends[1:]]}}] if ends else []}}}}))
 elif argv[:2] == ["api", "graphql"] and any("mutation" in a for a in argv):
     print(json.dumps({"data": {"addPullRequestReviewThreadReply": {"comment": {"url": "https://github.com/o/r/pull/7#r1"}}}}))
 elif argv[:2] == ["api", "graphql"] and any("isInMergeQueue" in a for a in argv):
@@ -238,8 +275,12 @@ elif argv[:2] == ["pr", "list"] and "author,isCrossRepository" in argv:
     # pr_authors: who opened the PRs that have the branch as their head.
     print(json.dumps([{"author": {"login": who}, "isCrossRepository": False} for who in replay.get("pr_authors", [])]))
 elif argv[:2] == ["pr", "list"] and ("-R" in argv or not {"--author", "--base", "--head"} & set(argv)):
-    # open_prs: every open PR of the repo.
-    print(json.dumps(replay.get("open_prs", [])))
+    # open_prs: every open PR of the repo, or a list of such answers, one per read; the last repeats.
+    rows = replay.get("open_prs", [])
+    if rows and isinstance(rows[0], list):
+        rows = rows.pop(0) if len(rows) > 1 else rows[0]
+        save()
+    print(json.dumps(rows))
 elif argv[:2] == ["pr", "list"] and "--author" in argv:
     print("\n".join(replay.get("my_prs", [])))
 elif argv[:2] == ["pr", "list"] and "--base" in argv:
