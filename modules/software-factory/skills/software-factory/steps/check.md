@@ -3,14 +3,22 @@
 With the draft open, make each of these true. Each needs an answer in your last message: done, or skipped and why.
 
 - [ ] **The pushed change had a review of its own,** where `review` above asks for one (`each`: whenever code that runs
-  changed; `big`: only over 100 changed lines): run `/dual-agent-pr-review <PR url>` once, while the checks run; a round
-  takes 5 to 20 minutes. Not when every changed file is docs or tests; a changed comment in code that runs still gets
-  it. One that this branch had before counts, also after a rebase that left the reviewed lines and those right around
-  them as they were. After any other, as most conflicts are, it needs a new one. If it then answers
-  ALREADY REVIEWED, run `/dual-agent-pr-review <PR url> force`. Its own page says to start it again after the fixes: here
-  you don't, since the main session has them reviewed before the merge.
+  changed; `big`: only over 100 changed lines), once, while the checks run. You wrote the change, so an agent judges it,
+  not you. As soon as the draft is up, start both in one message: an agent (`subagent_type: "general-purpose"`,
+  `model: "opus"`) with "Run `/dual-agent-pr-review <PR url>` to its end in the foreground, change and push nothing, and
+  return the folder of the run", and `pr-flow watch --draft <PR url>` in the background, which ends when the checks
+  have, or some minutes after one is red. The review takes 5 to 20 minutes; push nothing before both are back. It needs
+  none when every changed file is docs or tests; a changed comment in code that runs still gets it. One that this branch
+  had before counts, also after a rebase that left the reviewed lines and those right around them as they were. After
+  any other, as most conflicts are, it needs a new one. If that answers ALREADY REVIEWED, have it run again with `force`
+  behind the link. Its own page says to start it again after the fixes: here you don't, since the main session has them
+  reviewed before the merge. No such skill on this computer: say in one sentence that the change had no review, and why,
+  and go on.
 - [ ] **Everything it found, each red check and each open review thread is fixed in one pass,** or declined with the
-  proof. A check that `person_checks` or `not_ci` above names is the user's: name it in your last message.
+  proof. When the review and the checks are back, `software-factory evidence <PR url>`, run in the worktree, lists all
+  of it, and the last words of the review bots, which you read too. Don't wait for a bot that is silent by then, nor for
+  a check that still runs beside a red one: your push starts it again. A check that `person_checks` or `not_ci` above
+  names is the user's: name it in your last message.
 - [ ] **`.local-dev/ship/dispositions.md` answers each finding of that review.** First line: `run: <folder of the run>`,
   since every run counts its findings from 1. Then a line for each finding (`CC-1`, `CX-2`, …, and `OLD-1` for one
   carried over from the review before it): `<id> | fixed <sha>` or `<id> | declined | <reason>`. The commit named is

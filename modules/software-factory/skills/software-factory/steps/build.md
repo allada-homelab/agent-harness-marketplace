@@ -35,8 +35,8 @@ user's main session, not from the user; it reads your last message, and nobody w
 4. **Make the change.** Run the tests of what you changed, and the lint and type checks that the repo names, before you
    push. Each in a call of its own, whose exit code you read before you commit; commit, `pr-flow open` and push also
    each in their own.
-5. **Don't wait for the checks on GitHub.** The main session watches them, and gives you a next turn with the names of
-   the red ones.
+5. **Don't wait for the checks on GitHub,** but beside a review, as `check` says. The main session watches them, and
+   gives you a next turn with the names of the red ones.
 
 **A PR that exists:** do its next step, or what the user said about it, then push and come back. One that the user
 opened needs no pick. A conflict: `pr-flow sync`, as its page says. A red check: first look for the same check failing
