@@ -164,7 +164,7 @@ def test_what_was_pushed_right_after_the_update_does_not_land(github):
     github.pr(7, {"a.py": "mine\n", "c.py": "c\n"})
     hub.commit("main", {"c.py": "c\n"})
     fine, said = github.land(github.agree(7))
-    assert not fine and "which is not just the approved" in said[-1]
+    assert not fine and "which is not just the approved" in said[-1] and "it needs a new yes" in said[-1]
     assert github.state().log == ["update 7"] and "evil.py" not in github.state().files
 
 
@@ -769,7 +769,7 @@ def test_stopped_while_the_joined_one_is_checked_nothing_more_happens(github, mo
     until(lambda: 10 in watched(github))
     (os.killpg if all_of_it else os.kill)(p.pid, end)
     said = p.communicate(timeout=20)[0]
-    assert said.endswith("stopped. What has landed stays, and the same command goes on from here\n")
+    assert said.splitlines()[-1].startswith("stopped. What has landed stays, and the same command goes on from here")
     github.change(runs=False)
     until(lambda: subprocess.run(["pgrep", "-g", str(p.pid)], capture_output=True).returncode)   # none is left
     assert github.state().states == {7: "OPEN", 8: "OPEN", 9: "OPEN", 10: "OPEN"}
@@ -824,7 +824,7 @@ def test_while_everything_is_paused_nothing_is_touched_and_the_same_command_land
     paused()
     fine, said = github.land(number)
     assert not fine and "nothing landed. Not landed: hello#7 (everything is paused)" in said[-2]
-    assert said[-1].startswith("Everything is paused since ") and said[-1].endswith(STAYS)
+    assert said[-1].startswith("Everything is paused since ") and STAYS in said[-1]
     assert github.state().log == []
     paused(False)
     assert github.land(number)[0]
@@ -837,7 +837,7 @@ def test_paused_while_the_checks_run_it_ends_at_once_and_nothing_lands(github, l
     with ThreadPoolExecutor() as pool:
         pool.submit(lambda: (until(lambda: 10 in watched(github)), paused()))
         fine, said = github.land(number)
-    assert not fine and said[-1].endswith(STAYS) and time.monotonic() - began < 30
+    assert not fine and STAYS in said[-1] and time.monotonic() - began < 30
     assert github.state().states == {7: "OPEN", 8: "OPEN", 9: "OPEN", 10: "OPEN"}
     github.change(runs=False)
     paused(False)
@@ -900,7 +900,7 @@ def test_a_step_after_the_merge_is_told_once_that_is_over(github, paused):
     number = github.agree(7)
     _, said = land_and(github, number, lambda hub: (paused(), hub.land("7", "merge")),
                        when=lambda github: "queue 7" in github.state().log)
-    assert said[-2] == "octocat/hello: landed hello#7" and said[-1].endswith(STAYS)
+    assert said[-2] == "octocat/hello: landed hello#7" and STAYS in said[-1]
     paused(False)
     assert github.land(number)[1][-1].startswith(OWED)
 

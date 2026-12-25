@@ -152,6 +152,28 @@ def test_what_runs_or_permits_goes_only_with_a_rule_for_the_whole_repo(factory, 
     assert factory("land", rule, paths=[path]) == ""
 
 
+def hook(world, name):
+    """What GitHub answers when it is asked whether an agent's plugin lies beside a folder `hooks/`."""
+    world.answers({"data": {"p0": {"baseRepository": {"f0": name and {"oid": "1"}, "f1": None}}}}, "hooks.json")
+
+
+@pytest.mark.parametrize("path", ["docs/hooks/useThing.ts", "docs/hooks/form/useForm.jsx", "docs/hooks/Name.vue"])
+def test_product_code_in_a_folder_called_hooks_is_no_hook(factory, world, path):
+    hook(world, None)
+    assert factory("land", DOCS, paths=[path])
+
+
+@pytest.mark.parametrize("path, name", [
+    ("docs/hooks/pane.tsx", "docs/hooks/hooks.json"), ("docs/.claude/hooks/stop.ts", None),
+    ("docs/.codex/hooks/stop.js", None), ("docs/hooks/useThing.ts", False)],
+    ids=["in a plugin", "of Claude Code", "of Codex", "GitHub does not answer"])
+def test_but_that_of_an_agent_is_one(factory, world, path, name):
+    if name is not False:
+        hook(world, name)
+    assert factory("land", ALL, paths=[path])
+    assert factory("land", DOCS, paths=[path]) == ""
+
+
 # ---- repair, and what is about no pull request
 
 def test_repair_is_for_what_needs_mending_while_nobody_is_at_work(factory):

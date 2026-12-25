@@ -20,8 +20,9 @@ def desk(load, world, monkeypatch, capsys):
     world.settings(user='version = 1\n[on]\nparts = ["linear"]\n')
     store.save(store.ITEMS(), {**items.BEFORE, "tickets": {key: {"part": "linear", "done": False}
                                                            for key in ("EX-1", "EX-2")}})
-    store.save(store.WATCH(), {name: {"url": f"https://github.com/octocat/{name.replace('#', '/pull/')}"}
-                               for name in ("hello#7", "notes#9")})
+    store.save(store.WATCH(), {
+        name: {"url": f"https://github.com/octocat/{name.replace('#', '/pull/')}", "tickets": []}
+        for name in ("hello#7", "notes#9")})
 
     stopped = []
 
@@ -42,7 +43,8 @@ def desk(load, world, monkeypatch, capsys):
     def opened(repo, number):
         """A PR of the user's in another repo of the same name, so all of them are listed with their owners."""
         prs = {"octocat/" + name: pr for name, pr in store.load(store.WATCH()).items()}
-        store.save(store.WATCH(), {**prs, f"{repo}#{number}": {"url": f"https://github.com/{repo}/pull/{number}"}})
+        store.save(store.WATCH(), {**prs, f"{repo}#{number}": {"url": f"https://github.com/{repo}/pull/{number}",
+                                                                "tickets": []}})
 
     def saved():
         return store.load(store.PAUSES())
@@ -87,6 +89,9 @@ def test_a_pause_that_is_refused_writes_nothing(desk, argv, says):
 
 # --- pause, list, clear
 
+NOT_THIS = "A landing that runs already goes on; `software-factory pause all` stops it"
+
+
 def test_a_set_is_paused_and_cleared_by_its_name_which_means_what_is_left_of_it(desk, load):
     desk.store.save(desk.store.ITEMS(), {**desk.store.load(desk.store.ITEMS()), "done": ["EX-3"]})
     load("asked").write({"at": 0, "name": "the notes", "land": False, "items": ["EX-1", "EX-2", "EX-3"]})
@@ -98,14 +103,15 @@ def test_a_set_is_paused_and_cleared_by_its_name_which_means_what_is_left_of_it(
 
 def test_several_things_are_paused_at_once_with_a_note(desk):
     lines, _ = desk.run("EX-1", "hello#7", "--days", "7", "--note", "hackathon")
-    assert lines == ["EX-1 paused until 12-31 (active): hackathon", "hello#7 paused until 12-31 (active): hackathon"]
+    assert lines == ["EX-1 paused until 12-31 (active): hackathon", "hello#7 paused until 12-31 (active): hackathon",
+                     NOT_THIS]
     assert desk.saved()["EX-1"] == {"status": "paused", "until": desk.now + 7 * DAY, "note": "hackathon",
                                     "set": desk.now}
 
 
 def test_a_pause_until_a_day_ends_as_that_day_begins(desk):
     lines, _ = desk.run("EX-1", "--until", "2027-01-05")
-    assert lines == ["EX-1 paused until 01-05 (active)"]
+    assert lines == ["EX-1 paused until 01-05 (active)", NOT_THIS]
     assert desk.pauses.datetime.fromtimestamp(desk.saved()["EX-1"]["until"]).isoformat() == "2027-01-05T00:00:00"
 
 
@@ -133,7 +139,7 @@ def test_a_pause_can_be_cleared_when_its_item_is_on_no_list_any_more(desk):
 
 @pytest.mark.parametrize("word", ["hello#7", "Hello#7", "octocat/hello#7", "https://github.com/OctoCat/Hello/pull/7"])
 def test_a_pull_request_is_kept_with_its_owner_however_it_is_written(desk, word):
-    assert desk.run(word, "--days", "7")[0] == ["hello#7 paused until 12-31 (active)"]
+    assert desk.run(word, "--days", "7")[0] == ["hello#7 paused until 12-31 (active)", NOT_THIS]
     assert [*desk.saved()] == ["octocat/hello#7"]
 
 

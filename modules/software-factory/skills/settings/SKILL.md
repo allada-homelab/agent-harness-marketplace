@@ -79,7 +79,8 @@ Such a rule speaks for the user when they are not there, so it holds a sentence 
   is an answer about today. Without such a sentence, ask them to say it in their own words.
 - **The other lines say no more than the sentence.** When it doesn't tell which repos or which kind of change, ask.
 - A new rule, a new sentence in an old one, or one that reaches further always lets more through: step 4. Show the
-  whole rule, say what will happen without them, and from the print what still waits for them all the same.
+  whole rule, say what will happen without them, and from the print what still waits for them all the same. Of a rule
+  by which any change of a repo may land, say also that this covers its hooks, workflows and settings files.
 - Taking a rule out or making it narrower is done at once.
 
 ## How a step of the work is done

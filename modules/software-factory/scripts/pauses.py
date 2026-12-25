@@ -155,7 +155,8 @@ def go_on():
     store.save(store.PAUSES(), held)
     print("Everything goes on. Take up again what waited: `software-factory workers` says who was stopped, "
           "`software-factory sidebar` what may start, `software-factory alone` what may land without asking. A landing "
-          "that ended goes on with the same command.")
+          "that ended goes on with the same command, but one that nobody asked them about only once `alone` lists it "
+          "again.")
 
 
 def day(text):
@@ -210,3 +211,5 @@ def main(argv):
               f"{': ' + pause['note'] if pause['note'] else ''}")
     if not pauses:
         print("nothing is paused")
+    if a.names and not a.clear:
+        print("A landing that runs already goes on; `software-factory pause all` stops it")

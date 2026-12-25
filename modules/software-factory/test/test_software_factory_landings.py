@@ -108,6 +108,11 @@ def test_the_newest_of_the_default_branch_may_have_come_in_since(desk):
     assert desk.lands(pr=later("Merge branch 'main' into feat/7")) == LANDS
 
 
+def test_the_second_pull_request_of_an_item_lands_too_once_the_first_one_has(desk):
+    landed = {"done": True, "landed": True, "state": "landed"}
+    assert desk.lands(pr={"body": "Part of EX-1"}, item=landed) == LANDS
+
+
 @pytest.mark.parametrize("over", [
     {"body": "Fixes EX-1\n\nAsks: in French too?"},
     {"body": "Fixes EX-1\n\nPart of EX-9"},                      # an item that is not in the set
@@ -343,9 +348,25 @@ def test_its_note_is_one_that_land_takes_and_names_the_commit_that_was_handed_ba
 
 
 def test_with_nothing_to_land_it_says_so_and_writes_no_note(desk):
-    desk.set_up(packet=None)
+    desk.set_up(one={"items": ["EX-2"]})
     assert desk.run() == ["Nothing may land now without asking."]
     assert not desk.yes.notes().exists()
+
+
+@pytest.mark.parametrize("changed, why", [
+    ({"pr_": {"createdAt": "2026-12-24T08:59:00Z"}}, "it is older than the set"),
+    ({"pr_": {"pushed": "2026-12-24T15:40:00Z"}}, "pushed 3 minutes ago"),
+    ({"pr_": {"paths": [".github/workflows/test.yml"]}},
+     "it changes .github/workflows/test.yml: what runs by itself, or what an agent may do"),
+    ({"packet": None}, "no worker has handed it back as finished")], ids=lambda it: it if isinstance(it, str) else "")
+def test_it_says_why_a_finished_one_of_a_set_does_not_land(desk, changed, why):
+    desk.set_up(**changed)
+    assert desk.run()[1:] == ["", "Finished for a set, but not landing yet:", f"- hello#7 Say hello: {why}: {URL}"]
+
+
+def test_it_does_not_say_so_of_one_that_is_still_being_built(desk):
+    desk.set_up(pr_={"mergeable": "CONFLICTING"})
+    assert desk.run() == ["Nothing may land now without asking."]
 
 
 def test_while_everything_is_paused_nothing_may_land_whoever_says_so(desk):
@@ -376,15 +397,25 @@ def test_land_refuses_a_note_that_nothing_covers_any_more(desk, changed):
     desk.set_up()
     desk.run()
     desk.set_up(**changed)
-    with pytest.raises(desk.ship.Fail, match="hello#7 may not land without asking any more"):
+    with pytest.raises(desk.ship.Fail, match="hello#7 may not land without asking now"):
         desk.alone.still(1)
+
+
+def test_after_a_stop_it_says_what_the_pull_request_lacks_and_how_to_go_on(desk):
+    desk.set_up()
+    desk.run()
+    desk.set_up(pr_={**later("Merge branch 'main' into feat/7"), "pushed": "2026-12-24T15:40:00Z"})
+    with pytest.raises(desk.ship.Fail) as refused:
+        desk.alone.still(1)
+    assert str(refused.value) == ("hello#7 may not land without asking now: pushed 3 minutes ago. "
+                                  "`software-factory alone` lists it again once it may")
 
 
 def test_land_refuses_one_that_their_list_does_not_show_any_more(desk, monkeypatch):
     desk.set_up()
     desk.run()
     monkeypatch.setattr(desk.my_prs, "search", lambda settings: [])
-    with pytest.raises(desk.ship.Fail, match="may not land"):
+    with pytest.raises(desk.ship.Fail, match="may not land without asking now: nothing that they said covers it"):
         desk.alone.still(1)
 
 
@@ -407,7 +438,7 @@ def test_the_command_land_asks_first(desk, monkeypatch):
     desk.run()
     desk.asked.end("notes", desk.now)
     monkeypatch.setattr("sys.argv", ["software-factory", "land", "1"])
-    with pytest.raises(SystemExit, match="may not land without asking any more"):
+    with pytest.raises(SystemExit, match="may not land without asking now"):
         desk.cli.main()
 
 

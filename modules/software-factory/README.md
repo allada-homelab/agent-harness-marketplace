@@ -159,7 +159,8 @@ merge, a missing review, or a change to what the factory itself goes by. What so
 until they approve or you say yes to that one, and so does your own comment. `software-factory alone` shows what may land right
 now, and by which of your words.
 
-A rule holds until you take it back; a set covers only what was started with it.
+A rule holds until you take it back; a set covers only what was started with it. A rule for a whole repo covers its hooks,
+workflows and settings files too, because your sentence does; one that you keep to some files never does.
 
 ### When it holds back
 
@@ -194,7 +195,7 @@ with `- [ ] ` in the words for `build`, `open` or `check` is one that every work
 ## What it never does
 
 - Land a pull request that neither your yes nor a rule of yours covers, or one that somebody pushed new work to since you saw it
-  or since it was finished.
+  or since it was finished for a set. A rule covers new work too, once its checks are green and a quarter of an hour has passed.
 - Take your "merge" for a yes to a deploy that it knows of, from your settings or the repo's own `.agents/deploys-on-merge`.
 - Land over a failed or running check, one that GitHub or your settings demand and that has not run, a conflict, a comment that
   nobody has answered, or a missing approval.

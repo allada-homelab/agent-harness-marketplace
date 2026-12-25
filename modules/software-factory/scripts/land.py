@@ -50,6 +50,8 @@ WHY = {"green": "no check has reported on it, and nothing says whether one still
        "brings-others": "it would also land another open pull request, one that your yes does not cover",
        "not-landed": "GitHub calls it merged, but does not show it on the default branch"}
 HELD = "everything is paused"
+GOES_ON = ("the same command goes on from here. One that lands without asking may first need its checks, and a quarter "
+           "of an hour after its last push: `software-factory alone` lists it again then")
 # How my_prs.next_action begins what only takes time.
 JUST_PUSHED = "pushed just now"
 NOT_YET = ("has not run yet", "still running", JUST_PUSHED)
@@ -124,7 +126,7 @@ def stop(number, _):
     for flow in RUNNING.copy():
         flow.terminate()
     try:
-        print("stopped. What has landed stays, and the same command goes on from here", flush=True)
+        print(f"stopped. What has landed stays, and {GOES_ON}", flush=True)
     finally:   # also when the terminal that would show it is gone
         os._exit(128 + number)   # `exit` would wait for the other repos
 
@@ -267,7 +269,7 @@ class Repo:
         if flow.returncode < 0 or flow.returncode > 128:
             if pauses.everything():
                 raise Paused(*(word for word in (url, *more) if "--merge" in more and names.PULL.match(word)))
-            raise SystemExit("pr-flow was stopped, so nothing more happens: the same command goes on from here")
+            raise SystemExit(f"pr-flow was stopped, so nothing more happens: {GOES_ON}")
         verdict = re.search(r"^pr-flow: watch (\S+)[^\n]*\n*\Z", out, re.M)
         if verdict and verdict[1] == "timeout":
             raise ship.Fail(f"GitHub is not through with {url} yet: start the same command again once it is")
@@ -306,7 +308,9 @@ class Repo:
         if verdict == "merged":
             return ""
         if verdict is None:
-            return f'pr-flow says "{refusal}"'
+            more = (". Look at what came on top of that, such as a solved conflict: it needs a new yes, or, to land "
+                    "without asking, `software-factory packet` in its worktree and then `software-factory alone`")
+            return f'pr-flow says "{refusal}"{more if "not just the approved" in refusal else ""}'
         return WHY.get(verdict) or self.lacks(url) or f'pr-flow ended with "{verdict}"'
 
     def above(self, url, pr):
@@ -529,7 +533,7 @@ def land(number):
                 ends |= through
         left = [one for one in left if one["url"] not in ends]
     if said := pauses.everything():
-        print(f"{said}. What has landed stays, and after that the same command goes on from here")
+        print(f"{said}. What has landed stays, and after that {GOES_ON}")
     else:
         say_owed([one for one in lands if not ends[one["url"]]])
     return not any(ends.values())

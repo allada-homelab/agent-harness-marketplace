@@ -804,6 +804,14 @@ def busy(night):
     return night
 
 
+def finish(busy):
+    """Both items of the set are done, and no open pull request is theirs, which a look has seen."""
+    busy.listed(EX_1={"title": "", "done": True}, EX_2={"title": "", "done": True})
+    busy.open[1] = busy.pr(8, **DRAFT)
+    busy.look()
+    busy.awake.clear()
+
+
 def builds(key, **more):
     return {"build": [{"key": key, "title": "Say more", **more}]}
 
@@ -855,12 +863,13 @@ def test_the_morning_waits_for_the_end_of_a_pause_of_everything(busy):
     assert busy.look()[0] == "morning"
 
 
-@pytest.mark.parametrize("over", [{"paused": True}, {"done": True}], ids=str)
+def pause(busy):
+    busy.paused(**{"EX-1": at("2026-12-20T08:00"), "EX-2": at("2026-12-20T08:00")})
+
+
+@pytest.mark.parametrize("over", [pause, finish])
 def test_a_set_that_is_paused_or_done_leaves_the_night_quiet(busy, over):
-    if "paused" in over:
-        busy.paused(**{"EX-1": at("2026-12-20T08:00"), "EX-2": at("2026-12-20T08:00")})
-    else:
-        busy.listed(EX_1={"title": "", "done": True}, EX_2={"title": "", "done": True})
+    over(busy)
     busy.says["landings"] = {f"{HELLO}/7": "a rule"}
     assert busy.look(wait=15 * MIN) == [] and len(busy.awake) == 1
 
@@ -872,7 +881,7 @@ def test_the_morning_begins_with_how_far_each_set_is(busy):
 
 
 def test_a_set_that_is_over_is_said_once_and_not_in_the_night(busy):
-    busy.listed(EX_1={"title": "", "done": True}, EX_2={"title": "", "done": True})
+    finish(busy)
     assert busy.look() == [] and busy.asked.live() == []
     busy.now = at("2026-12-18T08:05")
     assert busy.look() == ["morning", 'the set "notes" is over: all 2 items are done']

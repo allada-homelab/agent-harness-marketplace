@@ -41,6 +41,7 @@ GUARDS = re.compile(r"(^|/)(\.?(git)?hooks|\.husky)/|(^|/)(hooks\.json|\.pre-com
                     r"|^\.github/(workflows|actions)/|^\.circleci/|(^|/)(CODEOWNERS|\.mcp\.json)$"
                     r"|(^|/)[^/]*settings[^/]*\.(json|ya?ml|toml)$|(^|/)\.(codex|claude/agents)/"
                     r"|^\.claude/(approvals|classifiers)")
+PRODUCT = re.compile(r"(^|/)hooks/(.*/)?[^/]+\.(tsx?|jsx?|vue|svelte)$")   # what may be code of an app all the same
 
 
 class Landing(NamedTuple):
@@ -67,7 +68,7 @@ def may(do, what, mine, its):
 
 def rule_for(do, what, mine):
     return next((rule.said for rule in mine.alone if rule.do == do and settings.fits(what["repo"], rule.repos)
-                 and (do != "land" or within(rule, what["paths"]))), "")
+                 and (do != "land" or within(rule, what))), "")
 
 
 def against(do, what, mine, its, of_a_set=False):
@@ -91,8 +92,8 @@ def against(do, what, mine, its, of_a_set=False):
         return "; ".join(marks)
     if guarded(what["paths"]):
         return "it touches what the factory itself goes by, or its files could not all be read"
-    if of_a_set and (guards := [path for path in what["paths"] if GUARDS.search(path)]):
-        return f"it changes {', '.join(guards[:3])}: what runs by itself, or what an agent may do"
+    if of_a_set and (its_guards := guards(what)):
+        return f"it changes {', '.join(its_guards[:3])}: what runs by itself, or what an agent may do"
     return ""
 
 
@@ -102,10 +103,26 @@ def guarded(paths):
     return not paths or behind_a_link(paths) or any(map(SETTINGS.search, paths))
 
 
-def within(rule, paths):
-    """Whether a rule for "land" that is kept to some files covers a change of these. None: they could not be read."""
-    return not rule.only or paths is not None and all(
-        under(path, rule.only) and not GUARDS.search(path) for path in paths)
+def guards(pr):
+    """The files of this pull request that run by themselves, or say what an agent may do."""
+    found = [path for path in pr["paths"] if GUARDS.search(path)]
+    code = [path for path in found if PRODUCT.search(path) and not re.search(r"(^|/)\.", path)]
+    if not code:
+        return found
+    tops = {path[:at.start(1)] for path in code for at in re.finditer(r"(?:^|/)(hooks/)", path)}
+    beside = [f"{top}{name}" for top in sorted(tops) for name in ("hooks/hooks.json", "hooks.json")]
+    asks = " ".join(f"f{i}:object(expression:{json.dumps(f'HEAD:{path}')}){{oid}}" for i, path in enumerate(beside))
+    try:
+        repo = my_prs.ask_for([pr["url"]], f"baseRepository{{{asks}}}")[pr["url"]]["baseRepository"]
+    except ship.Fail:
+        return found
+    return found if any(repo.values()) else [path for path in found if path not in code]
+
+
+def within(rule, pr):
+    """Whether a rule for "land" that is kept to some files covers this one. Without `paths` they could not be read."""
+    return not rule.only or pr["paths"] is not None and all(
+        under(path, rule.only) for path in pr["paths"]) and not guards(pr)
 
 
 def under(path, places):
@@ -175,7 +192,7 @@ def unfinished(pr, packet, its, began, now, team):
     if not (state := items.load(now)):
         return "your items were not read for two hours"
     records = [state["tickets"].get(key) for key in its]
-    if not all(record and not record["done"] for record in records):
+    if not all(record and (record["landed"] or not record["done"]) for record in records):   # one of its others landed
         return "its item is over"
     if not packet or not any(one["key"] in its for one in team()):
         return "no worker has handed it back as finished"
@@ -228,22 +245,22 @@ def still(number):
     prs = my_prs.search(mine)
     found, held = landings(prs, mine, time.time())
     if url not in found:
-        why = f": {held[url].why}" if url in held else ""
-        raise ship.Fail(f"{names.ref(url)} may not land without asking any more{why}. `software-factory alone` lists "
-                        "what may")
+        why = held[url].why if url in held else "nothing that they said covers it any more"
+        raise ship.Fail(f"{names.ref(url)} may not land without asking now: {why}. `software-factory alone` lists it "
+                        "again once it may")
 
 
 def main(argv):
     p = argparse.ArgumentParser(prog="software-factory alone", description=(
         "Lists each of your pull requests that may land now without another question, and by which words of yours."))
-    p.add_argument("--leave", nargs=2, metavar=("PR", "WHY"), 
+    p.add_argument("--leave", nargs=2, metavar=("PR", "WHY"),
                    help="their words cover it, but leave out this change: it waits for them, with this reason")
     a, mine, now = p.parse_args(argv), settings.load(), time.time()
     prs = my_prs.search(mine)
     if a.leave:
         print(leave(*a.leave, prs))
         return
-    found, _ = landings(prs, mine, now)
+    found, held = landings(prs, mine, now)
     lines = ["May land now without asking. For each, first read the user's words beside the change. What their words "
              "leave out waits for them."] if found else [pauses.everything() or "Nothing may land now without asking."]
     for pr in prs:
@@ -254,4 +271,7 @@ def main(argv):
                                "alone": True})
             lines += ["", f"{pr['ref']} {pr['title']}: {pr['url']}", f'  {one.by}: "{one.said}"',
                       f"  See the change: gh pr diff {pr['url']}", f"  software-factory land {number}"]
+    if waiting := [f"- {pr['ref']} {pr['title']}: {held[pr['url']].why}: {pr['url']}" for pr in prs
+                   if pr["url"] in held and held[pr["url"]].finished]:
+        lines += ["", "Finished for a set, but not landing yet:", *waiting]
     print("\n".join(lines))

@@ -28,8 +28,8 @@ asking`, and when a draft of such a set is finished. For each PR on it:
    refuses when something has changed.
 3. Tell them once, with the link and by which of their words. While they are away that waits for the morning.
 
-What it does not list, though a rule or set seems to cover it, waits for them. A PR pushed to in the last quarter of an
-hour is not listed yet; the watcher says when it is.
+What it does not list, though a rule or set seems to cover it, waits for them or for what it says there of the finished
+ones of a set. A PR pushed to in the last quarter of an hour is not listed yet; the watcher says when it is.
 
 **After it.** `close` the item, without asking. Merged is not live: where the repo has a live check, each merged PR is
 followed until it runs, and `live` says what to do then. One that merged into another PR's branch is not on the default

@@ -52,9 +52,17 @@ def write(line):
         f.write(json.dumps(line) + "\n")
 
 
+def is_over(key, known, prs):
+    """Whether nothing is left to do for an item. `known`: items.known(), `prs`: the user's open pull requests as the
+    watcher saves them. An item may have several, and its tracker calls it done after the first."""
+    return (known.get(key) == {} or known.get(key, {}).get("done", False)) and not any(
+        key in pr["tickets"] for pr in prs.values())
+
+
 def left(one, known):
-    """The items of a set that are not over. `known`: items.known()."""
-    return [key for key in one["items"] if known.get(key) != {} and not known.get(key, {}).get("done")]
+    """The items of a set that are not over."""
+    prs = store.load(store.WATCH())
+    return [key for key in one["items"] if not is_over(key, known, prs)]
 
 
 def going(now):
@@ -150,7 +158,7 @@ def preview(name, asked_for, now):
 
     free(name)
     keys, known = named(asked_for), items.known()
-    over = [key for key in keys if key not in left({"items": keys}, known)]
+    over = [key for key in keys if is_over(key, known, {})]
     keys = [key for key in keys if key not in over]
     if not keys:
         raise ship.Fail("all of these are done")
@@ -183,11 +191,21 @@ def preview(name, asked_for, now):
     for key in turn:
         repos.setdefault(known[key]["repo"], []).append(key)
     unknown = repos.pop(None, [])
-    deploys = {repo: facts.of(repo, mine, words.on_github(repo, None)[1])["deploys"] for repo in repos}
+    markers = {repo: words.on_github(repo, None)[1] for repo in repos}
+    deploys = {repo: facts.of(repo, mine, markers[repo])["deploys"] for repo in repos}
     lines += listed("A merge there deploys, and such a pull request waits for your yes to the deploy:", [
         f"{repo}: " + " and ".join(f"{what} (a change in `{folder}`)" if folder else what
                                    for folder, what in its_folders.items())
         for repo, its_folders in deploys.items() if its_folders])
+    if silent := [repo for repo in repos if markers[repo] is None and "deploys" not in facts.held(repo, mine)[0]]:
+        lines += [f"Not known whether a merge deploys anything: {', '.join(silent)}. If one of them does, say so "
+                  "before your yes.", ""]
+    prs, others = store.load(store.WATCH()), [other for other in live() if not other["land"]]
+    lines += listed('Also with "build and land" these wait for your yes:', [
+        *(f"{key}: its pull request {ref} is older than this set"
+          for key in keys for ref, pr in prs.items() if key in pr["tickets"]),
+        *(f'{key}: the set "{other["name"]}", which is only to build, has it too'
+          for key in keys for other in others if key in other["items"])])
     if unknown:
         lines += [f"No repo is named on {', '.join(unknown)}, so what its merge deploys shows once it is built.", ""]
     lines += listed("No worker can start here yet:", [f"{repo} ({', '.join(its_keys)}): {stop}"
@@ -246,7 +264,8 @@ def end(name, now):
     if name not in {one["name"] for one in live()}:
         raise ship.Fail(f'no set called "{name}" goes on')
     write({"at": now, "name": name, "over": ""})   # "": they know, so it is no news
-    return [f'"{name}" has ended. Nothing more starts or lands for it. Its workers, branches and worktrees stay.']
+    return [f'"{name}" has ended. Nothing more starts or lands for it. Its workers, branches and worktrees stay. '
+            "A landing that runs already goes on; `software-factory pause all` stops it"]
 
 
 def progress(now):

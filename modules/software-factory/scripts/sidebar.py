@@ -962,7 +962,7 @@ def current(now, state=None, also=(), missed=None):
                 may_start(own, kind) for kind in WORKER_STAGES):
             how, said = held_up(key, r["what"])
             r = row(what=said)
-        if rec is not None and (not rec or rec["done"]):
+        if asked.is_over(key, known, prs):
             how, r = "done", row()
         elif key in active or any(key in pr["tickets"] and name in active for name, pr in prs.items()):
             how, r = "paused", row()

@@ -135,12 +135,27 @@ def test_what_a_landing_deploys_is_said_before(desk):
     lines, _ = desk.run("notes", "EX-1", "EX-2", "EX-3")
     assert after(lines, "A merge there deploys") == ["octocat/notes: the public notes (a change in `site/`)"]
     assert "No repo is named on EX-3, so what its merge deploys shows once it is built." in lines
+    assert ("Not known whether a merge deploys anything: octocat/hello. If one of them does, say so before your yes."
+            in lines)
+
+
+def test_what_will_not_land_by_itself_is_said_before(desk):
+    desk.board.items(EX_1=picked(), EX_2=picked(), EX_3=picked())
+    desk.board.prs(hello_7=pr(7, "EX-1", say=FINISHED))
+    desk.board.set("afternoon", "EX-2")
+    desk.asked.write({**desk.asked.live()[0], "name": "evening", "land": True, "items": ["EX-3"]})
+    lines, _ = desk.run("notes", "EX-1", "EX-2", "EX-3")
+    assert after(lines, 'Also with "build and land"') == [
+        "EX-1: its pull request hello#7 is older than this set",
+        'EX-2: the set "afternoon", which is only to build, has it too']
 
 
 def test_a_repo_that_says_itself_what_it_deploys_counts_too(desk):
     desk.marker = "the public blog\n"
     desk.board.items(EX_1=picked(repo="octocat/blog"))
-    assert after(desk.run("notes", "EX-1")[0], "A merge there deploys") == ["octocat/blog: the public blog"]
+    lines, _ = desk.run("notes", "EX-1")
+    assert after(lines, "A merge there deploys") == ["octocat/blog: the public blog"]
+    assert "Not known whether" not in " ".join(lines)
 
 
 def test_a_folder_that_claude_code_does_not_trust_stops_its_items(desk):
@@ -284,6 +299,16 @@ def test_it_ends_by_itself_once_every_item_is_over_and_says_so_for_a_week(desk):
     news = {f"over notes {NOW}": 'the set "notes" is over: all 2 items are done'}
     assert desk.asked.news(NOW) == news and desk.asked.live() == []
     assert desk.asked.news(NOW + 7 * DAY - 1) == news and desk.asked.news(NOW + 7 * DAY) == {}
+
+
+def test_it_goes_on_while_a_pull_request_of_a_landed_item_is_open(desk):
+    desk.board.set("notes", "EX-1")
+    desk.board.items(EX_1=picked(state="landed", done=True, landed=True))
+    desk.board.prs(hello_8=pr(8, "EX-1", say=FINISHED))
+    assert desk.asked.news(NOW) == {} and desk.asked.going(NOW)
+    assert table(desk.run()[0])[0][2].startswith("you: ")
+    desk.board.prs()
+    assert not desk.asked.going(NOW) and "all 1 items are done" in str(desk.asked.news(NOW))
 
 
 def test_an_item_that_is_opened_again_does_not_bring_its_set_back(desk):
