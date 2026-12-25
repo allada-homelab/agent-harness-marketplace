@@ -194,6 +194,12 @@ elif argv[:2] == ["api", "graphql"] and any("BASE_REF_CHANGED_EVENT" in a for a 
     # targeted: {a branch the PR targets or targeted before: the commits the branch's own PR ended in, the last one first}.
     print(json.dumps({"data": {"repository": {"pullRequest": {"timelineItems": {"nodes": [
         {"was": branch} for branch in replay.get("targeted", {}) if branch != replay["pr_view"][0]["baseRefName"]]}}}}}))
+elif argv[:2] == ["api", "graphql"] and any("HEAD_REF_FORCE_PUSHED_EVENT" in a for a in argv) and "prs_of" in replay:
+    # prs_of: {a branch: its PRs, the newest last, as GitHub shows them}, or None when GitHub cannot be read.
+    if replay["prs_of"] is None:
+        sys.exit("HTTP 502")
+    prs = replay["prs_of"].get(next(a[2:] for a in argv if a.startswith("b=")), [])
+    print(json.dumps({"data": {"repository": {"pullRequests": {"nodes": prs}}}}))
 elif argv[:2] == ["api", "graphql"] and any("HEAD_REF_FORCE_PUSHED_EVENT" in a for a in argv):
     ends = replay.get("targeted", {}).get(next(a[2:] for a in argv if a.startswith("b=")))
     print(json.dumps({"data": {"repository": {"pullRequests": {"nodes": [

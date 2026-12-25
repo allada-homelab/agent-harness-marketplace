@@ -520,13 +520,16 @@ def tip_in_pr_head(root, branch, pr):
         tip = git("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", cwd=root)
     except Fail:
         return False
-    if not head or not tip:
-        return False
-    if tip == head:
+    return bool(head and tip) and head_holds(root, head, tip)
+
+
+def head_holds(root, head, commit):
+    """Whether `commit` is a PR's head commit `head` or in its history; `head` need not be here."""
+    if commit == head:
         return True
 
     def is_ancestor():
-        return subprocess.run([GIT, "merge-base", "--is-ancestor", tip, head], cwd=root,
+        return subprocess.run([GIT, "merge-base", "--is-ancestor", commit, head], cwd=root,
                               capture_output=True, timeout=60).returncode
 
     try:
@@ -1550,8 +1553,47 @@ TARGETED_Q = ("query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r)
               "itemTypes:[BASE_REF_CHANGED_EVENT,AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT]){nodes{... on BaseRefChangedEvent"
               "{was:previousRefName}... on AutomaticBaseChangeSucceededEvent{was:oldBase}}}}}}")
 HELD_Q = ("query($o:String!,$r:String!,$b:String!){repository(owner:$o,name:$r){pullRequests(headRefName:$b,last:20){nodes{"
-          "isCrossRepository headRefOid timelineItems(last:100,itemTypes:[HEAD_REF_FORCE_PUSHED_EVENT]){nodes{"
-          "... on HeadRefForcePushedEvent{beforeCommit{oid}}}}}}}}")
+          "url state baseRefName mergeCommit{oid} isCrossRepository headRefOid "
+          "timelineItems(last:100,itemTypes:[HEAD_REF_FORCE_PUSHED_EVENT]){nodes{... on HeadRefForcePushedEvent{beforeCommit{oid}}}}}}}}")
+
+
+def ends_of(pr):
+    """The commits a PR's branch ended in, for a PR of `HELD_Q`: now, and before each force-push."""
+    return [pr["headRefOid"], *(e["beforeCommit"]["oid"] for e in pr["timelineItems"]["nodes"])]
+
+
+def live_base(root, branch):
+    """`branch_base`; once that branch is gone from origin, the one that `branch`'s own open PR targets, or else the one that
+    the PR of the gone branch merged into. Gone alone proves no merge: it may have been thrown away. A name can be used twice,
+    so that PR is the one that holds the commit `branch` was started at."""
+    recorded = base = branch_base(root, branch)
+    if base == default_base(root) or origin_commit(root, base):
+        return base
+    name_it = f"name the branch that {branch} belongs on, then run this again: git -C {root} config branch.{branch}.pr-flow-base <branch>"
+
+    def prs_of(head):
+        try:
+            return graphql(root, HELD_Q, "-F", "o={owner}", "-F", "r={repo}", "-f", f"b={head}")["repository"]["pullRequests"]["nodes"]
+        except (Fail, subprocess.TimeoutExpired) as e:
+            raise Fail(f"{branch} stands on {base}, which is gone from origin, and GitHub could not be asked where that one merged "
+                       f"({e}). Nothing was changed. Try again, or {name_it}") from e
+
+    if own := [p for p in prs_of(branch) if p["state"] == "OPEN" and not p["isCrossRepository"]]:
+        base = own[-1]["baseRefName"]   # the newest, as everywhere
+        why = f"which {own[-1]['url']} targets"
+    else:
+        at = (git("log", "-g", "--format=%H", f"refs/heads/{branch}", "--", cwd=root).split() or [None])[-1]   # a rebase keeps it
+        while not origin_commit(root, base):
+            merged = [p for p in prs_of(base) if p["state"] == "MERGED" and at and any(head_holds(root, end, at) for end in ends_of(p))]
+            if len({p["baseRefName"] for p in merged}) != 1:
+                known = (" and ".join(f"{p['url']} merged into {p['baseRefName']}" for p in merged) or
+                         f"no merged PR of it holds the commit that {branch} was started at, so it may have been thrown away")
+                raise Fail(f"{branch} stands on {base}, which is gone from origin: {known}. Nothing was changed; {name_it}")
+            base, at = merged[-1]["baseRefName"], (merged[-1]["mergeCommit"] or {}).get("oid")
+            why = f"where {merged[-1]['url']} merged"
+    warn(f"{recorded} is gone from origin; the base of {branch} is now {base}, {why}")
+    fetch_tracking(base, root)
+    return base
 
 
 def held_below(cwd, pr, base):
@@ -1567,8 +1609,7 @@ def held_below(cwd, pr, base):
         now = origin_commit(cwd, branch)
         if not (now or prs):
             raise Fail(f"it targeted {branch} before, and nothing tells what that branch held, so it needs a new go")
-        held += [*filter(None, [now]), *(p["headRefOid"] for p in prs),
-                 *(e["beforeCommit"]["oid"] for p in prs for e in p["timelineItems"]["nodes"])]
+        held += [*filter(None, [now]), *(end for p in prs for end in ends_of(p))]
     return held
 
 
@@ -1738,7 +1779,7 @@ def cmd_sync(a):
     if branch == "HEAD" or protected(root, branch):
         raise Fail(f"{branch} is not a PR's branch; name the one to bring up to date: pr-flow sync <branch>")
     own, above = stack_above(root, branch)
-    base = own["baseRefName"] if own else branch_base(root, branch)
+    base = own["baseRefName"] if own else live_base(root, branch)
     first = Layer(branch, None, own["url"] if own else branch, origin_commit(root, branch))
     if not (first.origin or has_branch(root, branch)):
         raise Fail(f"there is no branch {branch}, here or on origin")
@@ -2832,7 +2873,7 @@ def cmd_open(a):
     if protected(ctx.main_root, ctx.branch):
         raise Fail(f"refusing to open a PR from protected branch {ctx.branch}; open a worktree's:\n"
                    + worktree_commands(ctx.main_root, "open --body-file <path>"))
-    base = branch_base(ctx.main_root, ctx.branch)
+    base = live_base(ctx.main_root, ctx.branch)
     if git("rev-list", "--count", f"origin/{base}..HEAD", cwd=cwd) == "0":
         raise Fail(f"{ctx.branch} has no commits ahead of origin/{base}; did the commit fail "
                    "(e.g. a pre-commit hook)? Commit, then open again")

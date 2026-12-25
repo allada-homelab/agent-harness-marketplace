@@ -358,6 +358,27 @@ def test_sync_leaves_out_the_commits_of_a_squash_merged_pr_below(stack):
     assert subjects(origin, "main..feat/c") == ["b: b", "c: c"]
 
 
+@pytest.mark.parametrize("into", ["main", "feat/a"])
+def test_sync_goes_where_the_pr_of_a_base_that_is_gone_merged(repo, into):
+    # feat/c, without a PR, was started on feat/b, whose PR has merged since: into main, or into feat/a, which is still open.
+    root, origin = repo
+    a = layer(root, "a", a="a\n")
+    layer(root, "b", "feat/a", b="b\n")
+    layer(root, "c", "feat/b", c="c\n")
+    head = tip(origin, "feat/b")
+    on_main(root, "news", "news\n")
+    wt = root if into == "main" else a
+    git("merge", "-q", "--no-ff", "-m", "merge b", "feat/b", cwd=wt)
+    git("push", "-q", "origin", into, cwd=wt)
+    git("push", "-q", "origin", "--delete", "feat/b", cwd=root)
+    pr = {"url": f"{URL}2", "state": "MERGED", "baseRefName": into, "headRefOid": head, "isCrossRepository": False,
+          "mergeCommit": {"oid": tip(origin, into)}, "timelineItems": {"nodes": []}}
+    r = sync(root, "c", *(["--rebase"] if into != "main" else []), prs_of={"feat/b": [pr]})
+    assert r.returncode == 0, r.stderr
+    assert git("merge-base", into, "feat/c", cwd=origin) == tip(origin, into)
+    assert ("news" in git("ls-tree", "--name-only", "feat/c", cwd=origin).split()) == (into == "main")
+
+
 @pytest.mark.parametrize("other", [{"author": "them"}, {"fork": True}])
 def test_sync_leaves_a_pr_that_is_not_the_users_alone(stack, other):
     root, origin, _, prs = stack
