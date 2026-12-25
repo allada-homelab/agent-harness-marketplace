@@ -6,6 +6,7 @@ an item only when a part has listed it: `UTF-8` and `phase-2` look like keys and
 
 `tickets` is {key: record} as `items.known()` gives it."""
 import re
+from collections import Counter
 
 PULL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
 LINK = r"""https?://[^\s<>()\[\]|,"'`]*[\w/]"""
@@ -70,6 +71,26 @@ def find(text, tickets, among=()):
     return list(dict.fromkeys(name for _, _, name in mentions(text, tickets, among)))
 
 
+def shown(name, tickets, among=()):
+    """What an item or PR that is kept under its whole name is called here."""
+    return next(iter(find(name, tickets, among)), name)
+
+
+def short(tickets):
+    """{name: key} of the items with their repo in front, such as `hello#EX-12`: the name as its file writes it. Without
+    a number alone, which could be in any repo, and without what two keys end in or what is a whole key itself."""
+    names = {key: key.partition("#")[2] for key in tickets}
+    many = Counter(names.values())
+    return {name: key for key, name in names.items() if name and not name.isdigit() and many[name] == 1
+            and name not in tickets}
+
+
+def meant(word, tickets, among=()):
+    """`find` for a word that somebody typed: EX-41b is the item hello#EX-41b too (`short`)."""
+    its = short(tickets).get(word)
+    return [its] if its else find(word, tickets, among)
+
+
 def candidates(text, patterns):
     """Words that fit a part's `key` pattern. Only its reader knows whether they are items, so they are good for asking
     it (`known`) and for nothing else."""
@@ -80,7 +101,7 @@ def candidates(text, patterns):
 def could_tie(pr, patterns):
     """The candidates that tie a PR (`tied`) if they are items. Not every one in its text: what a reader is asked about,
     it lists."""
-    lines = re.findall(r"^\s*(?:[-*] )?(?:[^\W\d]+ ){1,3}(\S+)\s*$", pr["body"], re.M)
+    lines = re.findall(r"^\s*(?:[-*] )?(?:[^\W\d]+ ){1,3}(\S+)\s*$", _body(pr), re.M)
     branch = pr["headRefName"]
     return candidates("\n".join([*lines, *BRACKETS.findall(pr["title"]), branch, branch.upper()]), patterns)
 
@@ -111,12 +132,17 @@ def asks(branch):
     return [key, key.removeprefix("feat-")]
 
 
+def _body(pr):
+    """A PR's text, with each `#12` as GitHub reads it: an issue of the same repo."""
+    return re.sub(r"(?<!\S)(?=#\d+(?!\w))", PULL.match(pr["url"])[1], pr["body"])
+
+
 def _on_a_line(pr, tickets, lines=()):
     """The items with one of these lines in the PR's text, alone or as a list item, in capitals or not. Without `lines`
     those that it finishes: `closes` in a record is the line that its part wants."""
     keys = {line.replace("{key}", key).lower(): key for key, ticket in tickets.items()
             for line in lines or (*FINISH, ticket.get("closes") or FINISH[0])}
-    said = (re.sub(r"^[-*] ", "", line.strip()).lower() for line in pr["body"].splitlines())
+    said = (re.sub(r"^[-*] ", "", line.strip()).lower() for line in _body(pr).splitlines())
     return [keys[line] for line in said if line in keys]
 
 

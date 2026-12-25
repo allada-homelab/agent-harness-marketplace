@@ -689,14 +689,10 @@ said = "file what you find"
 """), "octocat/hello").splitlines()
     assert lines[4:9] == [
         "Steps left out: pick", "Your own words: all/land.md, personal/check.md",
-        "Not in use yet, so it still asks you: land, when nothing but docs/ changes, because you said "
-        '"docs merge once they are green"   rule 1 of user.toml',
+        'Without asking you: land, when nothing but docs/ changes, because you said "docs merge once they are green"   '
+        "rule 1 of user.toml",
         'Without asking you: repair, because you said "you may mend that one"   rule 2 of user.toml',
         "must_run: not set"]
-
-
-def test_a_rule_that_lets_it_land_alone_leaves_nothing_that_goes_without_asking(read, table):
-    assert "Without asking you: nothing" in table.text(read(user=USER + RULE), "octocat/hello").splitlines()
 
 
 def test_a_mistake_about_another_repo_is_not_in_the_text_for_this_one(read, table, load, missing):

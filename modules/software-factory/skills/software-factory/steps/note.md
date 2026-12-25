@@ -15,7 +15,8 @@ the next session and its worker find them; name that file in the worker's brief.
 `user.md`: under "Waiting on you" while it waits for the user, and under "What you have decided" from the pick on.
 
 **The marks:** `asks` while the item waits for the user; `picked` from the pick on, set in the same step that takes
-`asks` off. When the tracker has no such mark, don't make one: tell the user.
+`asks` off. When the tracker has no such mark, don't make one: `software-factory items picked <key>` notes here that
+they picked or answered.
 
 **The status:** started when a worker starts to build, done at `close`, nothing in between. A study leaves it as it is: a
 target starts no build of an item that is started. While the user is asked to approve it stays as it is. The board says

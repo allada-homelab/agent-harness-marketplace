@@ -77,6 +77,15 @@ def test_a_short_name_that_fits_two_items_is_neither(names):
     assert names.find("example/hello#12", known) == ["example/hello#12"]
 
 
+def test_an_item_of_a_file_has_the_short_name_that_its_file_writes(names):
+    known = tickets("hello#EX-12", "notes#EX-12", "hello#EX-41b", "hello#dark-mode", "octocat/hello#7", "EX-9")
+    assert names.short(known) == {"EX-41b": "hello#EX-41b", "dark-mode": "hello#dark-mode"}
+
+
+def test_a_name_that_is_a_whole_key_means_that_item_and_not_one_of_a_file(names):
+    assert names.meant("EX-12", tickets("EX-12", "hello#EX-12")) == ["EX-12"]
+
+
 def test_a_pull_request_in_text_gets_the_name_it_has_on_the_list(names):
     text = "octocat/hello#7 https://github.com/octocat/hello/pull/7"
     assert names.find(text, {}) == ["hello#7"]
@@ -154,6 +163,15 @@ def test_the_tracker_can_tie_a_pull_request_itself(names, pr):
     assert names.tied(pr(7, body="Part of EX-1"), known) == ["EX-2", "EX-1"]
     assert names.tied(pr(8), known) == []
     assert names.finishes(pr(7), known) == []
+
+
+@pytest.mark.parametrize("line", ["Closes #12", "- refs #12", "Part of #12\r"])
+def test_a_number_alone_is_an_issue_of_the_same_repo(names, pr, line):
+    """As GitHub reads it. `octocat/hello#12` is the issue, whose tracker does not list a pull request that says Refs."""
+    one, known = pr(7, body=f"Why.\n\n{line}\n"), tickets("octocat/hello#12", "example/hello#12", "EX-1")
+    assert names.tied(one, known) == ["octocat/hello#12"]
+    assert names.could_tie(one, [r"[\w.-]+/[\w.-]+#\d+"]) == ["octocat/hello#12"]
+    assert names.finishes(one, known) == (["octocat/hello#12"] if "Closes" in line else [])
 
 
 def test_a_key_that_no_part_listed_ties_nothing(names, pr):

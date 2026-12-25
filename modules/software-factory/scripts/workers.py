@@ -19,22 +19,27 @@ Each worker runs with hooks/worker-guard.py, which Claude Code keeps with the se
 `tell` gives no other option and the worker's process has ended. Else it starts a copy, a second worker on the same work
 (Claude Code 2.1.358). So `tell` leaves a worker alone that is in the middle of a turn, stops an idle one, waits until
 its process has ended, and takes a copy away that starts all the same. After `rm` nobody may resume it: it would come
-back without the guard."""
+back without the guard. So `stop_all`, for `software-factory pause all`, uses `claude stop` only. That leaves the
+commands alive that a worker started in the background, so it ends those itself."""
 import argparse
 import json
 import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import time
+from datetime import datetime
 from pathlib import Path
 
 import check
 import items
 import names
+import packet
 import parts
 import pauses
+import sets
 import settings
 import ship
 import store
@@ -85,37 +90,40 @@ def workers():
 
 
 def last(session):
-    """From the session's transcript: the id of its newest message (`at`), what it `said`, and, when its turn broke off,
-    the `error` that Claude Code wrote there and when the usage limit behind it `resets`, else 0. `said` is the last
-    text of each turn since the last prompt: a command that ends in the background after the report starts one more, and
-    so does a Stop hook. Read from the end: a build's transcript is large, and the watcher asks again and again. A line
-    that can't be read is one that is being written."""
-    found, said, in_turn = {"at": "", "error": "", "resets": 0}, [], False
-    config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
-    for path in (config / "projects").glob(f"*/{session}.jsonl"):
-        for line in reversed(path.read_text(encoding="utf-8", errors="replace").split("\n")):
+    """From the session's transcript: the id of its newest message (`at`) and its `time`, what it `said`, and, when its
+    last turn broke off, the `error` that Claude Code wrote there and when the usage limit behind it `resets`, else 0.
+    `said` is the last text of each turn since the last prompt: a command that ends in the background after the report
+    starts one more, and so does a Stop hook. Messages that came in after an error don't take it back: while a limit
+    holds, such a command leaves one that starts no turn. But a turn that the user stopped did not break off. Read from
+    the end: a build's transcript is large, and the watcher asks again and again. A line that can't be read is one that
+    is being written."""
+    found, said = {"at": "", "time": 0, "error": "", "resets": 0}, []
+    in_turn = answered = False
+    for transcript in transcripts(session):
+        for line in reversed(transcript.split("\n")):
             try:
                 row = json.loads(line) if '"user"' in line or '"assistant"' in line else {}
             except ValueError:
                 continue
             if row.get("type") not in ("user", "assistant"):
                 continue
+            words = row["message"]["content"]   # a list, or for some messages just their text
+            text = words if isinstance(words, str) else "\n".join(
+                b["text"] for b in words if b["type"] == "text").strip()
             by = (row.get("origin") or {}).get("kind")   # of a message that starts a turn; none of a command's output
-            if row.get("isMeta") and str(row["message"]["content"]).startswith("Stop hook feedback"):
+            if row.get("isMeta") and text.startswith("Stop hook feedback"):
                 by = "hook"
-            text = ""
-            if row["type"] == "assistant":
-                text = "\n".join(b["text"] for b in row["message"]["content"] if b["type"] == "text").strip()
             if not found["at"]:
-                found["at"] = row["uuid"]
-                if row.get("isApiErrorMessage"):
-                    found["error"] = " ".join(text.split())[:200] or "an error"
-                    found["resets"] = (row.get("quotaLimits") or {}).get("resetsAt") or 0
+                found |= {"at": row["uuid"], "time": datetime.fromisoformat(row["timestamp"]).timestamp()}
+            if row.get("isApiErrorMessage") and not answered:
+                found |= {"error": " ".join(text.split())[:200] or "an error",
+                          "resets": (row.get("quotaLimits") or {}).get("resetsAt") or 0}
+            answered = answered or row["type"] == "assistant" or text.startswith("[Request interrupted by user")
             if by == "human":
                 return {**found, "said": "\n\n".join(said)}
             if by:
                 in_turn = False
-            elif text and not in_turn:
+            elif row["type"] == "assistant" and text and not in_turn:
                 said, in_turn = [text, *said], True
     return {**found, "said": "\n\n".join(said)}
 
@@ -126,6 +134,25 @@ def open_prs():
     return {**(store.load(store.REPORTED()).get("prs") or {}), **store.load(store.WATCH())}
 
 
+def pulls(key):
+    """{name: its row} of the open pull requests that this key names: itself, or those of an item or an ask."""
+    return {name: pr for name, pr in open_prs().items()
+            if key in (name, *pr["tickets"], *names.asks(pr["branch"]))}
+
+
+def transcripts(session):
+    config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    return [path.read_text(encoding="utf-8", errors="replace")
+            for path in (config / "projects").glob(f"*/{session}.jsonl")]
+
+
+def reopen(key):
+    """Takes back that the pull requests of this worker are finished: it is told something new."""
+    its = {pr["url"] for pr in pulls(key).values()}
+    packets = store.load(store.PACKETS())
+    store.save(store.PACKETS(), {url: commit for url, commit in packets.items() if url not in its})
+
+
 def on(key):
     """The workers of an item, a pull request or an ask. All pull requests of an item or ask have one, which is named
     after that. One that began before its pull request had an item has the name of the pull request."""
@@ -134,8 +161,8 @@ def on(key):
 
     def its(name):
         return prs[name]["tickets"] if name in prs else []
-    key = pauses.shown(key, known, repos)
-    found = [(pauses.shown(w["key"], known, repos), w) for w in workers()]
+    key = names.shown(key, known, repos)
+    found = [(names.shown(w["key"], known, repos), w) for w in workers()]
     for one in (key, *its(key), *(names.asks(prs[key]["branch"]) if key in prs else ())):
         if those := [w for name, w in found if one in (name, *its(name)[:1])]:
             return those
@@ -171,19 +198,28 @@ def turn(w):
 
 def due():
     """{id: line} for each worker that the main session must look at, one id for each turn that ended. The line is empty
-    for a finished turn whose report was read. One that a usage limit stopped is due once the limit is over."""
-    out, read = {}, store.load(store.READ())
+    for a finished turn whose report was read. One that a usage limit stopped is said, and is due once the limit is
+    over: until then it stands in store.STOPPED, for the sidebar."""
+    out, read, stopped = {}, store.load(store.READ()), {}
     for w in workers():
         now = state(w)
-        if now == "working" or w["resets"] > time.time():
+        if now == "working":
+            continue
+        if w["resets"] > time.time():
+            stopped[w["key"]] = w["resets"]
+            until = f"{datetime.fromtimestamp(w['resets']):%m-%d %H:%M} ({w['error']})"
+            out[f"{turn(w)} until"] = f"worker {w['key']} stopped until {until}: nothing to do before that"
             continue
         what = f"`software-factory tell {w['key']}` it to go on"
         if now == "returned":
             what = f"read `software-factory report {w['key']}`"
         elif now.startswith("waits"):
             what = f"only the user can answer it: claude attach {w['id']}"
+        elif now == "stopped":   # nothing broke it off, so somebody did: a restart of the computer gives `failed`
+            what = f"perhaps the user did that: ask them before {what}, unless they have just ended `pause all`"
         done = now == "returned" and read.get(w["key"]) == turn(w)
         out[turn(w)] = "" if done else f"worker {w['key']} {now}: {what}"
+    store.save(store.STOPPED(), stopped)
     return out
 
 
@@ -198,21 +234,170 @@ def halt(w):
     """Stops an idle worker and waits until its process has ended."""
     if state(w) == "working" or w.get("waitingFor"):
         raise ship.Fail(f"{w['key']} {state(w)}: wait for it, or the user can step in with claude attach {w['id']}")
-    if "pid" not in w:
-        return
+    if "pid" in w:
+        stop(w)
+
+
+def stop(w):
+    """Stops a worker, whatever it does, and waits until its process has ended."""
     claude("stop", w["id"])
-    for _ in range(100):
-        try:
-            os.kill(w["pid"], 0)
-        except ProcessLookupError:
-            return
+    if "pid" in w and not ended([w["pid"]], 20):
+        raise ship.Fail(f"its process {w['pid']} is still there 20 s after claude stop {w['id']}")
+
+
+def ended(pids, seconds):
+    """Whether these processes are gone, at the latest after so many seconds."""
+    until = time.monotonic() + seconds
+    while any(map(sets.alive, pids)):
+        if time.monotonic() > until:
+            return False
         time.sleep(0.2)
-    raise ship.Fail(f"{w['key']}: process {w['pid']} is still there 20 s after claude stop {w['id']}")
+    return True
+
+
+# Stopping them all
+
+def stop_all():
+    """(whether it went well, a line about it) for each worker that is in a turn, waits for an answer to a dialog, or
+    has a command running: it is stopped, then what it left running. An idle one stays as it is: its report may still be
+    unread."""
+    for w in workers():
+        if not state(w).startswith(("working", "waits")) and w.get("status", "idle") == "idle":
+            continue
+        below = under([w["pid"]], tools.processes()) if "pid" in w else set()   # nobody knows them once it has ended
+        try:
+            stop(w)
+        except ship.Fail as e:
+            yield False, f"NOT stopped: worker {w['key']}: {e}"
+            continue
+        every, me = tools.processes(), tools.lineage()
+        its, others = detached(w, every)
+        left = {pid for pid in below | its if pid in every} - me
+        others -= left | me
+        done, said = end(left), f"stopped: worker {w['key']}"
+        if left:
+            said += f", {'and what' if done else 'but NOT all that'} it left running: {commands(left, every)}"
+        if others:
+            some = "; ".join(f"{pid} {every[pid]['command'][:80]}" for pid in sorted(others))
+            said += f"; still running, because it may be somebody else's: {some}"
+        yield done, said
+
+
+SHELL = re.compile(r"(?:/\S*/)?(?:ba|da|z)?sh\s")
+
+
+def commands(pids, every):
+    """What these processes are called, without a shell that only runs others of them."""
+    parents = {every[pid]["parent"] for pid in pids}
+    return "; ".join(sorted(every[pid]["command"][:80] for pid in pids
+                            if pid not in parents or not SHELL.match(every[pid]["command"])))
+
+
+def under(tops, every):
+    """These processes and all that they started. `every`: tools.processes()."""
+    found = set()
+    while tops:
+        found.update(tops)
+        tops = [pid for pid, its in every.items() if its["parent"] in tops and pid not in found]
+    return found
+
+
+def detached(w, every):
+    """(the processes that were cut loose from this worker, such as with `nohup`, those that may be somebody else's), by
+    the folder they work in: a worktree that it was in. Its own are in the one of its own work, are younger than the
+    worker, and none of them has a terminal, as the user's tmux has. The clone is everybody's. One with a living parent
+    is somebody's, and so is an app of macOS that has the folder open. On Linux an app has no such name, but there the
+    process itself shows who started it."""
+    trees, age = worktrees(w)
+    # A Linux desktop gives them to the user's systemd and not to process 1. After an update of systemd its command goes
+    # on with ` --deserialize=22`.
+    adopts = {1, *(pid for pid, its in every.items() if re.search(r"systemd --user( |$)", its["command"]))}
+    loose = [pid for pid, its in every.items()
+             if its["parent"] in adopts and ".app/Contents/" not in its["command"]]
+    its_own, others = set(), set()
+    for pid, folder in (folders(loose) if trees else {}).items():
+        if tree := next((tree for tree in trees if folder.is_relative_to(tree)), None):
+            whole = under([pid], every)
+            if (every[pid]["age"] <= age and is_own(tree, w["key"]) and started_in(w["sessionId"], pid)
+                    and not any(every[p]["terminal"] for p in whole)):
+                its_own |= whole
+            else:
+                others.add(pid)
+    return its_own, others
+
+
+def started_in(session, pid):
+    """Whether a command of this session started the process: Claude Code gives each one the session's id, and what that
+    starts has it too. Only Linux shows it; on macOS nothing speaks against it."""
+    try:
+        return f"CLAUDE_CODE_SESSION_ID={session}".encode() in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+
+
+def is_own(tree, key):
+    """Whether this worktree is that of a worker's own work: its spec names the item, as the step `build` has it
+    written, or its branch is that of one of its pull requests or of the ask."""
+    spec = tree / packet.SPEC
+    said = spec.read_text(encoding="utf-8", errors="replace") if spec.exists() else ""
+    if said.partition("\n")[0].strip() == f"Ticket: {key}":
+        return True
+    its = subprocess.run(["git", "-C", tree, "branch", "--show-current"], capture_output=True, text=True).stdout.strip()
+    return key in names.asks(its) or its in [pr["branch"] for pr in pulls(key).values()]
+
+
+def worktrees(w):
+    """(the worktrees that a worker has worked in, its age in seconds), by its transcript."""
+    places, times, found = set(), [], set()
+    for line in "\n".join(transcripts(w["sessionId"])).split("\n"):
+        try:
+            row = json.loads(line)
+        except ValueError:   # an empty line, or one that was being written
+            continue
+        places.add(row.get("cwd") or "/")
+        times += [row["timestamp"]] if "timestamp" in row else []
+    for place in map(Path, places):
+        top = next((folder for folder in (place, *place.parents) if (folder / ".git").exists()), None)
+        # In a clone it is a folder. In a submodule it is a file too, but one that names another place.
+        if top and (top / ".git").is_file() and "/worktrees/" in (top / ".git").read_text():
+            found.add(top.resolve())
+    return found, time.time() - datetime.fromisoformat(min(times)).timestamp() if times else 0
+
+
+def folders(pids):
+    """{process: the folder it works in} for those of these that may be asked."""
+    if Path("/proc/self/cwd").exists():   # Linux
+        found = {}
+        for pid in pids:
+            try:
+                found[pid] = Path(f"/proc/{pid}/cwd").resolve(strict=True)
+            except OSError:
+                pass
+        return found
+    asked = subprocess.run(["/usr/sbin/lsof", "-a", "-d", "cwd", "-Fpn", "-p", ",".join(map(str, pids))],
+                           capture_output=True, text=True, errors="replace", timeout=30).stdout
+    return {int(pid): Path(folder) for pid, folder in re.findall(r"^p(\d+)\nfcwd\nn(.*)$", asked, re.M)}
+
+
+def end(pids):
+    """Ends these processes, by force those that don't go within five seconds. Whether all are gone."""
+    for how in (signal.SIGTERM, signal.SIGKILL):
+        for pid in pids:
+            try:
+                os.kill(pid, how)
+            except (ProcessLookupError, PermissionError):
+                pass
+        if ended(pids, 5):
+            return True
+    return False
 
 
 def start(key, title, brief, groom=False):
     """Starts a worker for this item, pull request or ask, to build or finish it or only to `groom` it. Gives its name
     and its id."""
+    pauses.refuse()
     for there, said in (check.pr_flow(), check.switchboard()):   # its first two steps need them
         if not there:
             raise ship.Fail(f"no worker starts: {said}")
@@ -221,7 +406,7 @@ def start(key, title, brief, groom=False):
     if had := on(key):
         raise ship.Fail(f"{key} has a worker already, {had[0]['key']} ({had[0]['id']} {state(had[0])}): tell it, or rm "
                         "it first")
-    if its := [name for name, pr in open_prs().items() if key in (*pr["tickets"], *names.asks(pr["branch"]))]:
+    if its := [name for name in pulls(key) if name != key]:
         raise ship.Fail(f"{key} has an open pull request: {', '.join(its)}. Start a worker for its next step under "
                         f"that name; for more of {key}, wait until it has merged")
     if not (m := BRIEF.match(brief)):
@@ -246,6 +431,8 @@ def start(key, title, brief, groom=False):
     first = (GROOM if groom else FIRST).format(about=f"--repo {shlex.quote(repo)} {about}", claim=claim,
                                                work=shlex.quote(work))
     prompt = "\n\n".join((LEAD.format(key=key, title=title), first, brief))
+    if not groom:
+        reopen(key)
     return key, begun(claude("--bg", "--name", NAME + key, "--model", "opus", "--settings", own_settings(), prompt,
                              cwd=clone))
 
@@ -271,7 +458,9 @@ def own_settings():
 
 
 def tell(w, message):
+    pauses.refuse()
     halt(w)
+    reopen(w["key"])
     prompt = LEAD.format(key=w["key"], title="next turn") + "\n\n" + message
     if (new := begun(claude("--resume", w["sessionId"], "--bg", prompt, cwd=w["cwd"]))) != w["id"]:
         claude("stop", new)
@@ -281,8 +470,8 @@ def tell(w, message):
 
 
 def whole(key):
-    """hello#12 is the item octocat/hello#12, when a part has listed that one."""
-    return next((name for name in names.find(key, items.known()) if name.endswith(key)), key)
+    """hello#12 is the item octocat/hello#12, and EX-41b is hello#EX-41b, when a part has listed that one."""
+    return next((name for name in names.meant(key, items.known()) if name.endswith(key)), key)
 
 
 def text(file):

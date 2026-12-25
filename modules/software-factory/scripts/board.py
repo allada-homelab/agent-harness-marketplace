@@ -14,6 +14,7 @@ import time
 from collections import Counter
 from datetime import datetime
 
+import asked
 import facts
 import items
 import my_prs
@@ -26,7 +27,7 @@ import ship
 import sidebar
 import store
 import tools
-from rows import cell
+from rows import cell, table
 
 WHO = ("agent", "you", "others")   # an item with several PRs shows the first of these that one of them waits for
 NO_GROUP = "No cycle or milestone"
@@ -96,7 +97,7 @@ def step(ticket, linked, needs):
         said = [f"{pr['ref']}: {pr['action']}" if linked[1:] else pr["action"] for pr in linked]
         return next((who for who in WHO if any(pr["who"] == who for pr in linked)), ""), "; ".join(said)
     if ticket["state"] == "landed":
-        return "agent", "merged: close it"
+        return "agent", items.closing(ticket)
     if ticket["state"] == "started":
         # Its PR, if one is open, does not name the item: a worker started here would do the work twice.
         return "you", "in progress, no open PR: link its PR or say where the work is"
@@ -115,11 +116,6 @@ def blockers(ticket, tickets, linked):
     for key in items.still_needs(ticket, bool(linked)):
         state = tickets[key]["status"] if key in tickets else states.get(key)
         yield f"{key} ({state})" if state else key
-
-
-def table(head, lines):
-    rows = (f"| {' | '.join(line)} |" for line in lines)
-    return "\n".join([f"| {' | '.join(head)} |", "|---" * len(head) + "|", *rows])
 
 
 def text(now):
@@ -183,8 +179,10 @@ def text(now):
             f"{who}{on(linked, key)}", cell(", ".join(stops))])
 
     mistakes = [f"- {m.text}" for m in parts.mistakes(setup)]
-    blocks = ["\n".join(["Mistakes in your settings:", *mistakes])] if mistakes else []
+    blocks = [said] if (said := pauses.everything()) else []
+    blocks += ["\n".join(["Mistakes in your settings:", *mistakes])] if mistakes else []
     blocks += [*not_fresh(readers, now), *filter(None, [nobody_knows])]
+    blocks += [f"Set {one['key']}: {one['what']}" for one in (sidebar.current(now)["sets"] if asked.live() else ())]
     head = ("Item", "Status", "Priority", "Due", "PRs", "Next", "Who", "Waits for")
     for (_, title), lines in sorted(groups.items()):
         blocks += [f"## {title}", table(head, lines)]

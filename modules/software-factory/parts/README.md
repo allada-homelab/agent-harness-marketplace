@@ -1,8 +1,9 @@
 # Write a part
 
-A part tells the factory about one tracker, one chat or one way of deploying. `linear/` and `slack/` here are two of them. Yours
-lies in `~/.config/software-factory/parts/<name>/`; one there wins over one of the same name here. It runs only when your
-settings name it under `parts`, and `software-factory check` says whether it can.
+A part tells the factory about one tracker, one chat or one way of deploying. Here are `linear/`, `github-issues/`,
+`ticket-files/` (tickets that are files in a repo) and `slack/`. Yours lies in `~/.config/software-factory/parts/<name>/`;
+one there wins over one of the same name here. It runs only when your settings name it under `parts`, and
+`software-factory check` says whether it can.
 
 | In the folder | Needed | What it is |
 |---|---|---|
@@ -86,7 +87,7 @@ lists already: a key belongs to one part. The user is told which. An optional fi
 | `by` | yes | who wrote its text: `{"name": "mona", "trusted": true, "user": false}`. Trusted is somebody who may push to the repo or belongs to the team, never an app or bot that copies what others wrote. When you can't tell, `false`: it then never starts by itself. `user`, which may be left out: `true` when it is the user's own account, never judged by its name |
 | `repo` | | `owner/name` |
 | `mine` | | `true`, or `false` when it is somebody else's. Leave it out when it is nobody's |
-| `marks` | | any of `groomed`, `picked` and `asks` (it waits for the user's answer) |
+| `marks` | | any of `groomed`, `picked` and `asks` (it waits for the user's answer, or, with `landed`, for their own test). Where the tracker has none for `picked`, let `words/note.md` name `software-factory items picked <key>` |
 | `needs` | | what must be done first: `[{"key": "EX-9", "state": "open"}]`. A state you can't see is `unknown`. Its own sub-items belong here too, with `"sub": true`: they hold back its start, but not a pull request it already has |
 | `prs` | | addresses of the pull requests that the tracker itself ties to it |
 | `priority`, `due` | | 1 (most urgent) to 4; `2026-12-28` |

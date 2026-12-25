@@ -7,13 +7,16 @@ GitHub and changes nothing there.
 - it went into draft or out of it, or GitHub's review decision moved;
 - whose turn it is, or what comes next, moved: to `agent` or `you`, or to `others` when that is no running check;
 - of two waits on `others`, only the end of the running checks, green or red.
+One that may land without another question (alone.py) is an agent's turn: its action is MAY_LAND, so it is told, shown
+and called stalled like every other step of an agent.
 Of a PR that the settings leave alone, and of one that is paused or whose item is, only that it merged or closed. Once
 one has merged, the item that it finishes counts as landed, and one that it is a part of does not start by itself
-(items.py).
+(items.py). It is told with its steps `Then:` that are still to do (lines.py).
 
 **What the other sources have for the main session**, each line once for as long as it holds:
 - `timer due:` a line of `## Timers` in user.md whose time has come, or a pause that is over;
 - `stalled:`, `start build:` and `start groom:` the sidebar's rows of these names;
+- a set of the user's (asked.py) that is over;
 - what the parts found in trackers and chats (reads.py), what to ask the user about their items (items.py), what went
   live or failed to (live.py), what the user approved and whose author pushed since their review (review_queue.py), and
   which worker returned, stopped or waits (workers.py). `workers failing:` when that can't be read, because nothing else
@@ -23,7 +26,7 @@ once to each new session.
 
 **Its files.** watch-state.json has the open PRs at the last look: {name: {"title", "url", "who", "action", "step",
 "draft", "decision", "approved", "approval", "tickets", "could_tie", "branch", "since"}}. When it was written is when
-GitHub was last read. `who` is "" for a PR that is left alone. `approval`: what somebody wrote in their approval.
+GitHub was last read. `who` is "" for a PR that is left alone. `approval`: what the user has to read before their yes.
 `tickets`: its items. `could_tie`: words that would tie it to one if a part lists them, so that the readers are asked
 about them. `since`: when `who` or `action` last changed.
 watch-state-reported.json has the same PRs as the session knows them, and is written after the lines are printed: a
@@ -34,12 +37,18 @@ line is said. Beside them `timers`, the ids of the lines that were said and stil
 the quiet mode that was last seen began; `digest`, when the last digest was given; `awake`, since when somebody had to
 read the trackers and chats: the start of this session's first watcher, the end of quiet mode, or the first look after
 AWAY without one, when the computer slept or the session was closed. At its very first look there is nothing to compare
-with, so it says nothing and waits on.
+with, so it says nothing and waits on. A new session's first watcher, and one after such a gap, says again what is still
+to be started or taken up and which workers' answers nobody has read.
 
 **Quiet mode** (quiet.py). It looks every quiet.QUIET_POLL seconds, asks nothing about reviews and deploys, and wakes
 the session only for what can't wait: a PR that merged or closed, one that moved to `agent` or got a request for
 changes, also when it was opened that night, a line of `## Timers`, a worker. The rest is held for the digest, a line
-`morning` with all of it below.
+`morning` with all of it below: first how far each set is. While a set goes on, the night is looked after like the day:
+it looks every POLL seconds, the trackers are read, and what the set needs wakes the session too, as does what may land
+without asking. All other lines still wait for the digest.
+
+**While everything is paused** (`pause all`, pauses.py) it tells only of a PR that merged or closed and of a line of
+`## Timers`. All else waits for the end of that pause, and what was said shortly before is then said once more.
 
 **One watcher at a time.** A new one replaces the one that holds store.LOCK, which prints REPLACED and ends. That file
 has its process id and, on the next line, its session's id: the trackers and chats are read in that session. A watcher
@@ -53,6 +62,8 @@ import sys
 import time
 from pathlib import Path
 
+import alone
+import asked
 import facts
 import items
 import live
@@ -69,10 +80,13 @@ import ship
 import sidebar
 import store
 import workers
+from lines import before, code, held_up
+from owed import steps
 
 POLL = 300
 AWAY = 2 * POLL
 PROMPT_CHECK = 30   # while quiet, a prompt of the user ends the wait within so many seconds
+MAY_LAND = "may land without asking"
 REPLACED = "watch: replaced by a newer watcher; this one ends (do not start it again)"
 
 
@@ -106,16 +120,15 @@ def steady(row):
     return row["who"], "" if running(row) else row["action"]
 
 
-def snapshot(prev):
-    """{address: row} for every open PR of the user. `prev`: the rows of the look before. Raises ship.Fail."""
+def snapshot(prev, judge):
+    """{address: row} for every open PR of the user. `prev`: the rows of the look before. `judge`: whether to ask which
+    of them may land without asking. Raises ship.Fail."""
     setup, known, now = settings.load(), items.known(), round(time.time())
     patterns = [part.toml["read"]["key"] for part in parts.active(setup) if "key" in part.toml.get("read", {})]
-    rows, below, prs = {}, {}, my_prs.search(setup)
+    rows, ready, prs = {}, {}, my_prs.search(setup)
     for pr in prs:
         if sets.hidden(pr, setup):
             continue
-        if pr["onto"]:
-            below[pr["url"]] = pr["onto"]
         its, was = facts.of(pr["repo"], setup, pr["marker"]), prev.get(pr["url"])
         act = my_prs.next_action(pr, its)
         # Without the links to review threads at its end: they change with every reply.
@@ -130,12 +143,19 @@ def snapshot(prev):
             "title": pr["title"], "url": pr["url"], **turn, "draft": pr["isDraft"], "decision": pr["reviewDecision"],
             "approved": my_prs.approved(pr, its), "approval": "; ".join(pr["approval"]),
             "tickets": names.tied(pr, known), "could_tie": names.could_tie(pr, patterns), "branch": pr["headRefName"]}
-    # A stacked one is merged after the one below it, so it waits when that one does.
-    at = {pr["ref"]: pr["url"] for pr in prs}
-    while stuck := [url for url, onto in below.items() if rows[url]["step"] == "merge"
-                    and rows.get(at[onto], {}).get("step") != "merge"]:
-        for url in stuck:
-            rows[url].update(who="others", action=f"ready, but it lands after {below[url]}", step="")
+        if turn["step"] == "merge":
+            ready[pr["ref"]] = pr
+    for ref, late in held_up({ref: before(pr) for ref, pr in ready.items()}).items():
+        rows[ready[ref]["url"]].update(who="others", action=f"ready, but it lands after {' and '.join(late)}", step="")
+    try:
+        may, held = alone.landings(prs, setup, now) if judge else ({}, {})
+    except Exception as e:   # what was so stays so: `software-factory alone` and `land` ask again themselves
+        print(f"watch: what may land without asking could not be told: {e!r}", file=sys.stderr)
+        may, held = {url for url, row in prev.items() if row["action"] == MAY_LAND}, {}
+    for url in rows.keys() & may:
+        rows[url].update(who="agent", action=MAY_LAND)
+    for url in rows.keys() & held:
+        rows[url]["approval"] = "; ".join(filter(None, (rows[url]["approval"], held[url].read)))
     for url, row in rows.items():
         was = prev.get(url)
         row["since"] = was["since"] if was and steady(was) == steady(row) else now
@@ -178,9 +198,11 @@ def left(rows, seen):
         pr = found.get(url)
         if url in seen and (url not in found or pr and pr["state"] == "OPEN"):
             continue
-        its, what = row["tickets"], "is on the list of open PRs no more"
+        its, what, still = row["tickets"], "is on the list of open PRs no more", ""
         if pr:
             its, what = names.tied(pr, known), pr["state"].lower()
+            if what == "merged" and (to_do := steps(pr)):
+                still = f"; still to do: {', '.join(map(code, to_do))}"
             base, default = pr["baseRefName"], pr["baseRepository"]["defaultBranchRef"]["name"]
             if what == "open":
                 what = "is still open, but not on your list any more"
@@ -189,7 +211,7 @@ def left(rows, seen):
                 if base != default:
                     what = f"merged into the branch {base}, not into {default}"
         belongs = f" ({' '.join(its)})" if its else ""
-        out[url] = f"{what}{belongs}: {row['title']}"
+        out[url] = f"{what}{belongs}: {row['title']}{still}"
     return out
 
 
@@ -227,23 +249,34 @@ def asks(now):
 
 
 def owed(now):
-    """Each step of an agent that nobody is on, and each worker that a target of the user starts now. Whether this look
-    missed a PR, `watch` knows better than its files, which still have one that has just merged."""
+    """Each step of an agent that nobody is on, and each worker to start now. The id of one that can't wait for the
+    morning while a set goes on begins with `night`."""
     view = sidebar.current(now, missed=False)
-    out = {f"stalled {row['key']} {row['what']}":
-           f"stalled: {row['key']} {row['title']}: {row['what']} {row['url']}".rstrip() for row in view["stalled"]}
-    for kind, rows in view["start"].items():
-        out.update({f"start {kind} {row['key']}": f"start {kind}: {row['key']} {row['title']}" for row in rows})
-    return out
+    found = [(row, f"stalled {row['key']} {row['what']}",
+              f"stalled: {row['key']} {row['title']}: {row['what']} {row['url']}".rstrip()) for row in view["stalled"]]
+    found += [(row, f"start {kind} {row['key']}", f"start {kind}: {row['key']} {row['title']}")
+              for kind, rows in view["start"].items() for row in rows]
+    return {f"night {i}" if row.get("set") or row.get("what") == MAY_LAND else i: line for row, i, line in found}
 
 
-def found(now, awake):
+def how_far(now):
+    """A line for each set that goes on."""
+    try:
+        return [f"set {one['key']}: {one['what']}" for one in sidebar.current(now)["sets"]]
+    except Exception as e:   # the digest has more to say
+        print(f"watch: how far the sets are could not be told: {e!r}", file=sys.stderr)
+        return []
+
+
+def found(now, awake, missed):
     """({id: line} of every source, the names of those that could not answer). An id starts with the name of its source.
-    One with an empty line holds, but there is nothing to say."""
+    One with an empty line holds, but there is nothing to say. An item whose PR the look `missed` looks free or over."""
     out, silent = {}, set()
-    for name, source in {"reads": lambda: reads.due(now, awake), "asks": lambda: asks(now), "owed": lambda: owed(now),
-                         "live": live.due, "approvals": review_queue.approvals, "rereviews": review_queue.rereviews,
-                         "workers": workers.due}.items():
+    for name, source in {"reads": lambda: reads.due(now, awake), "asks": lambda: asks(now),
+                         "owed": lambda: None if missed else owed(now),
+                         "sets": lambda: None if missed else asked.news(now),
+                         "live": live.due, "approvals": review_queue.approvals,
+                         "rereviews": review_queue.rereviews, "workers": workers.due}.items():
         try:
             lines = source()
         except Exception as e:   # whatever it is, the PRs are still watched
@@ -327,7 +360,8 @@ def main(argv):
         "Waits until something of yours may need a step, prints one line for each such thing, and ends. A session runs "
         "it in the background and wakes when it ends."))
     p.add_argument("--once", action="store_true", help="look only once, and say so when there is "
-                                                       "nothing new; in quiet mode it waits all the same")
+                                                       "nothing new; in quiet mode it waits all the same, unless a set "
+                                                       "goes on")
     once = p.parse_args(argv).once
     parent = os.getppid()
     signal.signal(signal.SIGUSR1, replaced)
@@ -345,6 +379,8 @@ def watch(argv, once, parent, same):
     said = store.load(store.REPORTED())
     old = by_url(said["prs"]) if said.get("prs") is not None else prev
     fired = {i for i in said.get("timers", []) if same or not i.startswith("approvals ")}
+    if time.time() - polled > AWAY:   # nobody may have acted on what was said last
+        fired = {i for i in fired if not i.startswith(("owed ", "workers "))}
     marks = {name: said[name] for name in ("quiet", "digest", "awake") if name in said}
     failures = 0
 
@@ -360,8 +396,11 @@ def watch(argv, once, parent, same):
         if command := newest():
             os.execv(sys.executable, [sys.executable, str(command), "watch", *argv])
         seen = prev or {}
+        last, now = quiet.last_prompt(), time.time()
+        hushing = quiet.is_quiet(now, last)
+        at_work = hushing and asked.going(now)   # a set goes on in the night
         try:
-            new = prev = snapshot(seen)
+            new = prev = snapshot(seen, not hushing or at_work)
             failures = 0
             store.save(state, by_name(new))
         except ship.Fail as e:
@@ -369,11 +408,10 @@ def watch(argv, once, parent, same):
             if once or failures == 3:
                 raise ship.Fail(f"your open pull requests could not be read: {e}") from e
             new, seen = old, {}
-        last, now = quiet.last_prompt(), time.time()
-        hushing = quiet.is_quiet(now, last)
         if hushing:
             marks["quiet"] = quiet.since(now, last)
-        woke = hushing or now - polled > AWAY or "awake" not in marks   # in quiet mode nobody reads either
+        # In quiet mode nobody reads either, but for a set.
+        woke = hushing and not at_work or now - polled > AWAY or "awake" not in marks
         if woke:
             marks["awake"] = now
         polled = now
@@ -399,29 +437,37 @@ def watch(argv, once, parent, same):
         every = {*gone, *after}
         unsure = missing.keys() - gone.keys()
         paused = pauses.load(items.known(), {names.PULL.match(url)[1] for url in every}, {*after, *unsure})
-        aside = pauses.active(paused, now)
+        aside, everything = pauses.active(paused, now), pauses.everything()
         pending, untold = {}, set()   # `untold`: whose change waits for the end of a pause or for the digest
         for url in sorted(every, key=in_order):
             name = name_of(url, every)
-            if url in after and aside & {name, *after[url]["tickets"]}:
+            if url in after and (everything or aside & {name, *after[url]["tickets"]}):
                 untold.add(url)
                 continue
             if what := gone.get(url) or change(before.get(url), after[url]):
                 pending[url] = f"{name} {what} {url}"
         clock = timers(store.user(), now)
-        lines, silent = found(now, marks["awake"])
+        lines, silent = found(now, marks["awake"], unsure)
         holds = {**clock, **ended(paused, now), **lines}
         fired = {i for i in fired if i in holds or i.split(" ")[0] in silent}
-        due = [i for i, line in holds.items() if line and i not in fired and not (unsure and i.startswith("owed "))]
+        # The line of a worker, `worker <key> …`, is not due as long as its item or a pull request of that is paused.
+        rest = aside | {key for url, row in after.items() if name_of(url, every) in aside for key in row["tickets"]}
+        due = [i for i, line in holds.items() if line and i not in fired
+               and not (i.startswith("workers ") and line.split()[1] in rest)]
         told = []
-        if quiet.digest_due(now, last, marks.get("quiet"), marks.get("digest", 0)):
-            told, marks["digest"] = ["morning"], now
+        if everything:
+            due = [i for i in due if i in clock]
+            fired = {i for i in fired if not i.startswith(("owed ", "workers "))}   # nobody may act on them now
+        elif quiet.digest_due(now, last, marks.get("quiet"), marks.get("digest", 0)):
+            told, marks["digest"] = ["morning", *how_far(now)], now
         elif hushing:
-            due = [i for i in due if i in clock or i.startswith("workers ")]
-            untold |= {url for url in pending if not wakes_at_night(before.get(url), after.get(url))}
+            due = [i for i in due if i in clock or i.startswith("workers ") or at_work and i.startswith("owed night ")]
+            of_sets = {key for one in asked.live() for key in one["items"]} if at_work else set()
+            untold |= {url for url in pending if not wakes_at_night(before.get(url), after.get(url))
+                       and of_sets.isdisjoint(after[url]["tickets"])}
         fired |= set(due)
         told += [*(line for url, line in pending.items() if url not in untold), *(holds[i] for i in due)]
-        if once and not hushing and not told:
+        if once and (not hushing or at_work) and not told:
             told = [f"nothing new ({len(after)} open PRs)"]
         if new is not None:   # what the next look compares with, also after a move that woke nobody
             old = {url: row for url, new_row in after.items()
@@ -431,6 +477,6 @@ def watch(argv, once, parent, same):
         if told:
             return
         if hushing:
-            doze(quiet.QUIET_POLL, last)
+            doze(POLL if at_work else quiet.QUIET_POLL, last)
         else:
             time.sleep(POLL)

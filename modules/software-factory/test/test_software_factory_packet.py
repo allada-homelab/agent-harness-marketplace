@@ -307,13 +307,19 @@ def test_work_that_has_no_ticket(draft):
 # the draft and its newest commit
 
 @pytest.mark.parametrize("over, said", [
-    ({"isDraft": False}, "is out of draft already: only an open draft needs this"),
-    ({"state": "MERGED"}, "is merged: only an open draft needs this"),
+    ({"state": "MERGED"}, "is merged: only an open one needs this"),
     ({"mergeable": "CONFLICTING"}, "it conflicts with main. Fix: bring the newest main in"),
 ])
 def test_what_is_no_open_draft(draft, over, said):
     draft.pr.update(over)
     assert said in refused(draft, "draft-pr")
+
+
+def test_one_that_its_landing_took_out_of_draft_can_be_finished_again(draft, load):
+    draft.pr.update(isDraft=False, reviewThreads={"pageInfo": {"hasNextPage": False}, "nodes": []})
+    code, out = draft.run()
+    assert code == 0 and "| draft-pr | open, and out of draft |" in out
+    assert load("store").load(load("store").PACKETS()) == {URL: draft.fix}
 
 
 def test_a_commit_that_is_not_pushed(draft):
@@ -638,6 +644,16 @@ def test_a_mistake_in_the_settings_is_shown(draft):
 def test_no_answer_from_github(draft, err, said):
     draft.world.answers("", "pr view", err=err, rc=1)
     assert said in refused(draft, "draft-pr")
+
+
+def test_the_commit_that_was_finished_is_kept_and_none_that_was_not(draft, load):
+    draft.run()
+    kept = load("store").load(load("store").PACKETS())
+    assert kept == {URL: draft.git("rev-parse", "HEAD")}
+    draft.commit("not pushed yet")
+    draft.head = kept[URL]
+    assert draft.run()[0] == 1
+    assert load("store").load(load("store").PACKETS()) == kept
 
 
 def test_outside_of_a_repo(load, world, monkeypatch, capsys):

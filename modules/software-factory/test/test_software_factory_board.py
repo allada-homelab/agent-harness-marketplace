@@ -66,7 +66,8 @@ def board(load, world, clone, monkeypatch, capsys):
         if items is not None:
             tickets = {key: {"title": f"Say {key}", "url": f"https://tracker.example/{key}", **it}
                        for key, it in items.items()}
-            store.save(store.ITEMS(), {**load("items").BEFORE, "tickets": tickets, "done": list(done)})
+            store.save(store.ITEMS(), {**load("items").BEFORE, "written_at": load("items").iso(read),
+                                       "tickets": tickets, "done": list(done)})
             store.save(store.READS(), {"parts": {"linear": {"read": read, "error": error}}})
         store.save(store.PAUSES(), pauses or {})
         world.answers([{"data": {"search": {"pageInfo": {"hasNextPage": False}, "nodes": list(prs)}}}], "graphql")
@@ -118,6 +119,8 @@ def test_two_repos_of_one_name_are_told_apart(board, node):
     (item("started", "Doing"),
      ["Doing", "", "", "", "in progress, no open PR: link its PR or say where the work is", "you", ""]),
     (item("landed", "In review"), ["In review", "", "", "", "merged: close it", "agent", ""]),
+    (item("landed", "in-review", needs_input=True),
+     ["in-review", "", "", "", "merged: it waits for your test", "you", "your input"]),
     (item(groomed=True), ["Todo", "", "", "", "groomed: pick an approach", "you", ""]),
     (item(groomed=True, picked=True), ["Todo", "", "", "", "ready to build", "agent", ""]),
     (item(groomed=True, picked=True, rests=True),
@@ -244,6 +247,19 @@ def test_a_pause_makes_it_nobodys_turn_until_it_ends(board, node):
     assert cells(lines, "hello#8")[2:] == ["paused until 12-26", ""]
     assert lines[-1] == ("3 items: 1 for an agent, 1 for you, 0 waiting on others, 1 not started, paused or left "
                          "alone; 1 PRs without an item")
+
+
+def test_its_first_line_says_that_everything_is_paused(board, load):
+    load("store").save(load("store").PAUSE_ALL(), {"set": board.now})
+    lines = board.draw({"EX-1": item(picked=True)})
+    assert lines[0] == "Everything is paused since 12-24 15:43, until `software-factory pause all --end`"
+    assert cells(lines, "EX-1")
+
+
+def test_a_set_that_goes_on_stands_above_the_table_in_one_line(board, load):
+    load("asked").write({"at": board.now, "name": "notes", "said": "go", "land": False, "items": {"EX-1": {}, "EX-2": {}}})
+    lines = board.draw({"EX-1": item(groomed=True, picked=True)}, done=["EX-2"])
+    assert "Set notes: 1 of 2 done · 1 waits" in lines
 
 
 # --- what the user holds

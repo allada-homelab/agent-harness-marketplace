@@ -30,10 +30,12 @@ claim is `ticket:dark-mode`, its branch has the same name, and its worker keeps 
 ## The claim
 
 ```
-switchboard lease ticket:<key> acquire --purpose "factory: 5 finish · <title>"
-switchboard doing "<key>: finish"
-switchboard lease ticket:<key> release --result "pass: <what was done>" --state "NOT checked"
+switchboard lease ticket:<key> acquire --purpose 'factory: 5 finish · <title>'
+switchboard doing '<key>: finish'
+switchboard lease ticket:<key> release --result 'pass: <what was done>' --state 'NOT checked'
 ```
+
+In double quotes the shell would run what a title has between backticks. A `'` stays out of all of these.
 
 The purpose has the number and name of its stage, which the sidebar shows, and no PR in the title. Each tool call of
 yours renews the claim; it ends after 60 minutes without one, and with your session.
@@ -72,6 +74,9 @@ The user said:
 <date> "<their own words about this item, exactly, and nothing of yours>"
 ```
 
+For an item of a set, their own words are those that started it: `software-factory set` shows them. Say which items they
+were about.
+
 **The clone** is the repo's folder on this computer, never a worktree. Look where `clones` says
 (`software-factory settings`). A repo that is not there yet: `gh repo clone <owner/repo> <folder>`, into the first of
 those places. Without `clones`, ask the user where their repos lie, and offer to write it down
@@ -84,7 +89,7 @@ log into it, not even a title: give the link, and name who wrote it. For an agen
 
 ## Start it, and be told when it is done
 
-- `software-factory start <key> "<title in 3 to 6 words of yours>" <file>` starts a worker, with `--groom` behind it one
+- `software-factory start <key> '<title in 3 to 6 words of yours>' <file>` starts a worker, with `--groom` behind it one
   that only studies the work. It takes the claim itself, so release yours first. Tell the user its `claude attach <id>`.
   When it fails, run `software-factory workers`: a worker on this item is the one to follow; only without one, say so
   and use an agent. `Workspace not trusted`, as in a fresh clone: ask the user to run `claude` in that folder once and

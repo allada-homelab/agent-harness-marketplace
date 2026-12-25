@@ -180,14 +180,17 @@ SETTINGS = (
         "[[alone]] do",
         "What may happen without asking you. Each [[alone]] heading with its lines is one rule, and there may be "
         "several. What no rule names waits for your yes. Whatever a rule says, so does the merge of a pull request "
-        "that is a draft, deploys, asks you something, lacks a review its repo wants, goes into another branch than "
-        "the default one, brings another one along, or changes these settings, and so does work on one that somebody "
-        "is at work on. A rule for \"repair\" also covers a draft, and one that deploys.",
-        'one of "land" (merge a pull request of yours that is approved and green; not in use yet, so it still asks), '
-        '"repair" (mend one of yours that you never named: a failed check, a conflict, a review thread in which only '
-        'bots wrote), "ask" (repeat in the chat an approval you gave on GitHub), "file" (create a ticket for something '
-        'found on the way) or "review-others" (look again at a teammate\'s pull request when its author pushed after '
-        "your review; only you see the result)",
+        "that is a draft, deploys, asks you something, leaves a step for after its merge, lacks a review its repo "
+        "wants, goes into another branch than the default one, brings another one along, is still being worked on, or "
+        "changes these settings, and of one on which you or somebody else wrote something, until they approve. So does "
+        "work on one that somebody is at work on. A rule for \"land\" on a whole repo covers its hooks, workflows and "
+        "permission settings too; one with `only` never does. A rule for \"repair\" also covers a draft, and one that "
+        "deploys.",
+        'one of "land" (merge a pull request of yours that is approved and green), "repair" (mend one of yours that '
+        'you never named: a failed check, a conflict, a review thread in which only bots wrote), "ask" (repeat in the '
+        'chat an approval you gave on GitHub), "file" (create a ticket for something found on the way) or '
+        '"review-others" (look again at a teammate\'s pull request when its author pushed after your review; only you '
+        "see the result)",
         None,
         '[[alone]]\ndo = "repair"\nrepos = ["octocat/*"]\nsaid = "you may fix red checks and conflicts on my PRs"',
         "Add a rule, or mend one that does not count, and what it names happens without asking you.",
@@ -505,9 +508,8 @@ def _repo(repo, settings, held):
     alone = [rule for rule in settings.alone if fits(repo, rule.repos)]
     for rule in alone:
         only = f", when nothing but {', '.join(rule.only)} changes" if rule.only else ""
-        lead = "Not in use yet, so it still asks you" if rule.do == "land" else "Without asking you"
-        yield f"{lead}: {rule.do}{only}, because you said {toml(rule.said)}   rule {rule.n} of {rule.file}"
-    if all(rule.do == "land" for rule in alone):
+        yield f"Without asking you: {rule.do}{only}, because you said {toml(rule.said)}   rule {rule.n} of {rule.file}"
+    if not alone:
         yield "Without asking you: nothing"
     for word, s in under("[repo.*]").items():
         if word in held:

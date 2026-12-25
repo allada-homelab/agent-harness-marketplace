@@ -56,7 +56,7 @@ def doing_sessions(now):
                              " (SELECT 1 FROM leases l WHERE l.holder = s.id AND l.expires > ?"
                              " AND (l.resource LIKE 'ticket:%' OR l.resource LIKE 'pr:%'))", now - QUIET_AFTER, now)
             if _open(r, now)]
-    mine = _lineage() if rows else set()
+    mine = lineage() if rows else set()
     return [(r["name"], r["doing"], _places(r)) for r in rows if r["pid"] not in mine]
 
 
@@ -100,15 +100,32 @@ def _open(session, now):
     return True
 
 
-def _lineage():
+def lineage():
     """This process and those above it: the session that asks is one of them."""
-    out = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True, timeout=10).stdout
-    above = dict(tuple(map(int, line.split())) for line in out.splitlines() if line.strip())
+    every = processes()
     pid, seen = os.getpid(), set()
     while pid > 1 and pid not in seen:
         seen.add(pid)
-        pid = above.get(pid, 0)
+        pid = every[pid]["parent"] if pid in every else 0
     return seen
+
+
+def processes():
+    """{process: its `parent`, whether it has a `terminal`, its `age` in seconds and its `command`} for all on this
+    computer. One whose parent has ended is a child of process 1."""
+    try:
+        out = subprocess.run(["ps", "-axww", "-o", "pid=,ppid=,tty=,etime=,command="], capture_output=True, text=True,
+                             errors="replace", timeout=10).stdout
+    except FileNotFoundError:   # in many containers
+        raise ship.Fail("`ps` is not installed, so nobody can say what runs on this computer: install the package "
+                        "procps") from None
+    found = {}
+    for pid, parent, terminal, days, clock, command in re.findall(
+            r"^ *(\d+) +(\d+) +(\S+) +(?:(\d+)-)?([\d:]+) +(.*)$", out, re.M):
+        age = int(days or 0) * 86400 + sum(int(n) * 60 ** i for i, n in enumerate(reversed(clock.split(":"))))
+        found[int(pid)] = {"parent": int(parent), "terminal": bool(terminal.strip("?-")), "age": age,
+                           "command": command}
+    return found
 
 
 # The dual review. Each run has a folder `<repo>-pr7-YYYYmmdd-HHMMSS`; one that somebody renamed counts no more.

@@ -263,7 +263,7 @@ def test_a_pull_request_of_another_repo_is_refused(f, url):
 RULE = '[[alone]]\ndo = "{}"\nrepos = ["octocat/*"]\nsaid = "{}"\n'
 
 
-@pytest.mark.parametrize("step, do", [("build", "repair"), ("ask", "ask"), ("file", "file"),
+@pytest.mark.parametrize("step, do", [("land", "land"), ("build", "repair"), ("ask", "ask"), ("file", "file"),
                                       ("review-others", "review-others")])
 def test_a_rule_stands_at_its_step_in_the_users_words(f, step, do):
     f.github()
@@ -279,12 +279,6 @@ def test_every_rule_for_a_step_is_there_with_its_files_and_none_for_another_step
                      + RULE.format("land", "all may land") + RULE.format("file", "file what you find"))
     assert under(f.show("land"), "Without asking").splitlines()[1:] == [
         '- "docs may land", only when nothing but docs/, README.md changes', '- "all may land"']
-
-
-def test_a_rule_that_lets_it_land_is_not_in_use_yet(f):
-    f.github()
-    f.world.settings(user=USER + RULE.format("land", "docs may land"))
-    assert under(f.show("land"), "Without asking").startswith("Nothing yet, also where these words of the user allow")
 
 
 def test_a_step_that_no_rule_is_about_does_not_speak_of_it(f):

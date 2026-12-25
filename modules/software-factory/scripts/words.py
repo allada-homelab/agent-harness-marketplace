@@ -61,7 +61,7 @@ def of(step, repo, setup, key=None, url=None):
 
     branch, marker, pull = on_github(repo, url)
     its, tickets = facts.of(repo, setup, marker), items.known()
-    key = key and next(iter(names.find(key, tickets)), key)   # hello#12 is the item octocat/hello#12
+    key = key and next(iter(names.meant(key, tickets)), key)
     trackers = trackers_of(key, tickets.get(key), setup)
     theirs = parts_of(repo, its, trackers or (trackers_of(None, None, setup) if step in TRACKED else ()), setup)
     groups = [name for name, repos in setup.groups.items() if fits(repo, repos)]
@@ -182,8 +182,6 @@ def without_asking(step, repo, setup, wrong):
         return block("Without asking the user", f"Nothing: the main session needs the user's yes to {what}.")
     return block(
         "Without asking the user",
-        "Nothing yet, also where these words of the user allow it: this version merges only on their yes."
-        if step == "land" else
         f"The main session may {what}, where these words of the user allow it. Read them beside the case, because they "
         "may hold an exception.",
         *(f'- "{rule.said}"' + (f", only when nothing but {', '.join(rule.only)} changes" if rule.only else "")

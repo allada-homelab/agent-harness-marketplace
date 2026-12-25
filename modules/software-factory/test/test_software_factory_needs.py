@@ -62,7 +62,8 @@ def needs(load, world, monkeypatch, capsys):
         "hello#4": pull(4, "web: still being built", draft=True, action="still running: test")})
     os.utime(store.WATCH(), (world.now, world.now))
     store.USER().write_text(USER)
-    view = {name: [] for name in ("ready", "focus", "later", "yours", "stalled", "agents", "waiting", "next", "folds")}
+    view = {name: [] for name in ("ready", "asks", "yours", "stalled", "agents", "waiting", "next", "folds",
+                                  "sets")} | {"paused": ""}
     links = {f"hello#{n}": link(n) for n in range(1, 5)}
 
     def github(number, repo="octocat/hello"):
@@ -82,7 +83,7 @@ def needs(load, world, monkeypatch, capsys):
         said = capsys.readouterr()
         return said.out.splitlines(), said.err.splitlines()
 
-    shows(focus=[sidebar.row(key="EX-7", what="pick the fix: A hide it (recommended), B say why", age="12-22",
+    shows(asks=[sidebar.row(key="EX-7", what="pick the fix: A hide it (recommended), B say why", age="12-22",
                              url="https://notes.example/x7")])
     return SimpleNamespace(shows=shows, run=run, row=sidebar.row, github=github, store=store, asked=world.asked,
                            now=world.now, shows_what_it_does=lambda: monkeypatch.setattr(sidebar, "current", really))
@@ -94,10 +95,10 @@ def test_the_list_is_numbered_and_each_stands_with_its_words_its_age_and_its_lin
     row = needs.row
     needs.github(1), needs.github(2)
     needs.shows(ready=[row(key="hello#1", title="keep them", what="approved and green: merge", age="2h", url=link(1))],
-                focus=[row(key="EX-7", what="pick the fix: A hide it, B say why", age="12-22", url="https://x.example"),
-                       row(key="EX-9", what="say when to rotate it", why="due Thu 12-31", age="12-20")],
-                later=[row(key="hello#2", what="read it and approve", age="2h", url=link(2)),
-                       row(key="demo", title="look at it (2026-12-20)", what="answer: blue or green?", who="hello-1")],
+                asks=[row(key="EX-7", what="pick the fix: A hide it, B say why", age="12-22", url="https://x.example"),
+                      row(key="EX-9", what="say when to rotate it", why="due Thu 12-31", age="12-20"),
+                      row(key="hello#2", what="read it and approve", age="2h", url=link(2)),
+                      row(key="demo", title="look at it (2026-12-20)", what="answer: blue or green?", who="hello-1")],
                 reviews=[row(key="notes#80", title="ann's change", what="ann", age="2h", url="https://y.example",
                              drafted=True),
                          row(key="notes#81", title="ben's change", what="ben", approvable=True),
@@ -117,14 +118,25 @@ def test_the_list_is_numbered_and_each_stands_with_its_words_its_age_and_its_lin
     assert len([call for call in needs.asked() if call.startswith("pr view")]) == 2
 
 
+def test_the_offer_to_groom_is_the_last_also_below_the_reviews_to_send(needs):
+    needs.shows(asks=[needs.row(key="EX-9", what="say when"), needs.row(what="groom the backlog: 4 not groomed")],
+                reviews=[needs.row(key="notes#80", title="a list", what="ann", drafted=True)])
+    assert [line.split(" ")[1] for line in needs.run()[0][1:]] == ["EX-9", "notes#80", "groom"]
+
+
 def test_nothing_waits(needs):
     needs.shows()
     needs.store.USER().unlink()
     assert needs.run("--all") == (["### Needs you now: nothing"], [])
 
 
+def test_its_first_line_says_that_everything_is_paused(needs):
+    needs.shows(paused="Everything is paused")
+    assert needs.run("--all")[0][:3] == ["Everything is paused", "", "### Needs you now: nothing"]
+
+
 def test_the_choices_of_an_ask_stand_behind_it(needs):
-    needs.shows(focus=[needs.row(key="EX-9", what="set points? (recommended 2: one file)", choices=[
+    needs.shows(asks=[needs.row(key="EX-9", what="set points? (recommended 2: one file)", choices=[
         {"label": "1", "prompt": ""}, {"label": "2 (rec)", "prompt": ""}, {"label": "skip", "prompt": ""}])])
     assert needs.run()[0][1] == "1. EX-9 key rotation · set points? (recommended 2: one file) · [1, 2 (rec), skip]"
 
@@ -144,21 +156,21 @@ def test_the_choices_of_an_ask_stand_behind_it(needs):
     ("EX-9", f"answer 1 review comment: [1]({link(4)}#discussion_r1)",
      f"EX-9 key rotation · answer 1 review comment: [1]({link(4)}#discussion_r1)")])
 def test_everything_named_stands_with_what_it_is(needs, key, what, said):
-    needs.shows(focus=[needs.row(key=key, title="the freeze", what=what)])
+    needs.shows(asks=[needs.row(key=key, title="the freeze", what=what)])
     assert needs.run()[0][1] == f"1. {said}"
 
 
 def test_the_words_of_the_order_come_before_the_trackers_when_the_line_is_about_one(needs):
     text = "## Focus order\n- EX-7 the button\n- EX-8 + EX-5 imports and keys\n- EX-6 [hold]\n"
     needs.store.USER().write_text(text)
-    needs.shows(focus=[needs.row(key=f"EX-{n}", title="?", what="go?") for n in (5, 6, 7, 8)])
+    needs.shows(asks=[needs.row(key=f"EX-{n}", title="?", what="go?") for n in (5, 6, 7, 8)])
     assert needs.run()[0][1:] == ["1. EX-5 imports and keys · go?", "2. EX-6 Page size · go?",   # EX-5 is over
                                   "3. EX-7 the button · go?", "4. EX-8 Retry a failed import · go?"]
 
 
 def test_long_words_are_cut_where_something_is_only_mentioned(needs):
     needs.store.USER().write_text(f"## Focus order\n- EX-8 {'word ' * 20}\n")
-    needs.shows(focus=[needs.row(key="EX-9", what="", blocked="blocked by EX-8 (todo)")])
+    needs.shows(asks=[needs.row(key="EX-9", what="", blocked="blocked by EX-8 (todo)")])
     assert needs.run()[0][1] == f"1. EX-9 Rotate the key · blocked by EX-8 ({'word ' * 11}...) (todo)"
 
 
@@ -166,7 +178,7 @@ def test_a_teammates_and_a_merged_pull_request_have_their_titles_too(needs):
     needs.store.save(needs.store.REVIEWS(), {"prs": {link(80, "octocat/notes"): {"title": "api: a faster list"}}})
     merged = {"url": link(90), "title": "web: a live one", "merged": "2026-12-20T09:00:00Z"}
     needs.store.save(needs.store.LIVE(), {"prs": {link(90): merged}})
-    needs.shows(focus=[needs.row(key="EX-9", what="wait for notes#80, as hello#90 did?")],
+    needs.shows(asks=[needs.row(key="EX-9", what="wait for notes#80, as hello#90 did?")],
                 links={"notes#80": link(80, "octocat/notes"), "hello#90": link(90)})
     assert needs.run()[0][1] == ("1. EX-9 key rotation · wait for notes#80 (a faster list), as hello#90 (a live one) "
                                  "did?")
@@ -175,7 +187,7 @@ def test_a_teammates_and_a_merged_pull_request_have_their_titles_too(needs):
 # --- the proof
 
 def test_github_down_the_list_stays_and_the_proof_says_why(needs):
-    needs.shows(ready=[needs.row(key="hello#1", what="merge")], focus=[needs.row(key="EX-9", what="say when")])
+    needs.shows(ready=[needs.row(key="hello#1", what="merge")], asks=[needs.row(key="EX-9", what="say when")])
     out = needs.run()[0]
     assert out[1] == "1. hello#1 keep the healthy tools · merge" and out[3] == "2. EX-9 key rotation · say when"
     assert out[2].startswith("   proof: not read: GitHub could not be read") and len(out) == 4
@@ -207,18 +219,26 @@ def test_the_number_of_a_merge_is_for_the_commit_shown_and_any_other_for_what_it
     open_now = [node(n, headRefOid=f"{n}" * 40, isDraft=n == 2) for n in (1, 2, 3)]
     world.answers([{"data": {"search": {"pageInfo": {"hasNextPage": False}, "nodes": open_now}}}], "search(")
     needs.shows(ready=[needs.row(key="EX-9", what="say when"), needs.row(key="hello#1", what="merge")],
-                later=[needs.row(key="hello#2", what="read it and approve")])
+                asks=[needs.row(key="hello#2", what="read it and approve")])
     needs.run()
     assert kept() == {1: "say when", 2: ("hello#1", "1" * 40), 3: "read it and approve"}
+
+
+def test_a_step_for_after_the_merge_is_not_shown_so_no_yes_here_agrees_to_it(needs, world, node):
+    world.answers([{"data": {"search": {"pageInfo": {"hasNextPage": False}, "nodes": [
+        node(1, body="Then: make seed")]}}}], "search(")
+    needs.shows(ready=[needs.row(key="hello#1", what="merge")])
+    assert "make seed" not in "".join(needs.run()[0])
+    assert json.loads((world.state / "lists/here.json").read_text())[0]["prs"][0]["then"] == []
 
 
 @pytest.mark.parametrize("asks", ["answer: rename the old field too?", "paused ended 12-24: resume, extend or clear"])
 def test_a_yes_to_something_else_about_a_pull_request_that_could_merge_is_no_merge(needs, world, node, kept, asks):
     world.answers([{"data": {"search": {"pageInfo": {"hasNextPage": False}, "nodes": [node(1)]}}}], "search(")
-    needs.shows(ready=[needs.row(key="hello#1", what="merge")], later=[needs.row(key="hello#1", what=asks)])
+    needs.shows(ready=[needs.row(key="hello#1", what="merge")], asks=[needs.row(key="hello#1", what=asks)])
     needs.run()
     assert kept() == {1: ("hello#1", node(1)["headRefOid"]), 2: asks}
-    needs.shows(focus=[needs.row(key="hello#1", what=asks)])
+    needs.shows(asks=[needs.row(key="hello#1", what=asks)])
     needs.run()
     assert kept() == {1: asks}
 
@@ -239,12 +259,12 @@ def test_numbers_that_cannot_land_anything_name_no_pull_request(needs, world, ke
 def test_all_open_work_stands_above_the_list_by_its_state(needs):
     row = needs.row
     one = [row(key="EX-9", what="x")]
-    needs.shows(focus=one, agents=one, stalled=one, waiting=one, yours=one,
+    needs.shows(asks=one, agents=one, stalled=one, waiting=one, yours=one, sets=[row(key="notes", what="1 of 3 done")],
                 next=[*one, row(key="EX-7", what="your turn: pick the fix")],
                 folds=[{"id": "low", "label": "tidy the notes (2026-12-01) (low)", "rows": one}])
     out = needs.run("--all")[0]
     assert [text for text in out if text.startswith("#")] == [
-        "### Moving (2)", "### Waiting on others (1)", "### In your hands (1)", "### Not started (1)",
+        "### Sets (1)", "### Moving (2)", "### Waiting on others (1)", "### In your hands (1)", "### Not started (1)",
         "### Set aside (1)", "### Needs you now (1)"]
     assert "- tidy the notes (low)" in out
     assert [text for text in needs.run()[0] if text.startswith("#")] == ["### Needs you now (1)"]
@@ -272,7 +292,7 @@ def test_what_merged_today_stands_with_what_its_live_check_says(needs):
 
 def test_what_is_wrong_with_the_factory_itself_is_no_ask(needs):
     wrong = '"EX-9 [due Friday]": [due Friday] has to look like [due 2026-12-30]'
-    needs.shows(focus=[needs.row(key="PR watcher", what="stopped: the rows may be old", age="3h"),
+    needs.shows(asks=[needs.row(key="PR watcher", what="stopped: the rows may be old", age="3h"),
                        needs.row(key="user.md", what=wrong),
                        needs.row(key="EX-7", what="pick the fix: A hide it (recommended), B say why")],
                 tagsNote="some items were read too long ago")
@@ -325,9 +345,9 @@ def test_the_list_from_the_files_of_the_factory(needs, world, monkeypatch):
 """)
     asks = ["### Needs you now (5)",
             f"1. hello#1 keep the healthy tools · approved and green: merge · for 2h · {link(1)}", PROOF,
-            "2. EX-7 share button shown to people who may not share · pick the fix: A hide it, B say why · since 12-22 "
+            f"2. hello#2 drop empty lines · read it and approve · for 2h · {link(2)}", PROOF,
+            "3. EX-7 share button shown to people who may not share · pick the fix: A hide it, B say why · since 12-22 "
             "· https://notes.example/x7",
-            f"3. hello#2 drop empty lines · read it and approve · for 2h · {link(2)}", PROOF,
             "4. EX-9 key rotation · rotate it before EX-6 (page size)? · since 12-20 · https://notes.example/x9",
             "5. EX-6 page size · write the plan · since 12-19 · https://notes.example/x6"]
     out, err = needs.run()

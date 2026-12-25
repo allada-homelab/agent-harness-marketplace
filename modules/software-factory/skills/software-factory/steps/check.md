@@ -43,12 +43,13 @@ With the draft open, make each of these true. Each needs an answer in your last 
 
 ## Your last message
 
-A worker first clears its status and gives back the claim that its first prompt named, `ticket:…` or `pr:…`. As
+First stop every server and watch that you started: while one runs, you count as at work and nobody hears that you are
+done. A worker then clears its status and gives back the claim that its first prompt named, `ticket:…` or `pr:…`. As
 long as you hold it, the user does not hear that the draft is finished. An agent has none.
 
 ```
 switchboard doing ""
-switchboard lease <your claim> release --result "<the state reached>" --state "NOT checked"
+switchboard lease <your claim> release --result '<the state reached>' --state 'NOT checked'
 ```
 
 Then **end your turn** with this as your last message, whatever your output style says. A question goes back the same

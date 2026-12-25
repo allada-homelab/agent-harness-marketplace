@@ -23,4 +23,7 @@ Without asking, for each item they named:
    them, each with `file:line`, what goes wrong there, and an open item that covers it, if there is one. Ask about the
    rest as `gap` says. Nothing found is half a sentence in your reply.
 
+7. **"Still to do" in the watcher's line** are steps `Then:` of that pull request. Do one only when the user tells you
+   to, and tick it off once it is done: `software-factory done octocat/hello#7`.
+
 Something shared on this computer that still runs is not part of it: stopping it stays the user's.

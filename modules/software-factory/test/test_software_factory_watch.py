@@ -69,12 +69,13 @@ def desk(load, world, pr, monkeypatch, capsys):
     world.settings(account='version = 1\n[on]\nparts = ["linear"]\n')
     before = signal.getsignal(signal.SIGUSR1)
     scripts = SimpleNamespace(**{name: load(name) for name in (
-        "watch", "my_prs", "store", "items", "reads", "review_queue", "live", "sidebar", "workers", "ship", "quiet")})
+        "watch", "my_prs", "store", "items", "reads", "review_queue", "live", "sidebar", "workers", "ship", "quiet",
+        "alone", "asked")})
     s = scripts
     d = SimpleNamespace(now=NOW, open=[pr(7, **ASKED), pr(8, **DRAFT)], gone={}, refused=(), down=False, err="",
                         then={}, waited=0, refreshed=[], awake=[], pr=pr, world=world, **vars(scripts),
                         says={"reads": {}, "asks": {}, "live": {}, "rereviews": {}, "workers": {}, "approvals": {},
-                              "stalled": [], "start": {}, "refresh": None})
+                              "stalled": [], "start": {}, "sets": [], "refresh": None, "landings": {}, "held": {}})
 
     def answer(name):
         if isinstance(d.says[name], BaseException):
@@ -123,7 +124,9 @@ def desk(load, world, pr, monkeypatch, capsys):
             (s.review_queue, "refresh", refresh("reviews")),
             (s.review_queue, "approvals", lambda: answer("approvals")),
             (s.review_queue, "rereviews", lambda: answer("rereviews")), (s.workers, "due", lambda: answer("workers")),
-            (s.sidebar, "current", lambda now, missed=None: {"stalled": answer("stalled"), "start": answer("start")}),
+            (s.sidebar, "current",
+             lambda now, missed=None: {name: answer(name) for name in ("stalled", "start", "sets")}),
+            (s.alone, "landings", lambda prs, mine, now: (answer("landings"), answer("held"))),
             (s.my_prs, "search", search), (s.my_prs, "ask_for", ask_for), (s.store, "save", save),
             (s.watch, "time", SimpleNamespace(time=lambda: d.now, sleep=sleep))):
         monkeypatch.setattr(module, name, stand_in)
@@ -171,6 +174,13 @@ def desk(load, world, pr, monkeypatch, capsys):
 
 # --- the first look, and one with nothing new
 
+def test_one_that_its_text_puts_after_another_waits_when_that_one_does(desk):
+    named = [{"url": f"{HELLO}/7", "ref": "hello#7", "live": False}]
+    desk.open = [desk.pr(7, **RUNS), {**desk.pr(8), "after": named}]
+    desk.look()
+    assert desk.store.load(desk.store.WATCH())["hello#8"]["action"] == "ready, but it lands after hello#7"
+
+
 def test_the_first_look_is_what_the_next_ones_compare_with(desk):
     assert desk.look() == [], "with nothing to compare with it says nothing and waits on"
     assert desk.look("--once") == LOOK
@@ -212,6 +222,27 @@ def test_a_stacked_one_waits_for_the_one_below_it(desk):
     desk.look()
     assert {name: desk.row(name)["step"] for name in ("hello#7", "hello#8", "hello#9")} == dict.fromkeys(
         ("hello#7", "hello#8", "hello#9"), "merge")
+
+
+def test_one_that_may_land_without_asking_is_a_step_of_an_agent(desk):
+    desk.look()
+    desk.says["landings"] = {f"{HELLO}/8": "green ones of mine may merge"}
+    assert desk.look() == [f"hello#8 Say hello: you: a finished draft -> agent: may land without asking {HELLO}/8"]
+    assert (desk.row("hello#8")["who"], desk.row("hello#8")["step"]) == ("agent", "draft")
+
+
+def test_what_the_user_has_to_read_first_stands_beside_it(desk):
+    desk.says["held"] = {f"{HELLO}/8": desk.alone.Held("", read='@mona: "Not yet"', finished=True)}
+    desk.look()
+    assert desk.row("hello#8")["who"] == "you" and desk.row("hello#8")["approval"] == '@mona: "Not yet"'
+
+
+def test_when_nobody_can_tell_whether_it_may_land_nothing_changes(desk):
+    desk.says["landings"] = {f"{HELLO}/8": "green ones of mine may merge"}
+    desk.look()
+    desk.says["landings"] = OSError("gone")
+    assert desk.look() == [] and "could not be told" in desk.err
+    assert desk.row("hello#8")["action"] == "may land without asking"
 
 
 def test_the_links_to_the_threads_are_left_out(desk):
@@ -380,6 +411,13 @@ def test_what_became_of_it_and_of_its_items(desk, over, says, over_items):
     assert items["tickets"]["EX-13"].get("rests", False) == (over["state"] == "MERGED")
 
 
+def test_a_merged_one_names_what_is_still_to_do_after_it(desk):
+    desk.look()
+    desk.gone = {f"{HELLO}/8": desk.pr(8, body="Then: make seed\n- [x] Then: rest\nThen: tell mona", state="MERGED")}
+    desk.open.pop()
+    assert desk.look() == [f"hello#8 merged: Say hello; still to do: `make seed`, `tell mona` {HELLO}/8"]
+
+
 @pytest.fixture
 def missing(desk):
     """hello#8, which finishes EX-12, is on the list no more; GitHub shows nothing of it."""
@@ -443,6 +481,16 @@ def test_a_look_that_missed_one_repeats_no_start(missing):
     assert missing.look("--once") == LOOK
 
 
+def test_a_set_does_not_end_in_the_look_that_missed_one(missing):
+    """Its item is done, but this pull request of it is still to land."""
+    missing.asked.write({"at": NOW, "name": "notes", "said": "go on", "land": True, "items": {"EX-12": {}}})
+    missing.gone = {f"{HELLO}/8": missing.pr(8, body="Fixes EX-12")}
+    missing.items.done("EX-12")
+    assert missing.look("--once") == ["nothing new (1 open PRs)"] and missing.asked.live()
+    missing.gone = {f"{HELLO}/8": missing.pr(8, body="Fixes EX-12", state="MERGED")}
+    assert missing.look()[1] == 'the set "notes" is over: it is done'
+
+
 def test_one_without_an_answer_does_not_keep_the_others_from_being_told(missing):
     missing.refused, missing.gone = [f"{HELLO}/8"], {f"{HELLO}/7": missing.pr(7, state="MERGED")}
     missing.open.clear()
@@ -481,6 +529,19 @@ def test_a_pause_hushes_on_when_a_second_repo_of_that_name_joins(desk):
     desk.paused(hello_7=NOW + HOUR)
     desk.open[0] = desk.pr(7, **RED)
     assert desk.look("--once") == ["nothing new (3 open PRs)"]
+
+
+@pytest.mark.parametrize("name", ["EX-12", "hello_7"])
+def test_a_pause_hushes_the_worker_of_its_item_until_it_ends(desk, name):
+    """Or the main session would tell it to go on."""
+    desk.listed(EX_12={"title": "a"})
+    desk.open[0] = desk.pr(7, body="Part of EX-12", **RUNS)
+    desk.look()
+    desk.paused(**{name: NOW + HOUR})
+    desk.says["workers"] = {"a": "worker EX-12 failed: tell it to go on", "b": "worker EX-8 returned"}
+    assert [desk.look(), desk.look("--once")] == [["worker EX-8 returned"], LOOK]
+    desk.paused()
+    assert desk.look() == ["worker EX-12 failed: tell it to go on"]
 
 
 def test_a_pause_that_is_over_hushes_nothing_and_is_asked_about(desk):
@@ -530,6 +591,31 @@ def test_a_paused_one_that_merged_is_told(desk):
     desk.gone = {f"{HELLO}/8": desk.pr(8, state="MERGED")}
     desk.open.pop()
     assert desk.look() == [f"hello#8 merged: Say hello {HELLO}/8"]
+
+
+def test_while_everything_is_paused_only_what_ended_and_the_users_timers_are_told(desk):
+    desk.look()
+    desk.store.save(desk.store.PAUSE_ALL(), {"set": NOW})
+    desk.store.save(desk.store.PAUSES(), {"EX-9": {"until": NOW - MIN, "note": ""}})
+    desk.user("## Timers\n\n- 2026-12-24T09:00Z call the dentist\n")
+    desk.says.update(start={"build": [{"key": "EX-1", "title": "Say more"}]}, workers={"w": "worker EX-2 returned"},
+                     live={"x": "live: hello#6 a fix"}, reads={"said a": "reply from hubot"})
+    desk.gone = {f"{HELLO}/8": desk.pr(8, state="MERGED")}
+    desk.open = [desk.pr(7, **RED)]
+    assert desk.look() == [f"hello#8 merged: Say hello {HELLO}/8", "timer due: 2026-12-24T09:00Z call the dentist"]
+    assert desk.look("--once") == ["nothing new (1 open PRs)"]
+
+
+def test_what_waited_for_the_end_of_that_pause_is_told_then_and_what_nobody_did_before_it_again(desk):
+    desk.look()
+    desk.says.update(start={"build": [{"key": "EX-1", "title": "Say more"}]}, workers={"w": "worker EX-2 returned"})
+    assert desk.look() == ["start build: EX-1 Say more", "worker EX-2 returned"]
+    desk.store.save(desk.store.PAUSE_ALL(), {"set": NOW})
+    desk.open[0] = desk.pr(7, **RED)
+    assert desk.look() == []
+    desk.store.PAUSE_ALL().unlink()
+    assert desk.look() == [f"hello#7 Say hello: agent: answer 1 review comment -> agent: red: test {HELLO}/7",
+                           "start build: EX-1 Say more", "worker EX-2 returned"]
 
 
 def test_a_timer_is_told_once_when_its_time_has_come(desk):
@@ -646,6 +732,20 @@ def test_a_session_gets_its_time_to_read(desk, monkeypatch):
     assert desk.awake[-1] == start + 20 * MIN, "nor has one that was closed for a while"
 
 
+def test_what_is_still_to_be_done_is_said_again_to_whoever_may_not_have_heard_it(desk, monkeypatch):
+    """The session it was said to may be gone, or a usage limit refused the turn."""
+    lines = ["start build: EX-1 one", "worker EX-2 returned"]
+    desk.look()
+    desk.says.update(start={"build": [{"key": "EX-1", "title": "one"}]}, workers={"EX-2 1": lines[1]},
+                     reads={"said a": "reply from hubot"})
+    assert desk.look() == ["reply from hubot", *lines]
+    assert desk.look() == [], "its next watcher does not repeat it"
+    desk.now += 20 * MIN
+    assert desk.look() == lines
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "another")
+    assert desk.look() == lines
+
+
 def test_the_next_watcher_knows_since_when_it_was_quiet(night):
     """One that dies in quiet mode says nothing, so nothing else would save it."""
     for now in ("2026-12-18T03:00", "2026-12-18T03:05"):   # restarted: less than AWAY apart, and still nobody reads
@@ -691,6 +791,7 @@ def test_at_night_only_what_cannot_wait_wakes(night):
 
     night.says["workers"] = {"EX-12 1": "worker EX-12 returned"}
     assert night.look() == ["worker EX-12 returned"]
+    night.says["workers"] = {"EX-12 1": ""}   # its report was read
     night.user("## Timers\n\n- 2026-12-17T23:10Z EX-12 the soak ends\n")
     assert night.look() == ["timer due: 2026-12-17T23:10Z EX-12 the soak ends"]
     night.open[0] = night.pr(7, **CONFLICT)
@@ -714,6 +815,107 @@ def test_at_night_only_what_cannot_wait_wakes(night):
     night.now = at("2026-12-18T08:20")
     assert night.look() == [], "once a day"
     assert night.awake[-1] == at("2026-12-18T08:20"), "nobody reads while it is quiet"
+
+
+@pytest.fixture
+def busy(night):
+    """The same night, in which a set of EX-1 and EX-2 goes on. hello#8 is EX-1's."""
+    night.listed(EX_1={"title": "Say hello", "done": False}, EX_2={"title": "Say more", "done": False})
+    night.asked.write({"at": NOW, "name": "notes", "land": True, "items": {"EX-1": {}, "EX-2": {}}})
+    night.open[1] = night.pr(8, body="Part of EX-1", **DRAFT)
+    night.look()
+    night.awake.clear()
+    return night
+
+
+def finish(busy):
+    """Both items of the set are done, and no open pull request is theirs, which a look has seen."""
+    busy.listed(EX_1={"title": "", "done": True}, EX_2={"title": "", "done": True})
+    busy.open[1] = busy.pr(8, **DRAFT)
+    busy.look()
+    busy.awake.clear()
+
+
+def builds(key, **more):
+    return {"build": [{"key": key, "title": "Say more", **more}]}
+
+
+def test_while_a_set_goes_on_the_night_is_looked_after_like_the_day(busy):
+    assert busy.look(wait=15 * MIN) == [] and len(busy.awake) == 3, "it looks every five minutes"
+    assert len({*busy.awake}) == 1, "the trackers are read all the time, so nobody slept"
+    assert busy.refreshed == [], "reviews and deploys can wait"
+
+
+def test_one_look_ends_also_at_night_while_a_set_goes_on(busy):
+    """The main session looks once after each merge, before it starts the watcher again."""
+    assert busy.look("--once") == ["nothing new (2 open PRs)"]
+
+
+def test_at_night_the_items_of_a_set_start_and_what_stalls_of_it_is_said(busy):
+    busy.says["start"] = builds("EX-2", set="notes")
+    assert busy.look() == ["start build: EX-2 Say more"]
+    busy.says["stalled"] = [{"key": "EX-1", "title": "Say hello", "what": "building", "url": "", "set": "notes"},
+                            {"key": "EX-9", "title": "Sing", "what": "building", "url": ""}]
+    assert busy.look() == ["stalled: EX-1 Say hello: building"]
+
+
+def test_every_step_of_its_pull_requests_is_said_and_what_may_land_too(busy):
+    busy.open[1] = busy.pr(8, body="Part of EX-1")
+    assert busy.look()[0].startswith("hello#8 Say hello: out of draft; you: a finished draft -> you: ")
+    busy.says["landings"] = {f"{HELLO}/7": "a rule", f"{HELLO}/8": "the set"}
+    assert [line.partition(" -> ")[2] for line in busy.look()] == [
+        f"agent: may land without asking {HELLO}/7", f"agent: may land without asking {HELLO}/8"]
+
+
+def test_one_that_may_land_and_that_nobody_lands_is_said_again_at_night(busy):
+    busy.says["stalled"] = [{"key": "hello#7", "title": "", "what": "may land without asking", "url": ""}]
+    assert busy.look() == ["stalled: hello#7 : may land without asking"]
+
+
+def test_nothing_else_wakes_for_a_set(busy):
+    busy.open[0] = busy.pr(7)
+    busy.says.update(reads={"said a": "reply from hubot"}, asks={"groom": "Groom the backlog"},
+                     approvals={"notes#5": "approved by the user: notes#5"}, start=builds("EX-9"))
+    assert busy.look() == []
+    busy.now = at("2026-12-18T08:05")
+    assert [line.split(":")[0] for line in busy.look()] == [
+        "morning", "hello#7 Say hello", "reply from hubot", "Groom the backlog", "start build",
+        "approved by the user"]
+
+
+def test_the_morning_waits_for_the_end_of_a_pause_of_everything(busy):
+    busy.store.save(busy.store.PAUSE_ALL(), {"set": busy.now})
+    busy.says["reads"] = {"said a": "reply from hubot"}
+    busy.now = at("2026-12-18T08:05")
+    assert busy.look() == []
+    busy.store.PAUSE_ALL().unlink()
+    assert busy.look()[0] == "morning"
+
+
+def pause(busy):
+    busy.paused(**{"EX-1": at("2026-12-20T08:00"), "EX-2": at("2026-12-20T08:00")})
+
+
+@pytest.mark.parametrize("over", [pause, finish])
+def test_a_set_that_is_paused_or_done_leaves_the_night_quiet(busy, over):
+    over(busy)
+    busy.says["landings"] = {f"{HELLO}/7": "a rule"}
+    assert busy.look(wait=15 * MIN) == [] and len(busy.awake) == 1
+
+
+def test_the_morning_begins_with_how_far_each_set_is(busy):
+    busy.says["sets"] = [{"key": "notes", "what": "1 of 2 done · on you: EX-2"}]
+    busy.now = at("2026-12-18T08:05")
+    assert busy.look() == ["morning", "set notes: 1 of 2 done · on you: EX-2"]
+
+
+def test_a_set_that_is_over_is_said_once_and_not_in_the_night(busy):
+    finish(busy)
+    assert busy.look() == [] and busy.asked.live() == []
+    busy.now = at("2026-12-18T08:05")
+    assert busy.look() == ["morning", 'the set "notes" is over: all 2 items are done']
+    busy.now += HOUR
+    assert busy.look() == []
 
 
 def test_one_opened_at_night_wakes_once_its_checks_fail(night):

@@ -13,11 +13,14 @@ from typing import NamedTuple
 
 import facts
 import my_prs
+import names
 import parts
 import pauses
 import sets
 import ship
+import store
 import tools
+from lines import asked, before, code, held_up, runs_first
 from settings import fits, state
 
 SECTIONS = {
@@ -27,8 +30,11 @@ SECTIONS = {
     "fix": "To fix",
     "waits": "Waiting for checks or people",
     "left": "Left alone (not yours to work on, land one by naming it)",
+    "owed": "Still to do after a merge",
 }
-SAVED = ("url", "ref", "sha", "base", "deploys", "brings", "draft", "approval", "at_work", "aside", "no_review", "ok")
+SAVED = ("url", "ref", "sha", "base", "deploys", "brings", "draft", "approval", "at_work", "aside", "no_review", "asks",
+         "holds", "then", "ok")
+SAVED_OWED = ("url", "ref", "step")
 WEEK = 7 * 24 * 3600
 KEEP = 50
 
@@ -67,13 +73,16 @@ def deploys(pr, folders):
 def marks(pr):
     """What the user should know about a PR before a yes."""
     found = ["a draft"] if pr["draft"] and not pr["finished"] else []
+    if pr["asks"]:
+        found.append(asked(pr["asks"]))
     if pr["deploys"]:
         found.append(f"DEPLOYS: {' and '.join(pr['deploys'])}")
     if pr["brings"]:
         found.append(f"brings {', '.join(pr['brings'])}")
-    if pr["onto"]:
-        found.append(f"lands after {pr['onto']}")
-    elif pr["baseRefName"] != pr["default"]:
+    found += [f"lands after {ref}" for ref in before(pr)]
+    if first := runs_first(pr):
+        found.append(first)
+    if not pr["onto"] and pr["baseRefName"] != pr["default"]:
         found.append(f'aims at branch "{pr["baseRefName"]}", not {pr["default"]}')
     if not ship.contexts(pr)["nodes"]:
         found.append("no checks")
@@ -82,6 +91,7 @@ def marks(pr):
     if pr["wrong"]:
         found.append("your settings have a mistake about its repo")
     found += filter(None, (pr["at_work"], pr["aside"]))
+    found += [f"after its merge: {code(step)}" for step in pr["then"]]
     if pr["approval"]:
         found.append(f"first read {'; '.join(pr['approval'])}")
     return found
@@ -104,8 +114,14 @@ def look(pr, prs, settings, at_work, aside):
     return {**pr, "marks": marks(pr)}
 
 
+def left_with(pr, left):
+    """Why the main session did not land this commit, though the user's words cover it (alone.py), if it noted that."""
+    one = left.get(pr["url"], {})
+    return [f"why it did not land by itself: {one['why']}"] if one.get("sha") == pr["headRefOid"] else []
+
+
 def in_order(shared):
-    """Rows (lists of PRs): those without marks first, then by repo and number, a stacked one after the one below it."""
+    """Rows (lists of PRs): those without marks first, then by repo and number, each after those that land before it."""
     def place(prs):
         return any(pr["marks"] for pr in prs), prs[0]["ref"].partition("#")[0].lower(), prs[0]["number"]
     left = sorted(shared, key=place)
@@ -113,18 +129,19 @@ def in_order(shared):
     while left:
         row_of = {pr["ref"]: prs for prs in left for pr in prs}
         free = [prs for prs in left
-                if all(row_of.get(below, prs) is prs for pr in prs for below in (*pr["brings"], pr["onto"]))]
+                if all(row_of.get(other, prs) is prs for pr in prs for other in (*pr["brings"], *before(pr)))]
         # None is free when each brings the other: then the first one goes first.
         done.append((free or left)[0])
         left.remove(done[-1])
     return done
 
 
-def build(prs, settings, open_sessions, now, old=False):
-    """The rows of `prs`, numbered through all sections. `old`: also those not pushed for a week."""
+def build(prs, settings, open_sessions, now, old=False, owed=()):
+    """The rows of `prs`, numbered through all sections. `old`: also those not pushed for a week. `owed`: the merged
+    ones with a step to do (owed.py), a row for each step."""
     rows, found = Rows(), {section: [] for section in SECTIONS}
-    busy, aside = sets.busy(prs, open_sessions, now), pauses.set_aside(prs, now)
-    shown = [pr for pr in prs if not sets.hidden(pr, settings)]
+    busy, aside, left = sets.busy(prs, open_sessions, now), pauses.set_aside(prs, now), store.load(store.LEFT())
+    shown = [{**pr, "approval": [*pr["approval"], *left_with(pr, left)]} for pr in prs if not sets.hidden(pr, settings)]
     rows.hidden = len(prs) - len(shown)
     with ThreadPoolExecutor() as pool:   # GitHub is asked for the diff of each one that was reviewed
         looked = pool.map(lambda pr: look(pr, prs, settings, busy[pr["url"]], aside.get(pr["url"], ())), shown)
@@ -133,11 +150,10 @@ def build(prs, settings, open_sessions, now, old=False):
             rows.old += 1
         else:
             found[pr["section"]].append(pr)
-    # A stacked one is merged after the one below it, so it waits when that one does.
-    while stuck := [pr for pr in found["merge"] if pr["onto"] and pr["onto"] not in {pr["ref"] for pr in found["merge"]}]:
-        found["merge"] = [pr for pr in found["merge"] if pr not in stuck]
-        found["waits"] += [{**pr, "section": "waits", "say": ["ready, but not the one below it"]} for pr in stuck]
-    found["merge"] = sum(in_order([[pr] for pr in found["merge"]]), [])   # for the order inside a shared row
+    ready = {pr["ref"]: pr for pr in found["merge"]}
+    for ref in held_up({ref: before(pr) for ref, pr in ready.items()}):
+        found["waits"].append({**ready.pop(ref), "section": "waits", "say": ["ready, but not the one before it"]})
+    found["merge"] = sum(in_order([[pr] for pr in ready.values()]), [])   # for the order inside a shared row
     found["left"].sort(key=lambda pr: not pr["could_merge"])
     on_your_yes = {pr["ref"] for pr in found["merge"]}
     # Said once above the list, not at each PR.
@@ -151,6 +167,10 @@ def build(prs, settings, open_sessions, now, old=False):
             shared.setdefault(pr["session"] or pr["url"], []).append(pr)
         for one in in_order(shared.values()) if section == "merge" else shared.values():
             rows.append(Row(len(rows) + 1, section, one))
+    repos = {names.PULL.match(pr["url"])[1] for pr in (*prs, *owed)}
+    for pr, step in ((pr, step) for pr in owed for step in pr["then"]):
+        rows.append(Row(len(rows) + 1, "owed", [{**pr, "ref": names.ref(pr["url"], repos), "step": step,
+                                                 "say": [code(step)], "marks": []}]))
     return rows
 
 
@@ -168,26 +188,33 @@ def cell(words):
     return " ".join(words.split()).replace("|", "\\|")
 
 
+def table(head, lines):
+    """A Markdown table of these lines, each the texts of its cells."""
+    rows = (f"| {' | '.join(line)} |" for line in lines)
+    return "\n".join([f"| {' | '.join(head)} |", "|---" * len(head) + "|", *rows])
+
+
 def lines(row):
-    """A row as lines of its section's table: one for each PR, all with the row's number. What every PR of the row has
-    to say stands in its first line only."""
-    said = [[*pr["say"], *pr["marks"]] for pr in row.prs]
+    """The cells of a row's lines in the table of its section: one line for each PR, all with the row's number. What
+    every PR of the row has to say stands in its first line only."""
+    said = [list(dict.fromkeys([*pr["say"], *pr["marks"]])) for pr in row.prs]   # a question may be both
     every = [words for words in said[0] if row.prs[1:] and all(words in each for each in said)]
     for i, (pr, words) in enumerate(zip(row.prs, said)):
         own = [each for each in words if each not in every]
         if every and i == 0:
             own.insert(0, f"all {len(row.prs)} of {row.n}: {' · '.join(every)}")
-        yield (f"| {row.n} | [{pr['ref']}]({pr['url']}) | {cell(short(pr['title']))} | +{pr['additions']} -{pr['deletions']} "
-               f"| {cell(' · '.join(own))} |")
+        yield (str(row.n), f"[{pr['ref']}]({pr['url']})", cell(short(pr["title"])),
+               f"+{pr['additions']} -{pr['deletions']}", cell(" · ".join(own)))
 
 
 def text(rows, settings, now):
     """The whole list as Markdown."""
     mistakes = parts.mistakes(settings)
-    blocks = ["\n".join(["Mistakes in your settings:", *(
+    blocks = [said] if (said := pauses.everything()) else []
+    blocks += ["\n".join(["Mistakes in your settings:", *(
         f"- {m.text}{'' if m.repos or m.lands else '. Nothing lands until it is mended'}" for m in mistakes)])
     ] if mistakes else []
-    first = [count(rows.old + sum(len(row.prs) for row in rows), "open PR", "open PRs"),
+    first = [count(rows.old + sum(len(row.prs) for row in rows if row.section != "owed"), "open PR", "open PRs"),
              count(waiting(rows), "waits", "wait") + " only for your yes",
              f"{rows.hidden} hidden by your settings" if rows.hidden else "",
              time.strftime("read %H:%M", time.localtime(now))]
@@ -200,8 +227,8 @@ def text(rows, settings, now):
             listed = [pr for row in mine for pr in row.prs]
             busy = sum(bool(pr["at_work"]) for pr in listed) if section == "merge" else 0
             blocks.append(f"## {heading}: {len(listed)}{f', {busy} still being worked on' if busy else ''}")
-            blocks.append("\n".join(["| # | PR | What it is | Size | To know |", "|---|---|---|---|---|",
-                                     *(line for row in mine for line in lines(row))]))
+            blocks.append(table(("#", "PR", "What it is", "Size", "To know"),
+                                (line for row in mine for line in lines(row))))
     if rows.old:
         blocks.append(f'{count(rows.old, "PR", "PRs")} without a push for a week: say "show the old ones"')
     return "\n\n".join(blocks)
@@ -216,8 +243,9 @@ def save(rows):
     """Saves the list for `yes`, in place of the session's last one. A row of `needs` that asks for no merge has no PRs,
     and what it asks as its section."""
     place().parent.mkdir(parents=True, exist_ok=True)
-    place().write_text(json.dumps([{"n": row.n, "section": row.section, "prs": [{key: pr[key] for key in SAVED}
-                                                                               for pr in row.prs]} for row in rows], indent=1))
+    place().write_text(json.dumps([{"n": row.n, "section": row.section, "prs": [
+        {key: pr[key] for key in (SAVED_OWED if row.section == "owed" else SAVED)} for pr in row.prs]} for row in rows],
+        indent=1))
     for old in sorted(place().parent.iterdir(), key=os.path.getmtime)[:-KEEP]:
         old.unlink(missing_ok=True)
 

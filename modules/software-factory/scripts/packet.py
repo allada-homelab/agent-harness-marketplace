@@ -1,7 +1,7 @@
 """The proof that a draft is finished, for the user's approval, or each thing that is still missing, with what to do
 about it. Run it in the worktree of the pull request (PR). It reads git, GitHub, the user's own reviews of the PR, and
 what the worker wrote in .local-dev/ship/: `spec.md`, what was agreed, and `dispositions.md`, its answer to each finding
-of the last review. It records nothing."""
+of the last review. It records only for which commit it had nothing to say against the PR: alone.py goes by that."""
 import argparse
 import re
 import subprocess
@@ -14,6 +14,7 @@ import names
 import parts
 import settings
 import ship
+import store
 import tools
 
 SPEC = Path(".local-dev/ship/spec.md")
@@ -104,13 +105,13 @@ def ticket(pr):
 
 
 def draft_pr(pr):
-    if pr["state"] != "OPEN" or not pr["isDraft"]:
-        now = "out of draft already" if pr["state"] == "OPEN" else pr["state"].lower()
-        raise ship.Fail(f"{pr['url']} is {now}: only an open draft needs this")
+    """One of a set may be out of draft: `land` did that, and then a check that starts only there was red."""
+    if pr["state"] != "OPEN":
+        raise ship.Fail(f"{pr['url']} is {pr['state'].lower()}: only an open one needs this")
     if pr["mergeable"] == "CONFLICTING":   # GitHub starts no checks on it either
         raise ship.Fail(f"it conflicts with {pr['baseRefName']}. Fix: bring the newest {pr['baseRefName']} in, as the "
                         "step `build` says")
-    return "an open draft"
+    return "an open draft" if pr["isDraft"] else "open, and out of draft"
 
 
 def pushed(pr, head):
@@ -283,12 +284,13 @@ def main(argv):
         gate("threads", threads, pr, its)
         gate("bots", bots, pr, its)
         # What the user's list says beside all that, such as that no check has started yet: the two never disagree.
-        if not failed and (left := my_prs.next_action(pr, its)).step != "draft":
+        if not failed and (left := my_prs.next_action(pr, its)).step not in ("draft", "merge"):
             failed["draft-pr"] = f"it is not finished: {left.action}"
     if failed:
         print("\n".join(f"FAIL {name}: {said}" for name, said in failed.items()))
         return 1
 
+    store.save(store.PACKETS(), {**store.load(store.PACKETS()), pr["url"]: head})
     criteria, (proof, declined, fixed, unseen) = ok["spec"], ok["review"]
     ok |= {"spec": f"{len(criteria)} acceptance criteria in {SPEC}", "review": proof}
     print(f"# Packet: {pr['url']}\n\n{work()}\n\nHead: `{head}`\n\n| Gate | Proof |\n|---|---|")
