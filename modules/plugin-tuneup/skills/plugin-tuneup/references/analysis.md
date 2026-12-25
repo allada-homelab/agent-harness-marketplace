@@ -25,8 +25,9 @@ Results come back as a list: what goes wrong, for whom, how often, the quote or
 ## 1. Earlier fixes in real use
 
 For each shipped item, look at sessions that loaded its version or a later one.
-A session keeps the version it started with, so a failure on an older version
-says nothing about the fix. `evidence` lists uses and failures per version.
+A session and its subagents keep the version that was installed when it began,
+was resumed or last ran `/reload-plugins`, so a failure on an older version says
+nothing about the fix. `evidence` lists uses and failures per version.
 
 - The failure is gone and the plugin was used where it would have come up: `works`.
 - It is back: `failed`, and it goes to the top of the plan.

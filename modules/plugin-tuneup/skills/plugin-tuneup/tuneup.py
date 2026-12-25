@@ -432,6 +432,24 @@ def message_of(row):
     return "user" if typed and not row.get("isMeta") else "harness", said
 
 
+LOADS = re.compile(rb'<command-name>/reload-plugins<|"hookName":\s*"SessionStart:(?:startup|resume)"')
+BASE = re.compile(r"Base directory for this skill: \S*?/plugins/cache/\S+")   # what Claude Code writes when it loads a skill
+
+
+def loads(path):
+    """[time] at which a session took the plugins that were installed then: its start, and each time it was resumed or told to
+    reload them. (It is seen to be resumed only where a hook runs at the start of a session.)"""
+    found = []
+    with contextlib.suppress(OSError), open(path, "rb") as lines:
+        for line in lines:
+            if (not found or LOADS.search(line)) and (at := re.search(rb'"timestamp":\s*"([^"]+)', line)):
+                with contextlib.suppress(ValueError):
+                    typed = SLASH.match(message_of(json.loads(line))[1])
+                    if not found or b"/reload-plugins<" not in line or typed and typed[1] == "reload-plugins":   # not one that is only quoted
+                        found.append(at[1].decode())
+    return sorted(found)
+
+
 def came_next(lines, n, ident):
     """The tool the agent used after its call `ident` was blocked, which line `n` of the transcript says."""
     def calls(line):
@@ -459,7 +477,7 @@ def came_next(lines, n, ident):
 
 def scan(job):
     """What one transcript file says about the target."""
-    path, since, name, part, versioned, commands, installed, (scripts, texts), instead = job
+    path, loaded, since, name, part, versioned, commands, installed, (scripts, texts), instead = job
     needles = [w.encode() for w in {name, *commands}]
     data = Path(path).read_bytes()
     calls, prompts, replies, hooks, by_hand = {}, {}, {}, {}, {}
@@ -467,10 +485,11 @@ def scan(job):
             "tuning": False, "scripted": False}
     if not instead and not any(w in data for w in needles) and not (texts and b"hook" in data):
         return seen
-    version = "?"
-    if began := re.search(rb'"timestamp":\s*"([^"]+)', data):   # a session keeps the version it started with
-        version = next((v + "?" for at, v in reversed(installed) if at < began[1].decode()),
-                       f"before {installed[0][1]}" if installed else "?")
+    def installed_by(at):
+        return next((v + "?" for came, v in reversed(installed) if came < at), f"before {installed[0][1]}" if installed else "?")
+
+    loaded = list(loaded) or loads(path)   # a subagent has what its session loaded, not what was installed when it began
+    version = installed_by(loaded.pop(0)) if loaded else "?"
     if entry := re.search(rb'"entrypoint":\s*"([\w-]+)"', data):
         seen["scripted"] = entry[1].startswith(b"sdk")
 
@@ -490,7 +509,9 @@ def scan(job):
         kind, when = row.get("type"), row.get("timestamp") or ""
         if kind not in ("user", "assistant", "attachment"):
             continue
-        if b"plugins/cache" in line and (found := versioned.search(line.decode(errors="replace"))):
+        while loaded and when >= loaded[0]:
+            version = installed_by(loaded.pop(0))
+        if (base := BASE.search(text_of((row.get("message") or {}).get("content")))) and (found := versioned.search(base[0])):
             version = found[1]
         if when < since:
             continue
@@ -539,7 +560,8 @@ def scan(job):
                     if instead and (m := instead.search(command or block.get("name", ""))):
                         by_hand[block["id"]] = (when, m[0])
                     continue
-                calls[block["id"]] = {"when": when, "what": what, "version": version, "error": None}
+                named = versioned.search(what.split()[0])   # one that is run by its path can be another version than the session's
+                calls[block["id"]] = {"when": when, "what": what, "version": named[1] if named else version, "error": None}
                 used = True
             elif block.get("type") == "tool_result" and block.get("is_error"):
                 error, ident = text_of(block.get("content")) or "error", block.get("tool_use_id")
@@ -605,8 +627,10 @@ def evidence(target, since, excluded, projects, instead=None):
     every = transcripts(projects, since)
     same = (since, target.name, target.part, re.compile(rf"/{re.escape(target.name)}/(\d[\w.+-]*)/"), target.commands(), installs(target), hook_marks(target), instead)
     rows, worked_on, tests, scripted = {"calls": {}, "prompts": {}, "replies": {}, "hooks": {}, "by hand": {}}, set(), set(), set()
+    sessions = list(dict.fromkeys(map(session_of, every)))
     with ProcessPoolExecutor() as pool:
-        for seen in pool.map(scan, [(str(projects / place), *same) for place in every], chunksize=8):
+        loaded = dict(zip(sessions, pool.map(loads, [projects / f"{s}.jsonl" for s in sessions], chunksize=8)))
+        for seen in pool.map(scan, [(str(projects / place), loaded[session_of(place)], *same) for place in every], chunksize=8):
             place = f"./{Path(seen['path']).relative_to(projects)}"
             session = session_of(place).rsplit("/", 1)[-1]
             if seen["tuning"] or session in excluded:
@@ -639,7 +663,7 @@ def evidence(target, since, excluded, projects, instead=None):
     for session, _, h in hooks:
         per[h["version"]][2] += 1
         per[h["version"]][3].add(session)
-    print("\nversion loaded: uses, failures, hook actions, sessions   (1.2? = taken from what was installed when the session began;"
+    print("\nversion loaded: uses, failures, hook actions, sessions   (1.2? = taken from what was installed when the session last loaded its plugins;"
           " before 1.2 = older than every version still on this machine)")
     for version, (uses, failures, acts, sessions) in sorted(
             per.items(), key=lambda v: ([int(x) for x in re.findall(r"\d+", v[0])], not v[0].startswith("before"))):

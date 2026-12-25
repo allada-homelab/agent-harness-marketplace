@@ -155,6 +155,36 @@ def test_evidence_says_when_a_session_is_older_than_every_kept_version(machine):
     assert "  before 1.0.0: 1, 0, 0, 1" in machine("evidence", "demo")
 
 
+def versions(out):
+    """{version: how many uses} of the table that evidence prints"""
+    return {v: int(n) for v, n in re.findall(r"^  (\S+): (\d+), \d+, \d+, \d+$", out, re.M)}
+
+
+def test_evidence_gives_a_subagent_the_version_of_its_session(machine):
+    machine.session("s", typed("go", ago(days=6), "a"),                         # 1.0.0 was installed then, 1.1.0 came two days later
+                    result("0", ago(days=3), "x.md: type <command-name>/reload-plugins</command-name>", bad=False))   # read, not typed
+    machine.session("agent-1", call("1", ago(days=1), command="demo go"), ran_in="p/s/subagents")
+    machine.session("agent-2", call("2", ago(days=1), command="demo go"), ran_in="p/s/subagents")
+    machine.session("agent-3", call("3", ago(days=1), command="demo go"), ran_in="p/lost/subagents")
+    assert versions(machine("evidence", "demo")) == {"1.0.0?": 2, "1.1.0?": 1}   # the last one's session is not there any more
+
+
+@pytest.mark.parametrize("row", [typed("<command-name>/reload-plugins</command-name>\n<command-args></command-args>", ago(days=3), "r"),
+                                 {"type": "attachment", "uuid": "r", "timestamp": ago(days=3), "attachment": {
+                                     "type": "hook_success", "hookName": "SessionStart:resume", "command": "x", "stdout": "hi"}}])
+def test_evidence_follows_a_session_that_loads_its_plugins_again(machine, row):
+    said = typed(f"Base directory for this skill: {machine.cache}/demo/1.0.0/skills/demo\n\nRun it.", ago(days=6), "b") | {"isMeta": True}
+    machine.session("s", said, call("1", ago(days=5), command="demo go"), row, call("2", ago(days=2), command="demo go"))
+    machine.session("agent-1", call("3", ago(days=5), command="demo go"), call("4", ago(days=2), command="demo go"), ran_in="p/s/subagents")
+    assert versions(machine("evidence", "demo")) == {"1.0.0": 1, "1.0.0?": 1, "1.1.0?": 2}
+
+
+def test_evidence_does_not_take_a_version_that_is_only_read_or_run_once_for_the_sessions(machine):
+    machine.session("s", call("1", ago(days=1), command=f"ls {machine.cache}/demo/1.0.0/; demo go"),
+                    call("2", ago(days=1), command=f"{machine.cache}/demo/1.0.0/bin/demo go"), call("3", ago(days=1), command="demo go"))
+    assert versions(machine("evidence", "demo")) == {"1.0.0": 1, "1.1.0?": 2}
+
+
 @pytest.mark.parametrize("command", [
     "{root}/skills/demo/scripts/go.sh now", "cd /x && timeout 60 {root}/skills/demo/scripts/go.sh now", "bash -x '{root}/skills/demo/scripts/go.sh' now",
     'S={root}/skills/demo; "$S"/scripts/go.sh now', 'S={root}; PATH="$S/bin:$PATH" {root}/skills/demo/scripts/go.sh now', "A={root}/skills; B=$A/demo/scripts/go.sh; ${{B}} now", 'P="bash {root}/skills/demo/scripts/go.sh"; $P now',
