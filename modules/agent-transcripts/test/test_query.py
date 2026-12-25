@@ -159,6 +159,34 @@ def test_residency_ends_at_compaction(costed):
     assert rows["Read"][3] == 2 and rows["Read"][4] == 2.2
 
 
+@pytest.mark.parametrize("model,rate", [
+    ("claude-fable-5-2", 0.025), ("claude-mythos-5-1", 0.025),
+    ("claude-opus-5-6", 0.05), ("us.anthropic.claude-sonnet-5-5-20260701-v1:0", 0.05),
+    ("claude-fable-5", 0.1), ("claude-opus-5-20260501", 0.1), ("claude-haiku-5-5", 0.1),
+    ("claude-sonnet-4-5", 0.1), ("other-model", 0.1), (None, 0.1),
+])
+def test_a_cache_read_weighs_what_the_price_list_says(model, rate):
+    assert q.cache_read_rate(model) == rate
+
+
+def test_every_recipe_weighs_a_cache_read_by_its_model(costed):
+    """2M cached tokens of Opus 5.5 are 0.1M units; the same of an older model 0.2M."""
+    conn = sqlite3.connect(costed / "transcripts.db")
+    conn.execute("UPDATE messages SET output_tokens = 0 WHERE output_tokens IS NOT NULL")
+    conn.execute("UPDATE messages SET cache_read_tokens = 2000000, model = 'claude-opus-5-5'"
+                 " WHERE id IN (2, 9)")
+    conn.execute("UPDATE messages SET model = 'claude-opus-5-5' WHERE id = 4")  # a later call
+    conn.commit()
+    conn.close()
+    top, by_model, residency, _, by_type = _cost_recipes()
+
+    assert _run(costed, top, "2026-01-01")[0][3] == 0.2
+    assert ("main", "claude-opus-5-5", 2, 0.1) in _run(costed, by_model, "2026-01-01")
+    assert _run(costed, by_type, "2026-01-01") == [("Explore", "claude-opus-5-5", 1, 0.1, 100.0)]
+    # Read result: 1M tokens × (2 write + one later call at 0.05 + one at 0.1)
+    assert {r[0]: r[4] for r in _run(costed, residency, "2026-01-01")}["Read"] == 2.15
+
+
 def test_drill_down_reuses_the_residency_steps(costed):
     _, _, residency, drill, _ = _cost_recipes()
     sql = residency[: residency.index("SELECT t.name")] + drill

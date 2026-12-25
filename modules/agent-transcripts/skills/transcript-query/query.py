@@ -14,11 +14,26 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sqlite3
 import sys
 from pathlib import Path
 
 DEFAULT_DEST_NAME = "agent-transcripts"
+
+# The price of a token read from the prompt cache, as a share of the model's input price
+# (https://platform.claude.com/docs/en/about-claude/pricing, seen 2026-12-25).
+CACHE_READ_RATE = 0.1
+CACHE_READ_RATES = (  # the models that differ
+    (re.compile(r"claude-(fable|mythos)-5-[12]\b"), 0.025),
+    (re.compile(r"claude-(opus|sonnet)-5-[56]\b"), 0.05),
+)
+
+
+def cache_read_rate(model: str | None) -> float:
+    """SQL function for the cost recipes: what one cache-read token of this model weighs."""
+    return next((rate for name, rate in CACHE_READ_RATES if name.search(model or "")),
+                CACHE_READ_RATE)
 
 
 def resolve_dest(cli_dest: str | None) -> Path:
@@ -40,6 +55,7 @@ def connect(dest_root: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5.0)
     conn.execute("PRAGMA cache_size=-65536")
     conn.execute("PRAGMA temp_store=MEMORY")
+    conn.create_function("cache_read_rate", 1, cache_read_rate, deterministic=True)
     return conn
 
 
