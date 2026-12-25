@@ -1,5 +1,6 @@
 """scripts/needs.py: the list that ends a reply, from the sidebar's rows, the files of the factory and the proofs of the
 user's pull requests. What the sidebar shows is the test's own; how it reads user.md is the real thing."""
+import json
 import os
 import sqlite3
 from contextlib import closing
@@ -189,6 +190,34 @@ def test_a_draft_that_is_still_being_built_has_no_proof_and_a_ready_one_has(need
         "### Waiting on others (1)",
         f"- hello#3 name the reason for a refusal · waits for a review · for 2h · {link(3)}", PROOF, "",
         "### Needs you now: nothing"]
+
+
+# --- what a number answers to
+
+@pytest.fixture
+def kept(needs, world):
+    """What `software-factory yes` finds of the last list: {number: (pull request, its commit)}."""
+    file = world.state / "lists/here.json"
+    return lambda: {row["n"]: (pr["ref"], pr["sha"]) for row in json.loads(file.read_text()) for pr in row["prs"]}
+
+
+def test_a_number_stands_for_the_commit_that_was_shown(needs, world, node, kept):
+    open_now = [node(n, headRefOid=f"{n}" * 40, isDraft=n == 2) for n in (1, 2, 3)]
+    world.answers([{"data": {"search": {"pageInfo": {"hasNextPage": False}, "nodes": open_now}}}], "search(")
+    needs.shows(ready=[needs.row(key="EX-9", what="say when"), needs.row(key="hello#1", what="merge")],
+                later=[needs.row(key="hello#2", what="read it and approve")])
+    needs.run()
+    assert kept() == {2: ("hello#1", "1" * 40), 3: ("hello#2", "2" * 40)}
+
+
+@pytest.mark.parametrize("key, asked", [("EX-9", False), ("hello#2", False), ("hello#1", True)])
+def test_numbers_that_cannot_land_anything_stand_for_nothing(needs, world, kept, key, asked):
+    """Those of the list before must not be left behind. For hello#1, which could be merged, GitHub is down."""
+    (world.state / "lists").mkdir()
+    (world.state / "lists/here.json").write_text('[{"n": 1, "prs": [{"ref": "hello#7", "sha": "a7"}]}]')
+    needs.shows(ready=[needs.row(key=key, what="say when")])
+    assert len(needs.run()[0]) > 1 and kept() == {}
+    assert any("search(" in call for call in needs.asked()) is asked
 
 
 # --- all the open work
