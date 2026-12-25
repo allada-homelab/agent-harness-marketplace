@@ -1,5 +1,6 @@
 import sqlite3
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -76,6 +77,23 @@ def test_newlines_never_break_the_row_shape(indexed, capsys):
     out = capsys.readouterr().out
     assert "a\\nb" in out
     assert len(out.strip().splitlines()) == 2
+
+
+def test_activity_by_month_counts_in_the_users_time_zone(tmp_path, monkeypatch):
+    """23:30 on 31 January in New York is 1 February in UTC, which the index holds."""
+    recipe = SKILL.read_text().split("Activity by month:", 1)[1].split("```sql\n", 1)[1]
+    monkeypatch.setenv("TZ", "America/New_York")
+    time.tzset()
+    try:
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE sessions (started_at TEXT)")
+        conn.execute("INSERT INTO sessions VALUES ('2026-02-01T04:30:00.000Z')")
+        assert conn.execute(recipe.split("```", 1)[0]).fetchall() == [("2026-01", 1)]
+        assert conn.execute("SELECT strftime('%Y-%m-%dT%H:%M:%S', '2026-01-31', 'utc')"
+                            ).fetchone() == ("2026-01-31T05:00:00",)
+    finally:
+        monkeypatch.undo()
+        time.tzset()
 
 
 # ------------------------------------------------- cost recipes in SKILL.md
@@ -157,6 +175,48 @@ def test_residency_ends_at_compaction(costed):
     rows = {r[0]: r for r in _run(costed, residency, "2026-01-01")}
     # Read result: 1M tokens × (2 write + 0.1 × 2 later calls before the compaction)
     assert rows["Read"][3] == 2 and rows["Read"][4] == 2.2
+
+
+@pytest.mark.parametrize("model,rate", [
+    ("claude-fable-5-2", 0.025), ("claude-mythos-5-1", 0.025),
+    ("claude-opus-5-6", 0.05), ("us.anthropic.claude-sonnet-5-5-20260701-v1:0", 0.05),
+    ("claude-fable-5", 0.1), ("claude-opus-5-20260501", 0.1), ("claude-haiku-5-5", 0.1),
+    ("claude-sonnet-4-5", 0.1), ("other-model", 0.1), (None, 0.1),
+])
+def test_a_cache_read_weighs_what_the_price_list_says(model, rate):
+    assert q.cache_read_rate(model) == rate
+
+
+def test_every_recipe_weighs_a_cache_read_by_its_model(costed):
+    """2M cached tokens of Opus 5.5 are 0.1M units; the same of an older model 0.2M."""
+    conn = sqlite3.connect(costed / "transcripts.db")
+    conn.execute("UPDATE messages SET output_tokens = 0 WHERE output_tokens IS NOT NULL")
+    conn.execute("UPDATE messages SET cache_read_tokens = 2000000, model = 'claude-opus-5-5'"
+                 " WHERE id IN (2, 9)")
+    conn.execute("UPDATE messages SET model = 'claude-opus-5-5' WHERE id = 4")  # a later call
+    conn.commit()
+    conn.close()
+    top, by_model, residency, _, by_type = _cost_recipes()
+
+    assert _run(costed, top, "2026-01-01")[0][3] == 0.2
+    assert ("main", "claude-opus-5-5", 2, 0.1) in _run(costed, by_model, "2026-01-01")
+    assert _run(costed, by_type, "2026-01-01") == [("Explore", "claude-opus-5-5", 1, 0.1, 100.0)]
+    # Read result: 1M tokens × (2 write + one later call at 0.05 + one at 0.1)
+    assert {r[0]: r[4] for r in _run(costed, residency, "2026-01-01")}["Read"] == 2.15
+
+
+def test_residency_counts_only_the_preview_of_a_cut_output(costed):
+    """What ingest appends from Claude's saved copy never entered the context."""
+    import transcripts as tr
+
+    conn = sqlite3.connect(costed / "transcripts.db")
+    preview = "<persisted-output>\nPreview</persisted-output>".ljust(4000)
+    conn.execute("UPDATE messages SET text = ? WHERE id = 3",
+                 (f"{preview}\n\n<{tr.FULL_OUTPUT}>\n{'x' * 60000}\n</{tr.FULL_OUTPUT}>",))
+    conn.commit()
+    conn.close()
+    residency = _cost_recipes()[2]
+    assert {r[0]: r[2] for r in _run(costed, residency, "2026-01-01")}["Read"] == 1000
 
 
 def test_drill_down_reuses_the_residency_steps(costed):

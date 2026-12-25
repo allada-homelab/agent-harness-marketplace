@@ -5,6 +5,7 @@ helpers, against a synthetic index built through the real ingest schema so the F
 index, foreign keys and the `injected` column match production.
 """
 
+import json
 import sys
 from pathlib import Path
 
@@ -177,6 +178,20 @@ def test_search_ranks_by_error_context(index, capsys):
     assert first.split(" | ")[5] == "2"  # error_hits (col 5)
 
 
+@pytest.mark.parametrize("term,ids", [
+    ('"docker sock"', {10}),  # the words next to each other
+    ('"sock docker"', set()),  # both words are there, the phrase is not
+    ('"sock docker" OR shopping', {13}),
+    ("sock docker", {10}),
+])
+def test_a_quoted_phrase_is_searched_as_a_phrase(index, tmp_path, capsys, term, ids):
+    s.main(["--term", term, "--dest", str(index)])
+    found = {int(l.split(" | ")[0]) for l in capsys.readouterr().out.splitlines() if l[0].isdigit()}
+    ex.main(["--term", term, "--dest", str(index), "--work", str(tmp_path / "w")])
+    manifest = json.loads((tmp_path / "w" / "manifest.json").read_text())
+    assert (found, {row["id"] for row in manifest["sessions"]}) == (ids, ids)
+
+
 def _stale(conn) -> None:
     conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('fts_dirty', '1')")
 
@@ -246,6 +261,30 @@ def test_excerpt_writes_files_and_manifest(index, tmp_path):
     assert "Always check" not in text  # standing instruction was excluded
 
 
+def test_excerpts_go_beside_the_index_they_come_from(index, monkeypatch, tmp_path):
+    monkeypatch.setenv("AGENT_TRANSCRIPT_DIR", str(tmp_path / "other" / "cache"))
+    ex.main(["--ids", "10", "--dest", str(index), "--run", "r1"])
+    assert (index / "work" / "r1" / "excerpts" / "10.txt").exists()
+    assert not (tmp_path / "other").exists()
+
+
+def test_excerpt_opens_with_the_first_request_of_a_compacted_session(index, tmp_path):
+    conn = ti.open_db(index)
+    conn.execute("UPDATE messages SET on_main_path = 0 WHERE session_id = 10 AND ord < 2")
+    conn.commit()
+    conn.close()
+    ex.main(["--ids", "10", "--dest", str(index), "--work", str(tmp_path / "w")])
+    text = (tmp_path / "w" / "excerpts" / "10.txt").read_text()
+    assert text.split("## FIRST USER MESSAGE\n", 1)[1].splitlines()[1] == "Fix this."
+
+
+def test_excerpt_of_a_term_nobody_used_says_so(index, tmp_path, capsys):
+    work = tmp_path / "new" / "run"
+    assert ex.main(["--term", "zeppelin", "--dest", str(index), "--work", str(work)]) == 0
+    assert "sessions=0" in capsys.readouterr().out
+    assert (work / "manifest.json").exists()
+
+
 def test_excerpt_next_reads_a_later_chunk(index, capsys):
     ex.main([
         "--next", "10", "--term", "devcontainer", "--exclude-injected",
@@ -254,6 +293,12 @@ def test_excerpt_next_reads_a_later_chunk(index, capsys):
     out = capsys.readouterr().out
     assert "permission denied" in out
     assert "exit code 1" in out
+
+
+def test_excerpt_next_goes_on_from_an_ids_run_without_a_term(index, capsys):
+    ex.main(["--next", "10", "--offset", "3", "--count", "1", "--dest", str(index)])
+    out = capsys.readouterr().out
+    assert "messages 3–4 of 5" in out and "permission denied" in out
 
 
 # ---------------------------------------------------------------------- cluster

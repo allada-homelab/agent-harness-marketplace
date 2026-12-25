@@ -576,7 +576,9 @@ def export_sources(
 #     UserPromptSubmit/PreToolUse/Stop hook context is a `system` row, and a background
 #     task's output file (exported to task-outputs/) is appended to its task notification.
 # 17: a Claude session a script started, with no message a person wrote, is `scripted`.
-PARSER_VERSION = 17
+# 18: the title Claude gives a session is kept, and so is a mid-turn prompt whose words the
+#     user also typed at another time. A session that ends on an API error keeps its model.
+PARSER_VERSION = 18
 
 # Migrations keyed on PRAGMA user_version (SQLITE-008). MIGRATIONS[0] is the
 # schema as of 0.6.3, idempotent for a database that already has it.
@@ -1010,6 +1012,15 @@ def _ms_between(start: str | None, end: str | None) -> int | None:
     return ms if ms >= 0 else None
 
 
+QUEUED_COPY_MS = 10 * 60 * 1000  # the copies seen came within about 6 minutes (2026-12-25)
+
+
+def _same_moment(a: str | None, b: str | None) -> bool:
+    """Whether two records may hold one prompt, by their time; a missing time does not rule it out."""
+    apart = _ms_between(*sorted((a or "", b or "")))
+    return apart is None or apart <= QUEUED_COPY_MS
+
+
 def _set_durations(messages: list[Message]) -> None:
     """Each call runs from its start (the harness's own start record, else its message) to its
     end (a background task's completion, else its result; the last result naming it wins)."""
@@ -1038,7 +1049,9 @@ def _finalize(session: Session, messages: list[Message], shapes: Counter,
     session.started_at = (own or stamps or [None])[0]
     session.ended_at = stamps[-1] if stamps else None
     models = [m.model for m in messages if m.role == "assistant" and m.model]
-    session.model = models[-1] if models else None
+    # Claude logs an API error as an assistant message of the model `<synthetic>`.
+    answered = [m for m in models if m != "<synthetic>"]
+    session.model = (answered or models or [None])[-1]
     return ParsedFile(session=session, messages=messages, shapes=shapes, events=events)
 
 
@@ -1297,7 +1310,7 @@ def parse_claude(path: Path, relpath: str) -> ParsedFile:
     # or a system line, and the tree must be walked through those to reach the next message.
     parent_of: dict[str, str | None] = {}
     queued: list[Message] = []  # mid-turn prompts; dropped below when a user record repeats one
-    turn_texts: list[str] = []
+    turns: list[tuple[str, str | None]] = []  # (text, timestamp) of each ordinary user record
     custom_title = None
     events: list[Event] = []
     events_seen: set[tuple] = set()
@@ -1328,7 +1341,7 @@ def parse_claude(path: Path, relpath: str) -> ParsedFile:
                 events_seen.add(key)
             events.append(ev)
         if rtype == "ai-title":
-            session.title = rec.get("title")
+            session.title = rec.get("aiTitle") or session.title
             continue
         if rtype == "custom-title":
             custom_title = rec.get("customTitle") or custom_title
@@ -1413,7 +1426,7 @@ def parse_claude(path: Path, relpath: str) -> ParsedFile:
             or _claude_injected(author, text)
         )
         if role == "user" and not injected:
-            turn_texts.append(text.strip())
+            turns.append((text.strip(), rec.get("timestamp")))
         messages.append(
             Message(
                 ord=len(messages),
@@ -1448,11 +1461,12 @@ def parse_claude(path: Path, relpath: str) -> ParsedFile:
             setattr(rows[-1], f, max(seen) if seen else None)
     # Some versions also write a queued prompt as an ordinary user record, alone or with a
     # wrapper before or after it: keep that one. Not a substring anywhere — a compaction
-    # summary quotes every earlier prompt.
+    # summary quotes every earlier prompt. Not at any time either: "yes" is said again and again.
     dupes = set()
     for q in queued:
         text = q.text.strip()
-        if any(t.startswith(text) or t.endswith(text) for t in turn_texts):
+        if any((t.startswith(text) or t.endswith(text)) and _same_moment(q.ts, ts)
+               for t, ts in turns):
             dupes.add(id(q))
     messages = [m for m in messages if id(m) not in dupes]
     for i, m in enumerate(messages):

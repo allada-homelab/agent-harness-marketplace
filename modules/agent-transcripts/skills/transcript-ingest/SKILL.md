@@ -129,7 +129,8 @@ Options: `--dest DIR` overrides the cache root (default `$AGENT_TRANSCRIPT_DIR`,
   Claude Code writes one row per content block of an API response, each repeating the
   response's usage, so ingest stores that usage once — each field's maximum across the
   response's rows, on its last row — and leaves the other rows' counts `NULL`. A `sum()`
-  over `messages` therefore counts each API call once.
+  over `messages` therefore counts each API call once per session: a continued session also
+  holds the last calls of the one before it, with the same `native_id`.
   `user` is the human. A turn the harness wrote in the user's place is a `system` row with
   `injected = 1`, decided by the harness's own author fields, not by its text: Claude's
   `isMeta`, `isCompactSummary` and `origin.kind` (anything but `human`), plus any turn that
@@ -137,7 +138,7 @@ Options: `--dest DIR` overrides the cache root (default `$AGENT_TRANSCRIPT_DIR`,
   agent-instructions, subagent-settled, …). Older records without those fields stay
   `user`, so review still strips known boilerplate from user text (`signals.py`).
   A Claude prompt typed while the agent was working (`queued_command`) is a `user` row in
-  its place, unless the file also holds it as an ordinary user record. A dsh
+  its place, unless the file also holds it as an ordinary user record within 10 minutes. A dsh
   `compaction/summary` is a `system` row. A Claude API error's `stop_reason` is
   `api_error:<kind>`; an interrupted dsh response's is `interrupted`. A Claude custom title
   (`/rename`) wins over the generated one. A Claude message's `parent_native_id` skips the

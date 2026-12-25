@@ -105,9 +105,9 @@ def require_fresh_fts(conn: sqlite3.Connection) -> None:
 
 def quote_term(term: str) -> str:
     """Quote each bare token that contains a hyphen/punctuation so FTS5 does not parse it
-    as operators. Already-quoted tokens are left alone."""
+    as operators. An already-quoted token, a phrase of several words included, is left alone."""
     out = []
-    for tok in term.split():
+    for tok in re.findall(r'"(?:[^"]|"")*"|\S+', term):
         if (tok.startswith('"') and tok.endswith('"')) or re.fullmatch(r"\w+", tok):
             out.append(tok)
         else:

@@ -67,7 +67,7 @@ FROM sessions GROUP BY 1 ORDER BY sessions DESC
 Activity by month:
 
 ```sql
-SELECT substr(started_at, 1, 7) AS month, count(*) AS sessions
+SELECT strftime('%Y-%m', started_at, 'localtime') AS month, count(*) AS sessions
 FROM sessions WHERE started_at IS NOT NULL GROUP BY 1 ORDER BY 1 DESC
 ```
 
@@ -98,7 +98,9 @@ WHERE s.harness = 'claude' AND f.relpath LIKE '%/subagents/workflows/%/agent-%'
 Tokens processed per harness. `input_tokens` excludes the prompt cache on every harness,
 so summing it alone undercounts a cache-heavy session by an order of magnitude; add the
 cache columns (`NULL` where the harness did not report them). Each Claude API call's usage
-sits on one row of its response, the others `NULL`, so these sums count every call once:
+sits on one row of its response, the others `NULL`, so a sum counts it once per session. The
+calls that a continued session repeats count twice (0.2% of one index, seen 2026-12-25; "Schema
+facts that change answers" says how to leave them out):
 
 ```sql
 SELECT harness, sum(input_tokens) AS uncached, sum(cache_read_tokens) AS cache_read,
@@ -140,17 +142,23 @@ GROUP BY 1 ORDER BY chat DESC
 ### Where the tokens go: cost by session, model and tool
 
 Token kinds are not priced alike, so a raw sum ranks the wrong things first. Weigh them in
-**input-equivalent units**: `input + 5 × output + 0.1 × cache_read + 2 × cache_write`. These
-are the published price ratios between token kinds. Claude Code writes the one-hour cache
+**input-equivalent units**: `input + 5 × output + rate × cache_read + 2 × cache_write`. These
+are the published price ratios between token kinds. The rate of a cache read differs per model
+(0.025 for Fable 5.1 and 5.2, 0.05 for Opus and Sonnet 5.5 and 5.6, 0.1 for the others, seen
+2026-12-25): `query.py` adds it to SQL as `cache_read_rate(model)`. For a model newer than
+that, check the [price list](https://platform.claude.com/docs/en/about-claude/pricing) and the
+table at the top of `query.py`. Claude Code writes the one-hour cache
 (2×; the five-minute cache is 1.25×), and the index does not split the two. The units rank
-and compare; they are not dollars, because the input price differs per model and per mode.
+and compare within one model; they are not dollars, because the input price differs per model
+and per mode: a Fable 5.2 unit costs four times a Sonnet 5.6 unit.
 
 The index does not hold every token Claude Code spends. Background calls (titles,
 classifiers, compaction) write no message row. In one index, the message rows held 87% of
 the cost that Claude Code's own `cost-state` records report, and 43% of Haiku's (seen
 2026-11-18).
 
-Each recipe takes a start date (`2026-10-01`).
+Each recipe takes a start date (`2026-10-01`), read as UTC (see "Schema facts that change
+answers").
 
 The costliest sessions, with each subagent rolled into the session that started it:
 
@@ -158,7 +166,8 @@ The costliest sessions, with each subagent rolled into the session that started 
 WITH u AS (
   SELECT s.harness, coalesce(s.parent_native_id, s.native_id) AS root, s.kind = 'subagent' AS sub,
          coalesce(m.input_tokens, 0) + 5 * coalesce(m.output_tokens, 0)
-         + 0.1 * coalesce(m.cache_read_tokens, 0) + 2 * coalesce(m.cache_write_tokens, 0) AS units
+         + cache_read_rate(m.model) * coalesce(m.cache_read_tokens, 0)
+         + 2 * coalesce(m.cache_write_tokens, 0) AS units
   FROM messages m JOIN sessions s ON s.id = m.session_id
   WHERE m.output_tokens IS NOT NULL AND m.ts >= ?
 )
@@ -174,7 +183,8 @@ subagents run on a cheaper model):
 ```sql
 SELECT s.kind, m.model, count(*) AS api_calls,
        round(sum(coalesce(m.input_tokens, 0) + 5 * coalesce(m.output_tokens, 0)
-           + 0.1 * coalesce(m.cache_read_tokens, 0) + 2 * coalesce(m.cache_write_tokens, 0)) / 1e6, 1)
+           + cache_read_rate(m.model) * coalesce(m.cache_read_tokens, 0)
+           + 2 * coalesce(m.cache_write_tokens, 0)) / 1e6, 1)
          AS m_units
 FROM messages m JOIN sessions s ON s.id = m.session_id
 WHERE m.output_tokens IS NOT NULL AND m.ts >= ?
@@ -183,18 +193,23 @@ GROUP BY 1, 2 ORDER BY m_units DESC
 
 **What a tool costs is not its output size.** A tool result enters the context once, as a
 cache write. After that, every API call in the session reads it from the cache again,
-until a compaction removes it. So a 4,000-token result read again by 200 later calls
-costs about 80,000 more units, on top of the 8,000-unit write. The next recipe charges each
-result as `tokens × (2 + 0.1 × later calls)`. The token count is an estimate of
-characters ÷ 4, and the result's context ends at the next compaction summary (Claude only;
-other harnesses mark compaction differently). Each result row belongs to exactly one call
+until a compaction removes it. So a 4,000-token result read again by 200 later Opus 5.6 calls
+costs about 40,000 more units, on top of the 8,000-unit write. The next recipe charges each
+result as `tokens × (2 + the rate of each later call)`. The token count is an estimate of
+characters ÷ 4 (of an output Claude cut, only the preview: the `<full-output>` that ingest
+appended never entered the context), and the result's context ends at the next compaction
+summary (Claude only; other harnesses mark compaction differently). Each result row belongs to exactly one call
 (seen 2026-11-18), so no result is counted twice:
 
 ```sql
 -- recipe: tool-residency
 WITH seq AS (
-  SELECT m.id, m.session_id, length(m.text) AS chars,
+  SELECT m.id, m.session_id,
+         coalesce(nullif(instr(m.text, char(10) || char(10) || '<full-output>'), 0) - 1,
+                  length(m.text)) AS chars,
          sum(m.output_tokens IS NOT NULL) OVER w AS calls_before,
+         total(CASE WHEN m.output_tokens IS NOT NULL THEN cache_read_rate(m.model) END)
+           OVER w AS rate_before,
          sum(m.role = 'system' AND m.text LIKE 'This session is being continued from a previous%')
            OVER w AS epoch
   FROM messages m
@@ -202,10 +217,11 @@ WITH seq AS (
     AND m.session_id IN (SELECT session_id FROM messages WHERE ts >= ?)
   WINDOW w AS (PARTITION BY m.session_id ORDER BY m.ord)
 ),
-span AS (SELECT session_id, epoch, max(calls_before) AS calls_end FROM seq GROUP BY 1, 2)
+span AS (SELECT session_id, epoch, max(calls_before) AS calls_end, max(rate_before) AS rate_end
+         FROM seq GROUP BY 1, 2)
 SELECT t.name, count(*) AS calls, round(avg(r.chars) / 4) AS avg_tokens,
        round(avg(sp.calls_end - r.calls_before)) AS avg_later_calls,
-       round(sum(r.chars / 4.0 * (2 + 0.1 * (sp.calls_end - r.calls_before))) / 1e6, 2) AS m_units
+       round(sum(r.chars / 4.0 * (2 + sp.rate_end - r.rate_before)) / 1e6, 2) AS m_units
 FROM tool_calls t
 JOIN seq r ON r.id = t.result_message_id
 JOIN span sp ON sp.session_id = r.session_id AND sp.epoch = r.epoch
@@ -221,7 +237,7 @@ SELECT coalesce(json_extract(t.arguments, '$.file_path'), json_extract(t.argumen
                 substr(json_extract(t.arguments, '$.command'), 1, 40),
                 substr(t.arguments, 1, 60)) AS target,
        count(*) AS calls, round(avg(r.chars) / 4) AS avg_tokens,
-       round(sum(r.chars / 4.0 * (2 + 0.1 * (sp.calls_end - r.calls_before))) / 1e6, 2) AS m_units
+       round(sum(r.chars / 4.0 * (2 + sp.rate_end - r.rate_before)) / 1e6, 2) AS m_units
 FROM tool_calls t
 JOIN seq r ON r.id = t.result_message_id
 JOIN span sp ON sp.session_id = r.session_id AND sp.epoch = r.epoch
@@ -245,7 +261,8 @@ WITH spawn AS (
 cost AS (
   SELECT s.native_id, m.model,
          coalesce(m.input_tokens, 0) + 5 * coalesce(m.output_tokens, 0)
-         + 0.1 * coalesce(m.cache_read_tokens, 0) + 2 * coalesce(m.cache_write_tokens, 0) AS units
+         + cache_read_rate(m.model) * coalesce(m.cache_read_tokens, 0)
+         + 2 * coalesce(m.cache_write_tokens, 0) AS units
   FROM messages m JOIN sessions s ON s.id = m.session_id
   WHERE s.harness = 'claude' AND s.kind = 'subagent' AND m.output_tokens IS NOT NULL
     AND m.ts >= ?
@@ -261,6 +278,10 @@ GROUP BY 1, 2 ORDER BY m_units DESC
 
 Each was confirmed against a real index; get one wrong and a count or a judgment is wrong.
 
+- **Every timestamp is UTC, and the user's day is not.** `substr(started_at, 1, 10)` put 14%
+  of one user's sessions, the evening ones, on the next day (seen 2026-12-25). Group by
+  `date(started_at, 'localtime')`, and compare a date the user names as
+  `ts >= strftime('%Y-%m-%dT%H:%M:%S', '2026-10-01', 'utc')`.
 - **`on_main_path = 0` is not "off to the side".** Every message before a compaction is off
   the main path, and so is every message the user typed while the agent was working. In
   long sessions most messages are off it (seen 2026-11-16). For the whole conversation,
@@ -372,10 +393,12 @@ uv run --script ./excerpt.py --term 'devcontainer' --harness dsh --run devcontai
 # Explicit sessions, then read the messages AFTER the head window.
 uv run --script ./excerpt.py --ids 18651,18761 --run devcontainer-audit
 uv run --script ./excerpt.py --next 18651 --offset 30 --count 30
+# After a --term run, repeat its --term and filters, or the offset counts other messages.
+uv run --script ./excerpt.py --next 18651 --term 'devcontainer' --offset 30 --count 30
 ```
 
 Each excerpt file has a header (session id, native id, title, project, started, matching
-count, `truncated`), the first main-path user message, a **head** sample and a **tail** sample
+count, `truncated`), the first user message, a **head** sample and a **tail** sample
 of the matching messages, and a `… [N messages omitted between head and tail]` marker when the
 sample was truncated. The manifest records the query, caps, and per-session `truncated` /
 `total_matches` so a follow-up agent knows when an excerpt is incomplete and can pull the next

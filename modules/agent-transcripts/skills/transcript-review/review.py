@@ -1498,6 +1498,9 @@ def call_quotable(name: str, arguments: str | None) -> str:
     return f"{arguments or ''}\n{call_text(name, arguments)}"
 
 
+# Of a long output Claude keeps a note and a preview; ingest appends the whole text below them.
+CUT_NOTE = re.compile(r"\A<persisted-output>.*?\nPreview [^\n]*\n", re.S)
+FULL_OUTPUT_END = "\n</full-output>"
 CWD_RESET = re.compile(r"\nShell cwd was reset to .*\s*\Z")  # Claude Code adds it below a command's own output
 
 
@@ -1513,10 +1516,11 @@ def result_body(name, text: str, tail: str, length: int, is_error) -> str:
     size = f"ok {length / 1000:.0f}k" if length >= 1000 else f"ok {length}"
     tool = (name or "").lower()
     if tool == "grep":
-        hint = text.strip().partition("\n")[0]
+        hint = CUT_NOTE.sub("", text.strip()).strip().partition("\n")[0]
     elif tool == "bash":  # test counts and exit summaries are on the last line
         # `tail` alone may start inside that line.
-        hint = CWD_RESET.sub("", text if length <= len(text) else tail).strip().rpartition("\n")[2]
+        end = (text if length <= len(text) else tail).removesuffix(FULL_OUTPUT_END)
+        hint = CWD_RESET.sub("", end).strip().rpartition("\n")[2]
     else:
         return size
     return f"{size}: {one_line(hint, HINT_LINE_CHARS)}"

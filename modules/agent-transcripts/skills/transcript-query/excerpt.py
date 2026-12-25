@@ -7,7 +7,7 @@
 This is the "give me a readable, capped look at each of these sessions" step that sits
 between `search.py` (which sessions) and a human/subagent judgement (what happened).
 It generalizes the one-off script used to audit devcontainer sessions: for every session
-it writes one file with a header, the first main-path user message, a **head** sample and a
+it writes one file with a header, the first user message, a **head** sample and a
 **tail** sample of the matching messages, plus truncation flags so an auditor knows when an
 excerpt is incomplete.
 
@@ -20,7 +20,7 @@ another agent and re-read without re-running the search.
 
     # Explicit sessions, and read the messages AFTER the head window.
     uv run --script ./excerpt.py --ids 18651,18761 --run devcontainer-audit
-    uv run --script ./excerpt.py --next 18651 --offset 30 --count 30
+    uv run --script ./excerpt.py --next 18651 --offset 30 --count 30   # a --term run: repeat its --term
 """
 
 from __future__ import annotations
@@ -28,11 +28,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import sqlite3
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+
+from search import quote_term
 
 DEFAULT_DEST_NAME = "agent-transcripts"
 DEFAULT_WORK_NAME = "work"
@@ -49,11 +50,11 @@ def resolve_dest(cli_dest: str | None) -> Path:
     return root / DEFAULT_DEST_NAME
 
 
-def resolve_work(cli_work: str | None, run: str) -> Path:
+def resolve_work(cli_work: str | None, dest: Path, run: str) -> Path:
     """--work > <index root>/work/<run>; the index root is the transcript cache."""
     if cli_work:
         return Path(cli_work).expanduser()
-    return resolve_dest(None).parent / DEFAULT_WORK_NAME / run
+    return dest / DEFAULT_WORK_NAME / run
 
 
 def connect(dest_root: Path) -> sqlite3.Connection:
@@ -82,18 +83,6 @@ def require_fresh_fts(conn: sqlite3.Connection) -> None:
         ingest = Path(__file__).resolve().parent.parent / "transcript-ingest" / "transcripts.py"
         print(f"full-text index is stale; run: uv run --script {ingest} fts", file=sys.stderr)
         raise SystemExit(2)
-
-
-def quote_term(term: str) -> str:
-    """Quote each bare token containing a hyphen/punctuation so FTS5 does not parse it as
-    an operator; already-quoted tokens are left alone."""
-    out = []
-    for tok in term.split():
-        if (tok.startswith('"') and tok.endswith('"')) or re.fullmatch(r"\w+", tok):
-            out.append(tok)
-        else:
-            out.append('"%s"' % tok.replace('"', '""'))
-    return " ".join(out)
 
 
 def cap(s: str | None, n: int) -> str:
@@ -164,7 +153,7 @@ def matching_rows(conn, sid: int, term: str | None, args):
 def first_user_message(conn, sid: int) -> tuple | None:
     return conn.execute(
         "SELECT ts, text FROM messages WHERE session_id = ? AND role = 'user'"
-        " AND on_main_path = 1 ORDER BY ord LIMIT 1",
+        " ORDER BY ord LIMIT 1",  # not on_main_path: that starts at the last compaction
         (sid,),
     ).fetchone()
 
@@ -239,33 +228,33 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--exclude-injected", action="store_true",
                     help="drop messages flagged `injected` (standing instructions)")
     ap.add_argument("--include-user", action="store_true", default=True,
-                    help="include the first main-path user message (default)")
+                    help="include the first user message (default)")
     ap.add_argument("--no-user", action="store_true", help="omit the first user message")
     ap.add_argument("--head", type=int, default=30, help="matching messages to take from the start (default 30)")
     ap.add_argument("--tail", type=int, default=10, help="matching messages to take from the end (default 10)")
     ap.add_argument("--width", type=int, default=700, help="chars per matching message (default 700)")
     ap.add_argument("--user-width", type=int, default=1200, help="chars for the first user message (default 1200)")
     # --next chunk-read mode
-    ap.add_argument("--next", type=int, help="session id: print the next chunk of matching messages")
+    ap.add_argument("--next", type=int, help="session id: print the next chunk of its messages; give"
+                    " the --term and filters of the run it goes on from")
     ap.add_argument("--offset", type=int, default=30, help="offset for --next (default: head)")
     ap.add_argument("--count", type=int, default=30, help="how many messages for --next (default 30)")
     ap.add_argument("--json", action="store_true", help="also print the manifest JSON to stdout")
     args = ap.parse_args(argv)
 
-    if not args.term and not args.ids:
-        ap.error("one of --term or --ids is required")
+    if not args.term and not args.ids and args.next is None:
+        ap.error("one of --term, --ids or --next is required")
     if args.term and args.ids:
         ap.error("--term and --ids are mutually exclusive")
     args.include_user = not args.no_user
-    args.work = resolve_work(args.work, args.run)
+    dest = resolve_dest(args.dest)
+    args.work = resolve_work(args.work, dest, args.run)
 
-    conn = connect(resolve_dest(args.dest))
+    conn = connect(dest)
     if args.term:  # --ids alone never touches the full-text index
         require_fresh_fts(conn)
 
     if args.next is not None:
-        if not args.term:
-            ap.error("--next requires --term so the matching set is known")
         return cmd_next(conn, args)
 
     ids = session_ids(conn, args)
@@ -306,6 +295,7 @@ def main(argv: list[str] | None = None) -> int:
         })
 
     manifest_path = args.work / "manifest.json"
+    args.work.mkdir(parents=True, exist_ok=True)  # no excerpt made it when nothing matched
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
     conn.close()
     n_trunc = sum(1 for s in manifest["sessions"] if s["truncated"])

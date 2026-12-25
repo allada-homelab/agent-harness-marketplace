@@ -2203,6 +2203,17 @@ def test_a_claude_mid_turn_prompt_is_one_row_in_its_place(tmp_path):
     assert [m.ord for m in parsed.messages] == list(range(7))
 
 
+def test_a_claude_mid_turn_prompt_said_again_later_is_kept(tmp_path):
+    """Short replies repeat: "yes" at 01:00 is not a copy of the "yes" at 03:00."""
+    parsed = _parse_lines(tmp_path, [
+        _claude_rec("u1", None, content="start"),
+        _queued("q1", "u1", "yes", "human") | {"timestamp": "2026-01-01T01:00:00.000Z"},
+        _queued("q2", "q1", "yes", "human") | {"timestamp": "2026-01-01T02:59:00.000Z"},
+        _claude_rec("u2", "q2", content="yes", timestamp="2026-01-01T03:00:00.000Z"),
+    ])
+    assert [m.native_id for m in parsed.messages] == ["u1", "q1", "u2"]
+
+
 def test_a_claude_output_style_is_one_system_row_per_change(tmp_path):
     def style(uuid, parent, prompt):
         return _queued(uuid, parent, "") | {"attachment": {
@@ -2239,10 +2250,24 @@ def test_claude_custom_title_wins_and_an_api_error_is_its_stop_reason(tmp_path):
         _claude_rec("u1", None, content="go"),
         _claude_rec("a1", "u1", rtype="assistant", content=[{"type": "text", "text": "API Error"}],
                     isApiErrorMessage=True, error="rate_limit"),
-        {"type": "ai-title", "title": "generated"},
+        {"type": "ai-title", "aiTitle": "generated"},
     ])
     assert parsed.session.title == "mine"
     assert parsed.messages[-1].stop_reason == "api_error:rate_limit"
+
+
+def test_a_claude_session_that_ends_on_an_api_error_keeps_its_model(tmp_path):
+    def answer(uuid, parent, model):
+        rec = _claude_rec(uuid, parent, rtype="assistant", content=[{"type": "text", "text": "x"}])
+        rec["message"]["model"] = model
+        return rec
+
+    parsed = _parse_lines(tmp_path, [
+        _claude_rec("u1", None, content="go"),
+        answer("a1", "u1", "claude-opus-5-5"),
+        answer("a2", "a1", "<synthetic>") | {"isApiErrorMessage": True, "error": "rate_limit"},
+    ])
+    assert parsed.session.model == "claude-opus-5-5"
 
 
 def _parse_dsh_rows(tmp_path, rows):
