@@ -243,7 +243,8 @@ not on a checkout, so a conflict leaves no half-done merge or rebase behind.
 
 `status` prints everything that still blocks each PR, not only the first thing: draft, failed and
 running checks, workflow runs that ended without passing or have not finished, required checks not reported yet, conflicts, unresolved threads,
-requested changes, and what waits on a person. It covers the checked-out branch's PR, the PRs named, or
+requested changes, what waits on a person, and a branch that no merge method lands, by the same check as `watch`.
+It covers the checked-out branch's PR, the PRs named, or
 on the main branch your open PRs in the repo. It adds every open PR of the same stack and lists them in
 merge order. It reads once, changes nothing and always exits 0 when it could read; `watch` stays the
 verdict to act on.

@@ -2908,6 +2908,13 @@ def what_blocks(cwd, pr, required):
         out.append(f"behind {pr.get('baseRefName')}, which takes only up-to-date branches")
     elif "UNKNOWN" in (pr.get("mergeable"), pr.get("mergeStateStatus")):
         out.append("GitHub is still working out whether it can merge; ask again")
+    if pr.get("mergeable") == "MERGEABLE":   # one with a conflict cannot be rebased either
+        try:
+            method, why_not = method_for(cwd, pr, pr["baseRefName"])
+            if not method:
+                out.append(why_not or NOT_SAID)
+        except (Fail, subprocess.TimeoutExpired) as e:
+            out.append(f"{UNREAD} ({e})")
     try:
         if n := unresolved_threads(cwd, pr["number"], owner, repo)[0]:
             out.append(f"{n} unresolved review thread(s): pr-flow threads {pr['url']}")
