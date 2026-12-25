@@ -38,7 +38,7 @@ RED = {"commits": check(conclusion="FAILURE")}
 def desk(load, world, monkeypatch, pr):
     """`put(section, pr, …)`: one more row on the list, as those PRs are now. `push(pr, …)`: commits that came after it.
     `say("1-3", deploy=["2"])`: the answer, whose text is `d.text`. The repos take merge
-    commits, unless the test has `gh` say something else first."""
+    commits until `no_merge_commits()`."""
     d = SimpleNamespace(pr=pr, state=world.state, settings=world.settings, github={}, rows=[], reads=[],
                         refused=load("ship").Fail)
 
@@ -67,13 +67,16 @@ def desk(load, world, monkeypatch, pr):
     def say(*what, but=(), deploy=(), said="merge them", session="here"):
         (d.state / "lists").mkdir(parents=True, exist_ok=True)
         (d.state / f"lists/{session}.json").write_text(json.dumps(d.rows))
-        world.answers({"mergeCommitAllowed": True}, "repo view", "--json mergeCommitAllowed")
         yes = load("yes")
         answer = yes.read(list(what), list(but), list(deploy), said, world.now)
         d.text = yes.text(answer)
         return answer
 
-    d.put, d.push, d.say, d.gh = put, push, say, world.answers
+    def no_merge_commits():
+        for p in d.github.values():
+            p["baseRepository"]["mergeCommitAllowed"] = False
+
+    d.put, d.push, d.say, d.no_merge_commits = put, push, say, no_merge_commits
     d.noted = lambda: [json.loads(line) for line in (d.state / "yes.jsonl").read_text().splitlines()]
     return d
 
@@ -420,7 +423,7 @@ def test_the_ones_brought_along_go_first_and_the_upper_one_waits_for_them(desk):
     built_on(desk, upper, lower)
     desk.put("merge", upper, brings=["hello#7"])
     desk.put("merge", lower)
-    desk.gh({"mergeCommitAllowed": False}, "repo view octocat/hello")
+    desk.no_merge_commits()
     assert lands(desk.say("2-3")) == ["hello#7", "hello#8"]
     assert "\n  octocat/hello: hello#7, then hello#8 once hello#7 has landed\n" in desk.text
     assert desk.noted()[-1]["lands"] == [{"url": url(7), "sha": lower["headRefOid"], "after": []},
@@ -429,7 +432,7 @@ def test_the_ones_brought_along_go_first_and_the_upper_one_waits_for_them(desk):
 
 def test_each_of_a_chain_waits_for_all_below_it(desk):
     chain(desk)
-    desk.gh({"mergeCommitAllowed": False}, "repo view octocat/hello")
+    desk.no_merge_commits()
     assert [land.after for land in desk.say("1-3").lands] == [(), (url(1),), (url(1), url(2))]
     assert "then hello#3 once hello#1 and hello#2 have landed\n" in desk.text
 
@@ -532,7 +535,7 @@ def stacked(desk):
 
 def test_a_stacked_one_lands_after_the_one_below_it(desk):
     stacked(desk)
-    desk.gh({"mergeCommitAllowed": False}, "repo view octocat/hello")
+    desk.no_merge_commits()
     assert lands(desk.say("1-2")) == ["hello#7", "hello#8"]
     assert "  octocat/hello: hello#7, then hello#8 once hello#7 has landed\n" in desk.text
 
@@ -750,19 +753,12 @@ def test_several_of_a_repo_are_joined_unless_each_needs_more_than_a_check(desk, 
     first.update(change.get("pr", {}))
     if "title" in change.get("pr", {}):
         desk.push(first, commit("b1" * 20, "Merge branch 'main' into feat/7"))
-    desk.gh({"mergeCommitAllowed": change.get("methods", True)}, "repo view octocat/hello")
+    if "methods" in change:
+        desk.no_merge_commits()
     desk.settings(change.get("settings", "version = 1\n"))
     assert lands(desk.say("1-2")) == ["hello#7", "hello#8"]
     assert ("hello#7 and hello#8 joined, checked once" in desk.text) == (not change)
     assert change == {} or "octocat/hello: hello#7, then hello#8\n" in desk.text
-
-
-def test_without_word_of_what_the_repo_allows_nothing_is_noted(desk):
-    three(desk)
-    desk.gh("", "repo view", err="HTTP 502", rc=1)
-    with pytest.raises(desk.refused, match="GitHub could not be read"):
-        desk.say("1-2")
-    assert not (desk.state / "yes.jsonl").exists()
 
 
 def test_every_yes_is_noted(desk):

@@ -286,10 +286,11 @@ def joined(prs, now, its):
             there.add(one["url"])
             fit.append(one)
     by_a_person = its["approved_by"] != "github" or its["person_checks"] or its["before_merge"]
-    if len(fit) < 2 or by_a_person or any(now[one["url"]]["reviewDecision"] for one in fit):
+    those = [now[one["url"]] for one in fit]
+    if (len(fit) < 2 or by_a_person or any(pr["reviewDecision"] for pr in those)
+            or not those[0]["baseRepository"]["mergeCommitAllowed"]):
         return []
-    repo = "/".join(fit[0]["url"].split("/")[3:5])
-    return fit if ship.read("repo", "view", repo, "--json", "mergeCommitAllowed")["mergeCommitAllowed"] else []
+    return fit
 
 
 def left_out(listed, known, green, now):
@@ -342,7 +343,7 @@ def read(words, but, deploy, said, now):
                      tuple(other for other in check.lands[:place] if other in check.needs[url]),
                      sets.at_work(known[url], others, sessions, now))
              for place, url in enumerate(check.lands)]
-    noted = [{"url": landing.url, "sha": landing.sha, "after": list(landing.after)} for landing in lands]
+    noted = [{"url": landing.url, "sha": landing.sha, "after": landing.after} for landing in lands]
     together = []
     for repo in dict.fromkeys(landing.repo for landing in lands):
         its = [one for one, landing in zip(noted, lands) if landing.repo == repo]
