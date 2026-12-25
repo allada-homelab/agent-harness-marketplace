@@ -3,6 +3,7 @@ import subprocess
 
 import pytest
 from pr_flow_testlib import gh_calls, git, run
+from test_watch import only
 
 URL = "https://github.com/o/r/pull/"
 
@@ -136,7 +137,15 @@ def test_sync_asks_for_a_rebase_where_only_that_lands_and_github_would_refuse_it
     old = tip(origin, "feat/w")
     r = sync(root, "w", open_prs=[row(1, "feat/w")], merge_methods=["rebase"])
     assert r.returncode == 11 and tip(origin, "feat/w") == old, r.stdout + r.stderr
-    assert "merges by rebase only" in r.stdout and "once the user says go" in r.stdout and "git rebase --onto" in r.stdout
+    assert "by rebase only" in r.stdout and "once the user says go" in r.stdout and "git rebase --onto" in r.stdout
+
+
+def test_sync_asks_for_a_rebase_where_the_base_branch_takes_nothing_else(repo):
+    root, origin = repo
+    solved_before(root)
+    old = tip(origin, "feat/w")
+    r = sync(root, "w", open_prs=[row(1, "feat/w")], base_rules=[only("REBASE")])
+    assert r.returncode == 11 and tip(origin, "feat/w") == old and "once the user says go" in r.stdout, r.stdout + r.stderr
 
 
 @pytest.mark.parametrize("branch", [solved_before, conflicts_in_one_commit])
