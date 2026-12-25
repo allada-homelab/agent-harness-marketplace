@@ -726,6 +726,49 @@ class Switchboard(unittest.TestCase):
         self.assertIn(f"worktree: {os.path.realpath(wt)} (fix/x)", got)
         self.assertIn("opened https://github.com/o/r/pull/5", got)
 
+    def test_who_keeps_the_worktree_of_a_session_that_sits_in_the_main_checkout(self):
+        main = self.repo("main", "dev")
+        wt = self.home / "wt"
+        subprocess.run(["git", "-C", str(main), "worktree", "add", "-q", "-b", "fix/x", str(wt)], check=True)
+        def place():
+            return next(x for x in self.cli("B", "who").stdout.splitlines() if "  seen " in x and "(you)" not in x).split()[1]
+        self.hook("A", "session-start", cwd=str(main))
+        self.assertEqual(place(), "main@dev")
+        self.hook("A", "post-tool", cwd=str(main), tool_name="Write", tool_input={"file_path": str(wt / "x.py")})
+        self.hook("A", "prompt", cwd=str(main), prompt="go on")
+        self.assertEqual(place(), "wt@fix/x")
+        self.hook("A", "session-start", cwd=str(main), source="compact")
+        self.assertEqual(place(), "wt@fix/x")
+        subprocess.run(["git", "-C", str(main), "worktree", "remove", str(wt)], check=True)
+        self.hook("A", "prompt", cwd=str(main), prompt="go on")
+        self.assertEqual(place(), "main@dev", "its worktree is gone")
+        subprocess.run(["git", "-C", str(main), "worktree", "add", "-q", str(wt), "fix/x"], check=True)
+        subprocess.run(["git", "-C", str(main), "checkout", "-q", "-b", "other"], check=True)  # in a terminal
+        self.hook("A", "prompt", cwd=str(main), prompt="go on")
+        self.assertEqual(place(), "main@other")
+        self.hook("C", "session-start", cwd=str(wt))  # sits in it, and then edits elsewhere
+        self.hook("C", "post-tool", cwd=str(wt), tool_name="Write", tool_input={"file_path": str(self.repo("docs", "dev") / "x.md")})
+        with self.db() as db:
+            db.execute("UPDATE activity SET ts = ts - 8 * 3600")
+        self.assertIn("is at work on the worktree wt too", self.hook("B", "prompt", cwd=str(wt), prompt="?"))
+
+    def test_a_session_first_seen_in_a_tool_call_is_placed_at_its_next_prompt(self):
+        main, wt = self.repo("main", "dev"), self.home / "wt"
+        subprocess.run(["git", "-C", str(main), "worktree", "add", "-q", "-b", "fix/x", str(wt)], check=True)
+        for s in "AB":  # the state file is new, or was deleted, while they ran
+            self.hook(s, "pre-tool", cwd=str(wt), tool_name="Bash", tool_input={"command": "ls"})
+        self.assertIn("is at work on the worktree wt too", self.hook("B", "prompt", cwd=str(wt), prompt="?"))
+        self.assertNotIn("at work on", self.hook("B", "prompt", cwd=str(wt), prompt="?"), "once")
+        self.assertIn("wt@fix/x", self.cli("A", "show", "sid-B").stdout)
+
+    def test_a_terminal_used_in_a_worktree_is_not_at_work_there(self):
+        main, wt = self.repo("main", "dev"), self.home / "wt"
+        subprocess.run(["git", "-C", str(main), "worktree", "add", "-q", "-b", "fix/x", str(wt)], check=True)
+        self.cwd = wt
+        self.assertIn("-terminal", self.cli(None, "whoami").stdout)
+        self.assertNotIn("at work on", self.hook("A", "session-start"))
+        self.assertIn("is at work on the worktree wt too", self.hook("B", "session-start"), "a session is")
+
     def test_a_first_user_is_told_how_to_guard_a_stack(self):
         out = self.cli("A", "stack", "status", ok=False).stderr
         example = re.search(r"Copy (\S+) into (\S+)/ \(create it\) and", out)
@@ -966,6 +1009,23 @@ class Switchboard(unittest.TestCase):
                   tool_response={"stdout": "https://github.com/o/r/pull/9\n", "stderr": ""})
         self.assertIn("opened https://github.com/o/r/pull/9", self.hook("B", "prompt", cwd=str(main), prompt="?"))
         self.assertEqual(self.hook("C", "prompt", cwd=str(other), prompt="?"), "")
+        # Without `-C` it is the repo the command runs in, not the one the session edited last.
+        for n, (cwd, command) in enumerate((
+            (main, "gh pr create --fill"),
+            (other, f"cd '{main}' && gh pr create --fill"),
+            (main, "cd mod && gh pr create --fill"),  # the hook's cwd may already be in there
+            (main, f"gh pr create --fill; cd {other} && git status"),
+            (main, f"gh pr create --body 'To test: cd {other} && make'"),
+            (main, f"pr-flow open --title 'cd {other}'"),
+            (other, f"cd {other} && git pull; pr-flow -C {main} open --body 'then pr-flow -C {other} watch'"),
+        ), 20):
+            self.hook("A", "session-start", cwd=str(cwd))
+            self.hook("A", "post-tool", cwd=str(cwd), tool_name="Write", tool_input={"file_path": str(other / "x.md")})
+            self.hook("A", "prompt", cwd=str(cwd), prompt="open the PR")
+            self.hook("A", "post-tool", cwd=str(cwd), tool_name="Bash", tool_input={"command": command},
+                      tool_response={"stdout": f"https://github.com/o/r/pull/{n}"})
+            self.assertIn(f"pull/{n}", self.hook("B", "prompt", cwd=str(main), prompt="?"), command)
+            self.assertEqual(self.hook("C", "prompt", cwd=str(other), prompt="?"), "", command)
         with self.db() as db:  # a post by a session that runs an older version says no repo
             db.execute("UPDATE posts SET repo = NULL")
             db.execute("UPDATE sessions SET feed_cursor = 0 WHERE id = 'sid-C'")

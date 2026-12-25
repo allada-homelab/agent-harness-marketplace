@@ -674,6 +674,16 @@ def place_kind(agent: bool) -> str:
     return "subagent branch" if agent else "branch"
 
 
+def note_cwd(db, row: sqlite3.Row, was: sqlite3.Row | None) -> None:
+    """Note where the folder of session `row` is, if that changed since `was`, no branch of its own is noted yet
+    or the last worktree is gone: a session that edits in a worktree while it sits in the main checkout did not
+    go back there."""
+    last = latest(db, row["id"], "worktree")
+    if (not was or (was["repo"], was["branch"]) != (row["repo"], row["branch"]) or not latest(db, row["id"], "branch")
+            or last and not os.path.isdir(last["value"])):
+        note_place(db, row["id"], row["repo"], row["branch"])
+
+
 def set_doing(db, sid: str, text: str | None) -> None:
     db.execute("UPDATE sessions SET doing = ? WHERE id = ?", (text or None, sid))
     note(db, sid, "doing", text)
@@ -710,11 +720,13 @@ def track_tool(db, row: sqlite3.Row, data: dict) -> list[tuple[str, str | None]]
         started = re.search(r"pr-flow: start ok (\S+)", out)
         note_place(db, sid, *git_info(started.group(1) if started else data.get("cwd")), agent)
     if opens_pr(cmd):
-        at = re.search(r"\bpr-flow\s+-C\s+(\S+)", cmd)
-        where = latest(db, sid, "worktree")
-        repo = where["value"] if where else row["repo"]
-        if at:
-            repo = os.path.normpath(os.path.join(data.get("cwd") or "", os.path.expanduser(at[1].strip("'\""))))
+        said = HEREDOC.sub("", cmd)
+        opens = re.search(r"\bpr-flow(?:\s+-C\s+(\S+))?[^\n;&|]*\sopen\b|\bpr\s+create\b", said)
+        entered = re.findall(r"\bcd\s+([^\s;&|)]+)", said[:opens.start()]) if opens else []
+        at = opens and opens[1] or (entered or ["."])[-1]
+        path = os.path.join(data.get("cwd") or "", os.path.expanduser(at.strip("'\"")))
+        where = latest(db, sid, "worktree")  # for a path it can't read, such as `cd "$W"`
+        repo = "$" not in at and checkout_of(path) or (where["value"] if where else row["repo"])
         posts += [(f"opened {u}", repo) for u in note_refs(db, sid, out)]
     return posts
 
@@ -1383,7 +1395,8 @@ def overlaps(db, row: sqlite3.Row, since: int) -> list[str]:
         for kind, value in new:
             if kind == "worktree":  # it is noted when it changes, so a session's latest one is current
                 last = latest(db, s["id"], "worktree")
-                hit = last and last["value"] == value or (touched(kind, value) or 0) > recent
+                sits = s["repo"] == value and not is_user(s["id"])  # a terminal's row only says where it was used
+                hit = sits or last and last["value"] == value or (touched(kind, value) or 0) > recent
             elif kind == "ticket":
                 hit = re.search(rf"(?<!\w){re.escape(value)}(?!\w)", said)
             else:  # `#7` says little without its repo
@@ -1504,10 +1517,11 @@ def cmd_hook(event: str) -> None:
                 ledger(db, old, "release", msg, lease["resource"])
                 post(db, old, msg, topic="lease", resource=lease["resource"])
             db.execute("DELETE FROM queue WHERE session = ?", (old["id"],))
+        was = db.execute("SELECT * FROM sessions WHERE id = ?", (sid,)).fetchone()
         row = upsert_session(db, sid, cwd, pid)
         db.execute("UPDATE sessions SET transcript = coalesce(?, transcript) WHERE id = ?", (data.get("transcript_path"), sid))
         before = db.execute("SELECT coalesce(max(id), 0) FROM activity").fetchone()[0]
-        note_place(db, sid, row["repo"], row["branch"])
+        note_cwd(db, row, was)
         env_file = os.environ.get("CLAUDE_ENV_FILE")
         if env_file:
             import shlex
@@ -1516,7 +1530,7 @@ def cmd_hook(event: str) -> None:
                 fh.write(f"export SWITCHBOARD_SESSION_ID={shlex.quote(sid)}\n")
         hook_out("SessionStart", "\n".join(filter(None, [digest_text(db, row, probe=True), *overlaps(db, row, before)])))
         return
-    row = db.execute("SELECT * FROM sessions WHERE id = ?", (sid,)).fetchone()
+    row = was = db.execute("SELECT * FROM sessions WHERE id = ?", (sid,)).fetchone()
     if not row or row["ended_at"]:
         row = upsert_session(db, sid, cwd, session_pid(sid))
     elif event == "prompt":
@@ -1546,7 +1560,7 @@ def cmd_hook(event: str) -> None:
         row = db.execute("SELECT * FROM sessions WHERE id = ?", (sid,)).fetchone()  # repo/branch just refreshed
         prompt = data.get("prompt") or ""
         note_refs(db, sid, prompt)
-        note_place(db, sid, row["repo"], row["branch"])
+        note_cwd(db, row, was)
         extra.append(adapter_warning())
         finished_agents(db, row, data)
         if not HARNESS_PROMPT.match(prompt):

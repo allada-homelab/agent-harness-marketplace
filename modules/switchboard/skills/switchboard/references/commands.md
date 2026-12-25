@@ -118,7 +118,7 @@ inside a dev container don't see it.
   subagent with its own session id (dsh) is not registered.
 - **Each prompt:** what the user typed (first 1,000 characters; not the reports of background tasks
   and other sessions, which arrive the same way), ticket ids (`AI-3217`) and PR URLs in it,
-  the worktree and branch of the cwd. After a session's first 10 minutes, a reminder (at most
+  the worktree and branch of the cwd when they changed. After a session's first 10 minutes, a reminder (at most
   hourly) when it moved to a branch it had not worked on and `doing` is unset or older than that. Its
   subagents' branches don't count: they are recorded apart, as `subagent branch`.
 - **Each Bash call:** the checkouts it runs in or names, the first time.
