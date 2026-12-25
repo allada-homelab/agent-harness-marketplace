@@ -120,8 +120,8 @@ def pick(path):
         if not tsconfig:
             return None
         root = os.path.dirname(tsconfig)
-        local = os.path.join(root, "node_modules", ".bin", "tsc")
-        tsc = local if os.access(local, os.X_OK) else "tsc"
+        # a monorepo has it only in its root
+        tsc = find_up(root, os.path.join("node_modules", ".bin", "tsc")) or "tsc"
         import hashlib
         info = os.path.join(cache_dir("tsc"), hashlib.sha1(root.encode()).hexdigest()[:16] + ".tsbuildinfo")
         rel = os.path.relpath(path, root)

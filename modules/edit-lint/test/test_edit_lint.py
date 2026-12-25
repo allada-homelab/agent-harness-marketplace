@@ -133,6 +133,14 @@ def test_ts_uses_local_tsc_and_reports_only_the_edited_file(tmp_path, stubs):
     assert fire(tmp_path, f, stubs, claude=True) is None
 
 
+def test_ts_uses_the_tsc_of_the_monorepo_root(tmp_path, stubs):
+    stubs("tsc", out="error TS5108: Option 'target=ES5' has been removed.", rc=2)  # another version, on PATH
+    stubs("tsc", out="src/a.ts(1,7): error TS2322: bad", rc=2, where=tmp_path / "mono" / "node_modules" / ".bin")
+    write(tmp_path / "mono" / "packages" / "p" / "tsconfig.json", "{}")
+    f = write(tmp_path / "mono" / "packages" / "p" / "src" / "a.ts", "const x: number = 's'\n")
+    assert "TS2322" in fire(tmp_path, f, stubs)
+
+
 def test_ts_without_tsconfig_is_skipped(tmp_path, stubs):
     stubs("tsc", out="x", rc=2)
     assert fire(tmp_path, write(tmp_path / "loose.ts", "let a = 1\n"), stubs) is None
