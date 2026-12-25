@@ -118,10 +118,12 @@ def free(name):
 def named(asked_for):
     """The items that these words name."""
     known, found = items.known(), []
+    short = names.short(known)
     for word in asked_for:
-        its = [key for key in names.find(word, known) if key in known]
+        its = [short[word]] if word in short else [key for key in names.find(word, known) if key in known]
         if not its:
-            raise ship.Fail(f"{word!r} is no item on your lists. A set is made of items; name a pull request by itself")
+            raise ship.Fail(f"{word!r} is no open item on your lists: it is done, or no part lists it, or two are "
+                            "called so (then name its repo, as in hello#EX-12). Name a pull request by itself")
         found += its
     return list(dict.fromkeys(found))
 

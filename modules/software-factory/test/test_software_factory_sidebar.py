@@ -431,6 +431,15 @@ def test_a_pause_of_what_is_over_is_no_row_and_holds_nothing(board):
     assert of(get(out["next"], "EX-2"), "what", "tags") == ("ready to start", ["ready"])
 
 
+def test_their_order_may_name_an_item_as_its_file_writes_it(board):
+    board.items(done=["hello#EX-3"], **{"hello#EX-1a": picked(), "hello#EX-2": picked(), "hello#EX-4": picked(),
+                                        "hello#docs": picked()})
+    board.user("## Focus order\n\n- EX-1a EX-4 pair\n- EX-2 docs again [after EX-1a]\n- docs first\n- EX-3 over\n")
+    assert [of(row, "key", "title", "blocked") for row in board()["next"]] == [
+        ("hello#EX-1a", "pair", None), ("hello#EX-2", "docs again", "blocked by hello#EX-1a (todo)"),
+        ("hello#docs", "first", None)]
+
+
 def test_a_mistake_in_user_md_costs_only_its_own_line(board):
     board.items(EX_1=picked(), EX_2=picked(), EX_3=picked(), EX_4=picked(), EX_5=picked(), EX_6=picked(),
                 EX_7=picked(), EX_8=picked(), EX_9=picked())

@@ -77,6 +77,11 @@ def test_a_short_name_that_fits_two_items_is_neither(names):
     assert names.find("example/hello#12", known) == ["example/hello#12"]
 
 
+def test_an_item_of_a_file_has_the_short_name_that_its_file_writes(names):
+    known = tickets("hello#EX-12", "notes#EX-12", "hello#EX-41b", "hello#dark-mode", "octocat/hello#7", "EX-9")
+    assert names.short(known) == {"EX-41b": "hello#EX-41b", "dark-mode": "hello#dark-mode"}
+
+
 def test_a_pull_request_in_text_gets_the_name_it_has_on_the_list(names):
     text = "octocat/hello#7 https://github.com/octocat/hello/pull/7"
     assert names.find(text, {}) == ["hello#7"]

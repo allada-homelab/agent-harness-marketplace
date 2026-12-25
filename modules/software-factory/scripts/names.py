@@ -6,6 +6,7 @@ an item only when a part has listed it: `UTF-8` and `phase-2` look like keys and
 
 `tickets` is {key: record} as `items.known()` gives it."""
 import re
+from collections import Counter
 
 PULL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
 LINK = r"""https?://[^\s<>()\[\]|,"'`]*[\w/]"""
@@ -66,6 +67,14 @@ def mentions(text, tickets, among=()):
 def find(text, tickets, among=()):
     """The items and PRs that the text names, in order, each once."""
     return list(dict.fromkeys(name for _, _, name in mentions(text, tickets, among)))
+
+
+def short(tickets):
+    """{name: key} of the items with their repo in front, such as `hello#EX-12`: the name as its file writes it. Without
+    a number alone, which could be in any repo, and without what two keys end in."""
+    names = {key: key.partition("#")[2] for key in tickets}
+    many = Counter(names.values())
+    return {name: key for key, name in names.items() if name and not name.isdigit() and many[name] == 1}
 
 
 def candidates(text, patterns):

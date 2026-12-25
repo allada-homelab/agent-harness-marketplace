@@ -145,8 +145,8 @@ def test_the_question_has_two_answers_and_nothing_has_started(desk):
 
 
 @pytest.mark.parametrize("argv, says", [
-    (["notes", "EX-77"], "'EX-77' is no item on your lists"),
-    (["notes", "hello#7"], "'hello#7' is no item on your lists"),
+    (["notes", "EX-77"], "'EX-77' is no open item on your lists: it is done, or no part lists it"),
+    (["notes", "hello#7"], "'hello#7' is no open item on your lists"),
     ([" ", "EX-1"], "a set has a name"),
     (["notes", "EX-9"], "all of these are done"),
     (["old", "EX-1"], '"old" goes on already'),
@@ -164,6 +164,14 @@ def test_what_it_refuses(desk, argv, says):
 def test_items_that_were_read_long_ago_can_not_be_planned(desk):
     desk.board.items(read=3 * 3600, EX_1=picked())
     assert "were not read for two hours" in desk.run("notes", "EX-1")[1]
+
+
+def test_an_item_may_be_named_as_its_file_writes_it(desk):
+    desk.board.items(done=["hello#EX-3"], **{"hello#EX-1a": picked(), "hello#EX-2": picked(), "notes#EX-2": picked()})
+    lines, _ = desk.run("notes", "EX-1a", "EX-3")
+    assert [row[1] for row in table(lines)] == ["hello#EX-1a"]
+    assert "Left out, because it is done: hello#EX-3" in lines
+    assert "'EX-2' is no open item on your lists" in desk.run("notes", "EX-2")[1], "two are called so"
 
 
 # ---- the yes

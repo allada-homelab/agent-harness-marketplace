@@ -239,12 +239,14 @@ def section(text, heading):
 def lead(text, known, repos=()):
     """(the items and PRs that a line starts with, the text after them). A word among them that is written like an item
     but that no tracker lists, such as `EX-4`, stays in the text."""
-    refs, at, unknown = [], 0, []
-    for start, end, name in names.mentions(text, known, repos):
+    refs, at, unknown, short = [], 0, [], names.short(known)
+    for start, end, name in names.mentions(text, {**known, **short}, repos):
+        if start and name in short and not re.search(r"\d", name):   # a plain word there belongs to the text
+            break
         between = [word for word in text[at:start].split() if word != "+"]
         if not all(re.fullmatch(r"\S+-\d+", word) for word in between):
             break
-        refs.append(name)
+        refs.append(short.get(name, name))
         unknown += between
         at = end
     return refs, re.sub(r"^:?\s*", "", " ".join(unknown) + text[at:]) if refs else text
@@ -254,7 +256,7 @@ def focus_order(text, known, repos=()):
     """The lines of "Focus order", in the user's order: `- <items or PRs> <a few words>`, then any of TAGS; `- low: …`
     is low priority. A date that the words already have ("test day Thu 12-17") is cut from the title: the row shows it
     once. A line with a mistake is held (`wrong` says why), so that nothing starts on what it was meant to say."""
-    found = []
+    found, short = [], names.short(known)
     for line in section(text, "Focus order"):
         words = line.removeprefix("low:").strip()
         tags, wrong = {}, []
@@ -271,7 +273,7 @@ def focus_order(text, known, repos=()):
             title = re.sub(rf"\s*(?:\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+)?\b{due[5:]}\b", "", title)
         after = tags.get("after", "")
         found.append({"refs": refs, "title": title.strip(), "due": due, "planned": tags.get("planned", ""),
-                      "after": next(iter(names.find(after, known, repos)), after),
+                      "after": short.get(after) or next(iter(names.find(after, known, repos)), after),
                       "hold": "hold" in tags or bool(wrong), "you": "you" in tags, "low": line.startswith("low:"),
                       "wrong": f'"{line}": {"; ".join(wrong)}' if wrong else ""})
     return found
