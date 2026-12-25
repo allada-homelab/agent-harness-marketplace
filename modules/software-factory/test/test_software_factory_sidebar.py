@@ -106,7 +106,7 @@ class Board:
 
     def pauses(self, **ones):
         self.store.save(self.store.PAUSES(), {
-            name: {"status": "paused", "until": NOW + left, "note": note, "set": NOW - DAY}
+            name: {"until": NOW + left, "note": note, "set": NOW - DAY}
             for name, (left, note) in ones.items()})
 
     def __call__(self, now=NOW):

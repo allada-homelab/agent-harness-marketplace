@@ -183,7 +183,7 @@ def pr_order(key):
     return repo, int(number)
 
 
-def pr_detail(pr, claim=None):
+def pr_detail(pr, claim):
     """Draft or ready, approved or else GitHub's review decision, its items, and who claims it."""
     decision = "approved" if pr["approved"] else "" if pr["decision"] == "APPROVED" else pr["decision"] or ""
     return joined("draft" if pr["draft"] else "ready", decision.lower().replace("_", " "), " ".join(pr["tickets"]),
@@ -373,7 +373,7 @@ def showing(start, end, now):
     return start <= now < max(start + PASSED_FOR, end)
 
 
-def coming_up(text, order, now, known, repos=()):
+def coming_up(text, order, now, known, repos):
     """The rows of `coming`, all of them. A timer's row has no `what`."""
     found = {}
     for line in section(text, "Timers"):
@@ -495,7 +495,7 @@ def current(now, state=None, missed=None):
     words_of = {}                        # order index: [what its line in `next` says]
     placed = set()                       # order indices shown in a part other than `next`
     blocked_by = {}                      # row key: names that user.md says block it
-    deferred, parked = {}, []            # blocked asks' PRs: order index: [(key, row, detail)]; rows of their own
+    deferred, parked = {}, []            # PRs whose next step has to wait: order index: their rows; rows of their own
 
     def branch_of(pr):
         """Where a PR's branch is, as tools.py writes it."""
@@ -540,6 +540,9 @@ def current(now, state=None, missed=None):
         rows.append(line)
         placed.add(i)
 
+    def put_off(line, step):
+        return {**line, "what": "", "detail": joined(line["detail"], f"then: {step}")}
+
     def agent(claim, session, line, keys):
         """A row of `agents`: the claim's holder and what it does, or the session on the PR's branch."""
         if claim:
@@ -560,18 +563,13 @@ def current(now, state=None, missed=None):
         some = "" if any(m.repos is None for m in unread) else " in some repos"
         ask(row(key="settings", what=f"nothing starts by itself{some} until this is mended: "
                                      f"{'; '.join(m.text for m in unread)}"), None, 0, first=True)
-    ended = {}
-    for name, pause in sorted(paused_all.items()):
-        if name not in active:
-            ended.setdefault((pause["note"], pause["status"], pause["until"]), []).append(name)
-    for (why_paused, status, until), its in ended.items():
+    for (why_paused, until), its in pauses.ended(paused_all, now).items():
         ask(row(key=its[0] if len(its) == 1 else f"{its[0]} +{len(its) - 1}", title=why_paused,
-                what=f"{status} ended {pauses.ends(until)}: resume, extend or clear", age=age(now - until),
+                what=f"paused ended {pauses.ends(until)}: resume, extend or clear", age=age(now - until),
                 detail=" ".join(its)), None, now - until)
     for name in sorted(active, key=lambda name: (paused_all[name]["until"], name)):
         pause = paused_all[name]
-        folds["paused"].append(row(key=name, title=pause["note"],
-                                   what=f"{pause['status']} until {pauses.ends(pause['until'])}"))
+        folds["paused"].append(row(key=name, title=pause["note"], what=f"paused until {pauses.ends(pause['until'])}"))
 
     def still_open(refs):
         """Whether each PR among these names is an open one of the user's, as far as the watcher knows. A line about one
@@ -662,7 +660,7 @@ def current(now, state=None, missed=None):
             show(folds["low"], i, line)
         elif pr["who"] == "agent" and on_hold(i):
             # Nobody may start it: the row of its item in `next` carries it until the user says go.
-            deferred.setdefault(i, []).append((key, line, joined(line["detail"], f"then: {action}")))
+            deferred.setdefault(i, []).append(put_off(line, action))
         elif pr["who"] == "agent" and owed >= STALL_AFTER:
             target = " ".join(pr["tickets"]) or key
             show(stalled, i, {**line, "meta": lapse(claim) if claim else "no agent on it",
@@ -675,9 +673,9 @@ def current(now, state=None, missed=None):
                 ask({**line, "what": part}, i, owed)
             # No ask while its item is blocked: the item's one row, where a blocked item goes.
             elif i is None:
-                parked.append({**line, "what": "", "detail": joined(line["detail"], f"then: {part}")})
+                parked.append(put_off(line, part))
             else:
-                deferred.setdefault(i, []).append((key, line, joined(line["detail"], f"then: {part}")))
+                deferred.setdefault(i, []).append(put_off(line, part))
         else:
             show(waiting, i, line)
 
@@ -740,13 +738,13 @@ def current(now, state=None, missed=None):
     rides = {}
     for i, waits in deferred.items():
         keep = None if i in placed else item_key(order[i])
-        for key, line, detail in waits:
-            if key == keep:
-                rides[i] = detail
+        for line in waits:
+            if line["key"] == keep:
+                rides[i] = line["detail"]
             else:
-                parked.append(tagged({**line, "what": "", "detail": detail}, tags(None, i)))
+                parked.append(tagged(line, tags(None, i)))
                 if after := open_after(order[i]):
-                    blocked_by.setdefault(key, []).append(after)
+                    blocked_by.setdefault(line["key"], []).append(after)
 
     # A wait on someone else wins over where the PR would otherwise be: it moves to `waiting` in the line's words. Only
     # what is the user's to do keeps its place, the wait as its detail.
@@ -767,10 +765,9 @@ def current(now, state=None, missed=None):
                 moved["detail"] = joined(moved.get("detail"), f"waiting on {line['what']}")
             else:
                 rows.remove(moved)
-                moved = {k: v for k, v in moved.items() if k not in ("meta", "prompt", "who")}
-                waiting.append({**moved, "what": line["what"], "age": line["age"] or moved["age"],
-                                "detail": joined(moved.get("detail"), moved["what"])})
-                moved = waiting[-1]
+                moved = {**{k: v for k, v in moved.items() if k not in ("meta", "prompt", "who")}, "what": line["what"],
+                         "age": line["age"] or moved["age"], "detail": joined(moved.get("detail"), moved["what"])}
+                waiting.append(moved)
         blocked_by.setdefault(called(moved), []).extend(name for name in named if name not in keys)
 
     upcoming, yours = [], []

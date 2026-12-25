@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Board, Fold, ReviewSort, Row } from '../types'
-import { registerRefresh, startReads } from './reads'
+import { message, registerRefresh, run, startReads } from './reads'
 
 const PANE = 'software-factory'
 const COMMAND = 'software-factory-sidebar'
@@ -28,7 +28,6 @@ const TAG_COLOR: Record<string, string> = {
   'not groomed': 'error', 'needs input': 'warning', ready: 'success', blocked: 'error', 'on hold': 'inactive',
 }
 const DIM_TAGS = new Set(['suggested', 'blocked'])
-const message = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
 // Finds the names `links` holds, each as a whole word: hello#7 is not in hello#77, my-hello#7 or
 // octocat/hello#7, which are other pull requests, nor EX-1 in EX-1.24. A slash parts two of the names
@@ -45,23 +44,13 @@ let lastOutput: string | undefined
 let running = false
 let isPaneOpen = false
 
-// What `software-factory <verb>` prints; it throws the last line of what went wrong.
-async function run($: EngineInterface, verb: string[], timeoutMs: number) {
-  const root = (await $.process.hookEnv()).CLAUDE_PLUGIN_ROOT
-  const ran = await $.process.run(['python3', `${root}/bin/software-factory`, ...verb], { timeoutMs })
-  if (ran.exitCode !== 0) {
-    throw new Error(ran.stderr.trim().split('\n').pop() || `software-factory ${verb.join(' ')} exited ${ran.exitCode}`)
-  }
-  return ran.stdout
-}
-
 async function refresh($: EngineInterface) {
   if (running) {
     return
   }
   running = true
   try {
-    const output = await run($, ['sidebar'], 20_000)
+    const output = await run($, ['sidebar'], { timeoutMs: 20_000 })
     if (output === lastOutput) {
       return
     }
@@ -89,7 +78,7 @@ async function refreshReviews($: EngineInterface) {
   }
   await update($, reviewsRefreshing, () => true)
   try {
-    await run($, ['reviews', 'refresh'], 120_000)
+    await run($, ['reviews', 'refresh'], { timeoutMs: 120_000 })
   } catch (err) {
     $.ui.toast(`The reviews could not be refreshed: ${message(err)}`)
   } finally {

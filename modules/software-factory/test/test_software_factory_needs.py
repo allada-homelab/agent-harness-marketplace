@@ -48,7 +48,7 @@ def needs(load, world, monkeypatch, capsys):
     ticket = {"url": "", "part": "linear", "prs": [], "repo": None, "repo_path": None, "closes": None, "due": None,
               "priority": 0, "mine": True, "trusted": True, "state": "open", "status": "Todo", "done": False,
               "landed": False, "groomed": True, "picked": True, "needs_input": False, "needs": [], "blocked_by": [],
-              "group": None, "cycle": None}
+              "group": None}
     store.save(store.ITEMS(), {**load("items").BEFORE, "written_at": load("items").iso(world.now), "suggested": [],
                                "done": ["EX-5"], "tickets": {
         key: {**ticket, "title": title} for key, title in
@@ -290,8 +290,8 @@ def test_an_ask_that_the_sidebar_leaves_out_is_named_but_not_one_that_is_paused(
             "start it with words and name no pull request")
     needs.store.save(needs.store.WATCH(), {"hello#6": pull(6, "web: page size")})
     assert needs.run()[1] == [lost]
-    for name, left in (("EX-6", HOUR), ("hello#6", HOUR), ("octocat/hello#6", HOUR), ("EX-6", -HOUR)):
-        pause = {"status": "paused", "until": needs.now + left, "note": "", "set": 0}
+    for name, left in (("EX-6", HOUR), ("octocat/hello#6", HOUR), ("EX-6", -HOUR)):
+        pause = {"until": needs.now + left, "note": "", "set": 0}
         needs.store.save(needs.store.PAUSES(), {name: pause})
         assert needs.run()[1] == ([] if left > 0 else [lost])
 

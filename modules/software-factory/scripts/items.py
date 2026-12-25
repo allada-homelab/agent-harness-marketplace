@@ -16,9 +16,7 @@ to propose for "next up", and when to ask the user to groom.
       "done": false,           it holds up nobody any more: landed, done or dropped
       "landed": false,         merged, but the tracker still wants something
       "rests": true,           only after a merge that `merged` noted: it does not start by itself
-      "merged": 1798127000,    only from such a merge until the next read: when that was
-      "cycle": "now"}},        its group's `when`: "now", "next" or null
-   "groups": {"current", "next"},   the group that is now and the one after it, null without one
+      "merged": 1798127000}},  only from such a merge until the next read: when that was
    "pool": ["EX-21"],               the user's items that are up now, not in their order, nobody on them, best first
    "suggested": ["EX-21"],          the first of them, proposed to fill "next up": the user confirms
    "unclear": [],                   the candidates when no due date or priority ranks them
@@ -127,15 +125,16 @@ def record(item, part, groomed, setup):
     `setup`: the user's settings."""
     def off(step):
         return bool(item.get("repo")) and words.off(step, item["repo"], setup)
-    marks, group, state = item.get("marks") or (), item.get("group"), item["state"]
+    marks, state = item.get("marks") or (), item["state"]
     no_grooming = off("groom")
     is_groomed = no_grooming or bool(marks) or item["key"] in groomed   # `picked` and `asks` come after grooming
-    return {**{name: item.get(name) for name in ("title", "url", "repo", "repo_path", "due", "mine", "closes")},
+    given = ("title", "url", "repo", "repo_path", "due", "group", "mine", "closes")
+    return {**{name: item.get(name) for name in given},
             "part": part, "priority": item.get("priority") or 0, "prs": item.get("prs") or [],
             "groomed": is_groomed, "picked": "picked" in marks or no_grooming or (is_groomed and off("pick")),
             "needs_input": "asks" in marks, "needs": item.get("needs") or [],
             "state": state, "status": item["word"], "done": state in OVER, "landed": state == "landed",
-            "group": group, "cycle": group.get("when") if group else None, "trusted": item["by"]["trusted"]}
+            "trusted": item["by"]["trusted"]}
 
 
 def rank(t):
@@ -146,10 +145,12 @@ def rank(t):
 def up_now(tickets, setup):
     """The items to go on with, the user's own or nobody's, in a repo whose group is on: those of the cycle that is now,
     or every open one of a part that has none."""
-    grouped = {t["part"] for t in tickets.values() if t["cycle"] == "now"}
+    def is_now(t):
+        return bool(t["group"]) and t["group"].get("when") == "now"
+    grouped = {t["part"] for t in tickets.values() if is_now(t)}
     return {key: t for key, t in tickets.items()
             if t["mine"] is not False and not t["done"] and setup.lists(t["repo"])
-            and (t["cycle"] == "now" or t["part"] not in grouped)}
+            and (is_now(t) or t["part"] not in grouped)}
 
 
 def suggest(up, taken, need):
@@ -221,9 +222,7 @@ def write(answers, now):
         if was.get("merged", 0) > now:   # this read began before the merge
             t["merged"] = was["merged"]
         t["blocked_by"] = [need["key"] for need in t["needs"] if need["state"] not in OVER and need["key"] not in done]
-    groups = {name: next((t["group"] for t in tickets.values() if t["cycle"] == when), None)
-              for name, when in (("current", "now"), ("next", "next"))}
-    state = {"written_at": iso(now), "tickets": tickets, "groups": groups, "pool": [], "suggested": [], "unclear": [],
+    state = {"written_at": iso(now), "tickets": tickets, "pool": [], "suggested": [], "unclear": [],
              "lull_since": prev["lull_since"], "groom_prompt": prev["groom_prompt"],
              "groomed": prev["groomed"], "done": sorted(done)}
 
@@ -277,7 +276,7 @@ def done(key):
     return f"{key} done; no longer blocks: {', '.join(_end(state, key, 'done')) or 'none'}"
 
 
-def merged(its, finished=()):
+def merged(its, finished):
     """A PR of the items `its` has merged. From now on none of them starts by itself, and those that it `finished`
     (`names.finishes`) count as landed, whatever their tracker says, until its word is another one than in the first
     read after this: the merge itself often moves them."""

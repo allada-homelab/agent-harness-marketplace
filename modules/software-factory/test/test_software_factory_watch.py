@@ -156,7 +156,7 @@ def desk(load, world, pr, monkeypatch, capsys):
         s.store.USER().write_text(text)
 
     def paused(**until):
-        s.store.save(s.store.PAUSES(), {name.replace("_", "#"): {"status": "paused", "until": end, "note": "", "set": 1}
+        s.store.save(s.store.PAUSES(), {name.replace("hello_", "octocat/hello#"): {"until": end, "note": "", "set": 1}
                                         for name, end in until.items()})
 
     def listed(**items):
@@ -471,7 +471,7 @@ def test_a_pause_hushes_a_pull_request_by_its_name_or_its_item(desk):
     desk.open = [desk.pr(7, body="Part of EX-12", **RUNS), desk.pr(8, **RUNS)]
     desk.look()
     desk.open = [desk.pr(7, body="Part of EX-12", **RED), desk.pr(8, **RED)]
-    desk.paused(**{"EX-12": NOW + HOUR, "octocat/hello_8": NOW + HOUR})
+    desk.paused(**{"EX-12": NOW + HOUR, "hello_8": NOW + HOUR})
     assert desk.look("--once") == LOOK
 
 

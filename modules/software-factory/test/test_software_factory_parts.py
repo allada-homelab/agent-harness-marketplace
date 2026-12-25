@@ -325,7 +325,7 @@ def test_a_live_check_says_of_each_merged_pull_request_whether_it_runs(desk):
         {"pr": PULL, "state": "failed", "say": "the deploy\nbroke"}, {"pr": PULL[:-1] + "8", "state": "running"}]}))
     part, = desk.parts.active(desk.settings("runs"))
     merged = [{"pr": PULL, "sha": "a7" * 20, "at": 1798120000, "files": ["hello.py"]}]
-    answer = desk.parts.ask_live(part, merged, {"seen": 0}, [], 1798127000.5)
+    answer = desk.parts.ask_live(part, merged, {"seen": 0}, 1798127000.5)
     assert answer == {"live": [{"pr": PULL, "state": "failed", "say": "the deploy broke"}], "keep": {"seen": 1},
                       "said": "", "left_out": {PULL[:-1] + "8": 'its `state` is "running"'}}
     assert json.loads((folder / "told.json").read_text())["ask"] == {
@@ -335,4 +335,4 @@ def test_a_live_check_says_of_each_merged_pull_request_whether_it_runs(desk):
 def test_a_part_without_a_live_check_says_so(desk):
     desk.write()
     part, = desk.parts.active(desk.settings("tracker"))
-    assert desk.parts.ask_live(part, [], {}, [], 0) == {"error": "the part tracker has no live check"}
+    assert desk.parts.ask_live(part, [], {}, 0) == {"error": "the part tracker has no live check"}

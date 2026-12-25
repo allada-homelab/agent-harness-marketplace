@@ -4,9 +4,9 @@ While a pause holds, the watcher says nothing about them, the sidebar folds them
 on them. Once its date has come, the user is asked to resume, extend or clear it, until they do. A pause of what is
 over, an item that is done or dropped or a PR that is open no more, holds nothing and asks nothing.
 
-pauses.json holds {name: {"status": "paused", "until": <epoch seconds>, "note", "set": <when, in epoch seconds>}}. Only
-this file writes it. An item's name is its key. A PR's always has its owner, `octocat/hello#7`: what the lists show as
-`hello#7` today may need it tomorrow. `load` gives the names that they show now."""
+pauses.json holds {name: {"until": <epoch seconds>, "note", "set": <when, in epoch seconds>}}. Only this file writes it.
+An item's name is its key. A PR's always has its owner, `octocat/hello#7`: what the lists show as `hello#7` today may
+need it tomorrow. `load` gives the names that they show now."""
 import argparse
 import re
 import time
@@ -21,17 +21,6 @@ DAY = 24 * 3600
 MOST = 90 * DAY   # a pause without an end would be forgotten
 
 
-def kept(repos):
-    """What pauses.json holds. Older files have a PR without its owner: it stands for that number in each of `repos`
-    that has the name."""
-    out = {}
-    for name, pause in store.load(store.PAUSES()).items():
-        short, _, number = name.partition("#")
-        own = [f"{repo}#{number}" for repo in repos if number and repo.partition("/")[2] == short]
-        out |= dict.fromkeys(own or [name], pause)
-    return out
-
-
 def load(known, repos, urls):
     """{name: its pause}, each name as the lists show it now, but for what is over. `known`: the items; `repos`: those
     of the listed PRs; `urls`: the open ones."""
@@ -41,7 +30,7 @@ def load(known, repos, urls):
         if name in known:
             return items.finished(known[name])
         return bool(re.fullmatch(names.PULL_NAME, name)) and name not in still_open
-    return {shown(name, known, repos): pause for name, pause in kept(repos).items() if not over(name)}
+    return {shown(name, known, repos): pause for name, pause in store.load(store.PAUSES()).items() if not over(name)}
 
 
 def shown(name, known, repos):
@@ -74,7 +63,7 @@ def set_aside(prs, now):
 
 def end(urls):
     """Ends the pauses of the PRs at `urls`, but none of an item: there may be more to do for it."""
-    before = kept({names.PULL.match(url)[1] for url in urls})
+    before = store.load(store.PAUSES())
     after = {name: pause for name, pause in before.items() if name not in map(names.full, urls)}
     if after != before:
         store.save(store.PAUSES(), after)
@@ -83,6 +72,14 @@ def end(urls):
 def active(pauses, now):
     """The names whose pause has not ended."""
     return {name for name, pause in pauses.items() if pause["until"] > now}
+
+
+def ended(pauses, now):
+    """{(note, end): names} of those that are over. What was paused with one note until one end is one question."""
+    found = {}
+    for name in sorted(pauses.keys() - active(pauses, now)):
+        found.setdefault((pauses[name]["note"], pauses[name]["until"]), []).append(name)
+    return found
 
 
 def ends(until):
@@ -121,7 +118,7 @@ def main(argv):
         p.error("a name goes with --days, --until or --clear, and each of those with a name")
     now, known, prs = time.time(), items.known(), store.load(store.WATCH())
     repos = {names.PULL.match(pr["url"])[1] for pr in prs.values()}
-    pauses = kept(repos)
+    pauses = store.load(store.PAUSES())
     # Also what is paused: a pause must still end when its item is on no list any more.
     lists = {**{shown(name, known, repos): name for name in pauses}, **{key: key for key in known},
              **{name: names.full(pr["url"]) for name, pr in prs.items()}}
@@ -133,12 +130,12 @@ def main(argv):
         if not now < until <= now + MOST:
             raise ship.Fail("a pause has to end in the future and at most 90 days from now")
         for name in named(a.names, lists, repos):
-            pauses[name] = {"status": "paused", "until": round(until), "note": a.note, "set": round(now)}
+            pauses[name] = {"until": round(until), "note": a.note, "set": round(now)}
     if a.names:
         store.save(store.PAUSES(), pauses)
     for name, pause in sorted((shown(name, known, repos), pause) for name, pause in pauses.items()):
         state = "active" if pause["until"] > now else "OVER: resume, extend or clear it"
-        print(f"{name} {pause['status']} until {ends(pause['until'])} ({state})"
+        print(f"{name} paused until {ends(pause['until'])} ({state})"
               f"{': ' + pause['note'] if pause['note'] else ''}")
     if not pauses:
         print("nothing is paused")

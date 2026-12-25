@@ -7,8 +7,18 @@ type Printed = { said: string } | { calls: Call[]; may: Record<string, string[]>
 const TOOL = 'software_factory_refresh'
 const EVERY = 5 * 60_000
 
-const message = (err: unknown) => (err instanceof Error ? err.message : String(err))
+export const message = (err: unknown) => (err instanceof Error ? err.message : String(err))
 let isReading = false
+
+// What `software-factory <args>` prints; it throws the last line of what went wrong.
+export async function run($: EngineInterface, args: string[], options: { timeoutMs: number; stdin?: string }) {
+  const root = (await $.process.hookEnv()).CLAUDE_PLUGIN_ROOT
+  const ran = await $.process.run(['python3', `${root}/bin/software-factory`, ...args], options)
+  if (ran.exitCode !== 0) {
+    throw new Error(ran.stderr.trim().split('\n').pop() || `software-factory ${args.join(' ')} exited ${ran.exitCode}`)
+  }
+  return ran.stdout
+}
 
 // `may`: the tools that the parts' own part.toml files name. The user is not asked about these calls, so no other tool
 // is called, whatever a part's program says.
@@ -28,16 +38,11 @@ async function make($: EngineInterface, call: Call, may: Record<string, string[]
 // Reads the user's trackers and chats without a turn of Claude's: scripts/reads.py names the calls and saves the
 // answers, and this makes them. It ends because reads.py lets no part ask for ever. What it says was read.
 async function readAll($: EngineInterface, who: string): Promise<string> {
-  const root = (await $.process.hookEnv()).CLAUDE_PLUGIN_ROOT
-  const argv = ['python3', `${root}/bin/software-factory`, 'reads', who]
   const made: Made[] = []
   let so_far: unknown = null
   for (;;) {
-    const ran = await $.process.run(argv, { stdin: JSON.stringify({ so_far, made }), timeoutMs: 120_000 })
-    if (ran.exitCode !== 0) {
-      throw new Error(ran.stderr.trim().split('\n').pop() || `software-factory reads exited ${ran.exitCode}`)
-    }
-    const next: Printed = JSON.parse(ran.stdout)
+    const next: Printed = JSON.parse(
+      await run($, ['reads', who], { stdin: JSON.stringify({ so_far, made }), timeoutMs: 120_000 }))
     if ('said' in next) {
       return next.said
     }

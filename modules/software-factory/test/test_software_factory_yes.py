@@ -243,7 +243,7 @@ def aside(desk, load, world):
     desk.settings('version = 1\n[on]\nparts = ["linear"]\n')
     store.save(store.ITEMS(), {**items.BEFORE, "tickets": {"EX-1": {"part": "linear"}}})
     store.USER().write_text("## Focus order\n\n- hello#8 the export [hold]\n")
-    pause = {"status": "paused", "until": world.now + 2 * 86400, "note": "", "set": 1}
+    pause = {"until": world.now + 2 * 86400, "note": "", "set": 1}
     store.save(store.PAUSES(), {"octocat/hello#7": pause, "EX-1": pause})
     return lambda: [*store.load(store.PAUSES())]
 

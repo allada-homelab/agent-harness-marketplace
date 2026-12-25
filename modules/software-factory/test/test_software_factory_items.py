@@ -110,8 +110,7 @@ def test_an_item_as_items_json_has_it(factory):
         "repo_path": None, "due": "2026-12-20", "priority": 2, "groomed": True, "picked": True, "needs_input": False,
         "closes": None, "prs": [pull], "needs": given["needs"],
         "blocked_by": ["EX-2", "its blockers could not be read"], "state": "open", "status": "Todo", "done": False,
-        "landed": False, "cycle": "now", "group": given["group"], "mine": True, "trusted": True}}
-    assert state["groups"] == {"current": given["group"], "next": None}
+        "landed": False, "group": given["group"], "mine": True, "trusted": True}}
     assert state["written_at"] == "2026-12-24T15:43:20+00:00"
 
 
@@ -120,7 +119,7 @@ def test_an_item_with_only_what_it_must_have(factory):
     state, _ = factory.read([{**bare, "by": {"name": "hubot", "trusted": False}}])
     one = state["tickets"]["EX-1"]
     assert (one["mine"], one["priority"], one["prs"], one["needs"]) == (None, 0, [], [])
-    assert (one["cycle"], one["group"]) == (None, None)
+    assert one["group"] is None
     assert not (one["groomed"] or one["picked"] or one["needs_input"] or one["trusted"])
 
 
@@ -149,7 +148,6 @@ def test_an_item_that_is_over_leaves_the_list_and_is_kept_as_done(factory):
     state, _ = factory.read(listed)
     assert state["done"] == ["EX-86", "EX-87"] and sorted(state["tickets"]) == ["EX-81", "EX-84", "EX-85"]
     assert state["tickets"]["EX-81"]["blocked_by"] == ["EX-82"]
-    assert [state["tickets"][k]["cycle"] for k in ("EX-81", "EX-84", "EX-85")] == ["now", "next", None]
     assert factory.items.known().keys() == {"EX-81", "EX-84", "EX-85", "EX-86", "EX-87"}
 
 
@@ -157,7 +155,7 @@ def test_the_next_read_starts_over(factory):
     """What it does not list is gone, and what was done and is open again blocks again."""
     factory.read([item("EX-81"), item("EX-84", when="next"), *(item(k, state="done") for k in ("EX-86", "EX-87"))])
     state, _ = factory.read([item("EX-86", needs=[("EX-87", "started")])])
-    assert list(state["tickets"]) == ["EX-86"] and state["groups"]["next"] is None
+    assert list(state["tickets"]) == ["EX-86"]
     assert state["done"] == [] and state["tickets"]["EX-86"]["blocked_by"] == ["EX-87"]
 
 

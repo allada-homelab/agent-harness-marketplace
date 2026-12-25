@@ -28,7 +28,7 @@ def item(state="open", word="Todo", priority=0, group=NOW_IS, needs=(), **over):
     """An item as items.json has it, but for its title and address. `needs`: (key, state)."""
     return {"part": "linear", "repo": None, "repo_path": None, "due": None, "mine": True, "closes": None, "prs": [],
             "priority": priority, "groomed": False, "picked": False, "needs_input": False, "state": state,
-            "status": word, "done": False, "landed": state == "landed", "group": group, "cycle": None, "trusted": True,
+            "status": word, "done": False, "landed": state == "landed", "group": group, "trusted": True,
             "needs": [{"key": key, "state": how} for key, how in needs], "blocked_by": [key for key, _ in needs],
             **over}
 
@@ -233,11 +233,11 @@ def test_pull_requests_that_the_settings_hide_or_leave_alone(board, node):
 
 def test_a_pause_makes_it_nobodys_turn_until_it_ends(board, node):
     def pause(left, note=""):
-        return {"status": "paused", "until": board.now + left, "note": note, "set": 0}
+        return {"until": board.now + left, "note": note, "set": 0}
 
     lines = board.draw({"EX-1": item(picked=True), "EX-2": item("started", "Doing"), "EX-3": item(picked=True)},
                        node(7, body="Fixes EX-2"), node(8),
-                       pauses={"EX-1": pause(DAY, "the freeze"), "hello#7": pause(-DAY),
+                       pauses={"EX-1": pause(DAY, "the freeze"), "octocat/hello#7": pause(-DAY),
                                "octocat/hello#8": pause(2 * DAY)})
     assert cells(lines, "EX-1")[5:7] == ["paused until 12-25: the freeze", ""]
     assert cells(lines, "EX-2")[5:7] == ["paused ended 12-23: resume, extend or clear", "you"]
@@ -274,13 +274,13 @@ def test_what_the_user_holds_waits_for_their_go(board, node, order):
 def test_a_hold_leaves_the_users_own_step_and_a_pause_as_they_are(board, node, order):
     order("- EX-1 [hold]", "- EX-2 [hold]")
     lines = board.draw({"EX-1": item("started", "Doing"), "EX-2": item(picked=True)}, node(7, body="Part of EX-1"),
-                       pauses={"EX-2": {"status": "paused", "until": board.now + DAY, "note": "", "set": 0}})
+                       pauses={"EX-2": {"until": board.now + DAY, "note": "", "set": 0}})
     assert [cells(lines, key)[5:7] for key in ("EX-1", "EX-2")] == [[GREEN, "you"], ["paused until 12-25", ""]]
 
 
 def test_a_pause_holds_beside_a_second_repo_of_that_name(board, node):
-    pause = {"status": "paused", "until": board.now + DAY, "note": "", "set": 0}
-    lines = board.draw({}, node(7), node(3, "mona/hello"), pauses={"hello#7": pause})
+    pause = {"until": board.now + DAY, "note": "", "set": 0}
+    lines = board.draw({}, node(7), node(3, "mona/hello"), pauses={"octocat/hello#7": pause})
     assert cells(lines, "octocat/hello#7")[2:] == ["paused until 12-25", ""]
 
 

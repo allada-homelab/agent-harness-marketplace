@@ -207,15 +207,15 @@ def start(key, title, brief):
     if not clone.is_dir():
         raise ship.Fail(f"{clone} is no folder: the brief's `Repo:` line has to name the clone of {repo}")
     title = " ".join(title.split())
-    is_pr = re.fullmatch(names.PULL_NAME, key) and key not in items.known()
-    url = f"https://github.com/{repo}/pull/{key.rpartition('#')[2]}"
-    if is_pr and (its := store.load(store.WATCH()).get(key, {}).get("url", url)).lower() != url.lower():
-        raise ship.Fail(f"{key} is {its}, and the brief's `Repo:` line names {repo}")
-    about = f"--pr {url}" if is_pr else f"--item {shlex.quote(key)}"
-    # Work on a PR with an item is claimed as the item (its first: `names.tied`), so that no other session takes that
-    # one meanwhile.
-    its = [name for pr in open_prs().values() if pr["url"].lower() == url.lower() for name in pr["tickets"]]
-    work = f"pr:{key}" if is_pr and not its else f"ticket:{its[0] if is_pr else key}"
+    about, work = f"--item {shlex.quote(key)}", f"ticket:{key}"
+    if re.fullmatch(names.PULL_NAME, key) and key not in items.known():
+        url = f"https://github.com/{repo}/pull/{key.rpartition('#')[2]}"
+        if (seen := store.load(store.WATCH()).get(key, {}).get("url", url)).lower() != url.lower():
+            raise ship.Fail(f"{key} is {seen}, and the brief's `Repo:` line names {repo}")
+        # Work on a PR with an item is claimed as the item (its first: `names.tied`), so that no other session takes
+        # that one meanwhile.
+        its = [name for pr in open_prs().values() if pr["url"].lower() == url.lower() for name in pr["tickets"]]
+        about, work = f"--pr {url}", f"ticket:{its[0]}" if its else f"pr:{key}"
     claim = tools.claim(work, f"factory: 3 build · {title}")
     first = FIRST.format(about=f"--repo {shlex.quote(repo)} {about}", claim=claim)
     prompt = "\n\n".join((LEAD.format(key=key, title=title), first, brief))
@@ -251,7 +251,6 @@ def tell(w, message):
         claude("rm", new)   # a copy has the worker's name, so it must not stay on the list
         raise ship.Fail(f"{w['key']}: Claude Code started a copy ({new}) and not {w['id']}; the copy is gone, "
                         "try again")
-    return new
 
 
 def whole(key):
@@ -289,7 +288,8 @@ def main(argv):
         return
     w = the(key)
     if a.cmd == "tell":
-        print(f"worker {w['key']} goes on: claude attach {tell(w, a.file)}")
+        tell(w, a.file)
+        print(f"worker {w['key']} goes on: claude attach {w['id']}")
         print(NOTICE % (NAME + w["key"]))
     elif a.cmd == "report":
         print(w["said"])

@@ -110,17 +110,14 @@ def begin(mine, readers, fresh):
     by_user = [*typed(known, keys.values(), now)]
     named = dict.fromkeys([*(key for its in prs.values() for key in its), *by_user])
 
-    def over(item):
-        return item.get("state", "done") in ("done", "dropped")
-
     def still(key, item):
         """Whether an item that was listed is asked about again: until it is over, or its repo is off the list."""
-        return not over(item) and (key in named or mine.lists(item["repo"]))
+        return not items.finished(item) and (key in named or mine.lists(item["repo"]))
 
     def new(word):
         """Whether it may be an item that is not listed: nobody knows it, or it is over and may be open again, because
         the user names it."""
-        return word not in known or (word in by_user and over(known[word]))
+        return word not in known or (word in by_user and items.finished(known[word]))
     return {"asked": {"now": now, "me": me, "repos": mine.patterns(), "prs": [*prs]},
             "known": {name: [*(key for key, item in known.items() if item.get("part") == name and still(key, item)),
                              *(word for word in named if new(word) and re.fullmatch(key, word))]
@@ -171,15 +168,15 @@ def save(got, mine, now):
     state = store.load(store.READS())   # now, not before the parts ran: another session may have read meanwhile
     counts = parts.counts(mine)
     read = {name: one for name, one in state.get("parts", {}).items() if counts(name)}
-    read |= {name: {**read.get(name, {"read": None}), "error": failed[name]} if name in failed else
-             {"read": now, "said": said[name], "keep": got[name]["keep"], "left_out": got[name]["left_out"]}
-             for name in got}
-    new = {name: answer for name, answer in good.items() if name not in failed}
-    replaced = {name: answer["left_out"] for name, answer in new.items() if answer["whole"]}
-    signals = {i: one for i, one in state.get("signals", {}).items()
-               if counts(one["part"]) and one["id"] in replaced.get(one["part"], [one["id"]])}
-    signals |= {f"{name} {one['id']}": {**one, "part": name} for name, answer in new.items()
-                for one in answer.get("signals", ())}
+    signals = {i: one for i, one in state.get("signals", {}).items() if counts(one["part"])}
+    for name, answer in got.items():
+        if name in failed:
+            read[name] = {**read.get(name, {"read": None}), "error": failed[name]}
+            continue
+        read[name] = {"read": now, "said": said[name], "keep": answer["keep"], "left_out": answer["left_out"]}
+        if answer["whole"]:   # only what it could not use now stays from before
+            signals = {i: one for i, one in signals.items() if one["part"] != name or one["id"] in answer["left_out"]}
+        signals |= {f"{name} {one['id']}": {**one, "part": name} for one in answer.get("signals", ())}
     store.save(store.READS(), {"parts": read, "signals": signals})
     return {name: f"{name} read FAILED: {failed[name]}" if name in failed else f"{name}: {said[name] or 'read'}"
             for name in got}

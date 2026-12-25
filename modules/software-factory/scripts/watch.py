@@ -216,13 +216,9 @@ def timers(text, now):
 
 def ended(paused, now):
     """The pauses that are over. Those that the sidebar shows as one row, with one note and one end, are one line."""
-    out, over = {}, {}
-    for name in sorted(paused.keys() - pauses.active(paused, now)):
-        over.setdefault((paused[name]["note"], paused[name]["until"]), []).append(name)
-    for (_, until), those in over.items():
-        out[f"{' '.join(those)} {until}"] = (f"timer due: the pause of {', '.join(those)} ended {pauses.ends(until)}: "
-                                             "resume, extend or clear it")
-    return out
+    return {f"{' '.join(those)} {until}": f"timer due: the pause of {', '.join(those)} ended {pauses.ends(until)}: "
+                                          "resume, extend or clear it"
+            for (_, until), those in pauses.ended(paused, now).items()}
 
 
 def asks(now):

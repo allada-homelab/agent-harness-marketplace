@@ -268,10 +268,10 @@ def step(part, ask):
     return answer
 
 
-def ask_live(part, merged, keep, answers, now):
-    """One round of a part's live check, about the `merged` pull requests. Gives {"calls"}, {"error"}, or the finished
-    answer: {"live": [{"pr", "state", "say"}], "keep", "said", "left_out"}."""
-    return _round(part, "live", {"now": int(now), "merged": merged, "keep": keep, "answers": answers})
+def ask_live(part, merged, keep, now):
+    """Asks a part's live check about the `merged` pull requests. Gives {"calls"}, {"error"}, or the finished answer:
+    {"live": [{"pr", "state", "say"}], "keep", "said", "left_out"}."""
+    return _round(part, "live", {"now": int(now), "merged": merged, "keep": keep, "answers": []})
 
 
 def _round(part, what, ask):

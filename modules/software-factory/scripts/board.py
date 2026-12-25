@@ -65,8 +65,8 @@ def held(paused, targets, who, action, now):
         return who, action
     if pause["until"] > now:
         note = f": {pause['note']}" if pause["note"] else ""
-        return "", f"{pause['status']} until {pauses.ends(pause['until'])}{note}"
-    return "you", f"{pause['status']} ended {pauses.ends(pause['until'])}: resume, extend or clear"
+        return "", f"paused until {pauses.ends(pause['until'])}{note}"
+    return "you", f"paused ended {pauses.ends(pause['until'])}: resume, extend or clear"
 
 
 def by_rank(key, ticket):
