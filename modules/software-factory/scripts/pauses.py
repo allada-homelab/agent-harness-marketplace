@@ -10,10 +10,10 @@ Nothing starts and nothing lands (`refuse`), the watcher names no step, a landin
 worktrees stay, and they keep their places among those that may run at once. Reading and showing go on, and say first
 that everything is paused (`everything`).
 
-pauses.json holds {name: {"until": <epoch seconds>, "note", "set": <when, in epoch seconds>}}, and under ALL, while
-everything is paused, only its `set`. Only this file writes it. An item's name is its key. A PR's always has its owner,
-`octocat/hello#7`: what the lists show as `hello#7` today may need it tomorrow. `load` gives the names that they show
-now."""
+pauses.json holds {name: {"until": <epoch seconds>, "note", "set": <when, in epoch seconds>}}. An item's name is its key.
+A PR's always has its owner, `octocat/hello#7`: what the lists show as `hello#7` today may need it tomorrow. `load` gives
+the names that they show now. pause-all.json is there while everything is paused, with only its `set`. Only this file
+writes the two."""
 import argparse
 import re
 import time
@@ -26,14 +26,13 @@ import ship
 import store
 import workers
 
-ALL = "all"
 DAY = 24 * 3600
 MOST = 90 * DAY   # a pause without an end would be forgotten
 
 
 def everything():
     """The sentence that says so and how it ends, while everything is paused; else ""."""
-    if not (pause := store.load(store.PAUSES()).get(ALL)):
+    if not (pause := store.load(store.PAUSE_ALL())):
         return ""
     since = datetime.fromtimestamp(pause["set"])
     return f"Everything is paused since {since:%m-%d %H:%M}, until `software-factory pause all --end`"
@@ -45,11 +44,6 @@ def refuse():
         raise ship.Fail(f"nothing starts or lands now. {said}, which only the user can ask for")
 
 
-def singles():
-    """What pauses.json holds of items and PRs."""
-    return {name: pause for name, pause in store.load(store.PAUSES()).items() if name != ALL}
-
-
 def load(known, repos, urls):
     """{name: its pause}, each name as the lists show it now, but for what is over. `known`: the items; `repos`: those
     of the listed PRs; `urls`: the open ones."""
@@ -59,7 +53,7 @@ def load(known, repos, urls):
         if name in known:
             return items.finished(known[name])
         return bool(re.fullmatch(names.PULL_NAME, name)) and name not in still_open
-    return {shown(name, known, repos): pause for name, pause in singles().items() if not over(name)}
+    return {shown(name, known, repos): pause for name, pause in store.load(store.PAUSES()).items() if not over(name)}
 
 
 def shown(name, known, repos):
@@ -90,23 +84,17 @@ def set_aside(prs, now):
     return found
 
 
-def keep(pauses):
-    """Saves these pauses of items and PRs, beside that of everything."""
-    store.save(store.PAUSES(), {**{name: pause for name, pause in store.load(store.PAUSES()).items() if name == ALL},
-                                **pauses})
-
-
 def end(urls):
     """Ends the pauses of the PRs at `urls`, but none of an item: there may be more to do for it."""
-    before = singles()
+    before = store.load(store.PAUSES())
     after = {name: pause for name, pause in before.items() if name not in map(names.full, urls)}
     if after != before:
-        keep(after)
+        store.save(store.PAUSES(), after)
 
 
 def active(pauses, now):
     """The names whose pause has not ended."""
-    return {name for name, pause in pauses.items() if name == ALL or pause["until"] > now}
+    return {name for name, pause in pauses.items() if pause["until"] > now}
 
 
 def ended(pauses, now):
@@ -136,8 +124,8 @@ def named(words, lists, repos):
 
 def stop(now):
     """Pauses everything, then stops what runs. Whether all of it was stopped."""
-    held = store.load(store.PAUSES())
-    store.save(store.PAUSES(), {ALL: {"set": round(now)}, **held})   # first: what starts from now on is refused
+    if not everything():
+        store.save(store.PAUSE_ALL(), {"set": round(now)})   # first: what starts from now on is refused
     print(f"{everything()}. A landing that runs ends before its next merge. Branches and worktrees stay.")
     fine = True
     try:
@@ -150,10 +138,9 @@ def stop(now):
 
 
 def go_on():
-    held = store.load(store.PAUSES())
-    if not held.pop(ALL, None):
+    if not everything():
         raise ship.Fail("there is no pause of everything to end")
-    store.save(store.PAUSES(), held)
+    store.PAUSE_ALL().unlink()
     print("Everything goes on. Take up again what waited: `software-factory workers` says who was stopped, "
           "`software-factory sidebar` what may start, `software-factory alone` what may land without asking. A landing "
           "that ended goes on with the same command, but one that nobody asked them about only once `alone` lists it "
@@ -179,15 +166,15 @@ def main(argv):
                                               "of the sidebar")
     a = p.parse_args(argv)
     dated, now = a.clear or a.days is not None or a.until is not None, time.time()
-    if ALL in a.names or a.end:
-        if a.names != [ALL] or dated or a.note:
+    if "all" in a.names or a.end:
+        if a.names != ["all"] or dated or a.note:
             p.error("it is `pause all`, and `pause all --end`: no other name, no date and no note")
         return go_on() if a.end else 0 if stop(now) else 1
     if bool(a.names) != dated:
         p.error("a name goes with --days, --until or --clear, and each of those with a name")
     known, prs = items.known(), store.load(store.WATCH())
     repos = {names.PULL.match(pr["url"])[1] for pr in prs.values()}
-    pauses = singles()
+    pauses = store.load(store.PAUSES())
     # Also what is paused: a pause must still end when its item is on no list any more.
     lists = {**{shown(name, known, repos): name for name in pauses}, **{key: key for key in known},
              **{name: names.full(pr["url"]) for name, pr in prs.items()}}
@@ -203,7 +190,7 @@ def main(argv):
         for name in named(words, lists, repos):
             pauses[name] = {"until": round(until), "note": a.note, "set": round(now)}
     if a.names:
-        keep(pauses)
+        store.save(store.PAUSES(), pauses)
     if said := everything():
         print(said)
     for name, pause in sorted((shown(name, known, repos), pause) for name, pause in pauses.items()):

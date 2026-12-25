@@ -31,7 +31,6 @@ import store
 import workers
 import yes
 
-SECTION = {"land": "merge", "repair": "fix"}   # where the list has the pull requests that a rule can be about
 # The factory's own settings, parts and words, by the names it gives them: they may be those of another computer.
 SETTINGS = re.compile(r"(^|/)(user|account|repos|part)\.toml$|(^|/)software-factory/(words|parts)/"
                       r"|^\.agents/deploys-on-merge$")
@@ -55,43 +54,30 @@ class Held(NamedTuple):
     finished: bool   # whether it is the finished work of a set
 
 
-def may(do, what, mine, its):
-    """The user's own sentence that lets `do` happen without asking, or "" when it waits for their yes.
-
-    `what`: for "land" and "repair" one of the user's pull requests as `rows.look` gives it, because what the list
-    says about it counts here too; for the others anything with its `repo`. `mine` are the settings, `its` what
-    `facts.of` says of that repo. That a pull request is paused or on hold is among its marks; for "file" and the like
-    the caller has to see to that. Claude reads the sentence beside the change: it may hold an exception."""
-    return "" if against(do, what, mine, its) else rule_for(do, what, mine)
+def rule_for(pr, mine):
+    """The user's own sentence under [[alone]] that lets this pull request land without asking, or ""."""
+    return next((rule.said for rule in mine.alone if rule.do == "land" and settings.fits(pr["repo"], rule.repos)
+                 and within(rule, pr)), "")
 
 
-def rule_for(do, what, mine):
-    return next((rule.said for rule in mine.alone if rule.do == do and settings.fits(what["repo"], rule.repos)
-                 and (do != "land" or within(rule, what))), "")
-
-
-def against(do, what, mine, its, of_a_set=False):
-    """What keeps `do` from happening without asking although a rule or a set covers it, or "". The finished work
-    `of_a_set` may be a draft still, but may touch none of GUARDS: that could widen what happens alone later."""
+def against(pr, mine, its, of_a_set=False):
+    """What keeps a pull request, as `rows.look` gives it, from landing without asking although a rule or a set covers
+    it, or "". `its`: what `facts.of` says of its repo. The finished work `of_a_set` may be a draft still, but may touch
+    none of GUARDS: that could widen what happens alone later."""
     # Nobody knows what a line with a mistake should have said.
-    if settings.about(what["repo"], mine.mistakes) or its["wrong"] or parts.wrong(mine):
+    if settings.about(pr["repo"], mine.mistakes) or its["wrong"] or parts.wrong(mine):
         return "your settings have a mistake about its repo"
-    if do in SECTION and what["section"] not in (SECTION[do], "drafts" if of_a_set else ""):
-        return "; ".join(what["say"]) or "it is a draft"
-    if do in SECTION and what["at_work"]:
-        return what["at_work"]
-    # Who wrote in a thread, a person or a bot, the list does not know. What a person wrote is the user's to answer.
-    if do == "repair" and (ship.open_threads(what["reviewThreads"]["nodes"]) or ship.unanswered_top_level(what, its)):
-        return "somebody wrote on it"
-    if do != "land":
-        return ""
+    if pr["section"] not in ("merge", "drafts" if of_a_set else ""):
+        return "; ".join(pr["say"]) or "it is a draft"
+    if pr["at_work"]:
+        return pr["at_work"]
     # A mark is what the user should know before their yes, so it needs one. Only pr-flow, which merges, can tell a repo
     # that has no checks from checks that did not start.
-    if marks := [mark for mark in what["marks"] if mark != "no checks"]:
+    if marks := [mark for mark in pr["marks"] if mark != "no checks"]:
         return "; ".join(marks)
-    if guarded(what["paths"]):
+    if guarded(pr["paths"]):
         return "it touches what the factory itself goes by, or its files could not all be read"
-    if of_a_set and (its_guards := guards(what)):
+    if of_a_set and (its_guards := guards(pr)):
         return f"it changes {', '.join(its_guards[:3])}: what runs by itself, or what an agent may do"
     return ""
 
@@ -156,16 +142,16 @@ def landings(prs, mine, now):
         url, its, about = pr["url"], names.tied(pr, known), facts.of(pr["repo"], mine, pr["marker"])
         theirs = [one for one in live if set(one["items"]).intersection(its)]
         to_land = [one for one in theirs if one["land"] and set(one["items"]).issuperset(its)]
-        if not (said := rule_for("land", pr, mine)) and not to_land:
+        if not (said := rule_for(pr, mine)) and not to_land:
             continue
         seen = rows.look(pr, prs, mine, busy[url], aside.get(url, ()))
         packet = store.load(store.PACKETS()).get(url, "")
         ways = [(Landing(f'They started the set "{one["name"]}" with', one["said"], packet),
-                 against("land", seen, mine, about, of_a_set=True) or unfinished(pr, packet, its, one["at"], now, team)
+                 against(seen, mine, about, of_a_set=True) or unfinished(pr, packet, its, one["at"], now, team)
                  or unasked(pr, its, known, mine))
                 for one in to_land]
         if said:
-            ways.append((Landing("Their rule", said, pr["headRefOid"]), against("land", seen, mine, about)))
+            ways.append((Landing("Their rule", said, pr["headRefOid"]), against(seen, mine, about)))
         landing, why = next((way for way in ways if not way[1]), ways[0])
         ask = next((asks[name] for name in (*its, pr["ref"]) if name in asks), "")
         why = why or waits(pr, its, known, theirs, team) or ask and f'you have not answered yet: "{ask}"'

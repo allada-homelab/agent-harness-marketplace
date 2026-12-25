@@ -251,11 +251,9 @@ def asks(now):
     return items.asks(state, now) if state else None
 
 
-def owed(now, missed):
+def owed(now):
     """Each step of an agent that nobody is on, and each worker to start now. The id of one that can't wait for the
-    morning while a set goes on begins with `night`. None when the look `missed` a PR: its item looks free then."""
-    if missed:
-        return None
+    morning while a set goes on begins with `night`."""
     view = sidebar.current(now, missed=False)
     found = [(row, f"stalled {row['key']} {row['what']}",
               f"stalled: {row['key']} {row['title']}: {row['what']} {row['url']}".rstrip()) for row in view["stalled"]]
@@ -275,10 +273,11 @@ def how_far(now):
 
 def found(now, awake, missed):
     """({id: line} of every source, the names of those that could not answer). An id starts with the name of its source.
-    One with an empty line holds, but there is nothing to say."""
+    One with an empty line holds, but there is nothing to say. An item whose PR the look `missed` looks free or over."""
     out, silent = {}, set()
     for name, source in {"reads": lambda: reads.due(now, awake), "asks": lambda: asks(now),
-                         "owed": lambda: owed(now, missed), "sets": lambda: None if missed else asked.news(now),
+                         "owed": lambda: None if missed else owed(now),
+                         "sets": lambda: None if missed else asked.news(now),
                          "live": live.due, "approvals": review_queue.approvals,
                          "rereviews": review_queue.rereviews, "workers": workers.due}.items():
         try:

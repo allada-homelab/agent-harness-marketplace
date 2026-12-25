@@ -154,7 +154,7 @@ def test_what_will_not_land_by_itself_is_said_before(desk):
     desk.board.items(EX_1=picked(), EX_2=picked(), EX_3=picked())
     desk.board.prs(hello_7=pr(7, "EX-1", say=FINISHED))
     desk.board.set("afternoon", "EX-2")
-    desk.asked.write({**desk.asked.live()[0], "name": "evening", "land": True, "items": ["EX-3"]})
+    desk.asked.write({**desk.asked.live()[0], "name": "evening", "land": True, "items": {"EX-3": {}}})
     lines, _ = desk.run("notes", "EX-1", "EX-2", "EX-3")
     assert after(lines, 'Also with "build and land"') == [
         "EX-1: its pull request hello#7 is older than this set",
@@ -228,9 +228,8 @@ def test_the_users_words_start_what_they_were_shown(desk):
     desk.run("notes", "EX-1", "EX-2")
     lines, _ = desk.run("notes", "--said", "build and land, good night", "--land")
     assert desk.asked.live() == [{"at": NOW, "session": "here", "name": "notes", "said": "build and land, good night",
-                                  "land": True, "items": ["EX-1", "EX-2"],
-                                  "about": {"EX-1": {"title": "Read faster", "url": ""},
-                                            "EX-2": {"title": "Rest", "url": ""}}}]
+                                  "land": True, "items": {"EX-1": {"title": "Read faster", "url": ""},
+                                                          "EX-2": {"title": "Rest", "url": ""}}}]
     assert lines == ['Understood: build and land the 2 items of "notes".   Your words: "build and land, good night"',
                      "start build: EX-1 Read faster", "start groom: EX-2 Rest"]
 
@@ -263,7 +262,7 @@ def test_a_name_that_another_session_took_in_the_meantime_is_not_taken_over(desk
     desk.run("notes", "EX-1")
     desk.board.set("notes", "EX-2")
     assert "goes on already" in desk.run("notes", "--said", "build")[1]
-    assert [one["items"] for one in desk.asked.live()] == [["EX-2"]]
+    assert [[*one["items"]] for one in desk.asked.live()] == [["EX-2"]]
 
 
 def test_one_yes_starts_it_once(desk):
@@ -365,8 +364,8 @@ def test_while_everything_is_paused_no_set_starts_and_none_is_at_work(desk):
     desk.board.items(EX_1=picked(), EX_2=picked())
     desk.board.set("notes", "EX-1")
     desk.run("more", "EX-2")
-    desk.board.store.save(desk.board.store.PAUSES(), {"all": {"set": NOW}})
+    desk.board.store.save(desk.board.store.PAUSE_ALL(), {"set": NOW})
     assert not desk.asked.going(NOW)
     assert "nothing starts or lands now" in desk.run("more", "--said", "go")[1]
-    desk.board.pauses()
+    desk.board.store.PAUSE_ALL().unlink()
     assert desk.asked.going(NOW) and desk.run("more", "--said", "go")[1] == ""

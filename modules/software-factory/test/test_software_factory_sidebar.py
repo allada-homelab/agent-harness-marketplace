@@ -113,8 +113,8 @@ class Board:
     def set(self, name, *its, over=""):
         """The user's yes to these items at once, an hour ago; with `over` that this set has ended."""
         line = {"at": NOW - HOUR, "name": name, "over": over} if over else {
-            "at": NOW - HOUR, "session": "here", "name": name, "said": "build them", "land": False, "items": list(its),
-            "about": {}}
+            "at": NOW - HOUR, "session": "here", "name": name, "said": "build them", "land": False,
+            "items": dict.fromkeys(its, {"title": "", "url": ""})}
         self.asked.write(line)
 
     def __call__(self, now=NOW):
@@ -1485,7 +1485,7 @@ def test_while_everything_is_paused_nothing_starts_and_no_step_is_owed(places):
     places.prs(hello_7=pr(7, since=HOUR))
     before = places()
     assert starts(before)["build"] and keys(before["stalled"]) == ["hello#7"]
-    places.store.save(places.store.PAUSES(), {"all": {"set": NOW}})
+    places.store.save(places.store.PAUSE_ALL(), {"set": NOW})
     out = places()
     assert out["paused"] == "Everything is paused since 12-24 15:43, until `software-factory pause all --end`"
     assert starts(out) == {"build": [], "groom": []} and out["stalled"] == []

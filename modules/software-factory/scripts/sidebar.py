@@ -292,14 +292,13 @@ def focus_order(text, known, repos=()):
     return found
 
 
-def with_sets(order, sets, known):
-    """The Focus order, and below it a line for each item of these sets that has none there. What the user put last is
-    not last any more once they started it with a set."""
-    of_sets = dict.fromkeys(key for one in sets for key in one["items"])
+def with_sets(order, set_of, known):
+    """The Focus order, and below it a line for each item of a set (`set_of`: {item: its set}) that has none there. What
+    the user put last is not last any more once they started it with a set."""
     there = {ref for one in order for ref in one["refs"]}
-    return [*({**one, "low": one["low"] and of_sets.keys().isdisjoint(one["refs"])} for one in order),
+    return [*({**one, "low": one["low"] and set_of.keys().isdisjoint(one["refs"])} for one in order),
             *({"refs": [key], "title": known[key]["title"], "due": "", "planned": "", "after": "", "hold": False,
-               "you": False, "low": False, "wrong": ""} for key in of_sets
+               "you": False, "low": False, "wrong": ""} for key in set_of
               if not items.finished(known.get(key)) and key not in there)]
 
 
@@ -538,7 +537,7 @@ def current(now, state=None, also=(), missed=None):
     sets = [*asked.live(), *also]
     set_of = {key: one["name"] for one in sets for key in one["items"]}
     own = [one for one in focus_order(text, known, repos) if not is_over(one)]
-    order = with_sets(own, sets, known)   # from len(own) on they have no line of their own in `next`
+    order = with_sets(own, set_of, known)   # from len(own) on they have no line of their own in `next`
     ready, asks, stalled, agents, waiting = [], [], [], [], []   # asks: (rank, order index or None, row)
     holds_up = {name for key, pr in prs.items() if is_finished(pr) for name in (key, *pr["tickets"])}
     folds = {"low": [], "paused": []}
@@ -990,7 +989,7 @@ def current(now, state=None, also=(), missed=None):
         """An item of a set: `how` it stands, `what` its row says, and `by` which open ones it waits. It is `done`,
         `paused`, `at work` (also while its pull request waits for others), `stopped` by a usage limit, `waits` for a
         free place or for what has to land first, or waits on `you`: only the user gets it on."""
-        rec, spot = known.get(key), pr_of.get(key, key)
+        rec, spot = known.get(key) or {}, pr_of.get(key, key)
         how, r = next(((how, r) for how, rows in places.items() for r in rows if spot in r["key"].split()),
                       ("you", row(what="on none of your lists")))
         own = {**r, "tags": tags(tickets.get(key), place([key]))}   # without what blocks it
@@ -1004,7 +1003,7 @@ def current(now, state=None, also=(), missed=None):
             how, r = "paused", row()
         elif how == "at work" and (at_limit := limited.get(key) or limited.get(spot)):
             how, r = "stopped", row(what=at_limit)
-        return {"key": key, "title": (rec or {}).get("title", ""), "url": (rec or {}).get("url") or "", "how": how,
+        return {"key": key, "title": rec.get("title", ""), "url": rec.get("url") or "", "how": how,
                 "what": joined(r["what"], r.get("blocked", "")), "by": blockers(key, {key, spot})}
 
     # Those of a set that have no line in the order show in the row of their set, but for one that is still to close.

@@ -17,6 +17,7 @@ ITEMS = partial(path, "items.json")                      # items.py
 READS = partial(path, "reads.json")                      # reads.py: when each part was read, what failed, what was said
 REVIEWS = partial(path, "review-queue.json")             # review_queue.py
 PAUSES = partial(path, "pauses.json")                    # pauses.py
+PAUSE_ALL = partial(path, "pause-all.json")              # pauses.py: since when everything is paused
 SETS = partial(path, "sets.jsonl")                       # asked.py: the sets the user started, one line for each change
 PACKETS = partial(path, "packets.json")                  # packet.py: {pull request: the commit it was finished at}
 LEFT = partial(path, "alone-left.json")                  # alone.py: {pull request: its commit, why it did not land}
