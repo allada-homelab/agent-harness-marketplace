@@ -62,9 +62,9 @@ corrections, and a run without a single failure can still have one. A first run
 looks at 30 days; for something used seldom, go back further with
 `--since <date>`. It is a list of leads. Calls that failed in something else
 they ran, or were stopped before they ran, have lists of their own and are no
-failures of the plugin. A non-zero exit can be the right answer, and a hook that blocks often can be doing its job; the question is what
-the agent or the user had to do next. A plugin that is only a hook has no uses,
-only hook actions.
+failures of the plugin. A non-zero exit can be the right answer, and a hook that
+blocks often can be doing its job; the question is what the agent or the user
+had to do next. A plugin that is only a hook has no uses, only hook actions.
 
 Read around each one that matters: `plugin-tuneup around <file> <time>` with the
 file and time that `evidence` printed. Look at what was asked before it and what
