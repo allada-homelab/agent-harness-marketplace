@@ -2201,13 +2201,12 @@ class Events:
         return self
 
     def end(self, signum, _):
-        """Only the first one counts. A second, such as the SIGTERM of a caller that got the same Ctrl-C, can break off the
-        clean-up of `subprocess` while it holds a lock, and this process then waits for that lock for ever."""
-        for s in self.signals:
-            signal.signal(s, signal.SIG_IGN)
-        if signum == signal.SIGINT:
-            raise KeyboardInterrupt
-        sys.exit(128 + signum)
+        """Ends this process on the spot. An exception could get lost, in a `__del__`, and the watch would go on and merge;
+        or leave a lock of `subprocess` taken, and the watch would wait for it for ever."""
+        if self.child:
+            self.child.kill()
+        signal.signal(signum, signal.SIG_DFL)
+        signal.raise_signal(signum)
 
     def stop(self, *_):
         if self.child:
