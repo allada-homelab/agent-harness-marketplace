@@ -26,14 +26,16 @@ NEXT = {"name": "Cycle 43", "endsAt": "2027-01-11T08:00:00.000Z", "isCurrent": N
 LAST = {"name": "Cycle 41", "endsAt": "2026-12-14T08:00:00.000Z", "isCurrent": None, "isNext": None}
 
 
-def ticket(key, kind="unstarted", word="Todo", labels=(), blocked_by=(), **fields):
+def ticket(key, kind="unstarted", word="Todo", labels=(), blocked_by=(), sub_tickets=(), **fields):
     """A ticket of the user's in this cycle, that nothing is said about."""
     return {"identifier": key, "title": f"Title of {key}", "url": f"https://linear.example/{key}", "status": word,
             "statusType": kind, "priority": "No priority", "dueDate": None, "assignee": OCTO, "creator": OCTO,
             "externalUserCreator": None, "cycle": THIS, "pullRequests": [], "comments": [],
             "labels": [{"id": f"id-{name}", "name": name} for name in labels], "relations": [
                 {"relationType": "blockedBy", "issue": {"identifier": other, "statusType": state}}
-                for other, state in blocked_by], **fields}
+                for other, state in blocked_by],
+            "subIssues": {"page": {"hasMore": False}, "items": [
+                {"identifier": other, "statusType": state} for other, state in sub_tickets]}, **fields}
 
 
 def comment(id_, ago, body="Take the second one.", author=OCTO, replies=()):
@@ -49,6 +51,8 @@ def chosen(value, select):
         return [chosen(v, select) for v in value]
     if select is True or value is None:
         return value
+    if "items" in value:
+        return {**value, "items": chosen(value["items"], select)}
     return {k: value[k] for k in ("id", "trashed") if k in value} | {
         k: chosen(value[k], s if s is True else s["select"]) for k, s in select.items()}
 
@@ -206,7 +210,12 @@ def test_a_ticket_in_the_trash_is_dropped():
     assert one(Linear(ticket("EX-12", "started", "Doing", trashed=True)), known=["EX-12"])["state"] == "dropped"
 
 
-def test_only_what_blocks_a_ticket_must_land_first():
+def test_its_open_sub_tickets_must_land_before_a_ticket():
+    t = ticket("EX-12", sub_tickets=[("EX-13", "completed"), ("EX-14", "backlog")])
+    assert one(Linear(t))["needs"] == [{"key": "EX-13", "state": "done"}, {"key": "EX-14", "state": "open"}]
+
+
+def test_of_the_tickets_related_to_it_only_what_blocks_a_ticket_must_land_first():
     kinds = {"EX-1": "completed", "EX-2": "backlog", "EX-3": "canceled", "EX-4": "paused"}
     t = ticket("EX-12", blocked_by=kinds.items())
     t["relations"] += [{"relationType": kind, "issue": {"identifier": "EX-5", "statusType": "started"}}

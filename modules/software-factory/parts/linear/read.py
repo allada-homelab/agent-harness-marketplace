@@ -31,9 +31,11 @@ def fields(names, **deeper):
 
 
 PERSON = fields("name role")
-TICKET = fields("identifier title url status statusType priority dueDate assignee externalUserCreator labels",
-                creator=PERSON, cycle=fields("name endsAt isCurrent isNext"), pullRequests=fields("url"),
-                relations=fields("relationType", issue=fields("identifier statusType")))
+OTHER = fields("identifier statusType")
+TICKET = {**fields("identifier title url status statusType priority dueDate assignee externalUserCreator labels",
+                   creator=PERSON, cycle=fields("name endsAt isCurrent isNext"), pullRequests=fields("url"),
+                   relations=fields("relationType", issue=OTHER)),
+          "subIssues": {"limit": PAGE, "select": OTHER}}
 COMMENT = fields("body createdAt url", author=PERSON)
 TALK = fields("identifier", comments={**COMMENT, "replies": {"select": COMMENT}})
 
@@ -80,6 +82,7 @@ def group(ticket, team):
 def item(t, me, team):
     names, kind = labels(t), t["statusType"]
     asks, picked = ASKS in names, PICKED in names
+    first = [*(r["issue"] for r in t["relations"] if r["relationType"] == "blockedBy"), *t["subIssues"]["items"]]
     out = {
         "key": t["identifier"], "title": t["title"], "url": t["url"], "word": t["status"],
         # A kind of status that is new in Linear goes out as it is: the core leaves that ticket out, and says so.
@@ -88,8 +91,7 @@ def item(t, me, team):
         "repo": next((name[len(REPO):] for name in names if name.lower().startswith(REPO)), None),
         "mine": t["assignee"]["id"] == me if t["assignee"] else None,
         "marks": [mark for mark, on in (("groomed", asks or picked), ("picked", picked), ("asks", asks)) if on],
-        "needs": [{"key": r["issue"]["identifier"], "state": STATES.get(r["issue"]["statusType"], "unknown")}
-                  for r in t["relations"] if r["relationType"] == "blockedBy"],
+        "needs": [{"key": other["identifier"], "state": STATES.get(other["statusType"], "unknown")} for other in first],
         "prs": [pr["url"] for pr in t["pullRequests"]],
         "priority": PRIORITIES.get(t["priority"]), "due": t["dueDate"], "group": group(t, team)}
     return {name: value for name, value in out.items() if value is not None}
