@@ -284,6 +284,7 @@ team = "EX"
 channel = "C0EXAMPLE"
 [repo."octocat/hello"]
 review = "big"
+ask = "slack"
 must_run = ["test"]
 """
 
@@ -314,13 +315,22 @@ def test_a_repo_without_a_commit(f):
 
 def test_the_steps_that_are_off_are_named_and_the_step_itself_first_of_all(f):
     f.github()
-    f.world.settings(user=USER + '[steps]\npersonal = {off = ["pick", "groom"]}\n')
+    ask = '[repo."*/*"]\nask = "slack"\n'
+    f.world.settings(user=USER + ask + '[steps]\npersonal = {off = ["pick", "groom"]}\n')
     f.ours("groom", "study it")
     said = f.show("groom")
     assert said.startswith("The step `groom` is off in octocat/hello: it counts as done.") and "study it" in said
     assert "Steps that are off here and count as done: groom, pick" in under(said, HELLO)
     assert not f.show("build").startswith("The step")
     assert "are off here" not in f.show("build", repo="example/app")
+
+
+def test_nobody_is_asked_for_a_review_where_no_setting_says_whom(f):
+    f.github()
+    f.world.settings(user=USER + '[repo."example/*"]\nask = "slack"\n')
+    f.ours("ask", "ask people")
+    assert f.show("ask").startswith("The step `ask` is off in octocat/hello: it counts as done.")
+    assert not f.show("ask", repo="example/app").startswith("The step")
 
 
 def test_off_is_what_the_settings_say_for_the_repo(f):

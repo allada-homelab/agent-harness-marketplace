@@ -40,8 +40,9 @@ class Words(NamedTuple):
 
 
 def off(step, repo, setup):
-    """Whether the user leaves a step out in this repo. It counts as done there."""
-    return step in setup.off(repo)
+    """Whether the user leaves a step out in this repo. It counts as done there. So does `ask`, where the fact of that
+    name says that nobody is asked for a review."""
+    return step in setup.off(repo) or step == "ask" and facts.of(repo, setup)["ask"] == "off"
 
 
 def of(step, repo, setup, key=None, url=None):
@@ -184,7 +185,7 @@ def without_asking(step, repo, setup, wrong):
 def about_repo(repo, branch, its, words, setup):
     """What the words for a step go by: each fact that they name in backticks, and the settings of their parts."""
     named = {name for found in words for name in re.findall(r"`(\w+)`", found.text)}
-    left_out = setup.off(repo)
+    left_out = [step for step in table.STEPS if off(step, repo, setup)]
     return block(repo, f"Default branch: {branch}",
                  *([f"Steps that are off here and count as done: {', '.join(left_out)}"] if left_out else []),
                  *(table.line(name, its[name]) if its[name] else f"{name}: not set" for name in facts.FIELDS
