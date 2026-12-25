@@ -157,8 +157,12 @@ def caused_by_edit(lines, after, old_lines, before):
         m = re.match(r"(\d+):(?:\d+:)? ?(.*)", ln)
         if not m:
             return ln.split(" - ", 1)[-1]  # kubeconform: "<file> - <resource> <problem>"
-        n = int(m[1])
-        return m[2], src[n - 1].strip() if n <= len(src) else ""
+        n, msg = int(m[1]), m[2]
+        # actionlint names places in its messages; those of a script count from below its `run: |`
+        script = re.search(r" in this script: (?:SC\d+:\w+:)?(\d+):\d+", msg)
+        if script and re.search(r"\|[-+\d]*\s*(#.*)?$", src[n - 1]):
+            n += int(script[1])
+        return re.sub(r"\d+(:|,col:)\d+", "", msg), src[n - 1].strip() if n <= len(src) else ""
     src, old_src = after.split("\n"), before.split("\n")
     known = [key(ln, old_src) for ln in old_lines]
     kept = []

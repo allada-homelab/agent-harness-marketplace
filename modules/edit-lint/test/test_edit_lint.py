@@ -219,6 +219,27 @@ def test_everything_is_told_when_the_text_before_is_unknown(tmp_path, stubs):
     assert "bad thing" in fire(tmp_path, f, stubs, tool="Write", response={"type": "create", "originalFile": None})
 
 
+def test_actionlint_findings_that_only_moved_are_old(tmp_path, stubs):
+    # as actionlint 1.7.12 says it: a finding in a script has its line there, the second id the line of the first
+    before = "on: push\n      - id: one\n        run: |\n          echo a\n          cd $A\n      - id: one\n"
+    cd = "{}:9: shellcheck reported issue in this script: SC2164:warning:{}:1: cd can fail"
+    twice = 'step ID "one" duplicates. previously defined at line:{},col:13'
+    linter = f"case \"$*\" in *-stdin-filename*) /bin/cat '{tmp_path}/old';; *) /bin/cat '{tmp_path}/new';; esac"
+    write(stubs.bindir / "actionlint", f"#!/bin/sh\n{linter}\nexit 1\n").chmod(0o755)
+
+    def told(after, *findings):
+        for name, lines in ("old", [cd.format(3, 2), "6:13: " + twice.format(2)]), ("new", findings):
+            write(tmp_path / name, "".join(f"ci.yml:{ln}\n" for ln in lines))
+        f = write(tmp_path / ".github" / "workflows" / "ci.yml", after)
+        ctx = fire(tmp_path, f, stubs, response={"originalFile": before})
+        return ctx.splitlines()[1:] if ctx else []
+
+    assert told("name: x\n" + before, cd.format(4, 2), "7:13: " + twice.format(3)) == []
+    # two equal findings in one script: the one on the new line is the new one
+    new, old = cd.format(3, 1), cd.format(3, 2)
+    assert told(before.replace("echo a", "cd $B"), new, old, "6:13: " + twice.format(2)) == [new]
+
+
 def test_relative_path_resolves_against_event_cwd(tmp_path, stubs):
     stubs("shellcheck", out="finding", rc=1)
     write(tmp_path / "proj" / "x.sh", "echo $a\n")
