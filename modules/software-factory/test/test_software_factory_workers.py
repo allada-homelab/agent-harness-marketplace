@@ -147,6 +147,25 @@ def test_a_worker_starts_in_the_clone_and_is_told_who_writes_what_to_read_and_it
     assert brief == desk.brief.read_text()
 
 
+def test_one_that_only_studies_its_work_reads_the_step_groom_and_gives_its_claim_back(desk):
+    code, said = desk.run("start", "EX-12", "Say hello", desk.brief, "--groom")
+    assert (code, said) == (0, f"worker EX-12 started: claude attach new1\n{NOTICE}")
+    first = desk.ran("--bg")[8].split("\n\n")[1].splitlines()
+    assert "switchboard lease ticket:EX-12 acquire --ttl 72h --purpose 'factory: 1 groom · Say hello'" in first
+    assert [line for line in first if line.startswith("software-factory")] == [
+        "software-factory words groom --repo octocat/hello --item EX-12"]
+    assert first[-2:] == ['switchboard doing ""', "switchboard lease ticket:EX-12 release "
+                          "--result 'pass: the brief is done' --state 'NOT checked'"]
+
+
+@pytest.mark.parametrize("draft, stage", [(True, "3 build"), (False, "5 finish")])
+def test_work_on_a_pull_request_out_of_draft_is_no_build(desk, draft, stage):
+    """A target counts the builds that run: a conflict on a finished one takes no place of theirs."""
+    open_pulls(desk, draft, hello_8=["EX-12"])
+    assert desk.run("start", "hello#8", "Say hello", desk.brief)[0] == 0
+    assert f"--purpose 'factory: {stage} · Say hello'" in desk.ran("--bg")[8]
+
+
 def test_its_settings_hold_the_guard_and_no_second_worktree(desk):
     desk.run("start", "EX-12", "Say hello", desk.brief)
     its = json.loads(desk.ran("--bg")[7])
@@ -229,15 +248,16 @@ def test_the_worker_of_an_item_or_an_ask_is_the_one_of_its_pull_request_too(desk
     assert desk.run("tell", key, desk.brief)[1].startswith(f"worker {worker} goes on: ")
 
 
-PULLS = {"hello#8": {"url": "https://github.com/octocat/hello/pull/8", "tickets": ["EX-12"], "branch": "x"}}
+PULLS = {"hello#8": {"url": "https://github.com/octocat/hello/pull/8", "tickets": ["EX-12"], "branch": "x",
+                     "draft": True}}
 
 
-def open_pulls(desk, **rows):
+def open_pulls(desk, draft=True, **rows):
     """open_pulls(desk, hello_8=["EX-12"]): the watcher has hello#8, of EX-12. A branch in place of items: of none."""
     desk.world.state.mkdir(exist_ok=True)
     (desk.world.state / "watch-state.json").write_text(json.dumps({name.replace("_", "#"): {
         "url": f"https://github.com/octocat/hello/pull/{name[6:]}", "tickets": its if isinstance(its, list) else [],
-        "branch": "x" if isinstance(its, list) else its} for name, its in rows.items()}))
+        "branch": "x" if isinstance(its, list) else its, "draft": draft} for name, its in rows.items()}))
 
 
 def test_all_pull_requests_of_an_item_have_one_worker(desk):

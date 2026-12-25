@@ -1,7 +1,8 @@
-"""The factory's build workers, each a Claude Code session of its own in the background.
+"""The factory's workers, each a Claude Code session of its own in the background.
 
   start <key> "<title>" <brief file>   start the worker of an item (EX-12), of a pull request without one (hello#7), or
-                                       of an ask with neither, under a name of its own (dark-mode)
+                                       of an ask with neither, under a name of its own (dark-mode). With --groom it
+                                       studies the work, changes nothing and comes back with a brief
   tell <key> <message file>            give it its next turn, in the same conversation
   report <key>                         print its last message; the watcher then stays silent about that turn
   ls                                   one line for each worker
@@ -53,6 +54,13 @@ software-factory words build {about}
 software-factory words open {about}
 software-factory words check {about}
 Your claim: {claim}"""
+GROOM = """You study this and change nothing. Run these two commands first, and do what the second one prints:
+{claim}
+software-factory words groom {about}
+When another session has the claim, end with "blocked" and its name. When your brief is done, clear your status and give
+the claim back, and end your turn with the brief as your last message:
+switchboard doing ""
+switchboard lease {work} release --result 'pass: the brief is done' --state 'NOT checked'"""
 
 
 def claude(*args, cwd=None):
@@ -202,8 +210,9 @@ def halt(w):
     raise ship.Fail(f"{w['key']}: process {w['pid']} is still there 20 s after claude stop {w['id']}")
 
 
-def start(key, title, brief):
-    """Starts a worker for this item, pull request or ask. Gives its name and its id."""
+def start(key, title, brief, groom=False):
+    """Starts a worker for this item, pull request or ask, to build or finish it or only to `groom` it. Gives its name
+    and its id."""
     for there, said in (check.pr_flow(), check.switchboard()):   # its first two steps need them
         if not there:
             raise ship.Fail(f"no worker starts: {said}")
@@ -222,17 +231,20 @@ def start(key, title, brief):
     if not clone.is_dir():
         raise ship.Fail(f"{clone} is no folder: the brief's `Repo:` line has to name the clone of {repo}")
     title = " ".join(title.split())
-    about, work = f"--item {shlex.quote(key)}", f"ticket:{key}"
+    about, work, stage = f"--item {shlex.quote(key)}", f"ticket:{key}", "3 build"
     if re.fullmatch(names.PULL_NAME, key) and key not in items.known():
         url = f"https://github.com/{repo}/pull/{key.rpartition('#')[2]}"
         if (seen := store.load(store.WATCH()).get(key, {}).get("url", url)).lower() != url.lower():
             raise ship.Fail(f"{key} is {seen}, and the brief's `Repo:` line names {repo}")
         # Work on a PR with an item is claimed as the item (its first: `names.tied`), so that no other session takes
         # that one meanwhile, and the worker is the item's: this PR may merge before the others of it.
-        its = [name for pr in open_prs().values() if pr["url"].lower() == url.lower() for name in pr["tickets"]]
+        rows = [pr for pr in open_prs().values() if pr["url"].lower() == url.lower()]
+        its = [name for pr in rows for name in pr["tickets"]]
         about, work, key = f"--pr {url}", f"ticket:{its[0]}" if its else f"pr:{key}", its[0] if its else key
-    claim = tools.claim(work, f"factory: 3 build · {title}")
-    first = FIRST.format(about=f"--repo {shlex.quote(repo)} {about}", claim=claim)
+        stage = "3 build" if all(pr["draft"] for pr in rows) else "5 finish"
+    claim = tools.claim(work, f"factory: {'1 groom' if groom else stage} · {title}")
+    first = (GROOM if groom else FIRST).format(about=f"--repo {shlex.quote(repo)} {about}", claim=claim,
+                                               work=shlex.quote(work))
     prompt = "\n\n".join((LEAD.format(key=key, title=title), first, brief))
     return key, begun(claude("--bg", "--name", NAME + key, "--model", "opus", "--settings", own_settings(), prompt,
                              cwd=clone))
@@ -290,6 +302,7 @@ def main(argv):
             c.add_argument("key")
         if name == "start":
             c.add_argument("title")
+            c.add_argument("--groom", action="store_true", help="only study it, and come back with a brief")
         if name in ("start", "tell"):
             c.add_argument("file", type=text)
     a = p.parse_args(argv or ["ls"])
@@ -298,7 +311,7 @@ def main(argv):
         return
     key = whole(a.key)
     if a.cmd == "start":
-        name, session = start(key, a.title, a.file)
+        name, session = start(key, a.title, a.file, a.groom)
         print(f"worker {name} started: claude attach {session}")
         print(NOTICE % (NAME + name))
         return

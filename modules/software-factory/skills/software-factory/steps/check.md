@@ -43,7 +43,7 @@ With the draft open, make each of these true. Each needs an answer in your last 
 
 ## Your last message
 
-A build worker first clears its status and gives back the claim that its first prompt named, `ticket:…` or `pr:…`. As
+A worker first clears its status and gives back the claim that its first prompt named, `ticket:…` or `pr:…`. As
 long as you hold it, the user does not hear that the draft is finished. An agent has none.
 
 ```
