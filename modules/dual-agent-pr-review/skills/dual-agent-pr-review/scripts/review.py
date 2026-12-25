@@ -558,7 +558,7 @@ def finish(run, post):
     print(final.read_text())
     if own:
         fixes = [f"- **{LABELS[d['as']]}** {place(row.lead())}: {title(row, d)}\n  {d.get('comment') or row.lead().get('suggested_fix') or d['why']}"
-                 for row, d in decided if d["as"] in LABELS]  # also what a comment on the PR says already
+                 for row, d in decided if d["as"] in LABELS and not d.get("left_out")]  # also what a comment on the PR says already
         print("\n".join([f"Offer the user this fix list; {SKILL}/references/own-pr.md says what to do when they say fix.", *fixes]) if fixes else "Nothing to fix.")
     elif reason:
         print("The draft:\n" + drafts.text(review["body"], review["comments"]))

@@ -528,6 +528,16 @@ def test_the_fix_list_holds_what_a_comment_says_already(decided):
     assert "- **Blocking** app.txt:1: title CC-1" in out and "Nothing to fix" not in out
 
 
+def test_the_fix_list_leaves_out_what_the_user_did(world):
+    world.pull(author={"login": "me"})
+    world.found([finding("CC-1"), finding("CC-2", line=2)])
+    world.argue(2, "peer", verdict("CC-1", "CONFIRM", "blocking"), verdict("CC-2", "CONFIRM", "blocking"))
+    world.call("start", URL)
+    world.decide(**{"CC-1": blocking(), "CC-2": blocking()})
+    fixes = world.call("finish", world.run, "--post", "CC-1").partition("Offer the user")[2]
+    assert "title CC-1" in fixes and "title CC-2" not in fixes and "Not posted: the user left it out." in world.ledger
+
+
 def test_no_post_shows_the_draft_until_the_user_asks_for_it(world):
     world.found([finding("CC-1"), finding("CC-2", line=2)])
     world.argue(2, "peer", verdict("CC-1", "CONFIRM", "blocking"), verdict("CC-2", "CONFIRM", "blocking"))
