@@ -305,9 +305,16 @@ def test_a_comment_is_told_until_the_ticket_no_longer_asks():
     keep = {}
     for day in range(3):
         keep = read(Linear(asks), now=NOW + day * DAY, keep=keep)["keep"]
-        assert keep == {"read": NOW + day * DAY, "told": ["c1"]}
+        assert keep == {"read": NOW + day * DAY, "asks": ["EX-12"], "told": ["c1"]}
     out = read(Linear(ticket("EX-12", comments=asks["comments"])), now=NOW + 3 * DAY, keep=keep)
-    assert (out["signals"], out["keep"]) == ([], {"read": NOW + 3 * DAY, "told": []})
+    assert (out["signals"], out["keep"]) == ([], {"read": NOW + 3 * DAY, "asks": [], "told": []})
+
+
+def test_an_old_comment_is_no_answer_to_the_next_question():
+    old, new = comment("old", ago=2 * MINUTE), comment("new", ago=-2 * MINUTE)
+    keep = read(Linear(ticket("EX-12", comments=[old])))["keep"]
+    asks = Linear(ticket("EX-12", labels=[ASKS], comments=[old, new]))
+    assert list(said(asks, keep=keep, now=NOW + 5 * MINUTE)) == ["new"]
 
 
 # What it can't read is an error, never a shorter list
