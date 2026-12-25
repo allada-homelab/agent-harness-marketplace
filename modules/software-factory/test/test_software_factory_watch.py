@@ -402,8 +402,17 @@ def test_a_pause_hushes_a_pull_request_by_its_name_or_its_item(desk):
     desk.open = [desk.pr(7, body="Part of EX-12", **RUNS), desk.pr(8, **RUNS)]
     desk.look()
     desk.open = [desk.pr(7, body="Part of EX-12", **RED), desk.pr(8, **RED)]
-    desk.paused(**{"EX-12": NOW + HOUR, "hello_8": NOW + HOUR})
+    desk.paused(**{"EX-12": NOW + HOUR, "octocat/hello_8": NOW + HOUR})
     assert desk.look("--once") == LOOK
+
+
+def test_a_pause_hushes_on_when_a_second_repo_of_that_name_joins(desk):
+    desk.look()
+    desk.open.append(desk.pr(3, "mona/hello", **DRAFT))
+    desk.look()
+    desk.paused(hello_7=NOW + HOUR)
+    desk.open[0] = desk.pr(7, **RED)
+    assert desk.look("--once") == ["nothing new (3 open PRs)"]
 
 
 def test_a_pause_that_is_over_hushes_nothing_and_is_asked_about(desk):

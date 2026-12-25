@@ -107,12 +107,13 @@ def table(head, lines):
 
 def text(now):
     """The whole board as Markdown. Raises ship.Fail."""
-    setup, state, paused = settings.load(), items.read() or items.BEFORE, store.load(store.PAUSES())
+    setup, state = settings.load(), items.read() or items.BEFORE
     known = items.known(state)
     tickets = {key: t for key, t in state["tickets"].items() if t["state"] not in ("done", "dropped")}
     readers = [part for part in parts.active(setup) if "items" in part.toml.get("read", {}).get("gives", ())]
     prs = my_prs.search(setup)
-    claims, on_branch, nobody_knows = at_work(now, known, {pr["repo"] for pr in prs})
+    repos = {pr["repo"] for pr in prs}
+    paused, (claims, on_branch, nobody_knows) = pauses.load(known, repos), at_work(now, known, repos)
 
     def on(linked, key=""):
         """' · <session>' for the one at work on this item or these PRs, or ''."""

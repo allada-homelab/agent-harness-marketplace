@@ -391,9 +391,9 @@ def watch(argv, once, parent, same):
             report([], old)
 
         before, after = old or {}, new or {}
-        paused = store.load(store.PAUSES())
-        aside = pauses.active(paused, now)
         gone, every = left({url: row for url, row in before.items() if url not in after}), {*before, *after}
+        paused = pauses.load(items.known(), {names.PULL.match(url)[1] for url in every})
+        aside = pauses.active(paused, now)
         pending = {}
         for url in sorted(every, key=in_order):
             name = name_of(url, every)

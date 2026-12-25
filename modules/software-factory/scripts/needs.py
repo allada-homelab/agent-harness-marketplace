@@ -92,12 +92,13 @@ def others(view, merged):
             ("Merged today, in repos with a live check", merged)]
 
 
-def fix_first(view, asks, lines, now):
-    """What the main session has to put right before the list counts. `lines`: those of "Waiting on you"."""
+def fix_first(view, asks, lines, paused):
+    """What the main session has to put right before the list counts. `lines`: those of "Waiting on you"; `paused`: the
+    names of what is."""
     yield from (f"{r['key']}: {r['what']}: {OURS[r['key']]}, then run this again" for r in asks if r["key"] in OURS)
     if view.get("tagsNote"):
         yield "some items were not read for two hours: call software_factory_refresh, then run this again"
-    shown, paused = {r["what"] for r in asks}, pauses.active(store.load(store.PAUSES()), now)
+    shown = {r["what"] for r in asks}
     for refs, r, _, named in lines:
         if r["what"] not in shown and not paused & {*refs, *named}:
             yield (f'not in the list, because its pull request has a row of its own or is closed: "{r["key"]} '
@@ -125,7 +126,8 @@ def main(argv):
                 print(f"   {proof(pr['url'])}")
 
     asks = [*view["ready"], *view["focus"], *view["later"]]
-    for what in fix_first(view, asks, sidebar.listed(text, "Waiting on you", now, known, repos), now):
+    paused = pauses.active(pauses.load(known, repos), now)
+    for what in fix_first(view, asks, sidebar.listed(text, "Waiting on you", now, known, repos), paused):
         print(f"FIX FIRST: {what}", file=sys.stderr)
     asks = [r for r in asks if r["key"] not in OURS]
     asks += [to_send(r) for r in view.get("reviews", ()) if r.get("drafted") or r.get("approvable")]

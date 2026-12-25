@@ -209,12 +209,19 @@ def test_a_pause_makes_it_nobodys_turn_until_it_ends(board, node):
 
     lines = board.draw({"EX-1": item(picked=True), "EX-2": item("started", "Doing"), "EX-3": item(picked=True)},
                        node(7, body="Fixes EX-2"), node(8),
-                       pauses={"EX-1": pause(DAY, "the freeze"), "hello#7": pause(-DAY), "hello#8": pause(2 * DAY)})
+                       pauses={"EX-1": pause(DAY, "the freeze"), "hello#7": pause(-DAY),
+                               "octocat/hello#8": pause(2 * DAY)})
     assert cells(lines, "EX-1")[5:7] == ["paused until 12-25: the freeze", ""]
     assert cells(lines, "EX-2")[5:7] == ["paused ended 12-23: resume, extend or clear", "you"]
     assert cells(lines, "hello#8")[2:] == ["paused until 12-26", ""]
     assert lines[-1] == ("3 items: 1 for an agent, 1 for you, 0 waiting on others, 1 not started, paused or left "
                          "alone; 1 PRs without an item")
+
+
+def test_a_pause_holds_beside_a_second_repo_of_that_name(board, node):
+    pause = {"status": "paused", "until": board.now + DAY, "note": "", "set": 0}
+    lines = board.draw({}, node(7), node(3, "mona/hello"), pauses={"hello#7": pause})
+    assert cells(lines, "octocat/hello#7")[2:] == ["paused until 12-25", ""]
 
 
 # --- who is at work

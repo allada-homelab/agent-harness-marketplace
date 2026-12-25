@@ -554,6 +554,14 @@ def test_a_wait_without_another_row_is_a_row(day):
     assert keys(out["waiting"]) == ["EX-47"]
 
 
+@pytest.mark.parametrize("name, more", [("hello#7", {}),
+                                        ("octocat/hello#7", {"mona/hello#3": pr(3, repo="mona/hello")})])
+def test_a_paused_pr_stays_folded_when_a_second_repo_of_its_name_joins(board, name, more):
+    board.pauses(**{"octocat/hello#7": (DAY, "")})
+    board.rows({name: pr(7), **more})
+    assert [keys(fold["rows"]) for fold in board()["folds"]] == [[name]]
+
+
 def test_the_folds_hold_only_low_and_paused_work(day):
     out = day()
     low = fold(out, "low")

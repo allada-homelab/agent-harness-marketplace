@@ -16,9 +16,14 @@ FINISH = ("Fixes {key}", "Closes {key}", "Resolves {key}")
 TIE = ("Part of {key}", "Refs {key}")
 
 
+def full(url):
+    """The name of the PR at `url` with its owner, which stays the same whatever stands beside it."""
+    return "#".join(PULL.match(url).groups())
+
+
 def ref(url, among=()):
     """The name of the PR at `url`. `among`: the repos ("octocat/hello") whose PRs stand beside it."""
-    return _name("#".join(PULL.match(url).groups()), (), among)
+    return _name(full(url), (), among)
 
 
 def _name(written, tickets, among):

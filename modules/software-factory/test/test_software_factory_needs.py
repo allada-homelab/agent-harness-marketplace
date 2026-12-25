@@ -246,7 +246,7 @@ def test_an_ask_that_the_sidebar_leaves_out_is_named_but_not_one_that_is_paused(
             '"EX-6 choose the page size on hello#6". Take that line out of user.md; when they still owe an answer, '
             "start it with words and name no pull request")
     assert needs.run()[1] == [lost]
-    for name, left in (("EX-6", HOUR), ("hello#6", HOUR), ("EX-6", -HOUR)):
+    for name, left in (("EX-6", HOUR), ("hello#6", HOUR), ("octocat/hello#6", HOUR), ("EX-6", -HOUR)):
         pause = {"status": "paused", "until": needs.now + left, "note": "", "set": 0}
         needs.store.save(needs.store.PAUSES(), {name: pause})
         assert needs.run()[1] == ([] if left > 0 else [lost])
