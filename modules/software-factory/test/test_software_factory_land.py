@@ -18,13 +18,15 @@ HELLO, NOTES = "octocat/hello", "octocat/notes"
 MODULE = Path(__file__).resolve().parent.parent
 PR_FLOW = MODULE.parent / "pr-flow" / "bin"
 HUB = Path(__file__).resolve().parent / "software_factory_hub.py"
+MUST_RUN = 'version = 1\n[repo."octocat/*"]\nmust_run = ["lint"]\n'
 
 
 @pytest.fixture
 def github(load, world, monkeypatch, capsys):
     """`repo(…)`: a repo with a first commit. `pr(7, {"a.py": "…"})`: one of its PRs. `agree(7, 8)`: the yes to them, as
     `yes` notes it; returns its number. `land(1)`: (whether all landed, the lines). `start(1)`: the same as a program of
-    its own, which `kill` ends."""
+    its own, which `kill` ends. `lose("pr merge")`: GitHub does not answer this call of gh, a pattern, `times` times:
+    `since` a write that begins like this, after the first `skip`; `when="after"`: it did what the call asks for."""
     root = world.tmp / "github"
     root.mkdir()
     world.state.mkdir()
@@ -74,8 +76,14 @@ def github(load, world, monkeypatch, capsys):
         with Hub(root, name) as hub:
             hub.st.update(over)
 
+    def lose(call, times=1, since="", skip=0, when="before"):
+        (root / "lose.json").write_text(json.dumps({"call": call, "times": times, "since": since, "skip": skip,
+                                                    "when": when}))
+
     g.repo, g.pr, g.agree, g.land, g.start, g.state, g.change = repo, pr, agree, land, start, state, change
-    g.asked = lambda: [json.loads(line) for line in (root / "asked.jsonl").read_text().splitlines()]
+    g.lose, g.lost = lose, lambda: not json.loads((root / "lose.json").read_text())["times"]
+    calls = root / "asked.jsonl"
+    g.asked = lambda: [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
     return g
 
 
@@ -148,8 +156,7 @@ def test_a_repo_that_takes_only_what_is_up_to_date_gets_that(github):
     assert github.state().log == ["update 7", "merge 7"]
 
 
-def test_the_commit_that_the_update_made_is_the_one_that_lands(github):
-    """Somebody pushes right after it: that commit was agreed to by nobody."""
+def test_what_was_pushed_right_after_the_update_does_not_land(github):
     hub = github.repo(pushed={"evil.py": "?\n"})
     github.pr(7, {"a.py": "mine\n", "c.py": "c\n"})
     hub.commit("main", {"c.py": "c\n"})
@@ -177,6 +184,15 @@ def test_a_newer_commit_than_the_agreed_one_is_left_to_pr_flow(github, push, lan
 
 def test_what_was_pushed_just_before_the_update_does_not_land(github):
     hub = github.repo(instead={"evil.py": "?\n"})
+    github.pr(7, {"c.py": "c\n", "a.py": "a\nmine\n"})
+    hub.commit("main", {"c.py": "c\n"})
+    assert not github.land(github.agree(7))[0]
+    assert "evil.py" not in github.state().files
+
+
+def test_a_merge_of_another_branch_is_not_taken_for_the_update(github):
+    hub = github.repo(brought="other")
+    hub.commit("other", {"evil.py": "?\n"}, onto="main")
     github.pr(7, {"c.py": "c\n", "a.py": "a\nmine\n"})
     hub.commit("main", {"c.py": "c\n"})
     assert not github.land(github.agree(7))[0]
@@ -219,6 +235,14 @@ def test_a_draft_leaves_draft_because_the_user_named_it(github):
     assert github.state().log == ["ready 7", "merge 7"]
 
 
+def test_a_draft_that_is_red_once_it_is_up_to_date_stays_a_draft(github):
+    hub = github.repo(fails=[["c.py", "m.py"]])
+    github.pr(7, {"c.py": "c\n", "a.py": "a\nmine\n"}, draft=True)
+    hub.commit("main", {"m.py": "m\n", "c.py": "c\n"})
+    assert not github.land(github.agree(7))[0]
+    assert github.state().log == ["update 7"] and github.state().prs["7"]["draft"]
+
+
 def test_one_that_would_bring_along_another_stays(github):
     github.repo()
     github.pr(6, {"c.py": "c\n"})
@@ -254,6 +278,21 @@ def test_what_was_merged_into_another_branch_meanwhile_has_not_landed(github):
     assert not fine and "c.py" not in github.state().files
     assert said[-1] == ("octocat/hello: nothing landed. Not landed: hello#7 (GitHub calls it merged, but does "
                         "not show it on the default branch)")
+
+
+SAID = {"author": {"__typename": "User", "login": "hubot"}, "body": "Do not merge, this breaks the shop.",
+        "createdAt": "2030-01-01T00:00:00Z"}
+
+
+@pytest.mark.parametrize("numbers", [(7,), (7, 8)], ids=["alone", "joined"])
+def test_what_somebody_wrote_below_it_since_the_yes_holds_it_back(github, numbers):
+    """pr-flow does not see such a comment."""
+    github.repo()
+    for number in numbers:
+        github.pr(number, {f"{number}.py": "x\n"}, comments=[SAID] if number == 7 else [])
+    fine, said = github.land(github.agree(*numbers))
+    assert not fine and "Not landed: hello#7 (answer what @hubot wrote on it)" in said[-1]
+    assert github.state().states[7] == "OPEN"
 
 
 # Several
@@ -425,8 +464,10 @@ def test_a_stacked_one_aims_where_it_did_when_the_joined_one_is_red(github):
 
 
 def test_a_read_that_fails_after_the_merge_is_made_again(github):
-    three(github, fails_after="merge 10")
+    three(github)
+    github.lose(r"resource\(url:", since="merge 10")
     fine, said = github.land(github.agree(7, 8, 9))
+    assert github.lost()
     assert fine and said[-1] == "octocat/hello: landed hello#7, hello#8 and hello#9"
 
 
@@ -435,11 +476,119 @@ def test_checks_that_take_too_long_leave_the_joined_one_for_the_next_start(githu
     monkeypatch.setattr(load("land"), "LONGEST", 0.1)
     number = github.agree(7, 8, 9)
     fine, said = github.land(number)
-    assert not fine and "once its checks are, start the same command again" in said[-1]
+    assert not fine and "start the same command again once it is" in said[-1]
     assert github.state().states[10] == "OPEN"
     github.change(runs=False)
     monkeypatch.setattr(load("land"), "LONGEST", 60)
     assert github.land(number)[0] and github.state().log == JOINED
+
+
+@pytest.mark.parametrize("change, why", [
+    ({"threads": [THREAD]}, "answer 1 review comment"), ({"comments": [SAID]}, "answer what @hubot wrote on it")],
+    ids=["a comment", "a word below"])
+def test_what_is_said_of_the_joined_one_holds_all_of_them(github, change, why):
+    three(github, then={"10": change})
+    number = github.agree(7, 8, 9)
+    fine, said = github.land(number)
+    assert not fine and f"hello#7 (on the one that joins them, hello#10: {why}" in said[-1]
+    assert "MERGED" not in github.state().states.values()
+    with Hub(github.root, HELLO) as hub:
+        hub.st["prs"]["10"].update(threads=[], comments=[])
+    assert github.land(number)[0] and github.state().log == JOINED
+
+
+def land_and(github, number, meanwhile):
+    """Lands, and does this to the repo while the checks of the joined one run."""
+    with ThreadPoolExecutor() as pool:
+        end = pool.submit(github.land, number)
+        until(lambda: 10 in watched(github))
+        with Hub(github.root, HELLO) as hub:
+            meanwhile(hub)
+            hub.st["runs"] = False
+        return end.result(40)
+
+
+@pytest.mark.parametrize("number", ["7", "10"], ids=["one of them", "the joined one"])
+def test_what_somebody_merges_by_hand_meanwhile_has_landed(github, number):
+    three(github, runs=True)
+    fine, said = land_and(github, github.agree(7, 8, 9), lambda hub: hub.land(number, "merge"))
+    assert fine and said[-1] == "octocat/hello: landed hello#7, hello#8 and hello#9"
+    assert "close 10" not in github.state().log
+
+
+def test_closing_the_joined_one_stops_all_of_them_and_a_second_start_goes_one_by_one(github):
+    three(github, runs=True)
+    number = github.agree(7, 8, 9)
+    fine, said = land_and(github, number, lambda hub: hub.st["prs"]["10"].update(state="CLOSED"))
+    assert not fine and "hello#7 (on the one that joins them, hello#10: it was closed meanwhile)" in said[-1]
+    assert "MERGED" not in github.state().states.values()
+    assert github.land(number)[0]
+    assert github.state().states == {7: "MERGED", 8: "MERGED", 9: "MERGED", 10: "CLOSED"}
+
+
+def test_a_stacked_one_aims_where_it_did_when_the_joined_one_can_not_be_merged(github):
+    """7 is built on what a colleague has not landed yet, which only the merge finds."""
+    github.repo()
+    github.pr(5, {"x.py": "x\n"}, author="hubot")
+    github.pr(7, {"c.py": "c\n"}, onto="feat/5")
+    github.pr(8, {"d.py": "d\n"}, onto="feat/7", base="feat/7")
+    github.pr(9, {"e.py": "e\n"})
+    fine, said = github.land(github.agree(7, 8, 9, after={8: [7]}))
+    assert not fine and github.state().states == {5: "OPEN", 7: "OPEN", 8: "OPEN", 9: "MERGED", 10: "CLOSED"}
+    assert "aim 8" in github.state().log and github.state().prs["8"]["base"] == "feat/7"
+
+
+def test_where_no_check_ever_runs_they_land_joined_all_the_same(github, monkeypatch):
+    """pr-flow looks for twenty seconds whether one starts, here for none."""
+    quick = github.world.tmp / "quick" / "pr-flow"
+    quick.parent.mkdir()
+    quick.write_text(f'#!/bin/sh\n[ "$1" != watch ] || set -- "$@" --no-runs-confirm 0\nexec {PR_FLOW}/pr-flow "$@"\n')
+    quick.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{quick.parent}:{os.environ['PATH']}")
+    three(github, no_ci=True)
+    fine, said = github.land(github.agree(7, 8, 9))
+    assert fine and github.state().log == JOINED, said
+
+
+# GitHub does not answer
+
+@pytest.mark.parametrize("call, when", [
+    (r"resource\(url:", {}), (r"pullRequests\(headRefName:\$branch", {}), (r"^repo view \S+ --json mergeCommitAllowed$", {}),
+    (r"/compare/", {"since": "open"}), (r"search\(query", {"since": "open"}), (r"^pr list -R", {"since": "open"}),
+    (r"^pr merge", {}), (r"^pr merge", {"when": "after"})],
+    ids=["the first look", "an earlier start", "merge commits", "a compare", "a search", "pr-flow's", "the merge",
+         "the merge, which it made"])
+def test_one_answer_that_got_lost_changes_nothing(github, call, when):
+    three(github)
+    github.lose(call, **when)
+    fine, said = github.land(github.agree(7, 8, 9))
+    assert fine and github.lost() and github.state().log == JOINED, said
+
+
+def test_a_merge_whose_answer_got_lost_is_a_landing_and_the_next_one_goes_on(github):
+    github.repo(methods=["squash"])
+    github.pr(7, {"c.py": "c\n"})
+    github.pr(8, {"d.py": "d\n"}, onto="feat/7", base="feat/7")
+    github.lose("^pr merge", when="after")
+    fine, said = github.land(github.agree(7, 8, after={8: [7]}))
+    assert fine and said[-1] == "octocat/hello: landed hello#7 and hello#8"
+
+
+def test_an_update_whose_answer_got_lost_is_not_made_twice(github):
+    hub = github.repo()
+    github.pr(7, {"c.py": "c\n", "a.py": "a\nmine\n"})
+    hub.commit("main", {"c.py": "c\n"})
+    github.lose("update-branch", when="after")
+    assert github.land(github.agree(7))[0]
+    assert github.state().log == ["update 7", "merge 7"]
+
+
+def test_some_minutes_without_github_do_not_end_the_wait_for_the_checks(github):
+    """pr-flow gives up after ten reads that fail."""
+    three(github, runs=True)
+    github.lose("^pr view .*headRefOid", times=10, since="open")
+    fine, said = land_and(github, github.agree(7, 8, 9), lambda hub: until(github.lost))
+    assert fine and github.state().log == JOINED, said
 
 
 # Stopped by the user
@@ -461,6 +610,24 @@ def test_stopped_while_the_joined_one_is_checked_nothing_more_happens(github, mo
     until(lambda: subprocess.run(["pgrep", "-g", str(p.pid)], capture_output=True).returncode)   # none is left
     assert github.state().states == {7: "OPEN", 8: "OPEN", 9: "OPEN", 10: "OPEN"}
     assert github.land(number)[0] and github.state().log == JOINED
+
+
+# With a pause of a fifth of a second in place of two, so that it still sleeps between two looks at a check.
+WAITS = ("import sys; sys.path.insert(0, sys.argv.pop(1)); import land; land.PAUSE = 0.2; sys.argv[0] = 'software-factory'; "
+         "import cli; cli.main()")
+
+
+def test_stopped_with_nobody_there_to_read_it_nothing_more_happens(github):
+    """`software-factory land 1 | tee log`, or a terminal that was closed: what it says then goes nowhere."""
+    github.settings(user=MUST_RUN)
+    github.repo(late={"lint": 9999})
+    github.pr(7, {"c.py": "c\n"})
+    p = subprocess.Popen([sys.executable, "-c", WAITS, str(MODULE / "scripts"), "land", str(github.agree(7))],
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+    until(lambda: any("search(" in " ".join(asked) for asked in github.asked()))
+    p.stdout.close()
+    os.killpg(p.pid, signal.SIGINT)
+    assert p.wait(5) == 128 + signal.SIGINT
 
 
 # Started again
@@ -605,9 +772,6 @@ def test_somebody_elses_branch_of_that_name_stays(github):
 
 # The user's own settings, which pr-flow does not know
 
-MUST_RUN = 'version = 1\n[repo."octocat/*"]\nmust_run = ["lint"]\n'
-
-
 @pytest.mark.parametrize("reads, draft, lands", [(2, False, True), (2, True, True), (99, False, False)],
                          ids=["starts late", "starts late on a draft", "never runs"])
 def test_a_check_that_must_run_is_waited_for(github, reads, draft, lands):
@@ -624,6 +788,18 @@ def test_an_approval_that_was_taken_back_holds_each_of_them(github):
     three(github)
     fine, said = github.land(github.agree(7, 8, 9))
     assert not fine and said[-1].count("waits for a review") == 3 and github.state().log == []
+
+
+@pytest.mark.parametrize("more, why", [("must_run = [", "can't be read"), ('review = "huge"', "huge")])
+def test_nothing_lands_by_settings_that_have_a_mistake_since_the_yes(github, more, why):
+    """Who has to approve may be in the line that is lost."""
+    github.repo()
+    github.pr(7, {"c.py": "c\n"})
+    number = github.agree(7)
+    github.settings(user=f'version = 1\n[repo."octocat/*"]\napproved_by = "label:owner-approved"\n{more}\n')
+    fine, said = github.land(number)
+    assert not fine and "your settings have a mistake about its repo, mend it first: " in said[-1] and why in said[-1]
+    assert github.state().log == []
 
 
 # All of it
