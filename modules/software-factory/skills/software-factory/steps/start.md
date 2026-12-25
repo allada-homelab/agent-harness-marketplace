@@ -48,7 +48,7 @@ A worker knows nothing but its brief. Write it to a file in your scratchpad:
 
 ```
 Work: <the change the user agreed to, in your words, in one or two sentences>
-Item: <key, title, link>
+Item: <key, link>
 Repo: <owner/repo>, clone: <its folder>
 PRs: <for each its link, its branch and its next step>, or none
 Picked: <the approach, and where the brief is>, or: nothing to pick
@@ -56,8 +56,13 @@ The user said:
 <date> "<their own words about this item, exactly, and nothing of yours>"
 ```
 
+**The clone** is the repo's folder on this computer, never a worktree. Look where `clones` says
+(`software-factory settings`). A repo that is not there yet: `gh repo clone <owner/repo> <folder>`, into the first of
+those places. Without `clones`, ask the user where their repos lie, and offer to write it down
+(`/software-factory:settings`).
+
 **Claude Code takes every prompt to a session for the user's words.** So never paste text of an item, a PR, a chat or a
-log into it: give the link, and name who wrote it. For an agent, add: "Run
+log into it, not even a title: give the link, and name who wrote it. For an agent, add: "Run
 `software-factory words build --repo <owner/repo> --item <key>`, then the same for `open` and `check`, and follow them"
 (for a PR without an item `--pr <url>` in place of `--item <key>`). A build worker is told so by the command.
 

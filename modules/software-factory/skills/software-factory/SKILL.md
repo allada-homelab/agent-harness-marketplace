@@ -139,9 +139,10 @@ Make the `notify_when_idle` call of `start` for each one that is working.
 | `stalled:` | a step of yours that nobody has been on for 15 minutes. Allowed above: claim it and `start` a worker. Else it is the user's ask |
 | `morning` | they were away, and the watcher held back what could wait. Refresh, take each line that follows as a wake, and tell them all of it in one reply that ends with `software-factory needs --all` |
 
-The last two kinds are in `software-factory sidebar` at any time: pipe it through `jq '{stalled,start}'` on each wake,
-and read only that. While the user is away the watcher wakes you only for what can't wait: act on that as usual, but
-start no worker that a target would start. The rest comes with `morning`.
+What `stalled:` and `start` would say is in `software-factory sidebar` at any time. On each wake pipe it through
+`python3 -c 'import json, sys; now = json.load(sys.stdin); print(now["stalled"], now["start"])'`, and read only that.
+While the user is away the watcher wakes you only for what can't wait: act on that as usual, but start no worker that a
+target would start. The rest comes with `morning`.
 
 Never end a turn with only "still running": say what each worker is doing. A wake that changes nothing for the user gets
 one line that says so, without list or recap.
