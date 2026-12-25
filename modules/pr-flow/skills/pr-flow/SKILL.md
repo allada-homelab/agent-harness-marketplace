@@ -171,8 +171,9 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
    after a `timeout`), a run that
    was cancelled or failed counts as failed even if the PR lists no job of it, and a draft, a
    conflict (`DIRTY`) or `UNKNOWN` mergeability is never green.
-   When the go was for one commit (a reviewed or approved one), add `--head <sha>`:
-   a newer push then ends the watch unmerged.
+   When the go was for one commit (a reviewed or approved one), add `--head <sha>`, the
+   whole id. The go still holds once only the base was merged in or the same change was
+   rebased, as `sync` does; any other push ends the watch unmerged (exit 2): ask again.
    `--merge` binds to the exact green commit (`--match-head-commit`) and refuses
    (exit 2) if the head moved. A PR GitHub holds in a merge queue (or for
    auto-merge) after the merge call is waited on within `--timeout`. A `green` reached only because a wait timed out

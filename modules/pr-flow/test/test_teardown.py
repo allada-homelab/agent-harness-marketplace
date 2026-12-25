@@ -1173,6 +1173,71 @@ def test_teardown_discard_refuses_a_branch_in_the_middle_of_a_rebase(repo):
     assert r.returncode == 2 and "middle of a rebase" in r.stderr and "kept for" not in r.stdout and wt.exists()
 
 
+def changed_elsewhere(repo, tmp_path, steps):
+    """A PR of two commits whose branch then goes through `steps` in another clone, as with GitHub's Update branch or a
+    session elsewhere: this one has neither the base's new commits nor the PR's. Return (worktree, the PR's first head, its head now)."""
+    root, origin = repo
+    away = tmp_path / "away"
+
+    def put(where, line, text, *how):
+        """Commit the file `shared`, of 20 lines, with one of them changed."""
+        f = where / "shared"
+        lines = f.read_text().splitlines() if f.exists() else [str(n) for n in range(20)]
+        f.write_text("\n".join([*lines[:line], text, *lines[line + 1:]]) + "\n")
+        git("add", "shared", cwd=where)
+        git("commit", "-q", *(how or ("-m", text)), cwd=where)
+    put(root, 0, "first")
+    git("push", "-q", "origin", "main", cwd=root)
+    wt, _ = pushed_pr_branch(repo, "w", ["w.py"])
+    put(wt, 3, "of the PR")
+    git("push", "-q", "origin", "HEAD", cwd=wt)
+    git("clone", "-q", "-c", "user.email=t@example.com", "-c", "user.name=t", str(origin), str(away), cwd=tmp_path)
+    for n, step in enumerate(steps):
+        if step in ("merge", "rebase", "merge by hand", "conflict"):   # each after a commit on the base, far from the PR's line or on it
+            git("checkout", "-q", "main", cwd=away)
+            put(away, 3 if step == "conflict" else 15, f"of the base {n}")
+            git("push", "-q", "origin", "main", cwd=away)
+        if step == "another branch":
+            git("checkout", "-q", "-b", "other", "origin/main", cwd=away)
+            put(away, 9, "of the other")
+        git("checkout", "-q", "feat/w", cwd=away)
+        if how := {"merge": ["merge", "main"], "merge by hand": ["merge", "main"], "conflict": ["merge", "-X", "ours", "main"],
+                   "another branch": ["merge", "other"], "rebase": ["rebase", "main"], "drop": ["reset", "--hard", "HEAD~1"]}.get(step):
+            git(how[0], "-q", *how[1:], cwd=away)
+        if step in ("merge by hand", "amend"):
+            put(away, 3, "of somebody", "--amend", "--no-edit")
+        if step == "commit":
+            put(away, 9, "one more")
+    git("push", "-q", "--force", "origin", "feat/w", cwd=away)
+    return wt, git("rev-parse", "HEAD", cwd=wt), git("rev-parse", "HEAD", cwd=away)
+
+
+@pytest.mark.parametrize("steps, rc", [
+    (["merge"], 0), (["merge", "merge"], 0), (["rebase"], 0), (["merge", "rebase"], 0),
+    (["merge", "commit"], 2), (["merge by hand"], 2), (["rebase", "amend"], 2), (["conflict"], 2),
+    (["rebase", "drop"], 2), (["another branch"], 2)])
+def test_a_yes_for_a_commit_holds_only_while_the_base_is_all_that_came_in(repo, tmp_path, steps, rc):
+    wt, agreed, head = changed_elsewhere(repo, tmp_path, steps)
+    r = run("watch", "--merge", "--head", agreed[:9], cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS")], head=head)]})
+    assert r.returncode == rc and bool(merge_calls(wt)) == (rc == 0), r.stderr + r.stdout
+    if rc:
+        assert "something else changed" in r.stderr and "not merged" in r.stderr
+    else:
+        assert f"{head[:12]} makes the same change as the approved {agreed[:9]}" in r.stdout
+
+
+def test_a_yes_for_a_commit_that_is_not_here_needs_its_whole_id(repo, tmp_path):
+    # Rebased elsewhere, watched from a clone made since: only origin still has the commit, on no branch.
+    _, agreed, head = changed_elsewhere(repo, tmp_path, ["rebase"])
+    late = tmp_path / "late"
+    git("clone", "-q", "--no-local", str(repo[1]), str(late), cwd=tmp_path)   # a local clone copies every commit there is
+    replay = {"pr_view": [dict(pr(checks=[check("SUCCESS")], head=head), headRefName="feat/w")]}
+    r = run("watch", "7", "--merge", "--head", agreed[:9], cwd=late, replay=replay)
+    assert r.returncode == 2 and "whole id" in r.stderr and "not merged" in r.stderr and merge_calls(late) == [], r.stderr
+    r = run("watch", "7", "--merge", "--head", agreed, cwd=late, replay=replay)
+    assert last(r).startswith("pr-flow: watch merged"), r.stderr + r.stdout
+
+
 @pytest.mark.parametrize("approved, rc", [("head", 0), ("0123456789", 2)])
 def test_watch_merge_merges_only_the_named_commit(repo, approved, rc):
     wt, head = pushed_pr_branch(repo, "w", ["work"])

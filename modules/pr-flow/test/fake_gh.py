@@ -133,6 +133,7 @@ elif argv[0] == "api" and any("/compare/" in a for a in argv):
     known, branch = in_origin("cat-file", "-e", f"{commit}^{{commit}}").returncode == 0, f"refs/heads/{unquote(branch)}"
     reached = not known or in_origin("merge-base", "--is-ancestor", commit, branch).returncode == 0
     print({".status": "behind" if reached else "diverged",
+           ".merge_base_commit.sha": in_origin("merge-base", branch, commit).stdout.strip(),
            ".commits[].sha": in_origin("rev-list", f"{branch}..{commit}").stdout.strip()}[asked])
 elif argv[0] == "api" and "/branches/" in argv[1]:
     # required_checks / ruleset_checks: check names branch protection / a ruleset requires (post --jq).

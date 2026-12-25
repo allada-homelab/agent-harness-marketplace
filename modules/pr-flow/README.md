@@ -182,8 +182,12 @@ number or URL (`pr-flow watch 42`). On main without a PR named, it refuses and n
   since its branch was merged in, of which only the older ones land.
 - **Sync hints**: conflict and behind-base hints name the `pr-flow sync` command, with `--rebase` (and the
   user's go) on rebase-only repos and stacked branches.
-- **A named commit**: `--merge --head <sha>` merges only the commit that was reviewed or approved. When the open
-  PR is at another one, it exits 2 and merges nothing.
+- **A named commit**: `--merge --head <sha>` merges only the commit that was reviewed or approved, or a newer one
+  that makes the same change: only the base was merged in since, or the branch was rebased. `watch` merges what
+  the newer one has of the base into the named one, and git has to get the same files without a conflict. So a
+  conflict that somebody resolved is a new change, and a reworded message is not. With any other commit on the PR it
+  exits 2 and merges nothing, as it does when the two cannot be compared. A commit that this clone does not have is
+  fetched from origin, which takes its whole id.
 
 ## Sync
 

@@ -1508,6 +1508,17 @@ def three_way(root, base, ours, theirs):
     return tree, [name for name in files if name] or ["a moved or renamed directory"] * p.returncode
 
 
+def same_change(cwd, pr, base, agreed, head):
+    """Whether the commit `head` changes what `agreed` does and nothing else: `base` was merged in since, or it was rebased. It
+    is so when git, merging what `head` has of `base` into `agreed`, gets the very files of `head` and no conflict."""
+    for commit in (agreed, head):
+        if not commit_of(cwd, commit):   # pushed from elsewhere; GitHub also serves one that a force-push left behind
+            git("fetch", "-q", "origin", commit, cwd=cwd)
+    onto = compare(cwd, pr, base, head, ".merge_base_commit.sha").split()[0]
+    tree, conflicts = three_way(cwd, None, agreed, onto)
+    return not conflicts and tree == git("rev-parse", f"{head}^{{tree}}", cwd=cwd)
+
+
 def write_commit(root, tree, parents, message, env=None):
     sign = ["-S"] if git("config", "--type=bool", "--get", "commit.gpgsign", cwd=root, check=False) == "true" else []
     return git("commit-tree", *sign, tree, *(x for p in parents for x in ("-p", p)), "-F", "-", cwd=root, input=message + "\n",
@@ -2120,6 +2131,20 @@ def watch(a, events):
     def workflow_on(head, base):  # it fetches, so once per head rather than once per poll
         return ci_workflow(ctx, cwd, head, base)
 
+    @functools.cache
+    def agreed(head, base):   # it asks GitHub, so once per head too
+        """Whether the yes for the --head commit covers `head`."""
+        if head.startswith(a.head):
+            return True
+        try:
+            same = same_change(cwd, pr, base, a.head, head)
+        except (Fail, subprocess.TimeoutExpired) as e:
+            raise Fail(f"{pr['url']} is at {head[:12]}, which could not be compared with the approved {a.head} ({e}); not merged. "
+                       "Give --head the whole id of the commit, or run this again") from e
+        if same:
+            print(f"{head[:12]} makes the same change as the approved {a.head}, so the approval holds for it")
+        return same
+
     stale_since = None
     grace_expired = False
     required, required_read, unknown_polls = None, False, 0
@@ -2237,8 +2262,9 @@ def watch(a, events):
                 grace_expired = False
                 fail_since = None
             expected = pushed_head(cwd, ctx.branch) if pr.get("state") not in ("MERGED", "CLOSED") else None
-            if a.head and pr.get("state") == "OPEN" and not any(str(sha).startswith(a.head) for sha in (pr.get("headRefOid"), expected)):
-                raise Fail(f"{pr['url']} is at {str(pr.get('headRefOid'))[:12]}, not at the approved {a.head}; not merged")
+            if a.head and pr.get("state") == "OPEN" and not any(agreed(sha, base) for sha in (expected, pr["headRefOid"]) if sha):
+                raise Fail(f"{pr['url']} is at {pr['headRefOid'][:12]}, and something else changed since the approved {a.head} than "
+                           f"{base} coming in; not merged")
             stale = bool(expected) and pr.get("headRefOid") != expected
             if stale:
                 # Same grace window as an empty rollup: a head that never catches up (a PR whose
@@ -2961,7 +2987,8 @@ def main(argv=None):
     m.add_argument("--draft", action="store_true",
                    help="watch a draft PR's CI; reports ci-green-awaiting-review, never green, so it never merges")
     w.add_argument("--head", metavar="SHA", help="with --merge: merge only this commit, the one that was reviewed or approved; "
-                                                 "a newer push ends the watch unmerged")
+                                                 "it still counts when only the base came in since, by a merge or a rebase, and "
+                                                 "any other push ends the watch unmerged")
     w.add_argument("--into", metavar="BRANCH", help="with --merge: the branch the PR may merge into (default: the repo's default "
                                                     "branch); a PR that targets another one ends the watch unmerged")
     w.add_argument("--with", dest="with_prs", metavar="PR", action="append", default=[],
