@@ -1,5 +1,5 @@
-"""The user's yes to a list: which pull requests (PRs) their words name, what changed since they saw them, the commands
-that land the rest, and what they have to be asked first.
+"""The user's yes to a list: which pull requests (PRs) their words name, what changed since they saw them, the command
+that lands the rest, and what they have to be asked first.
 
 It lands nothing itself. A yes covers what the list showed and no more: not a deploy, not another PR that comes along,
 not a commit that is newer than the list. What it doesn't cover is asked, and whatever needs that PR waits with it."""
@@ -26,7 +26,7 @@ class Landing(NamedTuple):
     ref: str
     repo: str
     sha: str                 # the commit the list showed: pr-flow lands no other
-    after: tuple[str, ...]   # refs that must have landed before this one is tried
+    after: tuple[str, ...]   # URLs of those that must have landed before this one is tried
     at_work: str             # why somebody still seems to be at work on it, or ""
 
 
@@ -35,9 +35,11 @@ class Answer(NamedTuple):
     yes: list[str]                 # refs, as `deploy`
     deploy: list[str]
     lands: list[Landing]
+    joined: list[str]              # URLs of those that `joined` puts together
     asks: list[tuple[str, str]]    # (ref, what is asked)
     cannot: list[tuple[str, str]]  # (ref, why not)
     left: list[tuple[str, str]]    # (ref, why "the green ones" does not cover it)
+    number: int                    # of its note, for `software-factory land`
 
 
 def chosen(words, listed):
@@ -244,6 +246,25 @@ def still_open(known):
     return {url: pr for url, pr in known.items() if pr["state"] == "OPEN"}
 
 
+def joined(prs, now, its):
+    """Those of one repo's `prs` that land together: joined in one branch and checked once. `prs` is as a note has
+    them, lower ones first, and `now` what GitHub says of each. Not one whose newest commit is another than the agreed
+    one, and none where the repo takes no merge commits or a person clears each PR: nobody has cleared a joined one."""
+    there, fit = {url for url, pr in now.items() if pr["state"] == "MERGED"}, []
+    for one in prs:
+        pr = now[one["url"]]
+        aims = {pr["baseRepository"]["defaultBranchRef"]["name"], *(now[url]["headRefName"] for url in one["after"])}
+        if (pr["state"] == "OPEN" and pr["headRefOid"] == one["sha"] and pr["baseRefName"] in aims
+                and there.issuperset(one["after"])):
+            there.add(one["url"])
+            fit.append(one)
+    by_a_person = its["approved_by"] != "github" or its["person_checks"] or its["before_merge"]
+    if len(fit) < 2 or by_a_person or any(now[one["url"]]["reviewDecision"] for one in fit):
+        return []
+    repo = "/".join(fit[0]["url"].split("/")[3:5])
+    return fit if ship.read("repo", "view", repo, "--json", "mergeCommitAllowed")["mergeCommitAllowed"] else []
+
+
 def left_out(listed, known, green, now):
     """{url: why "the green ones" does not cover it}: what the list did not call green, though it needs nothing but the
     user, and what somebody has been at work on since."""
@@ -292,22 +313,35 @@ def read(words, but, deploy, said, now):
     name = {url: pr["ref"] for url, pr in listed.items()}
     others, sessions = list(check.open.values()), sets.sessions() if check.lands else {}
     lands = [Landing(url, name[url], known[url]["repo"], listed[url]["sha"],
-                     tuple(name[other] for other in check.lands[:place] if other in check.needs[url]),
+                     tuple(other for other in check.lands[:place] if other in check.needs[url]),
                      sets.at_work(known[url], others, sessions, now))
              for place, url in enumerate(check.lands)]
-    note({"at": now, "session": session, "list": shown["list"], "said": said,
-          "lands": [{"url": landing.url, "sha": landing.sha} for landing in lands],
-          "deploys": [url for url in check.lands if url in agreed],
-          "asked": [url for url in wanted if url in check.asks]})
-    return Answer(said, [name[url] for url in wanted], [name[url] for url in wanted if url in agreed], lands,
+    noted = [{"url": landing.url, "sha": landing.sha, "after": list(landing.after)} for landing in lands]
+    together = []
+    for repo in dict.fromkeys(landing.repo for landing in lands):
+        its = [one for one, landing in zip(noted, lands) if landing.repo == repo]
+        together += [one["url"] for one in joined(its, known, facts.of(repo, mine))]
+    number = note({"at": now, "session": session, "list": shown["list"], "said": said, "lands": noted,
+                   "deploys": [url for url in check.lands if url in agreed],
+                   "asked": [url for url in wanted if url in check.asks]})
+    return Answer(said, [name[url] for url in wanted], [name[url] for url in wanted if url in agreed], lands, together,
                   [(name[url], ask) for url in wanted for ask in check.asks.get(url, ())],
                   [(name[url], check.cannot[url]) for url in wanted if url in check.cannot],
-                  [(name[url], left[url]) for url in listed if url in left.keys() - out - one_by_one])
+                  [(name[url], left[url]) for url in listed if url in left.keys() - out - one_by_one], number)
+
+
+def notes():
+    return settings.state() / "yes.jsonl"
 
 
 def note(yes):
-    with open(settings.state() / "yes.jsonl", "a") as f:
-        f.write(json.dumps(yes) + "\n")
+    """Writes it down and returns its number: its line in the file, which only grows."""
+    with open(notes(), "ab+") as f:
+        f.write(json.dumps(yes).encode() + b"\n")
+        f.flush()
+        end = f.tell()   # another session may write right behind it
+        f.seek(0)
+        return f.read(end).count(b"\n")
 
 
 def by_reason(found):
@@ -322,21 +356,24 @@ def text(answer):
     said = " ".join(answer.said.split())
     deploy = f"; deploy {', '.join(answer.deploy)}" if answer.deploy else ""
     lines = [f'Understood: land {", ".join(answer.yes) or "nothing"}{deploy}.   Your words: "{said}"']
-    if answer.lands:
-        lines.append("Lands now, repos side by side, within a repo one after the other:")
-    else:
-        lines.append("Nothing lands now.")
+    lines.append("Lands now, repos side by side:" if answer.lands else "Nothing lands now.")
+    name = {landing.url: landing.ref for landing in answer.lands}
     for repo in dict.fromkeys(landing.repo for landing in answer.lands):
-        lines.append(f"  {repo}")
-        for landing in (one for one in answer.lands if one.repo == repo):
-            if landing.after:
-                lines.append(f"    once {words_for(landing.after)} {'have' if landing.after[1:] else 'has'} landed:")
-            if landing.at_work:
-                lines.append(f"    ({landing.at_work}; you named {landing.ref} all the same)")
-            lines.append(f"    pr-flow watch {landing.url} --merge --head {landing.sha}")
+        its = [landing for landing in answer.lands if landing.repo == repo]
+        together = [landing.ref for landing in its if landing.url in answer.joined]
+        steps = [f"{words_for(together)} joined, checked once"] if together else []
+        for landing in its:
+            if landing.ref not in together:
+                lower = [name[url] for url in landing.after]
+                once = f" once {words_for(lower)} {'have' if lower[1:] else 'has'} landed" if lower else ""
+                steps.append(landing.ref + once)
+        lines.append(f"  {repo}: {', then '.join(steps)}")
+        lines += [f"    ({one.ref}: {one.at_work}; you named it all the same)" for one in its if one.at_work]
     for heading, found in (("Asks you first:", answer.asks), ("Can't land now:", answer.cannot)):
         if found:
             lines += [heading, *(f"  {refs}  {why}" for why, refs in by_reason(found))]
     if answer.left:
         lines.append(f'Left out of "the green ones": {"; ".join(f"{refs} ({why})" for why, refs in by_reason(answer.left))}')
+    if answer.lands:
+        lines.append(f"software-factory land {answer.number}")
     return "\n".join(lines)

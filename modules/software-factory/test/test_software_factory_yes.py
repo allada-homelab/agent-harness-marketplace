@@ -37,7 +37,8 @@ RED = {"commits": check(conclusion="FAILURE")}
 @pytest.fixture
 def desk(load, world, monkeypatch, pr):
     """`put(section, pr, …)`: one more row on the list, as those PRs are now. `push(pr, …)`: commits that came after it.
-    `say("1-3", deploy=["2"])`: the answer, whose text is `d.text`."""
+    `say("1-3", deploy=["2"])`: the answer, whose text is `d.text`. The repos take merge
+    commits, unless the test has `gh` say something else first."""
     d = SimpleNamespace(pr=pr, state=world.state, settings=world.settings, github={}, rows=[], reads=[],
                         refused=load("ship").Fail)
 
@@ -66,12 +67,13 @@ def desk(load, world, monkeypatch, pr):
         (d.state / "lists").mkdir(parents=True, exist_ok=True)
         shown = {"list": 12, "at": world.now - 60, "session": session, "group": None, "rows": d.rows}
         (d.state / "lists/12.json").write_text(json.dumps(shown))
+        world.answers({"mergeCommitAllowed": True}, "repo view", "--json mergeCommitAllowed")
         yes = load("yes")
         answer = yes.read(list(what), list(but), list(deploy), said, world.now)
         d.text = yes.text(answer)
         return answer
 
-    d.put, d.push, d.say = put, push, say
+    d.put, d.push, d.say, d.gh = put, push, say, world.answers
     d.noted = lambda: [json.loads(line) for line in (d.state / "yes.jsonl").read_text().splitlines()]
     return d
 
@@ -292,12 +294,12 @@ def test_the_commits_are_counted_without_merges_of_the_default_branch_and_each_a
     "Merge branch 'main' of github.com:octocat/hello into feat/7",
     "Merge branch 'main' into feat/a-long-name-that-GitHub-cu…",
 ])
-def test_a_merge_of_the_default_branch_is_no_change_and_the_command_still_names_the_commit_that_was_seen(desk, title):
+def test_a_merge_of_the_default_branch_is_no_change_and_the_note_still_names_the_commit_that_was_seen(desk, title):
     p = three(desk)[0]
     seen = p["headRefOid"]
     desk.push(p, commit("b1" * 20, title))
     assert lands(desk.say("1")) == ["hello#7"]
-    assert f"pr-flow watch {url(7)} --merge --head {seen}\n" in desk.text + "\n"
+    assert desk.noted()[-1]["lands"] == [{"url": url(7), "sha": seen, "after": []}]
 
 
 @pytest.mark.parametrize("title", [
@@ -411,18 +413,27 @@ def test_the_ones_brought_along_go_first_and_the_upper_one_waits_for_them(desk):
     built_on(desk, upper, lower)
     desk.put("merge", upper, brings=["hello#7"])
     desk.put("merge", lower)
+    desk.gh({"mergeCommitAllowed": False}, "repo view octocat/hello")
     assert lands(desk.say("2-3")) == ["hello#7", "hello#8"]
-    assert f"""
-  octocat/hello
-    pr-flow watch {url(7)} --merge --head {lower["headRefOid"]}
-    once hello#7 has landed:
-    pr-flow watch {url(8)} --merge --head {upper["headRefOid"]}""" in desk.text
+    assert "\n  octocat/hello: hello#7, then hello#8 once hello#7 has landed\n" in desk.text
+    assert desk.noted()[-1]["lands"] == [{"url": url(7), "sha": lower["headRefOid"], "after": []},
+                                         {"url": url(8), "sha": upper["headRefOid"], "after": [url(7)]}]
 
 
 def test_each_of_a_chain_waits_for_all_below_it(desk):
     chain(desk)
-    assert [land.after for land in desk.say("1-3").lands] == [(), ("hello#1",), ("hello#1", "hello#2")]
-    assert f"    once hello#1 and hello#2 have landed:\n    pr-flow watch {url(3)} " in desk.text
+    desk.gh({"mergeCommitAllowed": False}, "repo view octocat/hello")
+    assert [land.after for land in desk.say("1-3").lands] == [(), (url(1),), (url(1), url(2))]
+    assert "then hello#3 once hello#1 and hello#2 have landed\n" in desk.text
+
+
+def test_what_builds_on_one_that_is_not_joined_is_not_joined_either(desk):
+    lower = chain(desk, 2)[0]
+    desk.push(lower, commit("b1" * 20, "Merge branch 'main' into feat/1"))
+    desk.put("merge", desk.pr(7))
+    desk.put("merge", desk.pr(8))
+    desk.say("1-4")
+    assert "  octocat/hello: hello#7 and hello#8 joined, checked once, then hello#1, then hello#2 once hello#1 has landed\n" in desk.text
 
 
 def test_nothing_lands_that_would_bring_along_one_that_cannot_land(desk):
@@ -500,7 +511,7 @@ def test_the_lower_one_goes_first_also_when_it_took_in_the_default_branch_since(
     """Then each has a commit the other lacks, so that by the commits alone each brings the other."""
     lower, upper = chain(desk, 2)
     desk.push(lower, commit("b1" * 20, "Merge branch 'main' into feat/1"))
-    assert [(land.ref, land.after) for land in desk.say("1-2").lands] == [("hello#1", ()), ("hello#2", ("hello#1",))]
+    assert [(land.ref, land.after) for land in desk.say("1-2").lands] == [("hello#1", ()), ("hello#2", (url(1),))]
 
 
 # --- the branch it aims at ---
@@ -514,8 +525,9 @@ def stacked(desk):
 
 def test_a_stacked_one_lands_after_the_one_below_it(desk):
     stacked(desk)
+    desk.gh({"mergeCommitAllowed": False}, "repo view octocat/hello")
     assert lands(desk.say("1-2")) == ["hello#7", "hello#8"]
-    assert f"    once hello#7 has landed:\n    pr-flow watch {url(8)} " in desk.text
+    assert "  octocat/hello: hello#7, then hello#8 once hello#7 has landed\n" in desk.text
 
 
 def test_a_stacked_one_alone_is_asked_about(desk):
@@ -587,7 +599,8 @@ def test_a_named_one_that_a_session_is_on_lands_and_the_text_says_so(desk, monke
     monkeypatch.setattr(load("sets"), "at_work", lambda pr, *_: 'session "garden" is on it' if pr["ref"] == "hello#8" else "")
     assert lands(desk.say("1-2")) == ["hello#7", "hello#8"]
     assert desk.text.count("garden") == 1
-    assert '    (session "garden" is on it; you named hello#8 all the same)\n    pr-flow watch' in desk.text
+    assert ('  octocat/hello: hello#7 and hello#8 joined, checked once\n'
+            '    (hello#8: session "garden" is on it; you named it all the same)\n') in desk.text
 
 
 # --- several in one row ---
@@ -644,19 +657,17 @@ def test_with_nothing_to_land_nothing_is_read(desk):
 
 
 def test_the_whole_text(desk):
-    first, second, third = three(desk)
+    three(desk)
     desk.put("merge", desk.pr(4, "octocat/blog", marker="the public blog"))
     desk.say("1-4", said="merge 1-3\nand  the blog")
-    assert desk.text == f"""\
+    assert desk.text == """\
 Understood: land hello#7, hello#8, notes#3, blog#4.   Your words: "merge 1-3 and the blog"
-Lands now, repos side by side, within a repo one after the other:
-  octocat/hello
-    pr-flow watch {url(7)} --merge --head {first["headRefOid"]}
-    pr-flow watch {url(8)} --merge --head {second["headRefOid"]}
-  octocat/notes
-    pr-flow watch {url(3, NOTES)} --merge --head {third["headRefOid"]}
+Lands now, repos side by side:
+  octocat/hello: hello#7 and hello#8 joined, checked once
+  octocat/notes: notes#3
 Asks you first:
-  blog#4  its merge deploys: the public blog. Say "deploy 4\""""
+  blog#4  its merge deploys: the public blog. Say "deploy 4"
+software-factory land 1"""
 
 
 def test_the_text_repeats_an_agreed_deploy_and_says_when_nothing_lands(desk):
@@ -670,6 +681,38 @@ def test_the_text_repeats_an_agreed_deploy_and_says_when_nothing_lands(desk):
     assert desk.text.startswith("Understood: land nothing.   ") and desk.text.endswith("\nNothing lands now.")
 
 
+def test_the_last_line_names_the_note_of_this_very_yes(desk):
+    three(desk)
+    for number in (1, 2, 3):
+        assert desk.say("1").number == number and desk.text.endswith(f"\nsoftware-factory land {number}")
+    assert len(desk.noted()) == 3
+
+
+@pytest.mark.parametrize("change", [
+    {}, {"settings": 'version = 1\n[repo."octocat/hello"]\nperson_checks = {"UI Review" = "accept the new screenshots"}\n'},
+    {"settings": 'version = 1\n[repo."octocat/hello"]\nbefore_merge = {when = "plan/", unless = "apply", say = "apply"}\n'},
+    {"pr": {"reviewDecision": "APPROVED"}}, {"methods": False}, {"pr": {"title": "a merge of main came in"}}],
+    ids=["joined", "a check is a person's", "a step before the merge", "approved", "no merge commits", "a newer commit"])
+def test_several_of_a_repo_are_joined_unless_each_needs_more_than_a_check(desk, change):
+    first = three(desk)[0]
+    first.update(change.get("pr", {}))
+    if "title" in change.get("pr", {}):
+        desk.push(first, commit("b1" * 20, "Merge branch 'main' into feat/7"))
+    desk.gh({"mergeCommitAllowed": change.get("methods", True)}, "repo view octocat/hello")
+    desk.settings(change.get("settings", "version = 1\n"))
+    assert lands(desk.say("1-2")) == ["hello#7", "hello#8"]
+    assert ("hello#7 and hello#8 joined, checked once" in desk.text) == (not change)
+    assert change == {} or "octocat/hello: hello#7, then hello#8\n" in desk.text
+
+
+def test_without_word_of_what_the_repo_allows_nothing_is_noted(desk):
+    three(desk)
+    desk.gh("", "repo view", err="HTTP 502", rc=1)
+    with pytest.raises(desk.refused, match="GitHub could not be read"):
+        desk.say("1-2")
+    assert not (desk.state / "yes.jsonl").exists()
+
+
 def test_every_yes_is_noted(desk):
     first, second, third = three(desk)
     desk.push(second, commit("b1" * 20))
@@ -678,7 +721,8 @@ def test_every_yes_is_noted(desk):
     desk.say("hello#8", said="and 8")
     assert desk.noted() == [
         {"at": 1798127000, "session": "here", "list": 12, "said": 'merge 1-3,\nand "deploy" 3',
-         "lands": [{"url": url(7), "sha": first["headRefOid"]}, {"url": url(3, NOTES), "sha": third["headRefOid"]}],
+         "lands": [{"url": url(7), "sha": first["headRefOid"], "after": []},
+                   {"url": url(3, NOTES), "sha": third["headRefOid"], "after": []}],
          "deploys": [url(3, NOTES)], "asked": [url(8)]},
         {"at": 1798127000, "session": "here", "list": 12, "said": "and 8",
          "lands": [], "deploys": [], "asked": [url(8)]}]

@@ -36,6 +36,8 @@ if args[:2] == ["api", "user"]:
 for arg in args:
     if m := re.fullmatch(r"/?(?:users|orgs)/([\w-]+)", arg):
         end({"login": m[1]}) if m[1] in OWNERS else end({"message": "Not Found"}, "gh: Not Found (HTTP 404)\n", 1)
+if args[:2] == ["repo", "view"]:
+    end({"mergeCommitAllowed": True})
 if args[:2] != ["api", "graphql"]:
     end(err="the fake gh does not know: " + asked, rc=97)
 
@@ -83,7 +85,7 @@ end([page] if "--slurp" in args else page)
 '''
 PR_FLOW = """#!/bin/sh
 echo "$@" >> "$0.log"
-[ "$1" = --help ] && echo "usage: pr-flow" || exit 97
+[ "$*" = "watch --help" ] && echo "usage: pr-flow watch [--into BRANCH]" || exit 97
 """
 WRITES = r"\bmutation\b|--method|-X |^pr (?!checks|view|diff|list)|^repo (?!view)"
 
@@ -105,7 +107,7 @@ def github(world, monkeypatch):
     yield holds
     assert not [question for question in world.asked() if re.search(WRITES, question)]
     log = world.gh.with_name("pr-flow.log")
-    assert not log.exists() or set(log.read_text().splitlines()) == {"--help"}
+    assert not log.exists() or set(log.read_text().splitlines()) == {"watch --help"}
 
 
 def ago(hours):
@@ -215,9 +217,18 @@ def cell(text, name):
 
 
 def lands(text):
-    """The names of those whose command is printed, in that order."""
-    command = r"^ +pr-flow watch https://github\.com/[\w-]+/([\w-]+)/pull/(\d+) --merge --head [0-9a-f]{40}$"
-    return [f"{repo}#{number}" for repo, number in re.findall(command, text, re.M)]
+    """The names of those that the last line lands, in that order."""
+    below = text.partition("Lands now, repos side by side:\n")[2].splitlines()
+    found = [name for line in takewhile(lambda line: line.startswith("  "), below) for step in line.split(", then ")
+             for name in re.findall(r"[\w-]+#\d+", step.partition(" once ")[0])]
+    assert bool(found) == bool(re.fullmatch(r"software-factory land \d+", text.splitlines()[-1]))
+    return found
+
+
+def noted(world):
+    """{link: the commit that may land} of the last yes."""
+    lines = (world.state / "yes.jsonl").read_text().splitlines()
+    return {one["url"]: one["sha"] for one in json.loads(lines[-1])["lands"]}
 
 
 def asks(text):
@@ -349,12 +360,13 @@ def test_company_groups_keep_work_and_home_apart(world, company):
 
 
 def test_company_yes_lands_the_named_rows_at_the_commits_the_list_showed(world, company):
-    commits = saved(listed(world)[1], "sha")
+    rows = listed(world)[1]
+    commits, links = saved(rows, "sha"), saved(rows, "url")
     text = agreed(world, "1-3", said="merge 1-3")
     assert re.match(r'Understood: land .+   Your words: "merge 1-3"\n', text)
     assert [name for name in lands(text) if name != "site#3"] == ["app#1", "app#10"] and "site#3" in lands(text)
-    assert [name for name in lands(text) if f"--head {commits[name]}\n" not in text] == []
-    assert "\n  example/app\n" in text and "\n  example/site\n" in text and not asks(text)
+    assert noted(world) == {links[name]: commits[name] for name in lands(text)}
+    assert "\n  example/app: app#1, then app#10\n" in text and "\n  example/site: site#3\n" in text and not asks(text)
 
 
 @pytest.mark.parametrize("name, why", [
@@ -391,7 +403,7 @@ def test_company_yes_still_counts_when_only_the_default_branch_came_in(world, co
     seen = saved(listed(world)[1], "sha")["app#1"]
     company(pull("example/app#1", **APPROVED, later=[("Octo Cat", "Merge branch 'main' into feat/1")]))
     text = agreed(world, "app#1")
-    assert lands(text) == ["app#1"] and f"--head {seen}\n" in text
+    assert lands(text) == ["app#1"] and list(noted(world).values()) == [seen]
 
 
 def test_company_settings_say_what_holds_for_a_repo_and_where_it_stands(world, company):
@@ -579,7 +591,7 @@ def test_home_yes_is_written_down(world, pile):
     kept = json.loads((world.state / "yes.jsonl").read_text())
     assert kept == {
         "at": kept["at"], "session": "here", "list": 1, "said": "the blog, live, and 7",
-        "lands": [{"url": links["blog#4"], "sha": commits["blog#4"]}], "deploys": [links["blog#4"]],
+        "lands": [{"url": links["blog#4"], "sha": commits["blog#4"], "after": []}], "deploys": [links["blog#4"]],
         "asked": [links["hello#10"]]}
 
 

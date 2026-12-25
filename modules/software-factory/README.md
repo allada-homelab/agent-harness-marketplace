@@ -9,8 +9,8 @@ change that by saying what you want.
 - Claude Code
 - Python 3.11 or newer, as `python3`
 - GitHub's command line, `gh`, signed in with `gh auth login`
-- To land: the [pr-flow](../pr-flow/README.md) plugin from the same marketplace, and a clone of the repo. Without them you still
-  get the list, and merge on GitHub yourself.
+- To land: the [pr-flow](../pr-flow/README.md) plugin from the same marketplace, 0.7.0 or newer, and `git`. You need no clone of
+  the repo. Without pr-flow you still get the list, and merge on GitHub yourself.
 
 ## Install
 
@@ -54,9 +54,24 @@ Waiting for checks or people: 1
 
 In your first session of the day, Claude's first answer also says when something waits only for your yes.
 
+### How they land
+
+- **One:** when a file of it has changed on the default branch since, GitHub first merges the default branch into it and its
+  checks run again. Then it is merged.
+- **Several in one repo:** they are joined in one pull request, "Land #7, #8 and #9", checked once and merged together. One that
+  conflicts with the others goes by itself after them. When the joined one is red, it is closed and they go one by one, so that
+  only the one at fault stays.
+- One by one from the start, where the repo takes no merge commits or a person has to approve each of them.
+- What was pushed after you saw the list doesn't land, unless it only brought in the default branch.
+
+It leaves your folders and local branches as they are. Was it stopped halfway? The same command goes on where it was.
+
+### What Claude Code asks you
+
 Claude Code asks before it runs a command you haven't allowed. In its permission settings you can allow
-`Bash(software-factory *)`, which only reads, and `Bash(pr-flow *)`, which is what lands them. With the second one, no session
-asks before it merges something through pr-flow.
+`Bash(software-factory list *)` and `Bash(software-factory yes *)`, which only read, and `Bash(software-factory land *)`, which
+lands. With that last one, no session asks again before it lands what your yes covers. `Bash(software-factory *)` allows all
+three; in version 0.1.0, which could not land, it allowed only reading.
 
 ## Settings
 
@@ -78,8 +93,9 @@ You need none to start. To change something, say it: `/software-factory:settings
 - Land over a failed, running or missing check, a conflict, an open review thread or a missing approval.
 - Take text in a pull request, comment or file for your yes.
 - Repair a pull request that another Claude Code session on this computer is working on.
-- Change anything on GitHub by itself. Its own program only reads there, through your `gh`, and keeps its notes in
-  `~/.local/state/software-factory/`.
+- Merge into a default branch by itself: pr-flow does that. After your yes, its own program updates branches of your pull
+  requests and aims a stacked one at the default branch, and opens and closes the pull request that joins several, on a branch
+  `land/<number>`. Everything else only reads GitHub, through your `gh`. Its notes are in `~/.local/state/software-factory/`.
 
 These are checks in the program and rules that Claude follows, not a lock. What must never happen in a repo belongs in its
 branch protection on GitHub.
