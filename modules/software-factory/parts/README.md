@@ -115,4 +115,5 @@ into the default branch; `at`, when, in seconds; `files`, its first 100 files. I
 
 `state` is the worst of what the change deploys: `failed` (its last deploy did), `waiting`, `unknown` (it deploys, but you can't see
 all of it run), `live`, or `none` (it deploys nothing). A live check can't ask for calls. When it can't read some of
-them, it leaves those out and says why in `error`, one line beside `live`: they stay as they were, and the user hears of it.
+them, it leaves those out and says why in `error` beside `live`, in one line or a list of them, one for each thing that
+is wrong: they stay as they were, and the user hears of each once.

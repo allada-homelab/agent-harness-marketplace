@@ -91,7 +91,7 @@ def cancelled(number, sha):
 @pytest.fixture
 def github(tmp_path):
     """`look(run(…), …, merged=[A])`: {number: (state, say)} of these PRs, and of those of another repo in `notes`.
-    `error(…)`: the error of such a look, or None. `slow`: how many seconds each question takes, on a clock of the
+    `error(…)`: the error of such a look, or None; beside its answers one line for each. `slow`: how many seconds each question takes, on a clock of the
     test. `keep`: what a look keeps, which the next one is told. `asked()`: what GitHub was asked since the last
     time."""
     (tmp_path / "gh").write_text(GH.replace("{python}", sys.executable))
@@ -121,8 +121,10 @@ def github(tmp_path):
         lines = log.read_text().splitlines() if log.exists() else []
         log.unlink(missing_ok=True)
         return [json.loads(line).replace("repos/octocat/hello/actions/", "") for line in lines]
-    return SimpleNamespace(look=look, error=lambda *runs, **more: says(*runs, **more).get("error"), keep=keep,
-                           asked=asked, path=tmp_path)
+    def error(*runs, **more):
+        said = says(*runs, **more)
+        return "\n".join(said["error"]) if "live" in said and "error" in said else said.get("error")
+    return SimpleNamespace(look=look, error=error, keep=keep, asked=asked, path=tmp_path)
 
 
 def states(said):
@@ -392,7 +394,7 @@ def test_what_was_mended_is_no_error_any_more(github):
 
 
 def test_a_wrong_step_is_told_for_each_repo(github):
-    first, second = github.error(notes=[C], settings={"step": "Prove it"}).split("; ")
+    first, second = github.error(notes=[C], settings={"step": "Prove it"}).splitlines()
     assert first.startswith("octocat/hello: none of its workflows have a step `Prove it`")
     assert second.startswith("octocat/notes: none of its workflows have a step `Prove it`")
 

@@ -168,7 +168,7 @@ def check(merged, now, step, keep):
         if not kept["wrong"]:
             kept["said"] = {pr["pr"]: its.get(pr["pr"]) or kept["said"].get(pr["pr"], UNREAD) for pr in by_repo[repo]}
             said |= kept["said"]
-    wrong = "; ".join(f"{repo}: {kept['wrong']}" for repo, kept in repos.items() if kept["wrong"])
+    wrong = [f"{repo}: {kept['wrong']}" for repo, kept in repos.items() if kept["wrong"]]
     return {"live": [{"pr": pr, "state": state, "say": say} for pr, (state, say) in said.items()],
             "keep": {"step": step, "prs": {pr: say for pr, (state, say) in said.items() if state == "live"},
                      "repos": repos}, **({"error": wrong} if wrong else {})}

@@ -333,12 +333,16 @@ def test_a_live_check_says_of_each_merged_pull_request_whether_it_runs(desk):
         "answers": []}
 
 
-def test_a_live_check_may_say_why_some_are_missing_beside_its_answers(desk):
+@pytest.mark.parametrize("error, errors", [
+    ("octocat/notes:\nno such repo", ["octocat/notes: no such repo"]),
+    (["octocat/notes:\nno such repo", "x" * 401, 5],
+     ["octocat/notes: no such repo", "x" * 400, "its live check names an error without words"])])
+def test_a_live_check_may_say_why_some_are_missing_beside_its_answers(desk, error, errors):
     folder, live = desk.write("runs", toml=LIVE), [{"pr": PULL, "state": "live", "say": "it runs"}]
-    (folder / "says.json").write_text(json.dumps({"live": live, "error": "octocat/notes:\nno such repo"}))
+    (folder / "says.json").write_text(json.dumps({"live": live, "error": error}))
     part, = desk.parts.active(desk.settings("runs"))
     answer = desk.parts.ask_live(part, [], {}, 0)
-    assert (answer["live"], answer["error"]) == (live, "octocat/notes: no such repo")
+    assert (answer["live"], answer["errors"]) == (live, errors)
 
 
 def test_an_error_of_a_reader_counts_alone(desk):
