@@ -1,0 +1,110 @@
+"""`software-factory check`: what the set-up has or lacks, a line each, `ok` or `!`. A `!` line also says what to do."""
+import json
+import os
+import platform
+import shutil
+import subprocess
+
+import cli
+import facts
+import my_prs
+import settings
+import ship
+
+LANDING = ("landing needs pr-flow, or merge on GitHub yourself. "
+           "To get it: `/plugin install pr-flow@agent-harness-marketplace`")
+OWNER = "repositories(first:1,ownerAffiliations:OWNER){totalCount} ... on Organization{viewerIsAMember}"
+
+
+def run(*cmd):
+    """(exit code, output, what it complained about in one line) of a program."""
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        return 1, "", f"{cmd[0]} timed out after 60 seconds"
+    return p.returncode, p.stdout, " ".join(p.stderr.split())
+
+
+def owners(patterns):
+    return sorted({p.split("/")[0] for p in patterns} - {"*"})
+
+
+def sign_in(names):
+    """Your login, and for each owner what GitHub shows you of it and what it said against it. Raises ship.Fail."""
+    gh = os.environ.get("SOFTWARE_FACTORY_GH", "gh")
+    if not shutil.which(gh):
+        raise ship.Fail(cli.GONE)
+    asks = " ".join(f"owner{i}:repositoryOwner(login:{json.dumps(name)}){{{OWNER}}}" for i, name in enumerate(names))
+    # The exit code is not read: gh also ends with 1 when GitHub refuses one owner and answers the rest.
+    _, out, complaint = run(gh, "api", "graphql", "-f", f"query=query{{viewer{{login}} {asks}}}")
+    try:
+        answer = json.loads(out)
+        login = answer["data"]["viewer"]["login"]
+    except (ValueError, KeyError, TypeError):
+        raise ship.Fail(f'GitHub did not say who you are, gh reports "{complaint}": run `gh auth login`, '
+                        "or try again later") from None
+    refused = {e["path"][0]: e["message"] for e in answer.get("errors", []) if e.get("path")}
+    return login, {name: (answer["data"][f"owner{i}"], refused.get(f"owner{i}")) for i, name in enumerate(names)}
+
+
+def pr_flow():
+    if not shutil.which("pr-flow"):
+        return False, f"pr-flow is not installed: {LANDING}"
+    code, _, complaint = run("pr-flow", "--help")
+    return (True, "pr-flow is there") if code == 0 else (False, f'pr-flow does not run, "{complaint}": {LANDING}')
+
+
+def files(mine):
+    """The settings files there are, then every mistake in them."""
+    folder = settings.folder()
+    there = [folder / name for name in settings.FILES if os.path.lexists(folder / name)]
+    found = [(True, f"settings file {path}") for path in there]
+    if not there:
+        found.append((True, f"no settings file in {folder}: none is needed"))
+    for mistake in (*mine.mistakes, *facts.mistakes(mine)):
+        found.append((False, f"{mistake.text}. `/software-factory:settings` helps to mend it"))
+    return found
+
+
+def count(mine, where, group=None):
+    """How many open pull requests of yours there are, read the way the list reads them."""
+    try:
+        n = len(my_prs.search(mine, group))
+    except ship.Fail as e:
+        return False, f"{where}: its pull requests could not be read. {e}"
+    return True, f"{where}: {n} open pull request{'' if n == 1 else 's'} of yours"
+
+
+def groups(mine, login, seen):
+    """Each group's pull requests, and its owners that you can't see: for those GitHub says "none", not "no access"."""
+    if not mine.groups:
+        return [count(mine, "no groups set, so every repo counts")]
+    found = []
+    for name, patterns in mine.groups.items():
+        on = name in (mine.on or mine.groups)   # with none that is on, the list shows every repo
+        fine, said = count(mine, f"group {name}", name)
+        found.append((fine, said if on else f"{said}, left off the list by [on] groups"))
+        for owner in owners(patterns):
+            shown, refusal = seen[owner]
+            if not shown or not shown["repositories"]["totalCount"]:
+                # No fault in a group that is off: one user.toml may serve computers with different sign-ins.
+                because = f" ({refusal})" if refusal else ""
+                found.append((not on, f"group {name}: GitHub shows {login} no repo of {owner}{because}, so none of its "
+                              "pull requests can be listed. To list them, sign in with an account that may see them "
+                              "(`gh auth login`), or correct the name under [groups]"))
+            elif shown.get("viewerIsAMember") is False:
+                found.append((True, f"group {name}: {login} is not a member of {owner} on GitHub, "
+                              "so its private repos may be missing here"))
+    return found
+
+
+def report():
+    """The text, and whether all is well."""
+    mine = settings.load()
+    try:
+        login, seen = sign_in(owners(p for patterns in mine.groups.values() for p in patterns))
+        gh, yours = (True, f"gh is signed in to GitHub as {login}"), groups(mine, login, seen)
+    except ship.Fail as e:
+        gh, yours = (False, str(e)), []
+    found = [(True, f"Python {platform.python_version()}"), gh, pr_flow(), *files(mine), *yours]
+    return "\n".join(("ok  " if fine else "!   ") + said for fine, said in found), all(fine for fine, _ in found)
