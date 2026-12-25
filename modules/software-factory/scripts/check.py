@@ -12,6 +12,7 @@ import my_prs
 import parts
 import settings
 import ship
+import store
 
 LANDING = ("landing needs pr-flow, or merge on GitHub yourself. "
            "To get it: `/plugin install pr-flow@agent-harness-marketplace`")
@@ -66,14 +67,27 @@ def pr_flow():
 
 
 def files(mine):
-    """The settings files there are and the parts that are on, then every mistake in them."""
+    """The settings files there are, the parts that are on and how the last read of each went, then every mistake."""
     folder = settings.folder()
     there = [folder / name for name in settings.FILES if os.path.lexists(folder / name)]
     found = [(True, f"settings file {path}") for path in there]
     if not there:
         found.append((True, f"no settings file in {folder}: none is needed"))
+    reads = store.load(store.READS()).get("parts", {})
     for part in parts.active(mine):   # one of the user's own takes the place of the plugin's part of that name
         found.append((True, f"part {part.name}{', your own' if folder in part.folder.parents else ''}: {part.folder}"))
+        its = reads.get(part.name, {})
+        if "error" in its:
+            found.append((False, f"part {part.name}: its last read failed. {its['error']}"))
+        elif its.get("said"):
+            found.append((True, f"part {part.name}, its last read: {its['said']}"))
+    every = settings.part_folders()
+    for file, heading, name, _ in mine.lines:
+        if heading == "[part.*]" and name not in every:
+            found.append((False, f"{file}: the lines under [part.{name}] do nothing, because there is no such part, only "
+                                 f"{', '.join(every)}. Correct the name, or take them out"))
+        elif heading == "[part.*]" and name not in mine.parts:
+            found.append((True, f"{file}: the lines under [part.{name}] wait until that part is on"))
     for mistake in (*mine.mistakes, *facts.mistakes(mine), *parts.wrong(mine)):
         found.append((False, f"{mistake.text}. `/software-factory:settings` helps to mend it"))
     return found

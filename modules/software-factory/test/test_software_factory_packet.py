@@ -281,8 +281,9 @@ def test_only_a_line_of_the_text_ties_the_ticket(draft):
 
 def test_the_line_that_the_tickets_part_wants(draft, load):
     draft.spec.write_text(SPEC.replace("EX-7", "octocat/hello#12"))
-    tickets = {"octocat/hello#12": {"closes": "Settles {key}"}}
-    load("store").save(load("store").ITEMS(), {"tickets": tickets, "done": []})
+    tickets = {"octocat/hello#12": {"part": "linear", "closes": "Settles {key}"}}
+    load("store").save(load("store").ITEMS(), {**load("items").BEFORE, "tickets": tickets})
+    draft.world.settings(account='version = 1\n[on]\nparts = ["linear"]\n')
     draft.pr["body"] = "Settles octocat/hello#12"
     assert draft.run()[0] == 0
 

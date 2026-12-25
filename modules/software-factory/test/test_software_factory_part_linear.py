@@ -26,14 +26,16 @@ NEXT = {"name": "Cycle 43", "endsAt": "2027-01-11T08:00:00.000Z", "isCurrent": N
 LAST = {"name": "Cycle 41", "endsAt": "2026-12-14T08:00:00.000Z", "isCurrent": None, "isNext": None}
 
 
-def ticket(key, kind="unstarted", word="Todo", labels=(), blocked_by=(), **fields):
+def ticket(key, kind="unstarted", word="Todo", labels=(), blocked_by=(), sub_tickets=(), **fields):
     """A ticket of the user's in this cycle, that nothing is said about."""
     return {"identifier": key, "title": f"Title of {key}", "url": f"https://linear.example/{key}", "status": word,
             "statusType": kind, "priority": "No priority", "dueDate": None, "assignee": OCTO, "creator": OCTO,
             "externalUserCreator": None, "cycle": THIS, "pullRequests": [], "comments": [],
             "labels": [{"id": f"id-{name}", "name": name} for name in labels], "relations": [
                 {"relationType": "blockedBy", "issue": {"identifier": other, "statusType": state}}
-                for other, state in blocked_by], **fields}
+                for other, state in blocked_by],
+            "subIssues": {"page": {"hasMore": False}, "items": [
+                {"identifier": other, "statusType": state} for other, state in sub_tickets]}, **fields}
 
 
 def comment(id_, ago, body="Take the second one.", author=OCTO, replies=()):
@@ -49,6 +51,8 @@ def chosen(value, select):
         return [chosen(v, select) for v in value]
     if select is True or value is None:
         return value
+    if "items" in value:
+        return {**value, "items": chosen(value["items"], select)}
     return {k: value[k] for k in ("id", "trashed") if k in value} | {
         k: chosen(value[k], s if s is True else s["select"]) for k, s in select.items()}
 
@@ -183,7 +187,8 @@ def test_an_item_with_all_there_is_to_say():
                   priority="High", dueDate="2026-12-31", creator=MONA, pullRequests=[{"id": "x", "url": pr}])
     assert one(Linear(full)) == {
         "key": "EX-12", "title": "Title of EX-12", "url": "https://linear.example/EX-12", "state": "started",
-        "word": "In Review", "by": {"name": "mona", "trusted": True}, "repo": "octocat/hello", "mine": True,
+        "word": "In Review", "by": {"name": "mona", "trusted": True, "user": False}, "repo": "octocat/hello",
+        "mine": True,
         "marks": ["groomed", "picked"], "needs": [{"key": "EX-9", "state": "started"}], "prs": [pr], "priority": 2,
         "due": "2026-12-31", "group": {"name": "Cycle 42", "ends": "2026-12-28", "when": "now"}}
 
@@ -205,7 +210,13 @@ def test_a_ticket_in_the_trash_is_dropped():
     assert one(Linear(ticket("EX-12", "started", "Doing", trashed=True)), known=["EX-12"])["state"] == "dropped"
 
 
-def test_only_what_blocks_a_ticket_must_land_first():
+def test_a_ticket_starts_after_its_sub_tickets():
+    t = ticket("EX-12", sub_tickets=[("EX-13", "completed"), ("EX-14", "backlog")])
+    assert one(Linear(t))["needs"] == [{"key": "EX-13", "state": "done", "sub": True},
+                                       {"key": "EX-14", "state": "open", "sub": True}]
+
+
+def test_of_the_tickets_related_to_it_only_what_blocks_a_ticket_must_land_first():
     kinds = {"EX-1": "completed", "EX-2": "backlog", "EX-3": "canceled", "EX-4": "paused"}
     t = ticket("EX-12", blocked_by=kinds.items())
     t["relations"] += [{"relationType": kind, "issue": {"identifier": "EX-5", "statusType": "started"}}
@@ -231,7 +242,7 @@ def test_whose_a_ticket_is():
       for role in ("owner", "admin", "user", "guest", "app")),
     ({"name": "hubot", "role": None}, "hubot", False), (None, "someone", False)])
 def test_who_is_trusted(who, name, trusted):
-    by = {"name": name, "trusted": trusted}
+    by = {"name": name, "trusted": trusted, "user": False}
     linear = Linear(ticket("EX-12", labels=[ASKS], creator=who, comments=[comment("c1", 0, author=who)]))
     out = read(linear)
     assert out["items"][0]["by"] == out["signals"][0]["by"] == by
@@ -239,7 +250,7 @@ def test_who_is_trusted(who, name, trusted):
 
 def test_a_ticket_from_outside_the_workspace_carries_the_name_of_who_wrote_it():
     got = one(Linear(ticket("EX-12", creator=None, externalUserCreator={"id": "x", "name": "lisa"})))
-    assert got["by"] == {"name": "lisa", "trusted": False}
+    assert got["by"] == {"name": "lisa", "trusted": False, "user": False}
 
 
 @pytest.mark.parametrize("key, cycle, when", [
@@ -261,8 +272,17 @@ def test_a_new_comment_on_a_ticket_that_asks_is_told():
         comment("old", 3 * DAY, replies=[comment("reply", MINUTE, "Yes,\n\ndo  " + "that " * 40, MONA)]),
         comment("ours", MINUTE, "**Factory brief** EX-12"), comment("status", MINUTE, "**Factory status**\n5 finish")]))
     assert said(linear, keep={"read": NOW - DAY}) == {"reply": {
-        "id": "reply", "kind": "words", "key": "EX-12", "by": {"name": "mona", "trusted": True}, "at": NOW - MINUTE,
-        "url": "https://linear.example/#reply", "text": ("Yes, do " + "that " * 40)[:160]}}
+        "id": "reply", "kind": "words", "key": "EX-12", "by": {"name": "mona", "trusted": True, "user": False},
+        "at": NOW - MINUTE, "url": "https://linear.example/#reply", "text": ("Yes, do " + "that " * 40)[:160]}}
+
+
+def test_the_user_is_known_by_their_account_not_by_their_name():
+    guest = {"id": "id-guest", "name": OCTO["name"], "role": "guest"}
+    talk = said(Linear(ticket("EX-12", labels=[ASKS], comments=[
+        comment("own", MINUTE), comment("brief", MINUTE, "**Factory brief** EX-12", guest)])))
+    assert {i: s["by"] for i, s in talk.items()} == {
+        "own": {"name": "octo", "trusted": True, "user": True},
+        "brief": {"name": "octo", "trusted": False, "user": False}}
 
 
 def test_comments_are_read_only_where_a_ticket_asks():

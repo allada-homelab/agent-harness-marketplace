@@ -56,7 +56,9 @@ def desk(load, world, monkeypatch, capsys):
     monkeypatch.setenv("PATH", f"{bin_}:/usr/bin:/bin")
     calls = {"claude.ai Example": ["ListIssues", "GetIssue"]}
     on = [SimpleNamespace(toml={"read": {"calls": calls}}), SimpleNamespace(toml={})]
-    monkeypatch.setitem(sys.modules, "parts", SimpleNamespace(active=lambda settings: on, wrong=lambda settings: []))
+    monkeypatch.setattr(load("parts"), "active", lambda settings: on)
+    monkeypatch.setattr(load("parts"), "wrong", lambda settings: [])
+    world.settings(user='version = 1\n[on]\nparts = ["linear"]\n')
     workers = load("workers")
     ship = load("ship")
     clone = world.tmp / "code" / "hello"
@@ -169,16 +171,17 @@ def test_a_key_is_quoted_in_the_first_commands(desk):
     assert "words build --repo octocat/hello --item 'EX-1;ls'\n" in desk.ran("--bg")[8]
 
 
-@pytest.mark.parametrize("key, tickets, claim, about", [
-    ("hello#7", {}, "'pr:hello#7'", "--pr https://github.com/octocat/hello/pull/7"),
-    ("octocat/hello#7", {}, "'pr:octocat/hello#7'", "--pr https://github.com/octocat/hello/pull/7"),
-    ("octocat/hello#12", {"octocat/hello#12": {}}, "'ticket:octocat/hello#12'", "--item 'octocat/hello#12'"),
-    ("hello#12", {"octocat/hello#12": {}}, "'ticket:octocat/hello#12'", "--item 'octocat/hello#12'"),
-    ("dark-mode", {}, "ticket:dark-mode", "--item dark-mode"),
+@pytest.mark.parametrize("key, listed, claim, about", [
+    ("hello#7", [], "'pr:hello#7'", "--pr https://github.com/octocat/hello/pull/7"),
+    ("octocat/hello#7", [], "'pr:octocat/hello#7'", "--pr https://github.com/octocat/hello/pull/7"),
+    ("octocat/hello#12", ["octocat/hello#12"], "'ticket:octocat/hello#12'", "--item 'octocat/hello#12'"),
+    ("hello#12", ["octocat/hello#12"], "'ticket:octocat/hello#12'", "--item 'octocat/hello#12'"),
+    ("dark-mode", [], "ticket:dark-mode", "--item dark-mode"),
 ])
-def test_an_item_a_pull_request_and_an_ask_have_each_their_claim_and_words(desk, key, tickets, claim, about):
+def test_an_item_a_pull_request_and_an_ask_have_each_their_claim_and_words(desk, load, key, listed, claim, about):
     desk.world.state.mkdir(exist_ok=True)
-    (desk.world.state / "items.json").write_text(json.dumps({"tickets": tickets, "done": []}))
+    (desk.world.state / "items.json").write_text(json.dumps(
+        {**load("items").BEFORE, "tickets": dict.fromkeys(listed, {"part": "linear"})}))
     assert desk.run("start", key, "Say hello", desk.brief)[0] == 0
     prompt = desk.ran("--bg")[8]
     assert f"lease {claim} acquire" in prompt and f"words build --repo octocat/hello {about}\n" in prompt

@@ -4,7 +4,8 @@ While a pause holds, the watcher says nothing about them, the sidebar folds them
 on them. Once its date has come, the user is asked to resume, extend or clear it, until they do.
 
 pauses.json holds {name: {"status": "paused", "until": <epoch seconds>, "note", "set": <when, in epoch seconds>}}. Only
-this file writes it. A name is one that names.py gives: `EX-12`, `hello#7`."""
+this file writes it. An item's name is its key. A PR's always has its owner, `octocat/hello#7`: what the lists show as
+`hello#7` today may need it tomorrow. `load` gives the names that they show now."""
 import argparse
 import time
 from datetime import datetime
@@ -18,6 +19,26 @@ DAY = 24 * 3600
 MOST = 90 * DAY   # a pause without an end would be forgotten
 
 
+def kept(repos):
+    """What pauses.json holds. Older files have a PR without its owner: it stands for that number in each of `repos`
+    that has the name."""
+    out = {}
+    for name, pause in store.load(store.PAUSES()).items():
+        short, _, number = name.partition("#")
+        own = [f"{repo}#{number}" for repo in repos if number and repo.partition("/")[2] == short]
+        out |= dict.fromkeys(own or [name], pause)
+    return out
+
+
+def load(known, repos):
+    """{name: its pause}, each name as the lists show it now. `known`: the items; `repos`: those of the listed PRs."""
+    return {shown(name, known, repos): pause for name, pause in kept(repos).items()}
+
+
+def shown(name, known, repos):
+    return next(iter(names.find(name, known, repos)), name)
+
+
 def active(pauses, now):
     """The names whose pause has not ended."""
     return {name for name, pause in pauses.items() if pause["until"] > now}
@@ -28,16 +49,15 @@ def ends(until):
     return datetime.fromtimestamp(until).strftime("%m-%d")
 
 
-def named(words, pauses):
-    """The items and PRs that the user's words name, as the lists write them."""
-    repos = {names.PULL.match(pr["url"])[1] for pr in store.load(store.WATCH()).values()}
-    # Also what is paused: a pause must still end when its item is on no list any more.
-    known = {**items.known(), **pauses}
-    found = {word: names.find(word, known, repos) for word in words}
+def named(words, lists, repos):
+    """What pauses.json calls each item and PR that the user's words name. `lists`: {a name that they may use: that}."""
+    own = {name.lower(): kept_as for name, kept_as in lists.items()}   # GitHub's links work in any capitals
+    found = {word: names.find(word, lists, repos) for word in words}
     for word, its in found.items():
-        if not its:
-            raise ship.Fail(f"{word!r} is no item on your lists, and no pull request, which is written like hello#7")
-    return [name for its in found.values() for name in its]
+        if not its or any(name.lower() not in own for name in its):
+            raise ship.Fail(f"{word!r} is no item on your lists, and none of your open pull requests, which are "
+                            "written like hello#7")
+    return [own[name.lower()] for its in found.values() for name in its]
 
 
 def day(text):
@@ -57,19 +77,24 @@ def main(argv):
     a = p.parse_args(argv)
     if bool(a.names) != (a.clear or a.days is not None or a.until is not None):
         p.error("a name goes with --days, --until or --clear, and each of those with a name")
-    pauses, now = store.load(store.PAUSES()), time.time()
+    now, known, prs = time.time(), items.known(), store.load(store.WATCH())
+    repos = {names.PULL.match(pr["url"])[1] for pr in prs.values()}
+    pauses = kept(repos)
+    # Also what is paused: a pause must still end when its item is on no list any more.
+    lists = {**{shown(name, known, repos): name for name in pauses}, **{key: key for key in known},
+             **{name: names.full(pr["url"]) for name, pr in prs.items()}}
     if a.clear:
-        for name in named(a.names, pauses):
+        for name in named(a.names, lists, repos):
             pauses.pop(name, None)
     elif a.names:
         until = a.until.timestamp() if a.until else now + a.days * DAY
         if not now < until <= now + MOST:
             raise ship.Fail("a pause has to end in the future and at most 90 days from now")
-        for name in named(a.names, pauses):
+        for name in named(a.names, lists, repos):
             pauses[name] = {"status": "paused", "until": round(until), "note": a.note, "set": round(now)}
     if a.names:
         store.save(store.PAUSES(), pauses)
-    for name, pause in sorted(pauses.items()):
+    for name, pause in sorted(load(known, repos).items()):
         state = "active" if pause["until"] > now else "OVER: resume, extend or clear it"
         print(f"{name} {pause['status']} until {ends(pause['until'])} ({state})"
               f"{': ' + pause['note'] if pause['note'] else ''}")

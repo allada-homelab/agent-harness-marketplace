@@ -66,6 +66,7 @@ def desk(load, world, pr, monkeypatch, capsys):
     `then`: {seconds of waiting: what happens then}."""
     monkeypatch.setenv("TZ", "UTC")
     time.tzset()
+    world.settings(account='version = 1\n[on]\nparts = ["linear"]\n')
     before = signal.getsignal(signal.SIGUSR1)
     scripts = SimpleNamespace(**{name: load(name) for name in (
         "watch", "my_prs", "store", "items", "reads", "review_queue", "live", "sidebar", "workers", "ship", "quiet")})
@@ -160,7 +161,7 @@ def desk(load, world, pr, monkeypatch, capsys):
 
     def listed(**items):
         s.store.save(s.store.ITEMS(), {**s.items.BEFORE, "tickets": {
-            key.replace("_", "-"): {"blocked_by": [], **item} for key, item in items.items()}})
+            key.replace("_", "-"): {"part": "linear", "blocked_by": [], **item} for key, item in items.items()}})
     d.typed, d.user, d.paused, d.listed = typed, user, paused, listed
     yield d
     signal.signal(signal.SIGUSR1, before)
@@ -450,8 +451,17 @@ def test_a_pause_hushes_a_pull_request_by_its_name_or_its_item(desk):
     desk.open = [desk.pr(7, body="Part of EX-12", **RUNS), desk.pr(8, **RUNS)]
     desk.look()
     desk.open = [desk.pr(7, body="Part of EX-12", **RED), desk.pr(8, **RED)]
-    desk.paused(**{"EX-12": NOW + HOUR, "hello_8": NOW + HOUR})
+    desk.paused(**{"EX-12": NOW + HOUR, "octocat/hello_8": NOW + HOUR})
     assert desk.look("--once") == LOOK
+
+
+def test_a_pause_hushes_on_when_a_second_repo_of_that_name_joins(desk):
+    desk.look()
+    desk.open.append(desk.pr(3, "mona/hello", **DRAFT))
+    desk.look()
+    desk.paused(hello_7=NOW + HOUR)
+    desk.open[0] = desk.pr(7, **RED)
+    assert desk.look("--once") == ["nothing new (3 open PRs)"]
 
 
 def test_a_pause_that_is_over_hushes_nothing_and_is_asked_about(desk):

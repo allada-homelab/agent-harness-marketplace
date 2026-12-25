@@ -468,7 +468,7 @@ def current(now, state=None):
     # The repos that a PR without an owner in its name can be in.
     links = names.PULL.findall("\n".join([text, *(said for _, said, _ in sessions), *(queue["prs"] if queue else ())]))
     where = {*repos, *(repo for repo, _ in links), *(repo for repo in mine.patterns() if "*" not in repo)}
-    paused_all = store.load(store.PAUSES())
+    paused_all = pauses.load(known, repos)
     active = pauses.active(paused_all, now)
     order = focus_order(text, known, repos)
     ready, asks, stalled, agents, waiting = [], [], [], [], []   # asks: (rank, order index or None, row)
@@ -575,9 +575,11 @@ def current(now, state=None):
         return x if x and (x in covered if is_pull(x) else x not in finished) else ""
 
     def blockers(name, refs):
-        """What is open and blocks a row (as `called`) or a name: what user.md says, then what the items `refs` need."""
-        by = [*blocked_by.get(name, []), *(need for ref in sorted(refs) if ref in tickets
-                                          for need in tickets[ref]["blocked_by"])]
+        """What is open and blocks a row (as `called`) or a name: what user.md says, then what the items `refs` need.
+        Sub-items hold back the start of an item, so they don't count with one of its PRs among `refs`."""
+        its = [tickets[ref] for ref in sorted(refs) if ref in tickets]
+        subs = {need["key"] for t in its for need in t["needs"] if need.get("sub")} if any(map(is_pull, refs)) else ()
+        by = [*blocked_by.get(name, []), *(need for t in its for need in t["blocked_by"] if need not in subs)]
         return [x for x in dict.fromkeys(by) if x not in refs and not (x in tickets and tickets[x]["done"])]
 
     def item_key(one):
@@ -854,7 +856,7 @@ def current(now, state=None):
         """Whether a worker takes this row by itself. The row of an item that has a PR has the PR's key."""
         rec = tickets.get(r["key"])
         return bool(rec and r.get("tags") == START_TAGS[kind] and rec["state"] == "open" and rec["trusted"]
-                    and rec["mine"] is not False and r["key"] not in taken
+                    and rec["mine"] is not False and mine.lists(rec["repo"]) and r["key"] not in taken
                     and not (settings.about(rec["repo"], unread) if rec["repo"] else unread))
 
     hushed, start = quiet.since(now, quiet.last_prompt()), {}

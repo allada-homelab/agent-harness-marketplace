@@ -395,12 +395,12 @@ def watch(argv, once, parent, same):
             report([], old)
 
         before, after = old or {}, new or {}
-        paused = store.load(store.PAUSES())
-        aside = pauses.active(paused, now)
         # One that was opened and is gone again may stand only in the look before: at night nobody was told of it yet.
         missing = {url: row for url, row in {**seen, **before}.items() if url not in after}
         gone = left(missing, seen)
         every = {*gone, *after}
+        paused = pauses.load(items.known(), {names.PULL.match(url)[1] for url in every})
+        aside = pauses.active(paused, now)
         pending, untold = {}, set()   # `untold`: whose change waits for the end of a pause or for the digest
         for url in sorted(every, key=in_order):
             name = name_of(url, every)

@@ -39,7 +39,7 @@ def pr(n, its=(), say=RED, since=0, repo="octocat/hello", **more):
 def item(**more):
     """A record of items.json: open, theirs, not groomed."""
     return {"title": "t", "url": None, "part": "my-list", "repo": None, "due": None, "priority": 0, "groomed": False, "picked": False,
-            "needs_input": False, "blocked_by": [], "cycle": "now", "mine": True, "trusted": True, "state": "open",
+            "needs_input": False, "needs": [], "blocked_by": [], "cycle": "now", "mine": True, "trusted": True, "state": "open",
             "status": "Todo", "done": False, "landed": False, "prs": [], **more}
 
 
@@ -62,9 +62,10 @@ class Board:
         self.people()
         self.prs()
 
-    def settings(self, parts=(), more=""):
+    def settings(self, parts=("my-list",), more=""):
         self.world.settings(user=f"version = 1\n{more}\n[on]\nparts = {json.dumps(parts)}\n")
-        for name, gives in {"my-list": '["items"]', "my-chat": '["reviews"]', "their-chat": '["reviews"]'}.items():
+        for name, gives in {"my-list": '["items"]', "other-list": '["items"]', "my-chat": '["reviews"]',
+                            "their-chat": '["reviews"]'}.items():
             folder = self.world.config / "parts" / name
             folder.mkdir(parents=True, exist_ok=True)
             (folder / "part.toml").write_text(
@@ -368,6 +369,7 @@ def test_a_watcher_that_stopped_comes_first(busy):
 
 
 def test_no_files_at_all_is_only_the_watchers_row(board):
+    board.settings(parts=[])
     board.store.WATCH().unlink()
     watcher = {"key": "PR watcher", "title": "", "what": "has not run: no PR rows", "why": "", "age": "", "url": ""}
     assert board() == {
@@ -554,6 +556,14 @@ def test_a_wait_without_another_row_is_a_row(day):
     assert keys(out["waiting"]) == ["EX-47"]
 
 
+@pytest.mark.parametrize("name, more", [("hello#7", {}),
+                                        ("octocat/hello#7", {"mona/hello#3": pr(3, repo="mona/hello")})])
+def test_a_paused_pr_stays_folded_when_a_second_repo_of_its_name_joins(board, name, more):
+    board.pauses(**{"octocat/hello#7": (DAY, "")})
+    board.rows({name: pr(7), **more})
+    assert [keys(fold["rows"]) for fold in board()["folds"]] == [[name]]
+
+
 def test_the_folds_hold_only_low_and_paused_work(day):
     out = day()
     low = fold(out, "low")
@@ -667,6 +677,7 @@ def test_old_reads_give_no_tags_but_the_users_own(tags):
 
 
 def test_one_part_that_is_not_read_any_more_costs_only_its_items(tags):
+    tags.settings(parts=["my-list", "other-list"])
     records = {**tags.records, "EX_13": picked(part="other-list"), "EX_20": item(part="other-list")}
     tags.items(suggested=["EX-20", "EX-21"], **records)
     tags.store.save(tags.store.READS(), {"parts": {"other-list": {"read": NOW - 3 * HOUR}, "my-list": {"read": NOW}}})
@@ -678,7 +689,6 @@ def test_one_part_that_is_not_read_any_more_costs_only_its_items(tags):
 
 def test_before_the_first_read_the_tags_are_missing_only_where_a_list_is_on(tags):
     tags.store.ITEMS().unlink()
-    assert "tagsNote" not in tags()
     tags.settings(parts=["my-chat"])
     assert "tagsNote" not in tags()
     tags.settings(parts=["my-list"])
@@ -862,6 +872,16 @@ def test_a_claim_that_ran_out_a_day_ago_is_history(board):
     board.items(EX_1=item())
     board.people([lease("ticket:EX-1", "factory: 1 groom", "gone", 2 * DAY, -DAY)])
     assert board()["stalled"] == []
+
+
+def test_open_sub_items_hold_back_the_start_of_an_item_but_not_its_draft(board):
+    open_sub = {"needs": [{"key": "EX-9", "state": "open", "sub": True}], "blocked_by": ["EX-9"]}
+    board.items(EX_1=picked(**open_sub), EX_2=picked(**open_sub))
+    board.prs(hello_7=pr(7, "EX-1", DRAFT))
+    board.user("## Focus order\n\n- EX-1 the ramp\n- EX-2 the export\n")
+    out = board()
+    assert keys(out["focus"]) == ["hello#7"]
+    assert get(out["next"], "EX-2")["tags"] == ["blocked"]
 
 
 def test_a_blocked_items_draft_is_no_ask_but_its_items_one_row(board):
@@ -1201,6 +1221,14 @@ def test_nothing_starts_by_itself_where_a_line_of_the_settings_cannot_be_read(pl
     out = places()
     assert keys(out["start"]["build"]) == starts
     assert out["focus"][0]["key"] == "settings" and "nothing starts by itself" in out["focus"][0]["what"]
+
+
+def test_no_worker_starts_by_itself_on_an_item_of_a_group_that_is_off(places):
+    places.items(**{**ELIGIBLE, "EX_11": picked(repo="octocat/hello")})
+    places.settings(more='[groups]\nhome = ["mona/*"]\nwork = ["octocat/*"]')
+    assert keys(places()["start"]["build"]) == ["EX-11"]
+    places.world.settings(account='version = 1\n[on]\ngroups = ["home"]\n')
+    assert places()["start"]["build"] == []
 
 
 def test_an_item_that_nobody_is_assigned_to_may_start(places):

@@ -9,7 +9,8 @@
 A check mark on a message counts for nothing here: who approved what is read on GitHub.
 
 The first calls ask who the user is in Slack and what the channel holds since the last read, or since the previous
-weekday when that is earlier; at first, and at most, for LOOKBACK. The next ones read the thread of each such message.
+weekday when that is earlier; at first, and at most, for LOOKBACK. It is read from its newest message back, PAGES pages
+at most: what is older in a busier channel is left out, and said. The next calls read the thread of each such message.
 `keep` is {"read": <when>, "requests": {<ts of a message>: [<each pull request it links>]}}: a request stays while its
 pull request is open, however old the message is. A `ts` is Slack's id of a message in its channel, and its time."""
 import json
@@ -20,6 +21,7 @@ from typing import NamedTuple
 
 SERVER = "claude.ai Slack"
 LOOKBACK = 14 * 86400       # how far back the channel is read at most, and a request is kept with no open pull request
+PAGES = 10                  # of 100 messages, one after the other: the core stops a read after 12 rounds
 OVERLAP = 600               # a message posted while the last read's pages were read
 GONE = "thread_not_found"   # Slack's error for the thread of a message that was deleted
 PR_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+")
@@ -117,12 +119,13 @@ def asked(ask):
 def calls(ask):
     """Every call that the answers so far ask for, made or not."""
     place = {"channel_id": ask["settings"]["channel"], "response_format": "detailed"}
-    window = {**place, "oldest": str(start(ask)), "limit": 100}
+    # Without `latest`, Slack gives the oldest page first.
+    window = {**place, "oldest": str(start(ask)), "latest": str(ask["now"]), "limit": 100}
     pages = made(ask, "slack_read_channel")
     cursors = [m[1] for page in pages if (m := CURSOR.search(page["pagination_info"]))]
     out = [call("slack_read_user_profile", response_format="concise"), call("slack_read_channel", **window),
-           *(call("slack_read_channel", **window, cursor=c) for c in cursors)]
-    if len(pages) > len(cursors):   # the last page has no cursor
+           *(call("slack_read_channel", **window, cursor=c) for c in cursors[:PAGES - 1])]
+    if len(pages) == PAGES or len(pages) > len(cursors):   # the last page has no cursor
         out += [call("slack_read_thread", **place, message_ts=ts, limit=1000)
                 for ts, prs in asked(ask).items() if is_open(prs, ask)]
     return out
@@ -134,7 +137,8 @@ def finished(ask):
 
     def signal(kind, name, m, prs, ts):
         return {"id": name, "kind": kind, "prs": prs, "text": " ".join(m.text.split())[:160], "at": int(float(m.ts)),
-                "by": {"name": m.name, "trusted": m.mail == me},   # Slack can't say who else may push to a repo
+                # Slack can't say who else may push to a repo.
+                "by": {"name": m.name, "trusted": m.mail == me, "user": m.mail == me},
                 "about": {"channel": place, "ts": ts}}
 
     for ts, prs in asked(ask).items():
@@ -152,7 +156,10 @@ def finished(ask):
         for pr in m.prs if float(m.ts) > after else ():
             posted.setdefault(pr, {"pr": pr, "at": int(float(m.ts)), "about": {"channel": place, "ts": m.ts}})
     kinds = [s["kind"] for s in signals]
-    missed = f", nothing read from {day(read)} to {day(start(ask))}" if 0 < read < start(ask) else ""
+    first, last_page = start(ask), made(ask, "slack_read_channel")[-1]
+    gap = read if 0 < read < first else first
+    until = float(channel(ask)[0].ts) if CURSOR.search(last_page["pagination_info"]) else first
+    missed = f", nothing read from {day(gap)} to {day(until)}" if gap < until else ""
     return {"signals": signals, "reviews": [*posted.values()], "whole": not missed,
             "keep": {"read": now, "requests": requests},
             "said": f"your requests for review: {kinds.count('asked')}, replies to them: {kinds.count('words')}, "

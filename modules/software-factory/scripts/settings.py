@@ -50,6 +50,11 @@ class Settings:
         names = [group] if group else self.on
         return tuple(dict.fromkeys(repo for name in names for repo in self.groups[name]))
 
+    def lists(self, repo):
+        """Whether the repo is in a group that is on. None, for an item that names no repo, is in none that is off."""
+        listed = self.patterns()
+        return not (repo and listed) or fits(repo, listed)
+
     def off(self, repo):
         """The steps that are left out for a repo. One of its groups that says so is enough."""
         out = {step for name, steps in self.steps.items() if fits(repo, self.groups.get(name, ())) for step in steps}

@@ -17,7 +17,8 @@ def desk(load, world, monkeypatch, capsys):
     time.tzset()
     pauses, items, store, ship = load("pauses"), load("items"), load("store"), load("ship")
     monkeypatch.setattr(pauses, "time", SimpleNamespace(time=lambda: world.now))
-    store.save(store.ITEMS(), {**items.BEFORE, "tickets": {"EX-1": {}, "EX-2": {}}})
+    world.settings(user='version = 1\n[on]\nparts = ["linear"]\n')
+    store.save(store.ITEMS(), {**items.BEFORE, "tickets": {key: {"part": "linear"} for key in ("EX-1", "EX-2")}})
     store.save(store.WATCH(), {name: {"url": f"https://github.com/octocat/{name.replace('#', '/pull/')}"}
                                for name in ("hello#7", "notes#9")})
 
@@ -31,9 +32,14 @@ def desk(load, world, monkeypatch, capsys):
             return [], capsys.readouterr().err
         return capsys.readouterr().out.splitlines(), wrong
 
+    def opened(repo, number):
+        """A PR of the user's in another repo of the same name, so all of them are listed with their owners."""
+        prs = {"octocat/" + name: pr for name, pr in store.load(store.WATCH()).items()}
+        store.save(store.WATCH(), {**prs, f"{repo}#{number}": {"url": f"https://github.com/{repo}/pull/{number}"}})
+
     def saved():
         return store.load(store.PAUSES())
-    yield SimpleNamespace(run=run, saved=saved, pauses=pauses, store=store, now=world.now)
+    yield SimpleNamespace(run=run, saved=saved, opened=opened, pauses=pauses, store=store, now=world.now)
     monkeypatch.undo()
     time.tzset()
 
@@ -51,7 +57,11 @@ def desk(load, world, monkeypatch, capsys):
     (["EX-1", "--days", "0"], "in the future"),
     (["EX-1", "--until", "2026-12-24"], "in the future"),
     (["ex-1", "--days", "7"], "'ex-1' is no item on your lists"),
-    (["#7", "--days", "7"], "'#7' is no item on your lists, and no pull request, which is written like hello#7"),
+    (["#7", "--days", "7"], "'#7' is no item on your lists, and none of your open pull requests"),
+    (["helo#7", "--days", "7"], "which are written like hello#7"),
+    (["hello#8", "--days", "7"], "'hello#8' is no item"),
+    (["https://github.com/mona/hello/pull/7", "--days", "7"], "none of your open pull requests"),
+    (["hello#7 hello#8", "--days", "7"], "'hello#7 hello#8' is no item"),
     (["EX-1", "EX-77", "--days", "7"], "'EX-77' is no item"),
 ])
 def test_a_pause_that_is_refused_writes_nothing(desk, argv, says):
@@ -96,14 +106,27 @@ def test_a_pause_can_be_cleared_when_its_item_is_on_no_list_any_more(desk):
     assert desk.run("EX-1", "--clear") == (["nothing is paused"], "")
 
 
-def test_a_pull_request_is_paused_under_the_name_the_lists_show(desk):
-    desk.run("https://github.com/octocat/hello/pull/7", "octocat/notes#9", "--days", "7")
-    assert [*desk.saved()] == ["hello#7", "notes#9"]
-    prs = desk.store.load(desk.store.WATCH())
-    prs["mona/hello#3"] = {"url": "https://github.com/mona/hello/pull/3"}
-    desk.store.save(desk.store.WATCH(), prs)
-    desk.run("https://github.com/mona/hello/pull/3", "--days", "7")
-    assert "mona/hello#3" in desk.saved(), "its owner, because two of these repos are called hello"
+@pytest.mark.parametrize("word", ["hello#7", "Hello#7", "octocat/hello#7", "https://github.com/OctoCat/Hello/pull/7"])
+def test_a_pull_request_is_kept_with_its_owner_however_it_is_written(desk, word):
+    assert desk.run(word, "--days", "7")[0] == ["hello#7 paused until 12-31 (active)"]
+    assert [*desk.saved()] == ["octocat/hello#7"]
+
+
+def test_a_pause_holds_when_a_second_repo_of_that_name_joins_the_lists(desk):
+    desk.run("hello#7", "--days", "7")
+    desk.opened("mona/hello", 3)
+    assert desk.run()[0] == ["octocat/hello#7 paused until 12-31 (active)"]
+    assert desk.run("octocat/hello#7", "--clear")[0] == ["nothing is paused"]
+
+
+def test_a_pause_from_before_owners_were_kept_still_counts(desk):
+    old = {"status": "paused", "until": desk.now + DAY, "note": "", "set": 1}
+    desk.store.save(desk.store.PAUSES(), {"hello#7": old, "gone#1": old})
+    desk.opened("mona/hello", 3)
+    assert desk.pauses.load({}, {"octocat/hello", "mona/hello"}) == dict.fromkeys(
+        ("octocat/hello#7", "mona/hello#7", "gone#1"), old)
+    desk.run("octocat/hello#7", "mona/hello#7", "gone#1", "--clear")
+    assert desk.saved() == {}
 
 
 @pytest.mark.parametrize("first, second", [("pauses", "items"), ("items", "pauses")])

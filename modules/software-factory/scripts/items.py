@@ -15,9 +15,10 @@ to propose for "next up", and when to ask the user to groom.
       "blocked_by": ["EX-9"],  the needs that are still open
       "done": false,           it holds up nobody any more: landed, done or dropped
       "landed": false,         merged, but the tracker still wants something
+      "merged": 1798127000,    only from a merge that `landed` noted until the next read: when that was
       "cycle": "now"}},        its group's `when`: "now", "next" or null
    "groups": {"current", "next"},   the group that is now and the one after it, null without one
-   "pool": ["EX-21"],               the user's items that are up now and not in their order, best first
+   "pool": ["EX-21"],               the user's items that are up now, not in their order, nobody on them, best first
    "suggested": ["EX-21"],          the first of them, proposed to fill "next up": the user confirms
    "unclear": [],                   the candidates when no due date or priority ranks them
    "lull_since": null,              since when nothing is ready, asked or worked on
@@ -31,6 +32,7 @@ import time
 from datetime import UTC, datetime
 
 import names
+import parts
 import pauses
 import settings
 import ship
@@ -58,7 +60,22 @@ def epoch(s):
 
 
 def read():
-    return store.load(store.ITEMS(), lambda: None)
+    """What items.json holds, or None before the first read. The items of a part that is off are not there."""
+    state = store.load(store.ITEMS(), lambda: None)
+    counts = parts.counts(settings.load())
+    return state and _only(state, lambda ticket: counts(ticket["part"]))
+
+
+def _only(state, wanted):
+    """The state with those items that `wanted` takes."""
+    tickets = {key: t for key, t in state["tickets"].items() if wanted(t)}
+    return {**state, "tickets": tickets, "groom_prompt": state["groom_prompt"] if tickets else _gone(state),
+            **{name: [key for key in state[name] if key in tickets] for name in ("pool", "suggested", "unclear")}}
+
+
+def _gone(state):
+    """The question to groom, shown no more: nothing is left to groom. Its `at` still holds the next one back."""
+    return (last := state["groom_prompt"]) and {**last, "shown_until": last["at"]}
 
 
 def load(now):
@@ -67,11 +84,9 @@ def load(now):
     state = read()
     if not state or now - epoch(state["written_at"]) > STALE:
         return None
-    parts = store.load(store.READS()).get("parts", {})
-    old = {name for name, part in parts.items() if now - (part.get("read") or 0) > STALE}
-    tickets = {key: t for key, t in state["tickets"].items() if t["part"] not in old}
-    return {**state, "tickets": tickets,
-            **{name: [key for key in state[name] if key in tickets] for name in ("pool", "suggested", "unclear")}}
+    old = {name for name, part in store.load(store.READS()).get("parts", {}).items()
+           if now - (part.get("read") or 0) > STALE}
+    return _only(state, lambda ticket: ticket["part"] not in old)
 
 
 def known(state=None):
@@ -115,20 +130,20 @@ def rank(t):
     return not t["trusted"], t["due"] or "9999", t["priority"] or 5
 
 
-def up_now(tickets):
-    """The items to go on with, the user's own or nobody's: those of the group that is now, or every open one of a part
-    that has none."""
+def up_now(tickets, setup):
+    """The items to go on with, the user's own or nobody's, in a repo whose group is on: those of the cycle that is now,
+    or every open one of a part that has none."""
     grouped = {t["part"] for t in tickets.values() if t["cycle"] == "now"}
     return {key: t for key, t in tickets.items()
-            if t["mine"] is not False and not t["done"] and (t["cycle"] == "now" or t["part"] not in grouped)}
+            if t["mine"] is not False and not t["done"] and setup.lists(t["repo"])
+            and (t["cycle"] == "now" or t["part"] not in grouped)}
 
 
-def suggest(tickets, order, paused, need):
-    """(pool, suggested, unclear): the items that are up now, wait for no other one and are not in the user's order, by
-    `rank`, and the first `need` of them; all unclear when nothing ranks them or a tie straddles the cut."""
-    named = {ref for one in order for ref in one["refs"]}
-    free = {key for key, t in up_now(tickets).items() if not t["blocked_by"]}
-    pool = sorted(free - named - paused, key=lambda key: (rank(tickets[key]), key))
+def suggest(up, taken, need):
+    """(pool, suggested, unclear): those of the items `up` that wait for no other one and are not `taken`, by `rank`,
+    and the first `need` of them; all unclear when nothing ranks them or a tie straddles the cut."""
+    tickets = {key: t for key, t in up.items() if not t["blocked_by"] and key not in taken}
+    pool = sorted(tickets, key=lambda key: (rank(tickets[key]), key))
     if need <= 0:
         return pool, [], []
     picks = pool[:need]
@@ -158,21 +173,26 @@ def asks(state, now):
 
 
 def write(answers, now):
-    """Saves what a round of reads gave, one good read at least, and returns the new state. `answers`: for each part
-    that lists items its finished answer, or None when its read failed. What a failed read leaves out, or one that is
-    not whole, stays."""
+    """Saves what a round of reads gave, and returns the new state. `answers`: the finished answer of each part that
+    lists items. What an answer that is not whole leaves out stays, and so do an entry that could not be used and the
+    items of a part that is on and gave no answer. An item that another part lists already is left out, and named in
+    `left_out` of the answer."""
     import sidebar   # here, not at the top: sidebar imports this module on every pane refresh
 
     prev, setup = read() or BEFORE, settings.load()
-    listed, kept = {}, {}
+    kept = {key: t for key, t in prev["tickets"].items()
+            if not (its := answers.get(t["part"])) or not its["whole"] or key in its["left_out"]}
+    listed = {}
     for part, answer in answers.items():
-        for item in answer["items"] if answer else ():
+        for item in answer["items"]:
+            other = kept[item["key"]]["part"] if item["key"] in kept else listed.get(item["key"], (part,))[0]
+            if other != part:
+                answer["left_out"][item["key"]] = f"the part {other} lists it too"
+                continue
             was = prev["tickets"].get(item["key"], {})
-            if was.get("landed") and was["status"] == item["word"] and item["state"] not in OVER:
+            if was.get("landed") and item["state"] not in OVER and ("merged" in was or was["status"] == item["word"]):
                 item = {**item, "state": "landed"}   # see `landed`
             listed[item["key"]] = part, item
-        if not (answer and answer["whole"]):
-            kept.update({key: t for key, t in prev["tickets"].items() if t["part"] == part})
 
     over = {key for key, (_, item) in listed.items() if item["state"] in OVER}
     going = {one["key"] for _, item in listed.values() for one in (item, *(item.get("needs") or ()))
@@ -181,7 +201,9 @@ def write(answers, now):
     tickets = {key: t for key, t in kept.items() if key not in listed}
     tickets |= {key: record(item, part, prev["groomed"], setup) for key, (part, item) in listed.items()
                 if item["state"] not in ("done", "dropped")}
-    for t in tickets.values():
+    for key, t in tickets.items():
+        if (merged := prev["tickets"].get(key, {}).get("merged", 0)) > now:   # this read began before the merge
+            t["merged"] = merged
         t["blocked_by"] = [need["key"] for need in t["needs"] if need["state"] not in OVER and need["key"] not in done]
     groups = {name: next((t["group"] for t in tickets.values() if t["cycle"] == when), None)
               for name, when in (("current", "now"), ("next", "next"))}
@@ -193,8 +215,12 @@ def write(answers, now):
     # moving; suggestions fill "next up", the user's own items first, up to NEXT_UP rows.
     view = sidebar.current(now, state)
     order = sidebar.focus_order(store.user(), known(state))
-    paused = pauses.active(store.load(store.PAUSES()), now)
-    pool, suggested, unclear = suggest(tickets, order, paused, NEXT_UP - len(view["next"]))
+    paused, up = pauses.active(store.load(store.PAUSES()), now), up_now(tickets, setup)
+    # A worker is on it, asks the user something or is gone; or it has an open PR.
+    at_work = [row["key"].split() for part in ("agents", "focus", "later", "stalled") for row in view[part]]
+    at_work += [pr["tickets"] for pr in store.load(store.WATCH()).values()]
+    taken = {*paused, *(key for keys in (*at_work, *(one["refs"] for one in order)) for key in keys)}
+    pool, suggested, unclear = suggest(up, taken, NEXT_UP - len(view["next"]))
     state.update(pool=pool, suggested=suggested, unclear=unclear)
     lull = not (view["ready"] or view["focus"] or view["agents"])
     state["lull_since"] = (state["lull_since"] or iso(now)) if lull else None
@@ -203,8 +229,10 @@ def write(answers, now):
                   and any(tickets.get(ref, {}).get("groomed") for ref in one["refs"]))
     lulled = lull and now - epoch(state["lull_since"]) >= LULL
     last = state["groom_prompt"]
-    if (groomed < GROOMED_MIN or lulled) and not (last and now - epoch(last["at"]) < PROMPT_EVERY):
-        bare = sum(1 for key, t in up_now(tickets).items() if not t["groomed"] and key not in paused)
+    bare = sum(1 for key, t in up.items() if not t["groomed"] and key not in paused)
+    if not bare:
+        state["groom_prompt"] = _gone(state)
+    elif (groomed < GROOMED_MIN or lulled) and not (last and now - epoch(last["at"]) < PROMPT_EVERY):
         state["groom_prompt"] = {"at": iso(now), "not_groomed": bare, "shown_until": iso(now + PROMPT_SHOWN)}
     store.save(store.ITEMS(), state)
     return state
@@ -218,8 +246,7 @@ def _end(state, key, how):
     state["done"] = sorted({*state["done"], key})
     if key in state["tickets"]:
         state["tickets"][key].update(done=True, landed=how == "landed", state=how)
-        if how == "done":
-            state["tickets"][key]["status"] = "Done"
+        state["tickets"][key].update({"status": "Done"} if how == "done" else {"merged": time.time()})
     store.save(store.ITEMS(), state)
     return freed
 
@@ -235,7 +262,7 @@ def done(key):
 
 def landed(keys):
     """A PR that finishes these items (`names.finishes`) has merged. They count as landed from now on, whatever their
-    tracker says, until it gives them another word."""
+    tracker says, until its word is another one than in the first read after this: the merge itself often moves them."""
     for key in keys:
         if (state := read()) and key in state["tickets"]:
             _end(state, key, "landed")
@@ -273,5 +300,7 @@ def main(argv):
     if a.cmd == "dismiss":
         print(dismiss())
     else:
-        key = next(iter(names.find(a.key, known())), a.key)   # hello#12 is the item octocat/hello#12
+        every = known()   # hello#12 is the item octocat/hello#12 there, and ex-12 is EX-12
+        key = next(iter(names.find(a.key, every)), None)
+        key = key or {one.lower(): one for one in every}.get(a.key.lower(), a.key)
         print(done(key) if a.cmd == "done" else mark_groomed(key))

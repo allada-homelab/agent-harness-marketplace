@@ -36,6 +36,7 @@ def item(state="open", word="Todo", priority=0, group=NOW_IS, needs=(), **over):
 def board(load, world, clone, monkeypatch, capsys):
     """board({"EX-1": item()}, node(7)): the lines of the board with these items and open pull requests."""
     part = SimpleNamespace(name="linear", toml={"read": {"gives": ["items"], "key": "[A-Z]+-[0-9]+"}})
+    world.settings(user='version = 1\n[on]\nparts = ["linear"]\n')
     chat = SimpleNamespace(name="slack", toml={"read": {"gives": ["signals"]}})
     monkeypatch.setattr(load("parts"), "active", lambda setup: [part, chat])
     monkeypatch.setenv("SWITCHBOARD_HOME", str(world.tmp))
@@ -196,7 +197,7 @@ def test_without_items_it_is_the_table_of_pull_requests(board, node):
 # --- what the settings leave out
 
 def test_pull_requests_that_the_settings_hide_or_leave_alone(board, node):
-    board.settings(user='version = 1\n[on]\nhide = ["octocat/old"]\nleave = ["octocat/notes"]\n')
+    board.settings(user='version = 1\n[on]\nhide = ["octocat/old"]\nleave = ["octocat/notes"]\nparts = ["linear"]\n')
     lines = board.draw({"EX-1": item("started", "Doing")}, node(7, "octocat/old", body="Fixes EX-1"),
                        node(8, "octocat/notes"))
     assert cells(lines, "EX-1")[4] == "" and "old#7" not in "\n".join(lines)
@@ -211,7 +212,8 @@ def test_a_pause_makes_it_nobodys_turn_until_it_ends(board, node):
 
     lines = board.draw({"EX-1": item(picked=True), "EX-2": item("started", "Doing"), "EX-3": item(picked=True)},
                        node(7, body="Fixes EX-2"), node(8),
-                       pauses={"EX-1": pause(DAY, "the freeze"), "hello#7": pause(-DAY), "hello#8": pause(2 * DAY)})
+                       pauses={"EX-1": pause(DAY, "the freeze"), "hello#7": pause(-DAY),
+                               "octocat/hello#8": pause(2 * DAY)})
     assert cells(lines, "EX-1")[5:7] == ["paused until 12-25: the freeze", ""]
     assert cells(lines, "EX-2")[5:7] == ["paused ended 12-23: resume, extend or clear", "you"]
     assert cells(lines, "hello#8")[2:] == ["paused until 12-26", ""]
@@ -249,6 +251,12 @@ def test_a_hold_leaves_the_users_own_step_and_a_pause_as_they_are(board, node, o
     lines = board.draw({"EX-1": item("started", "Doing"), "EX-2": item(picked=True)}, node(7, body="Part of EX-1"),
                        pauses={"EX-2": {"status": "paused", "until": board.now + DAY, "note": "", "set": 0}})
     assert [cells(lines, key)[5:7] for key in ("EX-1", "EX-2")] == [[GREEN, "you"], ["paused until 12-25", ""]]
+
+
+def test_a_pause_holds_beside_a_second_repo_of_that_name(board, node):
+    pause = {"status": "paused", "until": board.now + DAY, "note": "", "set": 0}
+    lines = board.draw({}, node(7), node(3, "mona/hello"), pauses={"hello#7": pause})
+    assert cells(lines, "octocat/hello#7")[2:] == ["paused until 12-25", ""]
 
 
 # --- who is at work
