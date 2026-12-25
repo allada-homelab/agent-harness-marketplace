@@ -480,6 +480,13 @@ def test_a_timer_is_told_once_when_its_time_has_come(desk):
     assert desk.look("--once") == LOOK
 
 
+def test_a_timer_that_passed_while_nobody_watched_is_told_however_late(desk):
+    desk.look()
+    desk.user("## Timers\n\n- 2026-12-19T09:00Z EX-12 look at the numbers\n- 2026-12-20 ring mona\n")
+    assert desk.look() == ["timer due: 2026-12-19T09:00Z EX-12 look at the numbers", "timer due: 2026-12-20 ring mona"]
+    assert desk.look("--once") == LOOK
+
+
 # --- the other sources
 
 def test_every_source_is_heard_once_and_in_this_order(desk):

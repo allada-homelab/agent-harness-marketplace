@@ -202,10 +202,10 @@ def wakes_at_night(old, row):
 # The other sources. Each gives {id: line}.
 
 def timers(text, now):
-    """The lines of `## Timers` that the sidebar shows as `now`."""
+    """The lines of `## Timers` whose time has come, however long ago: maybe nobody watched then."""
     out = {}
     for line in sidebar.section(text, "Timers"):
-        if (span := sidebar.span(line.partition(" ")[0])) and sidebar.showing(*span, now):
+        if (span := sidebar.span(line.partition(" ")[0])) and span[0] <= now:
             out[line] = f"timer due: {line}"
     return out
 
