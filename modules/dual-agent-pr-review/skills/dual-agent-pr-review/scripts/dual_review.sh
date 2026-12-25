@@ -683,6 +683,7 @@ cmd_prepare() {
   # A model or an effort needs a peer to belong to.
   [[ -n "$PEER" || -z "$peer_model$peer_effort" ]] || die "--peer-model and --peer-effort need --peer"
   if [[ -n "$since" ]]; then
+    [[ -d "$since" ]] || since="$RUNS_ROOT/$since"  # `dual-review runs` prints names
     [[ -f "$since/config.env" && -f "$since/pr.json" ]] || die "--since: $since is not a dual-review run dir"
   fi
   require_tools

@@ -730,6 +730,13 @@ def test_a_finding_goes_on_a_file_whose_name_is_not_ascii(world):
     assert [(c["path"], c["line"]) for c in world.posted["comments"]] == [('caf\u00e9 "1".md', 2)]
 
 
+def test_since_takes_the_name_of_a_run(decided):
+    first = decided.run
+    decided.call("start", URL, "--since", first.name)
+    assert f"PRIOR_RUN={first}\n" in (decided.run / "config.env").read_text()
+    assert "is not a dual-review run dir" in decided.call("start", URL, "--since", "nothing", rc=1)
+
+
 def test_two_runs_of_a_pr_read_their_own_commit(decided):
     first = decided.run
     decided.push("zero\n" + "".join(f"{n}\n" for n in range(2, 41)))
