@@ -96,6 +96,8 @@ def test_a_sleep_alone_is_blocked_where_agents_poll_with_it(harness):
     "echo '((' ; until test -s out; do sleep 5; done",
     "while true; do for f in a b; do test -s $f && echo $f; done; sleep 30; done",
     "until ready; do for i in 1 2 3; do sleep 5; done; done",           # the inner loop ends, the outer does not
+    'until ready; do echo "$(date +%s) not yet"; sleep 5; done',        # tells the time, compares nothing
+    "until ready; do echo $(date +%T) not yet; sleep 5; done",
 ])
 def test_blocks_a_poll_loop_without_a_limit(command):
     p = run(command)
@@ -109,6 +111,12 @@ def test_blocks_a_poll_loop_without_a_limit(command):
     "n=0; until test -s out || [ $n -ge 57 ]; do sleep 10; n=$((n+1)); done; cat out",
     "end=$((SECONDS+570)); until test -s out || [ $SECONDS -ge $end ]; do sleep 5; done; cat out",
     "while [ $(date +%s) -lt $end ]; do check && break; sleep 40; done",
+    'while [ "$(date +%s)" -lt "$end" ]; do check && break; sleep 40; done',
+    'until test -s out || [ "$SECONDS" -ge 300 ]; do sleep 5; done; cat out',
+    'while :; do check && break; [ "$((n+=1))" -gt 60 ] && exit 4; sleep 5; done',
+    'until [ "$(date -u +%H%M)" -ge 1935 ]; do sleep 10; done; ./next',
+    "while [ $(date -u +%s) -lt $end ]; do check && break; sleep 40; done",
+    '(until [ "$((n+=1))" -gt 9 ]; do sleep 5; done; ./next; sleep 60; ls) & echo queued',
     "while read -r pr; do gh pr view $pr; sleep 2; done < prs.txt",      # ends with its input
     "while read -r f; do echo \"$f\"; done < list.txt",
     "until grep -q ready log; do sleep 2; done & w=$!; ./serve; kill $w",

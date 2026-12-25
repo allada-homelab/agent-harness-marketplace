@@ -15,6 +15,8 @@ REDIRECTS = r"(?:\s*\d*[<>]+&?\s*[^\s;&|<>]+(?![^\s;&|<>]))*"  # the lookahead k
 BACKGROUND = REDIRECTS + r"\s*(&(?!&))?"
 HEREDOC = re.compile(r"(?<!<)<<-?[ \t]*(['\"]?)([\w-]+)(?![\w-])\1([^\n]*)\n(?:.*?\n)??[ \t]*\2[ \t]*(?=\n|$)", re.S)
 LITERAL = re.compile(r"\\.|'[^']*'|\"(?:\\.|[^\"\\])*\"|(?:^|(?<=\s))#[^\n]*", re.S)
+# A clock or arithmetic that a test compares keeps its meaning in quotes: `[ "$(date +%s)" -ge "$end" ]`.
+CLOCK = re.compile(r"(\[[^\]\n]*?)\"\$(?:SECONDS|\(date [^\"()]*\)|\(\([^\"]*\)\))\"")
 DETACHED = re.compile(r"\((?:[^()]|\([^()]*\))*\)" + REDIRECTS + r"\s*&(?!&)")
 DO, DONE = r"[;\n]\s*do\b", r"[;&\n]\s*done\b"
 # A loop with no other loop in its body.
@@ -23,14 +25,15 @@ LOOP = re.compile(r"(^|[;&|({\n]|\b(?:then|do|else)\s)\s*(for|until|while)\b((?:
 # `for i in $(seq 50); do sleep 5; done` looks at nothing in between: it is one sleep. The list ends with its count.
 ONLY_SLEEP = re.compile(r"\s+\w+\s+in\b[^;\n]*?\b(\d+)\s*[)}]?\s*" + DO + r"\s+sleep\s+(\d+(?:\.\d+)?)([smhd]?)\s*")
 # Arithmetic or a clock in a loop is its limit; `while read` ends with its input.
-LIMIT = re.compile(r"\(\(|SECONDS|date \+%s|^\s*(?:IFS=\S*\s+)?read\b")
+LIMIT = re.compile(r"\(\(|SECONDS|date (?:-u )?\+%s|^\s*(?:IFS=\S*\s+)?read\b")
 # A sleep that feeds a pipe, as in `(cmd; sleep 60) | server`, holds the server's input open.
 SLEEP = re.compile(r"(?:^|[;&|{\n])\s*sleep\s+(\d+(?:\.\d+)?)([smhd]?)(?=[\s;&|)]|$)(?!\s*\)?\s*\|(?!\|))" + BACKGROUND)
 
 
 def shell_only(cmd):
     """The command without the text this shell does not run or wait for: heredoc bodies, quotes, comments, `(…) &`."""
-    text = LITERAL.sub(lambda m: " " if m[0][0] == "#" or m[0] == "\\\n" else "x", HEREDOC.sub(r"\3", cmd))
+    text = CLOCK.sub(r"\1$SECONDS", HEREDOC.sub(r"\3", cmd))
+    text = LITERAL.sub(lambda m: " " if m[0][0] == "#" or m[0] == "\\\n" else "x", text)
     return DETACHED.sub("x;", re.sub(r"\n\s+", "\n", text))
 
 
