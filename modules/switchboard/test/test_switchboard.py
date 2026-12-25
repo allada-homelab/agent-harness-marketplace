@@ -5,6 +5,7 @@ import json
 from importlib.machinery import SourceFileLoader
 import os
 import re
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -491,6 +492,11 @@ class Switchboard(unittest.TestCase):
         self.assertIn(f"{a_name} is at work on AI-70, {pr} too (doing: AI-70: fixing #12", next(x for x in lines if a_name + " is" in x))
         self.assertIn(f"{c_name} is at work on AI-99 too", got)
         self.assertEqual(self.hook("B", "prompt", cwd=str(main), prompt="see AI-7012 https://github.com/o/r/pull/1"), "")
+        self.cli("C", "name", "factory AI-98")
+        self.cli("C", "doing", "AI-98")
+        hint = self.hook("B", "prompt", cwd=str(main), prompt="AI-98").split("`")[1]
+        self.assertIn("to factory AI-98", self.cli("B", *shlex.split(hint)[1:]).stdout, "the command works as it is printed")
+        self.cli("C", "name", c_name)
         edit = {"cwd": str(main), "tool_name": "Edit", "tool_input": {"file_path": str(wt / "x.py")}}
         back = {**edit, "tool_input": {"file_path": str(main / "x.py")}}
         self.assertNotIn("at work on", self.hook("B", "prompt", cwd=str(main), prompt=f"go on with AI-70 and {pr}"))  # once

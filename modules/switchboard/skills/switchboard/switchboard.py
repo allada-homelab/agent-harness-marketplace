@@ -1382,6 +1382,8 @@ def overlaps(db, row: sqlite3.Row, since: int) -> list[str]:
     new = [n for n in new if n["kind"] != "worktree" or repo_root(n["value"]) != n["value"]]  # many sessions sit in a main checkout
     if not new:
         return []
+    import shlex
+
     out, recent = [], now() - IDLE_HIDE_SECS
     opened = {(r["author"].partition("/")[0], r["body"]) for r in db.execute(
         f"SELECT author, body FROM posts WHERE topic = 'pr' AND body IN ({','.join('?' * len(new))})", [f"opened {n['value']}" for n in new])}
@@ -1410,7 +1412,7 @@ def overlaps(db, row: sqlite3.Row, since: int) -> list[str]:
                 shared.append(f"the worktree {Path(value).name}" if kind == "worktree" else value)
         if shared:
             out.append(f"switchboard: {s['name']} is at work on {', '.join(shared[:4])} too ({status_of(db, s)}; seen {ago(s['last_seen'])}). "
-                       f"Before you change it, agree who does what: `switchboard post \"…\" --to {s['name']}`.")
+                       f"Before you change it, agree who does what: `switchboard post \"…\" --to {shlex.quote(s['name'])}`.")
     return out[:3]
 
 
