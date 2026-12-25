@@ -355,10 +355,14 @@ def scripts_of(names):
 
 def ran(command, scripts, commands):
     """[(plugin, skill or None, what it ran)]: what a shell command starts of the plugins with these scripts and {command: plugin}."""
-    found = []
+    found, inside = [], ""
     for words in [*programs(command), *([path] for path in IMPORTED.findall(command))]:
-        if m := scripts.fullmatch(words[0]):
-            found.append((m["a"] or m["b"], m["skill"], " ".join(words)))
+        if words[0] == "cd":
+            inside = os.path.join(inside, *words[1:2])
+        # A script beside the skill is run by its bare name, so `cd <the skill's folder>` tells whose it is.
+        path = os.path.normpath(os.path.join(inside, words[0])) if re.search(r"/|\.\w+$", words[0]) and not words[0].startswith("~") else words[0]
+        if m := scripts.fullmatch(path):
+            found.append((m["a"] or m["b"], m["skill"], " ".join([path, *words[1:]])))
         elif words[0] in commands:
             found.append((commands[words[0]], None, " ".join(words)))
     return found

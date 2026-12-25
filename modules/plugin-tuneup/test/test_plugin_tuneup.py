@@ -218,6 +218,7 @@ def test_evidence_does_not_take_a_version_that_is_only_read_or_run_once_for_the_
     "bash <<'EOF'\n{root}/skills/demo/scripts/go.sh now\nEOF", "echo it\\'s; {root}/skills/demo/scripts/go.sh now", "direnv exec . {root}/skills/demo/scripts/go.sh now",
     "{market}/x/demo/skills/demo/scripts/go.sh now", "eval \"$({root}/skills/demo/scripts/go.sh now)\"",
     "python3 -I {root}/skills/demo/scripts/go.sh now", ". {root}/skills/demo/scripts/go.sh now", 'echo "a `{root}/skills/demo/scripts/go.sh now` b"', "(cd /x && {root}/skills/demo/scripts/go.sh now)",
+    "cd {root}/skills/demo && uv run --script scripts/go.sh now", "cd {root}; cd skills/demo/scripts; ./go.sh now", "cd {root}/skills/other && ../demo/scripts/go.sh now",
     "f(){{ echo; }}; {root}/skills/demo/scripts/go.sh now", "f()echo; {root}/skills/demo/scripts/go.sh now", "cat <<\\EOF-1\nit's\nEOF-1\n{root}/skills/demo/scripts/go.sh now", 'cat <<< "x"; {root}/skills/demo/scripts/go.sh now',
     "echo $((1<<2)); {root}/skills/demo/scripts/go.sh now", 'U="a \\"b\\""; echo "$U"; {root}/skills/demo/scripts/go.sh now', "case $1 in x) {root}/skills/demo/scripts/go.sh now;; esac"])
 def test_evidence_counts_a_script_however_it_is_started(machine, command):
@@ -226,7 +227,7 @@ def test_evidence_counts_a_script_however_it_is_started(machine, command):
         assert "uses: demo/go.sh now 1" in machine("evidence", target)
 
 
-@pytest.mark.parametrize("command", ["cat {root}/skills/demo/SKILL.md", "S={root}/skills/demo; ls $S", "cd {root}/skills/demo", "grep -n x {root}/bin/demo",
+@pytest.mark.parametrize("command", ["cat {root}/skills/demo/SKILL.md", "S={root}/skills/demo; ls $S", "cd {root}/skills/demo", "cd {root}/skills/demo && ls scripts/go.sh && grep -n x SKILL.md", "cd {root} && /x/go.sh; ~/go.sh; cd /x && ./go.sh", "grep -n x {root}/bin/demo",
                                      "cat \\\n{root}/skills/demo/SKILL.md", "python3 -c 'print(open(\"{root}/skills/demo/SKILL.md\").read())'",
                                      "bash -n {root}/skills/demo/scripts/go.sh", "git commit -m 'say if demo is there\ndemo go'", "command -v demo", "which demo",
                                      "cat > x.md <<'EOF'\ndemo go\nEOF", "python3 - {root}/skills/demo/scripts/go.sh", "ls   # demo go; demo go",
