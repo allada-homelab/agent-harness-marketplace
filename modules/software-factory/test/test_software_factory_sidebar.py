@@ -372,6 +372,15 @@ def test_a_question_about_an_item_is_asked_on_the_row_of_its_pr(board):
     assert everywhere(out) == ["hello#7", "EX-3"]
 
 
+def test_a_question_about_an_item_with_two_prs_is_asked_once(board):
+    board.items(EX_1=picked())
+    board.prs(hello_7=pr(7, "EX-1", since=HOUR), hello_8=pr(8, "EX-1", since=HOUR))
+    board.people([lease("ticket:EX-1", "factory: question · which one?", since=5 * MIN)])
+    out = board()
+    assert [of(row, "key", "what") for row in out["focus"]] == [("hello#7", "answer: which one?")]
+    assert where(out, "hello#8") == ["next"]
+
+
 def test_a_question_about_an_ask_without_an_item_is_one_row(board):
     board.user("## Waiting on you\n\n- dark-mode: blue or green? (since 2026-12-24)\n")
     board.people([lease("ticket:dark-mode", "factory: question · blue or green?", since=5 * MIN)])

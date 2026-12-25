@@ -110,17 +110,19 @@ def open_prs():
 
 
 def on(key):
-    """The workers of an item, a pull request or an ask. That of an ask is also that of its pull requests. The pull
-    requests of one item have one worker, whichever of them, or the item, it is named after."""
+    """The workers of an item, a pull request or an ask. All pull requests of an item or ask have one, which is named
+    after that. One that began before its pull request had an item has the name of the pull request."""
     known, prs = items.known(), open_prs()
     repos = {names.PULL.match(pr["url"])[1] for pr in prs.values()}
 
-    def item(name):
-        return next(iter(prs[name]["tickets"]), name) if name in prs else name
+    def its(name):
+        return prs[name]["tickets"] if name in prs else []
     key = pauses.shown(key, known, repos)
     found = [(pauses.shown(w["key"], known, repos), w) for w in workers()]
-    its = [item(key), *(names.asks(prs[key]["branch"]) if key in prs else ())]
-    return [w for name, w in found if name == key] or [w for name, w in found if item(name) in its]
+    for one in (key, *its(key), *(names.asks(prs[key]["branch"]) if key in prs else ())):
+        if those := [w for name, w in found if one in (name, *its(name)[:1])]:
+            return those
+    return []
 
 
 def the(key):
@@ -192,6 +194,7 @@ def halt(w):
 
 
 def start(key, title, brief):
+    """Starts a worker for this item, pull request or ask. Gives its name and its id."""
     if not re.fullmatch(r"\S+", key):
         raise ship.Fail(f"{key!r} is no key: its worker is found again by it, so write one word, such as dark-mode")
     if had := on(key):
@@ -213,14 +216,14 @@ def start(key, title, brief):
         if (seen := store.load(store.WATCH()).get(key, {}).get("url", url)).lower() != url.lower():
             raise ship.Fail(f"{key} is {seen}, and the brief's `Repo:` line names {repo}")
         # Work on a PR with an item is claimed as the item (its first: `names.tied`), so that no other session takes
-        # that one meanwhile.
+        # that one meanwhile, and the worker is the item's: this PR may merge before the others of it.
         its = [name for pr in open_prs().values() if pr["url"].lower() == url.lower() for name in pr["tickets"]]
-        about, work = f"--pr {url}", f"ticket:{its[0]}" if its else f"pr:{key}"
+        about, work, key = f"--pr {url}", f"ticket:{its[0]}" if its else f"pr:{key}", its[0] if its else key
     claim = tools.claim(work, f"factory: 3 build · {title}")
     first = FIRST.format(about=f"--repo {shlex.quote(repo)} {about}", claim=claim)
     prompt = "\n\n".join((LEAD.format(key=key, title=title), first, brief))
-    return begun(claude("--bg", "--name", NAME + key, "--model", "opus", "--settings", own_settings(), prompt,
-                        cwd=clone))
+    return key, begun(claude("--bg", "--name", NAME + key, "--model", "opus", "--settings", own_settings(), prompt,
+                             cwd=clone))
 
 
 def own_settings():
@@ -283,8 +286,9 @@ def main(argv):
         return
     key = whole(a.key)
     if a.cmd == "start":
-        print(f"worker {key} started: claude attach {start(key, a.title, a.file)}")
-        print(NOTICE % (NAME + key))
+        name, session = start(key, a.title, a.file)
+        print(f"worker {name} started: claude attach {session}")
+        print(NOTICE % (NAME + name))
         return
     w = the(key)
     if a.cmd == "tell":

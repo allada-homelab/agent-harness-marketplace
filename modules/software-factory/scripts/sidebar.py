@@ -539,8 +539,10 @@ def current(now, state=None, missed=None):
         rows.append(line)
         placed.add(i)
 
-    def put_off(line, step):
-        return {**line, "what": "", "detail": joined(line["detail"], f"then: {step}")}
+    def put_off(i, line, step):
+        """For a PR whose next step has to wait: it is no row of the part where that step would be."""
+        waits = parked if i is None else deferred.setdefault(i, [])
+        waits.append({**line, "what": "", "detail": joined(line["detail"], f"then: {step}")})
 
     def agent(claim, session, line, keys):
         """A row of `agents`: the claim's holder and what it does, or the session on the PR's branch."""
@@ -633,7 +635,7 @@ def current(now, state=None, missed=None):
             held[its] = {"kind": "session", "holder": name, "purpose": said, "stage": None, "doing": f"{name} · {said}",
                          "title": "", "since": now, "alive": True, "lapsed": 0}
 
-    pr_of, line_of = {}, {}
+    pr_of, line_of, asked_on = {}, {}, set()
     for key, pr in sorted(prs.items(), key=lambda kv: pr_order(kv[0])):
         refs = [key, *pr["tickets"]]
         if active & set(refs):
@@ -649,7 +651,10 @@ def current(now, state=None, missed=None):
         line = row(key=key, title=title(i) or short(pr["title"]), what=action, age=age(owed), url=pr["url"],
                    why=due_words(order[i]["due"], now)[0] if i is not None else "", detail=pr_detail(pr, claim))
         line_of[key] = line
-        if question:
+        if id(question) in asked_on:   # on the row of another PR of the same item
+            put_off(i, line, action)
+        elif question:
+            asked_on.add(id(question))
             answer(line, question, i)
         elif working or session:
             show(agents, i, agent(working, session, line, pr["tickets"]))
@@ -659,7 +664,7 @@ def current(now, state=None, missed=None):
             show(folds["low"], i, line)
         elif pr["who"] == "agent" and on_hold(i):
             # Nobody may start it: the row of its item in `next` carries it until the user says go.
-            deferred.setdefault(i, []).append(put_off(line, action))
+            put_off(i, line, action)
         elif pr["who"] == "agent" and owed >= STALL_AFTER:
             target = " ".join(pr["tickets"]) or key
             show(stalled, i, {**line, "meta": lapse(claim) if claim else "no agent on it",
@@ -670,11 +675,8 @@ def current(now, state=None, missed=None):
         elif part := part_of_user(pr):
             if not stopped(i, refs):
                 ask({**line, "what": part}, i, owed)
-            # No ask while its item is blocked: the item's one row, where a blocked item goes.
-            elif i is None:
-                parked.append(put_off(line, part))
-            else:
-                deferred.setdefault(i, []).append(put_off(line, part))
+            else:   # no ask while its item is blocked: the item's one row, where a blocked item goes
+                put_off(i, line, part)
         else:
             show(waiting, i, line)
 

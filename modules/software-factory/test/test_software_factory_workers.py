@@ -236,12 +236,20 @@ def test_all_pull_requests_of_an_item_have_one_worker(desk):
     assert code == 1 and "hello#9 has a worker already, hello#8" in said and not desk.ran("--bg")
 
 
-def test_the_worker_of_an_item_that_a_pull_request_only_mentions_is_not_its_own(desk):
-    open_pulls(desk, hello_8=["EX-12", "EX-13"])   # it fixes the first and refers to the second
+def test_a_worker_of_an_item_has_its_name_and_goes_on_after_a_merge(desk):
+    open_pulls(desk, hello_8=["EX-12"], hello_9=["EX-12"])
+    code, said = desk.run("start", "hello#8", "Say hello", desk.brief)
+    assert code == 0 and said.startswith("worker EX-12 started") and "lease ticket:EX-12 acquire" in desk.ran("--bg")[8]
+    open_pulls(desk, hello_9=["EX-12"])
+    desk.rows(desk.row("EX-12"))
+    assert desk.run("tell", "hello#9", desk.brief)[0] == 0
+
+
+def test_a_worker_is_found_by_any_item_of_its_pull_request(desk):
+    open_pulls(desk, hello_8=["EX-12", "EX-13"])
     desk.rows(desk.row("EX-13"))
-    assert desk.run("tell", "hello#8", desk.brief) == (1, "hello#8 has 0 workers")
-    assert desk.run("start", "hello#8", "Say hello", desk.brief)[0] == 0
-    assert "lease ticket:EX-12 acquire" in desk.ran("--bg")[8]
+    assert desk.run("start", "hello#8", "Say hello", desk.brief)[0] == 1
+    assert desk.run("tell", "hello#8", desk.brief)[0] == 0
 
 
 def test_an_ask_with_an_open_pull_request_goes_on_under_the_name_of_that_one(desk):
