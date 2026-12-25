@@ -64,13 +64,13 @@ def ref(number, state="OPEN", reason=None, status=None, repo="octocat/hello", in
 
 
 def issue(number, author=OCTO, tie="OWNER", assigned=(), blocked_by=(), subs=(), hidden=0, hidden_subs=0, fields=(),
-          notes=(), prs=(), milestone=None, **its):
+          notes=(), prs=(), milestone=None, body="", **its):
     """An open issue that the user wrote in a repo of their own, with nobody assigned and nothing else said about it."""
     one = ref(number, **its)
     return {**one, "title": f"Title of {number}", "url": f"https://github.com/octocat/hello/issues/{number}",
-            "author": author, "viewerDidAuthor": author == OCTO, "authorAssociation": tie, "milestone": milestone,
-            "assignedActors": {"nodes": list(assigned)}, "blockedBy": {"nodes": list(blocked_by)},
-            "subIssues": {"nodes": list(subs)},
+            "body": body, "author": author, "viewerDidAuthor": author == OCTO, "authorAssociation": tie,
+            "milestone": milestone, "assignedActors": {"nodes": list(assigned)},
+            "blockedBy": {"nodes": list(blocked_by)}, "subIssues": {"nodes": list(subs)},
             "issueDependenciesSummary": {"blockedBy": sum(b["state"] == "OPEN" for b in blocked_by) + hidden},
             "subIssuesSummary": {"total": len(subs) + hidden_subs,
                                  "completed": sum(s["state"] != "OPEN" for s in subs)},
@@ -231,6 +231,37 @@ def test_a_sub_issue_that_blocks_it_too_is_a_blocker(github):
 def test_what_the_user_may_not_see_holds_the_issue_up_all_the_same(github, unseen, sub):
     got = one(github(issue(12, blocked_by=[ref(9)], **unseen)))
     assert got["needs"][1:] == [{"key": "2 that GitHub does not show you", "state": "unknown", **sub}]
+
+
+@pytest.mark.parametrize("line", [
+    "Requires: #9", "- Requires: P1.02 #9", "* **Depends on:** #9", "**Blocked by**: octocat/hello#9",
+    "2. requires: #9", "- [ ] blocked by: #9"])
+def test_what_has_to_come_first_may_stand_in_its_text(github, line):
+    (got, _) = github(issue(12, MONA, body=f"Says hello.\r\n\r\n{line}\r\nBye #3"), issue(9))["items"]
+    assert got["needs"] == [{"key": "octocat/hello#9", "state": "open"}]
+
+
+@pytest.mark.parametrize("line", [
+    "It says: Requires: #9", "> Requires: #9", "`Requires:` #9", "- [x] Requires: #9", "Requires: notes#9",
+    "Requires: a key", "Related: #9", "Requires: #12"])
+def test_any_other_line_holds_nothing_up(github, line):
+    assert one(github(issue(12, body=line)))["needs"] == []
+
+
+def test_one_that_is_not_on_the_list_is_asked_about(github):
+    there = {"octocat/hello#3": ref(3, "CLOSED", "COMPLETED"), "octocat/notes#4": ref(4, repo="octocat/notes"),
+             "octocat/hello#7": {"number": 7, "state": "MERGED", "repository": {"nameWithOwner": "octocat/hello"}},
+             "octocat/hello#8": None}
+    got = one(github(issue(12, body="Requires: #3, octocat/notes#4, #7\nRequires: #8"), issues=there))
+    assert got["needs"] == [
+        {"key": "octocat/hello#3", "state": "done"}, {"key": "octocat/notes#4", "state": "open"},
+        {"key": "octocat/hello#7", "state": "done"}, {"key": "octocat/hello#8", "state": "unknown"}]
+
+
+def test_a_blocker_that_the_text_names_too_stands_there_once(github):
+    got = one(github(issue(12, body="Requires: #9, #3", blocked_by=[ref(9)], subs=[ref(3)]),
+                     issues={"octocat/hello#9": ref(9), "octocat/hello#3": ref(3)}))
+    assert got["needs"] == [{"key": "octocat/hello#9", "state": "open"}, {"key": "octocat/hello#3", "state": "open"}]
 
 
 ASKS = re.search(r"`(\*\*Factory status\*\* \S+ asks)`", WORDS["note"])[1]   # as a session is told to write it

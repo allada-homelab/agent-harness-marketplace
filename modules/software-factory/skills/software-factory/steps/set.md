@@ -4,11 +4,15 @@ For "do these eight tonight", "build the whole list", or several items that shou
 
 **Before they say yes:**
 
-1. Refresh, then run `software-factory set "<name>" EX-1 EX-2 …` with a short name in their words. It starts nothing.
-2. Show what it prints, as it is: the rounds, the longest chain, what can't start and why, what a merge deploys. Put
+1. Refresh, then read every item whole, as `software-factory words read` says. The rounds know only the order that the
+   tracker itself or a line such as `Depends on:` gives. Where only the prose says what comes first, such as "after the
+   first phase", write `[after EX-1]` behind the item's line under "Focus order" in `user.md`, with the last of those
+   that it waits for. When one name is not enough for that, leave the item out. Say either with the preview.
+2. Run `software-factory set "<name>" EX-1 EX-2 …` with a short name in their words. It starts nothing.
+3. Show what it prints, as it is: the rounds, the longest chain, what can't start and why, what a merge deploys. Put
    right first what you can, such as an item that says no repo.
-3. Ask its one question with the two answers, "build" and "build and land". A bare "yes" does not say which: ask.
-4. On their answer run the command that it names, with their own words behind `--said`, and `--land` only for "build and
+4. Ask its one question with the two answers, "build" and "build and land". A bare "yes" does not say which: ask.
+5. On their answer run the command that it names, with their own words behind `--said`, and `--land` only for "build and
    land". Then `start` each item that it names.
 
 **While it goes on,** each of its items counts as named, and the watcher wakes you for them by night too:

@@ -5,6 +5,9 @@ the repos that the user owns, and those assigned to the user anywhere.
 In a public repo anybody can write an issue. There one that nobody is assigned to is listed only when the user wrote
 it; `said` counts the others. An archived repo has no work, so its issues are never listed.
 
+A line of an issue's text that says what comes first, `Requires: #12`, counts as GitHub's own "blocked by" does. Whoever
+wrote it, it can only hold the issue back.
+
 A milestone never says `when`: GitHub does not know which one is the present one."""
 import json
 import re
@@ -17,16 +20,19 @@ OPEN = "is:issue is:open archived:false"
 FIND = "search(type:ISSUE_ADVANCED,query:"   # the plain ISSUE finds nothing when there are brackets, without an error
 STARTED = ("In progress", "In review")   # two of GitHub's own statuses, which nobody can rename
 PRIORITIES = {"Urgent": 1, "High": 2, "Medium": 3, "Low": 4}   # GitHub's own field, as every owner has it at first
-ISSUE = """fragment I on Issue{ONE title url authorAssociation viewerDidAuthor author{__typename login}
+ONE = "number state stateReason status{name} repository{nameWithOwner isArchived isInOrganization viewerPermission}"
+EITHER = f"... on Issue{{{ONE}}} ... on PullRequest{{number state repository{{nameWithOwner}}}}"
+ISSUE = """fragment I on Issue{ONE title url body authorAssociation viewerDidAuthor author{__typename login}
 assignedActors(first:10){nodes{... on User{isViewer}}} milestone{title dueOn}
 issueFieldValues(first:25){nodes{... on IssueFieldDateValue{value field{... on IssueFieldDate{name}}}
 ... on IssueFieldSingleSelectValue{value:name field{... on IssueFieldSingleSelect{name}}}}}
 blockedBy(first:50){nodes{ONE}} issueDependenciesSummary{blockedBy}
 subIssues(first:100){nodes{ONE}} subIssuesSummary{total completed}
 closedByPullRequestsReferences(first:20,includeClosedPrs:true){nodes{url}}
-comments(last:100){nodes{viewerDidAuthor body}}}""".replace(
-    "ONE", "number state stateReason status{name} "
-           "repository{nameWithOwner isArchived isInOrganization viewerPermission}")
+comments(last:100){nodes{viewerDidAuthor body}}}""".replace("ONE", ONE)
+# A line that says what comes first. It may be a list item or bold, and not a quote, code or ticked off.
+FIRST = re.compile(r"^[^\w>`\n]*(?:\d+[.)][^\w>`\n]*)?(?:Requires|Depends on|Blocked by)[*_]*:(.*)", re.I | re.M)
+NAME = re.compile(r"(?<![\w/.-])([\w.-]+/[\w.-]+)?#(\d{1,9})(?!\w)")
 # What to do when GitHub gives no answer, by what it says; the first that fits.
 ADVICE = (("resolve to a Repository", "mend that name under [groups] in your settings, or run `gh auth login` with an "
                                       "account that may see the repo"),
@@ -65,18 +71,26 @@ def repository(name):
     return f"repository(owner:{owner},name:{name})"
 
 
+def ask_for(names, fields, fragments=""):
+    """{key: these fields of that issue or pull request}, without those that the user may not see."""
+    asks = " ".join(f"k{i}:{repository(repo)}{{it:issueOrPullRequest(number:{number}){{{fields}}}}}"
+                    for i, (repo, number) in enumerate(name.split("#") for name in names))
+    got = ask_github(f"{{{asks}}} {fragments}")
+    return {name: got[f"k{i}"]["it"] for i, name in enumerate(names) if got[f"k{i}"]}
+
+
 def key(issue):
     return f"{issue['repository']['nameWithOwner']}#{issue['number']}"
 
 
 def word(issue):
-    return (issue["status"] or {}).get("name") or issue["state"].capitalize()
+    return (issue.get("status") or {}).get("name") or issue["state"].capitalize()
 
 
 def state(issue):
     if issue["state"] == "OPEN":
         return "started" if word(issue) in STARTED else "open"
-    return "dropped" if issue["stateReason"] in ("NOT_PLANNED", "DUPLICATE") else "done"
+    return "dropped" if issue.get("stateReason") in ("NOT_PLANNED", "DUPLICATE") else "done"
 
 
 def by(issue):
@@ -100,10 +114,20 @@ def first(seen, still_open):
     return found
 
 
-def needs(issue):
-    """What blocks it, and its sub-issues that do not."""
+def in_text(issue):
+    """The keys that its text says come first."""
+    found = [f"{repo or issue['repository']['nameWithOwner']}#{number}"
+             for line in FIRST.findall(issue["body"]) for repo, number in NAME.findall(line)]
+    return [name for name in dict.fromkeys(found) if name != key(issue)]
+
+
+def needs(issue, seen):
+    """What blocks it, and its sub-issues that do not. `seen`: {key: the issue or pull request} of what texts name."""
     subs = issue["subIssuesSummary"]
     blockers = first(issue["blockedBy"]["nodes"], issue["issueDependenciesSummary"]["blockedBy"])
+    named = [{"key": key(one), "state": state(one)} if (one := seen.get(name)) else {"key": name, "state": "unknown"}
+             for name in in_text(issue)]
+    blockers += [one for one in named if one not in blockers]
     return [*blockers, *({**one, "sub": True}
                          for one in first(issue["subIssues"]["nodes"], subs["total"] - subs["completed"])
                          if one not in blockers)]
@@ -118,14 +142,14 @@ def marks(issue):
                                   ("asks", "**Factory status** · asks" in first)) if on]
 
 
-def item(issue):
+def item(issue, seen):
     assigned = [actor.get("isViewer", False) for actor in issue["assignedActors"]["nodes"]]   # an app is no viewer
     fields = {one["field"]["name"]: one["value"] for one in issue["issueFieldValues"]["nodes"] if one}
     milestone = issue["milestone"] or {}
     group = {"name": milestone.get("title"), "ends": (milestone.get("dueOn") or "")[:10]}
     out = {"key": key(issue), "title": issue["title"], "url": issue["url"], "state": state(issue), "word": word(issue),
            "by": by(issue), "repo": issue["repository"]["nameWithOwner"], "mine": any(assigned) if assigned else None,
-           "marks": marks(issue), "needs": needs(issue),
+           "marks": marks(issue), "needs": needs(issue, seen),
            "prs": [pr["url"] for pr in issue["closedByPullRequestsReferences"]["nodes"]],
            "priority": PRIORITIES.get(fields.get("Priority")), "due": fields.get("Target date"),
            "group": {name: value for name, value in group.items() if value} or None}
@@ -177,12 +201,13 @@ def read(patterns, known):
     if off := [repo for i, repo in enumerate(repos) if not got[f"r{i}"]["hasIssuesEnabled"]]:
         said.append(f"issues are switched off in {', '.join(off)}")
 
-    if more := [name.split("#") for name in dict.fromkeys(known) if name not in issues]:
-        asks = " ".join(f"k{i}:{repository(repo)}{{it:issueOrPullRequest(number:{number}){{...I}}}}"
-                        for i, (repo, number) in enumerate(more))
-        its = [one["it"] for one in ask_github(f"{{{asks}}} {ISSUE}").values() if one]
+    if more := [name for name in dict.fromkeys(known) if name not in issues]:
+        its = ask_for(more, "...I", ISSUE).values()
         issues |= {key(one): one for one in its if one and not one["repository"]["isArchived"]}   # a pull request is {}
-    return {"items": [item(issue) for issue in issues.values()], "whole": len(found) >= total, "said": "; ".join(said)}
+    named = dict.fromkeys(name for issue in issues.values() for name in in_text(issue) if name not in issues)
+    seen = issues | (ask_for([*named], EITHER) if named else {})
+    return {"items": [item(issue, seen) for issue in issues.values()], "whole": len(found) >= total,
+            "said": "; ".join(said)}
 
 
 def main(ask):

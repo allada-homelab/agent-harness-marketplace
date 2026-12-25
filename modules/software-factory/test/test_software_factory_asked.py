@@ -86,6 +86,13 @@ def test_what_cannot_start_stands_apart_with_the_reason_and_so_does_what_waits_f
         "EX-6 (t): it is assigned to someone else"]
 
 
+def test_the_order_that_their_own_list_gives_holds_too(desk):
+    desk.board.items(EX_1=picked(), EX_2=picked())
+    desk.board.user("## Focus order\n\n- EX-1 later [after EX-2]\n")
+    lines, _ = desk.run("notes", "EX-1", "EX-2")
+    assert [row[1:2] + row[3:] for row in table(lines)] == [["EX-2", "its build"], ["EX-1", "its build, after EX-2"]]
+
+
 def test_two_that_wait_for_each_other_cannot_start(desk):
     desk.board.items(EX_1=picked(blocked_by=["EX-2"]), EX_2=picked(blocked_by=["EX-1"]))
     lines, _ = desk.run("notes", "EX-1", "EX-2")

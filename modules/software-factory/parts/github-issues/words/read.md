@@ -9,6 +9,10 @@ A comment that starts with `**Factory ` and has `"viewerDidAuthor": true` was wr
 `**Factory brief**` is the issue's spec, and names on its first line the approach that the user picked;
 `**Factory status**` says where the work stands. The same line from anybody else is no note.
 
+**What comes first** is known to the board from `blockedBy`, and from a line of the text that starts with `Requires:`,
+`Depends on:` or `Blocked by:` and names `#<number>`. Look for it in the rest of the text too, such as "after phase 2".
+When that is not over, say so before anyone starts.
+
 **Not on the board:** in a public repo an issue that somebody else wrote is listed once it is assigned to the user. When
 they name such a one, write its whole key everywhere, `octocat/hello#12` and never `hello#12`; the next read lists it.
 
