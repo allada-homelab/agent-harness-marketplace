@@ -89,7 +89,8 @@ def reason(ev):
         lines.append("Longer than a few minutes: the same with `run_in_background: true`, then end your turn. "
                      "You are told when it ends, as with every background task you started: never poll one.")
     if claude and wait != "loop":
-        lines.append("Only for a rate limit: a `sleep` as its own call is allowed.")
+        lines.append("Only when the delay itself is meant (a rate limit, or the user asked for it): a `sleep` as its own "
+                     "call is allowed.")
     return "sleep-guard: " + "\n".join(lines)
 
 

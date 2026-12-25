@@ -151,6 +151,8 @@ def test_the_message_names_only_what_this_harness_has():
     assert not any("job_output" in text[h] or "dsh" in text[h] for h in ("claude", "subagent", "pi"))
     # Its own call passes on Claude Code only, so only there is it offered.
     assert [h for h in text if "rate limit" in text[h]] == ["claude", "subagent"]
+    # Asked to wait 75 s, an agent that read "only for a rate limit" gave up instead.
+    assert "or the user asked for it): a `sleep` as its own call is allowed" in text["subagent"]
 
 
 @pytest.mark.parametrize("command", ["sleep 60; gh pr checks 7",

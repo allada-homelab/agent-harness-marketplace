@@ -21,7 +21,7 @@ Not blocked:
 - a loop with a counter, a clock (`$SECONDS`, `date +%s`) or a `for` list, and `while read`;
 - text that the shell does not run here: heredoc bodies, quoted strings, comments;
 - on Claude Code, a `sleep` with nothing after it: there it is a deliberate delay, such as for a rate
-  limit. On pi and dsh it is blocked, because dsh agents poll for a subagent that way.
+  limit or one that the user asked for. On pi and dsh it is blocked, because dsh agents poll for a subagent that way.
 
 No harness does this itself. Claude Code blocked long sleeps until version 2.1.349, which
 [runs them instead](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md).
