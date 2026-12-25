@@ -67,7 +67,7 @@ FROM sessions GROUP BY 1 ORDER BY sessions DESC
 Activity by month:
 
 ```sql
-SELECT substr(started_at, 1, 7) AS month, count(*) AS sessions
+SELECT strftime('%Y-%m', started_at, 'localtime') AS month, count(*) AS sessions
 FROM sessions WHERE started_at IS NOT NULL GROUP BY 1 ORDER BY 1 DESC
 ```
 
@@ -155,7 +155,8 @@ classifiers, compaction) write no message row. In one index, the message rows he
 the cost that Claude Code's own `cost-state` records report, and 43% of Haiku's (seen
 2026-11-18).
 
-Each recipe takes a start date (`2026-10-01`).
+Each recipe takes a start date (`2026-10-01`), read as UTC (see "Schema facts that change
+answers").
 
 The costliest sessions, with each subagent rolled into the session that started it:
 
@@ -275,6 +276,10 @@ GROUP BY 1, 2 ORDER BY m_units DESC
 
 Each was confirmed against a real index; get one wrong and a count or a judgment is wrong.
 
+- **Every timestamp is UTC, and the user's day is not.** `substr(started_at, 1, 10)` put 14%
+  of one user's sessions, the evening ones, on the next day (seen 2026-12-25). Group by
+  `date(started_at, 'localtime')`, and compare a date the user names as
+  `ts >= strftime('%Y-%m-%dT%H:%M:%S', '2026-10-01', 'utc')`.
 - **`on_main_path = 0` is not "off to the side".** Every message before a compaction is off
   the main path, and so is every message the user typed while the agent was working. In
   long sessions most messages are off it (seen 2026-11-16). For the whole conversation,

@@ -1,5 +1,6 @@
 import sqlite3
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -76,6 +77,23 @@ def test_newlines_never_break_the_row_shape(indexed, capsys):
     out = capsys.readouterr().out
     assert "a\\nb" in out
     assert len(out.strip().splitlines()) == 2
+
+
+def test_activity_by_month_counts_in_the_users_time_zone(tmp_path, monkeypatch):
+    """23:30 on 31 January in New York is 1 February in UTC, which the index holds."""
+    recipe = SKILL.read_text().split("Activity by month:", 1)[1].split("```sql\n", 1)[1]
+    monkeypatch.setenv("TZ", "America/New_York")
+    time.tzset()
+    try:
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE sessions (started_at TEXT)")
+        conn.execute("INSERT INTO sessions VALUES ('2026-02-01T04:30:00.000Z')")
+        assert conn.execute(recipe.split("```", 1)[0]).fetchall() == [("2026-01", 1)]
+        assert conn.execute("SELECT strftime('%Y-%m-%dT%H:%M:%S', '2026-01-31', 'utc')"
+                            ).fetchone() == ("2026-01-31T05:00:00",)
+    finally:
+        monkeypatch.undo()
+        time.tzset()
 
 
 # ------------------------------------------------- cost recipes in SKILL.md
