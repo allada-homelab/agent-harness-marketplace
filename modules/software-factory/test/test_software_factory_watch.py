@@ -845,6 +845,11 @@ def test_while_a_set_goes_on_the_night_is_looked_after_like_the_day(busy):
     assert busy.refreshed == [], "reviews and deploys can wait"
 
 
+def test_one_look_ends_also_at_night_while_a_set_goes_on(busy):
+    """The main session looks once after each merge, before it starts the watcher again."""
+    assert busy.look("--once") == ["nothing new (2 open PRs)"]
+
+
 def test_at_night_the_items_of_a_set_start_and_what_stalls_of_it_is_said(busy):
     busy.says["start"] = builds("EX-2", set="notes")
     assert busy.look() == ["start build: EX-2 Say more"]

@@ -270,10 +270,11 @@ def next_action(pr, facts):
     if state == "UNSTABLE" and all(c["bucket"] in ("pass", "skipping") for c in ship.rollup_checks(pr)):
         return Action("you", "a workflow that GitHub leaves out of the checks has not passed, it may wait for an approval: "
                              "look at its page")
+    asks = lines.asked(pr["asks"]) if pr["asks"] else ""
     if pr["isDraft"]:
-        return Action("you", "a finished draft", "draft")
-    if pr["asks"]:
-        return Action("you", lines.asked(pr["asks"]))
+        return Action("you", f"a finished draft; {asks}" if asks else "a finished draft", "draft")
+    if asks:
+        return Action("you", asks)
     if pr["reviewDecision"] == "CHANGES_REQUESTED":
         # What they wrote is answered, or a line above had said so. GitHub waits for their next review.
         if people := ship.against(pr):

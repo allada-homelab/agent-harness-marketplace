@@ -370,6 +370,11 @@ def test_a_claim_on_an_item_puts_its_pr_among_the_agents_in_the_claims_words(boa
     assert get(out["stalled"], "hello#58")["meta"] == "no agent on it" and everywhere(out) == ["hello#58"]
 
 
+def test_a_finished_draft_that_asks_something_says_so_before_the_approval(board):
+    board.prs(hello_1=pr(1, "", {**DRAFT, "action": 'a finished draft; asks you: "in French too?"'}))
+    assert [row["what"] for row in board()["focus"]] == ['read it and approve; asks you: "in French too?"']
+
+
 @pytest.mark.parametrize("say", [DRAFT, RED])
 def test_a_claim_on_an_ask_without_an_item_puts_its_pr_among_the_agents(board, say):
     board.prs(hello_8=pr(8, "", say, 20 * MIN, branch="feat/dark-mode"))

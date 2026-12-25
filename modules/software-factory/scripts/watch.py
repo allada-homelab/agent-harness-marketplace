@@ -364,7 +364,8 @@ def main(argv):
         "Waits until something of yours may need a step, prints one line for each such thing, and ends. A session runs "
         "it in the background and wakes when it ends."))
     p.add_argument("--once", action="store_true", help="look only once, and say so when there is "
-                                                       "nothing new; in quiet mode it waits all the same")
+                                                       "nothing new; in quiet mode it waits all the same, unless a set "
+                                                       "goes on")
     once = p.parse_args(argv).once
     parent = os.getppid()
     signal.signal(signal.SIGUSR1, replaced)
@@ -470,7 +471,7 @@ def watch(argv, once, parent, same):
                        and of_sets.isdisjoint(after[url]["tickets"])}
         fired |= set(due)
         told += [*(line for url, line in pending.items() if url not in untold), *(holds[i] for i in due)]
-        if once and not hushing and not told:
+        if once and (not hushing or at_work) and not told:
             told = [f"nothing new ({len(after)} open PRs)"]
         if new is not None:   # what the next look compares with, also after a move that woke nobody
             old = {url: row for url, new_row in after.items()

@@ -432,10 +432,11 @@ OK = {"reviewDecision": "APPROVED"}
     (LABEL, {"isDraft": True, "labels": {"run-ci"}}, ("others", "has not run yet: build", "")),
     (LABEL, {}, ("others", "has not run yet: build", "")),
     ({}, {"isDraft": True, "mergeStateStatus": "DRAFT"}, ("you", "a finished draft", "draft")),
-    # What its text asks is yours to answer, once it is green and no draft any more.
+    # What its text asks is yours to answer, once it is green. A draft says it beside the approval it waits for.
     ({}, {"body": "Asks: in French too?\nAsks: Latin?"}, ("you", 'asks you: "in French too?" and "Latin?"', "")),
     ({}, {"body": "Asks: in French too?", **WAITS}, ("you", 'asks you: "in French too?"', "")),
-    ({}, {"body": "Asks: in French too?", "isDraft": True}, ("you", "a finished draft", "draft")),
+    ({}, {"body": "Asks: in French too?", "isDraft": True},
+     ("you", 'a finished draft; asks you: "in French too?"', "draft")),
     ({}, {"body": "Asks: in French too?", "mergeable": "CONFLICTING"}, ("agent", "conflicts with main", "")),
     # One that has to run first. One that only has to land first may land with the same yes.
     ({}, {"after": [{"ref": "hello#3", "live": True}]}, ("others", "lands once hello#3 runs", "")),

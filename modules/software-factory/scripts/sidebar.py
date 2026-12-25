@@ -213,7 +213,8 @@ def part_of_user(pr):
     """The user's part of a PR's next action, "" when it is not their turn."""
     if pr["who"] != "you":
         return ""
-    return joined("read it and approve" if pr["step"] == "draft" else pr["action"], first_read(pr))
+    own = pr["action"].replace("a finished draft", "read it and approve") if pr["step"] == "draft" else pr["action"]
+    return joined(own, first_read(pr))
 
 
 def first_read(pr):
