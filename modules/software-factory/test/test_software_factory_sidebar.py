@@ -1236,6 +1236,14 @@ def test_no_item_that_a_waiting_line_is_about_starts(places, line, said):
     assert get(out["next"], "EX-11")["what"] == said and out["start"]["build"] == []
 
 
+def test_an_item_after_a_name_that_no_tracker_knows_waits_too(places):
+    places.people()
+    places.user(f"{TARGETS}\n## Waiting on you\n\n- EX-77 + EX-1 EX-78 EX-11: which limit?\n")
+    out = places()
+    assert of(out["focus"][0], "key", "what") == ("EX-1 EX-11", "EX-77 EX-78: which limit?")
+    assert out["start"]["build"] == []
+
+
 def test_no_item_of_an_ask_past_the_third_starts(places):
     places.people()
     places.user("Target build agents: 3\n\n## Focus order\n\n- EX-3 a\n- EX-13 b\n- EX-15 c\n- EX-1 d\n- EX-11 e\n\n"

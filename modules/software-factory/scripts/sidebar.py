@@ -223,14 +223,17 @@ def section(text, heading):
 
 
 def lead(text, known, repos=()):
-    """(the items and PRs that a line starts with, the text after them)."""
-    refs, at = [], 0
+    """(the items and PRs that a line starts with, the text after them). A word among them that is written like an item
+    but that no tracker lists, such as `EX-4`, stays in the text."""
+    refs, at, unknown = [], 0, []
     for start, end, name in names.mentions(text, known, repos):
-        if text[at:start].strip() not in ("", "+"):
+        between = [word for word in text[at:start].split() if word != "+"]
+        if not all(re.fullmatch(r"\S+-\d+", word) for word in between):
             break
         refs.append(name)
+        unknown += between
         at = end
-    return refs, re.sub(r"^:?\s*", "", text[at:]) if refs else text
+    return refs, re.sub(r"^:?\s*", "", " ".join(unknown) + text[at:]) if refs else text
 
 
 def focus_order(text, known, repos=()):
