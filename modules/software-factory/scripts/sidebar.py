@@ -25,8 +25,8 @@
 - `start`: {"build": rows, "groom": rows}, the workers to start now. Each free place (`Target <kind> agents: <n>` less
   the items claimed at that stage) takes the next row of the Focus order that `may_start`. Never an item that a line of
   "Waiting on you" or "Waiting on others" is about, or whose PR is paused: its row in `next` says so. Never one of a part
-  whose newest read failed: it may be done or somebody else's by now. Empty in quiet mode (quiet.py): workers that run
-  finish, no new one starts.
+  whose newest read failed: it may be done or somebody else's by now. Nothing when the watcher's last look missed a PR:
+  its item would look free. Empty in quiet mode (quiet.py): workers that run finish, no new one starts.
 - `next`: the rest of the Focus order, in order: what nobody holds and what waits for the user's go (`[hold]`), but no
   line whose items are all done, unless one still has an open PR; its dates are not in `coming` either. Due
   within DUE_SOON days sets `warn`. Then the items that items.py suggests, tagged `suggested`, until the user confirms
@@ -461,8 +461,9 @@ def reviews(prs, now, repos):
 
 # The board
 
-def current(now, state=None):
-    """What `software-factory sidebar` prints. `state`: one of items.py that is not saved yet."""
+def current(now, state=None, missed=None):
+    """What `software-factory sidebar` prints. `state`: one of items.py that is not saved yet. `missed`: whether the
+    last look did not find a PR, though nobody says that it ended; None: as the watcher's files say."""
     text, every, mine = store.user(), items.known(state), settings.load()
     state = state or items.load(now)
     tickets, finished = (state["tickets"], state["done"]) if state else ({}, [])
@@ -879,9 +880,12 @@ def current(now, state=None):
                     and r["key"] not in taken and not reads.get(rec["part"], {}).get("error")
                     and not (settings.about(rec["repo"], unread) if rec["repo"] else unread))
 
+    if missed is None:
+        told = store.load(store.REPORTED()).get("prs") or {}
+        missed = not {pr["url"] for pr in told.values()} <= {pr["url"] for pr in prs.values()}
     hushed, start = quiet.since(now, quiet.last_prompt()), {}
     for kind, stage in WORKER_STAGES.items():
-        free = 0 if hushed else max(0, agent_target(text, kind) - live_workers(held, stage))
+        free = 0 if hushed or missed else max(0, agent_target(text, kind) - live_workers(held, stage))
         start[kind] = [{"key": r["key"], "title": r["title"]} for r in upcoming if may_start(r, kind)][:free]
 
     board = {"ready": ready, "focus": focus, "later": later, "yours": yours, "stalled": stalled, "start": start,

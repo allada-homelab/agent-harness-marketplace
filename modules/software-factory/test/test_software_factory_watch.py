@@ -123,7 +123,7 @@ def desk(load, world, pr, monkeypatch, capsys):
             (s.review_queue, "refresh", refresh("reviews")),
             (s.review_queue, "approvals", lambda: answer("approvals")),
             (s.review_queue, "rereviews", lambda: answer("rereviews")), (s.workers, "due", lambda: answer("workers")),
-            (s.sidebar, "current", lambda now: {"stalled": answer("stalled"), "start": answer("start")}),
+            (s.sidebar, "current", lambda now, missed=None: {"stalled": answer("stalled"), "start": answer("start")}),
             (s.my_prs, "search", search), (s.my_prs, "ask_for", ask_for), (s.store, "save", save),
             (s.watch, "time", SimpleNamespace(time=lambda: d.now, sleep=sleep))):
         monkeypatch.setattr(module, name, stand_in)
@@ -456,10 +456,10 @@ def test_a_merge_frees_what_it_blocked_before_the_starts_are_read(desk, monkeypa
     desk.gone = {f"{HELLO}/8": desk.pr(8, body="Fixes EX-12", state="MERGED")}
     desk.open.pop()
 
-    def current(now):
+    def current(now, missed):
         free = [{"key": key, "title": item["title"]} for key, item in desk.items.known().items()
                 if key == "EX-14" and not item["blocked_by"]]
-        return {"stalled": [], "start": {"build": free}}
+        return {"stalled": [], "start": {"build": free if missed is False else []}}
     monkeypatch.setattr(desk.sidebar, "current", current)
     assert desk.look() == [f"hello#8 merged (EX-12): Say hello {HELLO}/8", "start build: EX-14 c"]
 

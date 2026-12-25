@@ -232,8 +232,9 @@ def asks(now):
 
 
 def owed(now):
-    """Each step of an agent that nobody is on, and each worker that a target of the user starts now."""
-    view = sidebar.current(now)
+    """Each step of an agent that nobody is on, and each worker that a target of the user starts now. Whether this look
+    missed a PR, `watch` knows better than its files, which still have one that has just merged."""
+    view = sidebar.current(now, missed=False)
     out = {f"stalled {row['key']} {row['what']}":
            f"stalled: {row['key']} {row['title']}: {row['what']} {row['url']}".rstrip() for row in view["stalled"]}
     for kind, rows in view["start"].items():

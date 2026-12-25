@@ -1291,6 +1291,15 @@ def test_no_worker_starts_by_itself_on_an_item_of_a_part_whose_newest_read_faile
     assert [read(), read(error="signed out")] == [["EX-11"], []]
 
 
+def test_nothing_starts_by_itself_after_a_look_that_missed_a_pull_request(places):
+    """Its item looks free then. The watcher keeps it among those that the session was told of."""
+    places.prs(hello_7=pr(7))
+    places.store.save(places.store.REPORTED(), {"prs": {"hello#7": pr(7), "hello#8": pr(8, "EX-11")}})
+    assert places()["start"] == {"build": [], "groom": []}
+    places.store.save(places.store.REPORTED(), {"prs": {"hello#7": pr(7)}})
+    assert keys(places()["start"]["build"]) == ["EX-11"]
+
+
 def test_no_worker_starts_by_itself_on_an_item_of_a_group_that_is_off(places):
     places.items(**{**ELIGIBLE, "EX_11": picked(repo="octocat/hello")})
     places.settings(more='[groups]\nhome = ["mona/*"]\nwork = ["octocat/*"]')
