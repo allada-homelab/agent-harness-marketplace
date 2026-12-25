@@ -26,8 +26,9 @@ if argv[0] == "event":
             with open(script + ".new", "w") as f:
                 json.dump(step["view"], f)
             os.replace(script + ".new", script + ".view")
-    with open(script + ".pid", "w") as f:
+    with open(script + ".new", "w") as f:   # a test reads the file as soon as it is there
         json.dump([os.getpid(), argv, os.getcwd()], f)
+    os.replace(script + ".new", script + ".pid")
     signal.pause()
 replay_path = os.environ.get("FAKE_GH_REPLAY")
 replay = json.load(open(replay_path)) if replay_path and os.path.exists(replay_path) else {}
