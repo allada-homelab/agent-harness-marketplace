@@ -150,9 +150,9 @@ def main(argv):
     asks = [r for r in asks if r["key"] not in OURS]
     asks += [to_send(r) for r in view.get("reviews", ()) if r.get("drafted") or r.get("approvable")]
     keep(asks, mine, now)
-    for heading, rows in others(view, merged_today(merged, repos, now)) if everything else ():
-        if rows:
-            show(heading, rows)
+    for heading, those in others(view, merged_today(merged, repos, now)) if everything else ():
+        if those:
+            show(heading, those)
             print()
     if asks:
         show("Needs you now", asks, numbered=True)
