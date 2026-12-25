@@ -113,6 +113,7 @@ class Switchboard(unittest.TestCase):
         stopped = self.hook("B", "stop")  # the turn ends with a direct post unread: it continues
         self.assertIn(f"→ you #{pid}: can you rebase onto dev?", stopped)
         self.assertIn("dev is green again", stopped)
+        self.assertIn("`switchboard reply <id> \"…\"`, without the #", stopped)  # the shell takes `#12` for a comment
         self.assertEqual(self.hook("B", "stop"), "", "a continued turn's stop does not block again")
         self.cli("A", "post", "broadcast only")
         self.assertEqual(self.hook("B", "stop"), "", "broadcasts wait for the next prompt")

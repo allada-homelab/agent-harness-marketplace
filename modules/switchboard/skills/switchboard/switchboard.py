@@ -1293,7 +1293,7 @@ def deliver(db, row: sqlite3.Row) -> str:
             lines.append(f"(… {len(posts) - len(shown)} older: `switchboard feed`)")
         lines += [fmt_post(p, me_id=row["id"]) for p in shown]
         if any(p["to_session"] == row["id"] for p in shown):
-            lines.append("(answer one addressed to you with `switchboard reply <#id> \"…\"`)")
+            lines.append("(answer one addressed to you with `switchboard reply <id> \"…\"`, without the #)")
     for q in db.execute("SELECT * FROM queue WHERE session = ?", (row["id"],)).fetchall():
         queue = prune_queue(db, q["resource"])
         if queue and queue[0]["session"] == row["id"] and not holder_live(db, lease_row(db, q["resource"])):
