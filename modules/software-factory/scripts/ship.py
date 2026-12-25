@@ -18,7 +18,7 @@ NOT_RUN = re.compile(rf"{TESTS}|{PROSE}|(^|/)conftest\.py$|(^|/)(__snapshots__|f
 REPLIED = ("Fixed in", "Done in", "Not acting:")
 # gh's bucket for each state (its pkg/cmd/pr/checks/aggregate.go); any other state, such as QUEUED, is pending.
 BUCKETS = {"SUCCESS": "pass", "SKIPPED": "skipping", "NEUTRAL": "skipping", "ERROR": "fail", "FAILURE": "fail",
-           "TIMED_OUT": "fail", "ACTION_REQUIRED": "fail", "CANCELLED": "cancel"}
+           "TIMED_OUT": "fail", "ACTION_REQUIRED": "fail", "STARTUP_FAILURE": "fail", "CANCELLED": "cancel"}
 GONE = "`gh` is not installed: see https://cli.github.com, then run `gh auth login`"
 GH = (2, 50)   # the first gh with every option used here
 TOO_OLD = f"your `gh` is too old, {GH[0]}.{GH[1]} or newer is needed: see https://cli.github.com"
@@ -97,6 +97,11 @@ def listed_checks(pr):
     return read("pr", "checks", pr["url"], "--json", "name,state,bucket,description,link,workflow")
 
 
+def every_check(pr):
+    """The checks on the PR's last commit, those that were cancelled and repeated too."""
+    return pr.get("listed") or rollup_checks(pr)
+
+
 def newest_runs(pr):
     """{workflow name: (id, how it ended) of its newest run on the PR's last commit}."""
     runs = read("api", f"repos/{pr['repo']}/actions/runs?head_sha={pr['headRefOid']}&per_page=100")["workflow_runs"]
@@ -111,16 +116,20 @@ def aside(facts, name):
 
 def checks(pr, facts):
     """The checks on the last commit, and those that keep CI from green: failed, pending, missing (of `must_run`)."""
-    found = [dict(c) for c in pr.get("listed") or rollup_checks(pr)]
+    found = [dict(c) for c in every_check(pr)]
     # A newer run of the workflow (a label or an edited text starts one) cancels the one before it. Its checks may not
-    # be listed yet, so the cancelled one is pending until that run ends, then nothing. When that run was cancelled too,
-    # nobody ran the check.
+    # be listed yet, so the cancelled one is pending until that run ends, then nothing. When that run was cancelled too
+    # or has no such check, nobody ran it.
     cancelled = [c for c in found if c["bucket"] == "cancel"]
     newest = newest_runs(pr) if cancelled else {}
+    ran = {(c["name"], c["workflow"]) for c in found if c["bucket"] != "cancel"}
     for c in cancelled:
         run_id, end = newest.get(c["workflow"], (0, ""))
-        if (m := RUN_ID.search(c["link"])) and run_id > int(m[1]) and end != "cancel":
-            c["bucket"] = "pending" if end == "pending" else "replaced"
+        if (m := RUN_ID.search(c["link"])) and run_id > int(m[1]):
+            if end == "pending":
+                c["bucket"] = "pending"
+            elif end != "cancel" and (c["name"], c["workflow"]) in ran:
+                c["bucket"] = "replaced"
     found = [c for c in found if c["bucket"] != "replaced"]
     gated = [c for c in found if c["name"] not in facts["person_checks"] and c["name"] != facts["owed_by"]]
     failed = list(dict.fromkeys(
@@ -178,12 +187,12 @@ def against(pr):
 
 
 def approval_notes(pr):
-    """What people wrote in their last approval, as `@login: "<text>"`: an approval owes no reply, so an ask inside one
-    shows nowhere else. Leaves out a bare "lgtm" and one already replied to."""
-    notes = {login: r["body"] for login, r in approvals(pr).items()
+    """What people wrote in their last approval, each as `@login: "<text>"`: an approval owes no reply, so an ask inside
+    one shows nowhere else. Leaves out a bare "lgtm" and one already replied to."""
+    notes = {login: " ".join(r["body"].split()).replace("|", "/") for login, r in approvals(pr).items()
              if r["author"]["__typename"] != "Bot" and not replied(pr, login, r["submittedAt"])}
-    return "; ".join(f'@{login}: "{" ".join(body.split())[:120].replace("|", "/")}"' for login, body in notes.items()
-                     if re.search(r"\w", re.sub("lgtm", "", body, flags=re.I)))
+    return [f'@{login}: "{text if len(text) <= 120 else f"{text[:119]}…"}"' for login, text in notes.items()
+            if re.search(r"\w", re.sub("lgtm", "", text, flags=re.I))]
 
 
 def unanswered_top_level(pr, facts):

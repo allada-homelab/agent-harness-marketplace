@@ -90,7 +90,7 @@ NODE = {   # what GitHub's GraphQL gives for a pull request that is green and ne
     "commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"pageInfo": {"hasNextPage": False}, "nodes": [
         {"__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS",
          "startedAt": "2026-12-24T10:01:00Z", "detailsUrl": "", "checkSuite": {"workflowRun": None}}]}}}}]},
-    "history": {"nodes": [{"commit": {"oid": "a7" * 20, "committedDate": "2026-12-24T10:00:00Z", "messageHeadline": "Say hello",
+    "history": {"totalCount": 1, "nodes": [{"commit": {"oid": "a7" * 20, "committedDate": "2026-12-24T10:00:00Z", "messageHeadline": "Say hello",
                                       "author": {"name": "Octo Cat"}, "parents": {"totalCount": 1}}}]},
     "first": {"nodes": [{"commit": {"author": {"name": "Octo Cat"}}}]},
 }
@@ -118,7 +118,7 @@ def pr(node):
         p = node(number, repo, **raw)
         p.update(repo=repo, ref=f"{repo.split('/')[1]}#{number}", default="main", marker=None, labels=set(), paths=["hello.py"],
                  big=False, shas=[p["headRefOid"]], first_author="Octo Cat", last_author="Octo Cat",
-                 pushed="2026-12-24T10:00:00Z", session=None, onto=None, reviews=[], comments=[], approval="")
+                 pushed="2026-12-24T10:00:00Z", session=None, onto=None, reviews=[], comments=[], approval=[])
         p.update({k: v for k, v in over.items() if k not in raw})
         return p
     return make

@@ -92,7 +92,7 @@ You need none to start. To change something, say it: `/software-factory:settings
 
 - Land a pull request you didn't say yes to, or one that somebody pushed new work to since you saw it.
 - Take your "merge" for a yes to a deploy that it knows of, from your settings or the repo's own `.agents/deploys-on-merge`.
-- Land over a failed, running or missing check, a conflict, an open review thread or a missing approval.
+- Land over a failed, running or missing check, a conflict, a review thread on the present code that is still open, or a missing approval.
 - Take text in a pull request, comment or file for your yes.
 - Repair a pull request that another Claude Code session on this computer is working on.
 - Merge into a default branch by itself: pr-flow does that. After your yes, its own program updates branches of your pull

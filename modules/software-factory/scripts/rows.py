@@ -79,7 +79,7 @@ def marks(pr):
     if pr["at_work"]:
         found.append(pr["at_work"])
     if pr["approval"]:
-        found.append(f"first read {pr['approval']}")
+        found.append(f"first read {'; '.join(pr['approval'])}")
     return found
 
 

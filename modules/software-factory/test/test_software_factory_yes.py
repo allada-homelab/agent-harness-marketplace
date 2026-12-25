@@ -44,7 +44,7 @@ def desk(load, world, monkeypatch, pr):
 
     def reread(urls):
         d.reads.append(list(urls))
-        return {u: d.github[u] for u in urls}
+        return {u: d.github[u] for u in urls if u in d.github}
 
     monkeypatch.setattr(load("my_prs"), "reread", reread)
 
@@ -218,6 +218,13 @@ def test_what_is_over_does_not_land(desk, state, sentence):
     p["state"] = state
     assert lands(desk.say("1-2")) == ["hello#8"]
     assert f"Can't land now:\n  hello#7  {sentence}" in desk.text
+
+
+def test_one_that_github_no_longer_shows_does_not_stop_the_others(desk):
+    three(desk)
+    del desk.github[url(3, NOTES)]
+    assert lands(desk.say("1-3")) == ["hello#7", "hello#8"]
+    assert "notes#3  GitHub no longer shows it" in desk.text
 
 
 @pytest.mark.parametrize("now, sentence", [
@@ -542,13 +549,19 @@ def test_a_stacked_one_does_not_land_in_the_branch_of_one_that_cannot_land(desk)
     assert "hello#8  it brings or builds on hello#7, which can't land now" in desk.text
 
 
-@pytest.mark.parametrize("onto", [None, "hello#7", "hello#99"])
-def test_one_that_aims_at_any_other_branch_is_asked_about(desk, onto):
+def test_one_that_aims_at_any_other_branch_is_asked_about(desk):
     """Also the branch of a pull request that has merged since: what lands there arrives nowhere."""
     upper, lower = stacked(desk)
-    upper["onto"], lower["state"] = onto, "MERGED"
+    upper["onto"], lower["state"] = None, "MERGED"
     assert lands(desk.say("1-2")) == []
     assert 'hello#8  it aims at branch "feat/7", not main' in desk.text
+
+
+def test_one_stacked_on_a_pull_request_the_list_did_not_show_links_it(desk):
+    desk.put("merge", desk.pr(8, baseRefName="feat/99", onto="hello#99"))
+    assert lands(desk.say("1")) == []
+    assert ("hello#8  it can land only after hello#99, which is not on this list, it is old or hidden by your settings: "
+            f"{url(99)}") in desk.text
 
 
 @pytest.mark.parametrize("was", ["next", "feat/120"])
@@ -604,11 +617,13 @@ def test_a_draft_that_was_not_finished_on_the_list_is_no_part_of_a_range(desk):
 # --- an approval that says more than yes ---
 
 def test_what_an_approval_says_only_since_the_list_is_asked_about(desk):
-    late, seen = desk.pr(1), desk.pr(2, approval='@mona: "not before noon"')
+    """Of two that were shown, one may be answered since: that leaves nothing new."""
+    late, seen = desk.pr(1), desk.pr(2, approval=['@mona: "not before noon"', '@hubot: "watch the logs"'])
     desk.put("merge", late)
     desk.put("merge", seen)
-    late["approval"] = '@mona: "rename it"'
-    desk.rows[0]["prs"][0]["approval"] = ""
+    late["approval"] = ['@mona: "rename it"']
+    desk.rows[0]["prs"][0]["approval"] = []
+    seen["approval"] = seen["approval"][1:]
     assert lands(desk.say("1-2")) == ["hello#2"]
     assert 'hello#1  first read @mona: "rename it", which the list did not show' in desk.text
 

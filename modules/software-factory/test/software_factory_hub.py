@@ -179,7 +179,7 @@ class Hub:
             "commits": {"nodes": [{"commit": {
                 "parents": {"nodes": [{"oid": oid} for oid in parents[:1]]},
                 "statusCheckRollup": {"contexts": {"pageInfo": {"hasNextPage": False}, "nodes": contexts}}}}]},
-            "history": {"nodes": [{"commit": {
+            "history": {"totalCount": 1, "nodes": [{"commit": {
                 "oid": sha, "committedDate": HOUR_AGO, "messageHeadline": "Work", "author": {"name": "Octo Cat"},
                 "parents": {"totalCount": len(parents)}}}]},
             "first": {"nodes": [{"commit": {"author": {"name": "Octo Cat"}}}]}}
