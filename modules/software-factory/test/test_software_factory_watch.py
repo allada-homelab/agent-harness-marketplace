@@ -621,6 +621,30 @@ def test_at_night_only_what_cannot_wait_wakes(night):
     assert night.awake[-1] == at("2026-12-18T08:20"), "nobody reads while it is quiet"
 
 
+def test_one_opened_at_night_wakes_once_its_checks_fail(night):
+    night.open.append(night.pr(9, **DRAFT, **RUNS))
+    assert night.look() == [], "held for the morning"
+    night.open[-1] = night.pr(9, **DRAFT, **RED)
+    assert night.look() == [f"hello#9 opened (draft): agent: red: test {HELLO}/9"]
+    assert night.look() == []
+
+
+def test_one_opened_and_merged_at_night_is_told_and_lands_its_item(night):
+    night.listed(EX_12={"title": "a"})
+    night.open.append(night.pr(9, body="Fixes EX-12"))
+    assert night.look() == [], "held for the morning"
+    night.gone = {f"{HELLO}/9": {**night.open.pop(), "state": "MERGED"}}
+    assert night.look() == [f"hello#9 merged (EX-12): Say hello {HELLO}/9"]
+    assert night.items.read()["done"] == ["EX-12"]
+
+
+def test_what_was_opened_at_night_is_not_gone_when_a_look_fails(night):
+    night.open.append(night.pr(9))
+    night.look()
+    night.down = True
+    assert night.look() == []
+
+
 def test_after_the_digest_a_prompt_brings_what_was_held_since(night):
     night.now = at("2026-12-18T08:05")
     assert night.look() == ["morning"]

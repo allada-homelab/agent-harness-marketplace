@@ -34,7 +34,8 @@ closed. At its very first look there is nothing to compare with, so it says noth
 
 **Quiet mode** (quiet.py). It looks every quiet.QUIET_POLL seconds, asks nothing about reviews and deploys, and wakes
 the session only for what can't wait: a PR that merged or closed, one that moved to `agent` or got a request for
-changes, a line of `## Timers`, a worker. The rest is held for the digest, a line `morning` with all of it below.
+changes, also when it was opened that night, a line of `## Timers`, a worker. The rest is held for the digest, a line
+`morning` with all of it below.
 
 **One watcher at a time.** A new one replaces the one that holds store.LOCK, which prints REPLACED and ends. That file
 has its process id and, on the next line, its session's id: the trackers and chats are read in that session. A watcher
@@ -191,11 +192,12 @@ def left(rows):
 
 
 def wakes_at_night(old, row):
-    """Whether a change can't wait for the morning. `row` is None for a PR that is on the list no more."""
-    if row is None or old is None:
-        return row is None
-    return ((steady(old) != steady(row) and row["who"] == "agent")
-            or (old["decision"] != row["decision"] and row["decision"] == "CHANGES_REQUESTED"))
+    """Whether a change can't wait for the morning. `old` is None for a PR that nobody was told of yet, `row` for one
+    that is on the list no more."""
+    if row is None:
+        return True
+    return (row["who"] == "agent" and (not old or steady(old) != steady(row))
+            or row["decision"] == "CHANGES_REQUESTED" and (not old or old["decision"] != row["decision"]))
 
 
 # The other sources. Each gives {id: line}.
@@ -356,15 +358,16 @@ def watch(argv, once, parent, same):
             return
         if command := newest():
             os.execv(sys.executable, [sys.executable, str(command), "watch", *argv])
+        seen = prev or {}
         try:
-            new = prev = snapshot(prev or {})
+            new = prev = snapshot(seen)
             failures = 0
             store.save(state, by_name(new))
         except ship.Fail as e:
             failures += 1
             if once or failures == 3:
                 raise ship.Fail(f"your open pull requests could not be read: {e}") from e
-            new = old
+            new, seen = old, {}
         last, now = quiet.last_prompt(), time.time()
         hushing = quiet.is_quiet(now, last)
         if hushing:
@@ -393,7 +396,9 @@ def watch(argv, once, parent, same):
         before, after = old or {}, new or {}
         paused = store.load(store.PAUSES())
         aside = pauses.active(paused, now)
-        gone, every = left({url: row for url, row in before.items() if url not in after}), {*before, *after}
+        # One that was opened and is gone again may stand only in the look before: at night nobody was told of it yet.
+        gone = left({url: row for url, row in {**seen, **before}.items() if url not in after})
+        every = {*gone, *after}
         pending, untold = {}, set()   # `untold`: whose change waits for the end of a pause or for the digest
         for url in sorted(every, key=in_order):
             name = name_of(url, every)
