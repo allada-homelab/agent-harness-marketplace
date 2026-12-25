@@ -268,12 +268,12 @@ def _shown(value):
 # One round
 
 def step(part, ask):
-    """One round of a part's reader. `ask`: {"now", "me", "repos", "known", "prs", "keep", "answers"}, to which this
-    adds the part's own settings. Gives {"calls"}, the finished answer, or {"error"}.
+    """One round of a part's reader. `ask`: {"now", "me", "repos", "known", "prs", "keep", "answers"}. Gives {"calls"},
+    the finished answer, or {"error"}.
 
     A finished answer has the lists that part.toml names under `gives`, `whole`, `said` and `keep`, and `left_out`:
     {key or id of an entry that can't be used: why}. Each item has the `closes` line of its part."""
-    answer = _round(part, "read", {**ask, "settings": part.settings})
+    answer = _round(part, "read", ask)
     for item in answer.get("items", ()):
         item["closes"] = part.toml["read"].get("closes", "Closes {key}")
     return answer
@@ -281,7 +281,7 @@ def step(part, ask):
 
 def ask_live(part, merged, keep, now):
     """Asks a part's live check about the `merged` pull requests. Gives {"calls"}, {"error"}, or the finished answer:
-    {"live": [{"pr", "state", "say"}], "keep", "said", "left_out"}."""
+    {"live": [{"pr", "state", "say"}], "keep", "said", "left_out"}, with "error" when it could not read all of them."""
     return _round(part, "live", {"now": int(now), "merged": merged, "keep": keep, "answers": []})
 
 
@@ -289,14 +289,16 @@ def _round(part, what, ask):
     try:
         if what not in part.toml:
             raise ship.Fail(f"the part {part.name} has no {SPEAKS[what]}")
-        said = _run(part, what, {"contract": CONTRACT, **ask})
-        if "error" in said:
-            raise ship.Fail(text(said["error"]) or f"its {SPEAKS[what]} names an error without words")
+        said = _run(part, what, {"contract": CONTRACT, "settings": part.settings, **ask})
+        error = {"error": (text(said["error"]) or f"its {SPEAKS[what]} names an error without words")[:400]
+                 } if "error" in said else {}
+        if error and not (what == "live" and "live" in said):
+            return error
         if "calls" in said:
             if not (calls := [_call(part, one) for one in _list(said, "calls", what)]):
                 raise ship.Fail(f"its {SPEAKS[what]} names no call and gives no answer either")
             return {"calls": calls}
-        return _finished(part, what, said)
+        return {**_finished(part, what, said), **error}
     except Exception as e:   # whatever a part gives, it stops no other
         why = str(e) if isinstance(e, ship.Fail) else f"its {SPEAKS[what]} could not be asked: {e!r}"
         return {"error": why[:400]}

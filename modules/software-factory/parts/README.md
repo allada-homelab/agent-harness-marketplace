@@ -1,9 +1,9 @@
 # Write a part
 
 A part tells the factory about one tracker, one chat or one way of deploying. Here are `linear/`, `github-issues/`,
-`plane/`, `ticket-files/` (tickets that are files in a repo) and `slack/`. Yours lies in `~/.config/software-factory/parts/<name>/`;
-one there wins over one of the same name here. It runs only when your settings name it under `parts`, and
-`software-factory check` says whether it can.
+`plane/`, `ticket-files/` (tickets that are files in a repo), `slack/`, and `github-actions/`, a live check that reads a step
+of a repo's own workflow. Yours lies in `~/.config/software-factory/parts/<name>/`; one there wins over one of the same name
+here. It runs only when your settings name it under `parts`, and `software-factory check` says whether it can.
 
 | In the folder | Needed | What it is |
 |---|---|---|
@@ -105,13 +105,14 @@ can.
 
 ## The live check
 
-It is given `{"contract", "now", "merged", "keep", "answers"}`. `merged` holds the user's merged pull requests that are to be
-looked at: `pr`; `sha`, the commit that brought it into the default branch; `at`, when, in seconds; `files`, its first 100 files. It
-prints:
+It is given `{"contract", "now", "settings", "merged", "keep", "answers"}`, of which `settings` and `keep` are as for a
+reader. `merged` holds the user's merged pull requests that are to be looked at: `pr`; `sha`, the commit that brought it
+into the default branch; `at`, when, in seconds; `files`, its first 100 files. It prints:
 
 ```json
 {"live": [{"pr": "https://github.com/octocat/hello/pull/7", "state": "waiting", "say": "the deploy runs"}], "keep": {}}
 ```
 
 `state` is the worst of what the change deploys: `failed` (its last deploy did), `waiting`, `unknown` (it deploys, but you can't see
-all of it run), `live`, or `none` (it deploys nothing). A live check can't ask for calls.
+all of it run), `live`, or `none` (it deploys nothing). A live check can't ask for calls. When it can't read some of
+them, it leaves those out and says why in `error`, one line beside `live`: they stay as they were, and the user hears of it.

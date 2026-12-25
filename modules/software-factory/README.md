@@ -200,7 +200,8 @@ week or 85% of its five hours, or while 12 finished pull requests wait for your 
 `github-issues`, and `ticket-files` for tickets that are files in your repos, read with `gh`; `plane` reads a Plane that you
 host yourself, and [its first lines](parts/plane/part.toml) say how to set it up. For another tracker or chat, Claude can
 write a part of your own: [parts/README.md](parts/README.md) says how. Without one the factory works on pull requests and on
-what you ask for in words.
+what you ask for in words. One part is a live check: `github-actions` reads whether a merged change runs, from the step of a
+repo's own workflow that proves it, and [its first lines](parts/github-actions/part.toml) say how to set it up.
 
 ## Settings
 
