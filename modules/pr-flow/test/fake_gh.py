@@ -102,15 +102,6 @@ elif argv[:2] == ["repo", "view"]:
             print("boom", file=sys.stderr)
             sys.exit(1)
         print(replay.get("visibility", "PUBLIC"))
-    elif any("mergeCommitAllowed" in a for a in argv):
-        # merge_methods_fail: how many reads fail before one works.
-        if replay.get("merge_methods_fail"):
-            replay["merge_methods_fail"] -= 1
-            save()
-            sys.exit("boom")
-        allowed = replay.get("merge_methods", ["merge", "squash", "rebase"])
-        print(json.dumps({"mergeCommitAllowed": "merge" in allowed, "squashMergeAllowed": "squash" in allowed,
-                          "rebaseMergeAllowed": "rebase" in allowed}))
     elif "defaultBranchRef" in argv:
         # default_branch_fails: how many reads fail before one works.
         if replay.get("default_branch_fails"):
@@ -180,6 +171,18 @@ elif argv[0] == "api" and "/actions/runs" in argv[1]:
         print(json.dumps(runs))
 elif argv[:2] == ["pr", "edit"]:
     pass
+elif argv[:2] == ["api", "graphql"] and any("mergeCommitAllowed" in a for a in argv):
+    # merge_methods: what the repo allows; linear_history, base_rules: what the base's protection and its rulesets say.
+    # merge_methods_fail: how many reads fail before one works.
+    if replay.get("merge_methods_fail"):
+        replay["merge_methods_fail"] -= 1
+        save()
+        sys.exit("boom")
+    allowed = replay.get("merge_methods", ["merge", "squash", "rebase"])
+    print(json.dumps({"data": {"repository": {
+        "mergeCommitAllowed": "merge" in allowed, "squashMergeAllowed": "squash" in allowed, "rebaseMergeAllowed": "rebase" in allowed,
+        "ref": {"refUpdateRule": {"requiresLinearHistory": True} if replay.get("linear_history") else None,
+                "rules": {"nodes": replay.get("base_rules", [])}}}}}))
 elif argv[:2] == ["api", "graphql"] and any("latestOpinionatedReviews" in a for a in argv):
     # approvals: successive answers, each a list of [state, author type, commit ("h1" when left out)]; the last repeats.
     answers = replay.get("approvals") or [[]]

@@ -351,6 +351,11 @@ def graphql(root, given):
             state = hub.st["prs"][given["n"]]["state"]
         return {"data": {"repository": {"pullRequest": {
             "state": state, "isInMergeQueue": False, "mergeQueueEntry": None, "autoMergeRequest": None}}}}
+    if "allowedMergeMethods" in query:   # pr-flow's: here no branch has rules of its own
+        with Hub(root, f"{given['o']}/{given['r']}") as hub:
+            allowed = {f"{method}{'Merge' if method != 'merge' else 'Commit'}Allowed": method in hub.st["methods"]
+                       for method in ("merge", "squash", "rebase")}
+        return {"data": {"repository": {**allowed, "ref": None}}}
     if "history(first:10)" in query:
         return {"data": {"repository": {"ref": {"target": {"history": {"nodes": []}}}}}}
     raise AssertionError(f"the stand-in does not know this question: {query}")
@@ -404,10 +409,7 @@ def program(root, args):
         raise Refused("unknown command")
     if args[:2] == ["repo", "view"]:
         with Hub(root, args[2]) as hub:
-            if "--jq" in args:
-                return hub.st["default"]
-            return {f"{method}{'Merge' if method != 'merge' else 'Commit'}Allowed": method in hub.st["methods"]
-                    for method in ("merge", "squash", "rebase")}
+            return hub.st["default"]
     if args[:2] == ["run", "view"]:
         return ""
     if args[:2] == ["pr", "list"]:

@@ -155,8 +155,8 @@ number or URL (`pr-flow watch 42`). On main without a PR named, it refuses and n
 - **Review verdict**: reports unresolved review threads and `CHANGES_REQUESTED`,
   and `mergeStateStatus: BLOCKED` by branch protection when no required review explains it.
 - **Merging**: `--merge` binds to the green commit (`gh pr merge --match-head-commit`),
-  chooses the repo's allowed method (merge commit, else rebase, else squash; see the next point), tries again when another
-  PR merged in the same moment ("Base branch was modified"), and tolerates
+  chooses a method that both the repo and the base branch allow (merge commit, else rebase, else squash; see the next two
+  points), tries again when another PR merged in the same moment ("Base branch was modified"), and tolerates
   post-merge read-after-write lag (five reads, two seconds apart). A PR still `OPEN` after those
   that GitHub holds in a merge queue (`isInMergeQueue`) or for auto-merge (`autoMergeRequest`) is
   waited on every 15s for what is left of `--timeout`; `UNMERGEABLE` in the queue fails, and running
@@ -167,6 +167,10 @@ number or URL (`pr-flow watch 42`). On main without a PR named, it refuses and n
   that PR ends `green` and unmerged, waiting for an explicit `--merge`. After a merge the worktree is torn down, unless the
   calling shell's cwd is inside it: then it is kept and the `cd <main> && pr-flow teardown <branch>` to
   run is printed. A plain `green` (no merge flag) names `pr-flow watch --merge` as the way to merge on the user's go.
+- **What the base branch takes**: a ruleset can limit a branch to some merge methods, and "require linear history", in a
+  ruleset or in classic protection, rules out the merge commit. GitHub shows both without admin rights. If none of the
+  repo's methods is left, the PR ends `conflict`, and the output says so and names no command: that is a setting for
+  the user to change.
 - **What GitHub can rebase**: a rebase merge copies the branch's commits onto the base one by one and leaves its merge
   commits out, so merging the base in does no harm. GitHub refuses it when one of the commits conflicts by itself, when
   the files would not be those of a merge (a conflict solved in a merge commit would be lost), and for over 100 commits.

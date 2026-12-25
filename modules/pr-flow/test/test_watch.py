@@ -505,6 +505,33 @@ def test_merge_uses_a_method_the_repo_allows(repo, allowed, flag):
     assert len(merges) == 1 and flag in merges[0]
 
 
+LINEAR = {"type": "REQUIRED_LINEAR_HISTORY", "parameters": None}
+
+
+def only(*methods):
+    return {"type": "PULL_REQUEST", "parameters": {"allowedMergeMethods": list(methods)}}
+
+
+@pytest.mark.parametrize("base, flag", [
+    ({"linear_history": True}, "--rebase"), ({"base_rules": [LINEAR]}, "--rebase"),
+    ({"base_rules": [{"type": "DELETION", "parameters": None}, only("SQUASH")]}, "--squash"),
+    ({"base_rules": [only("MERGE", "SQUASH"), only("SQUASH", "REBASE")]}, "--squash"),
+    ({"base_rules": [only("MERGE", "SQUASH", "REBASE")]}, "--merge")])
+def test_merge_uses_a_method_the_base_branch_takes(repo, base, flag):
+    root, wt = opened(repo)
+    r = run("-C", str(wt), "watch", "--merge", cwd=root, replay={"pr_view": [pr(checks=[check("SUCCESS")])], **base})
+    assert last(r).startswith("pr-flow: watch merged") and merged_by(root) == [flag], r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("args", [[], ["--merge"]])
+def test_a_base_branch_that_takes_no_method_of_the_repo_is_for_the_user(repo, args):
+    _, wt = opened(repo)
+    r = run("watch", *args, cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS")])], "merge_methods": ["merge"],
+                                            "base_rules": [LINEAR]})
+    assert r.returncode == 11 and merged_by(wt) == [], r.stdout + r.stderr
+    assert "takes none of the merge methods that this repo allows" in r.stdout and "pr-flow sync" not in r.stdout
+
+
 @pytest.mark.parametrize("args", [[], ["--merge"]])
 def test_a_failed_read_of_the_merge_methods_does_not_end_the_watch(repo, args):
     root, wt = opened(repo)
@@ -990,7 +1017,7 @@ def test_merge_by_url_from_another_repos_checkout_merges_that_url(repo):
     assert last(r).startswith("pr-flow: watch merged")
     calls = gh_calls(root)
     assert [c[2] for c in calls if c[:2] == ["pr", "merge"]] == [url]
-    assert all("o/r" in c for c in calls if c[:2] == ["repo", "view"] and any("mergeCommitAllowed" in a for a in c))
+    assert [{"o=o", "r=r"} <= set(c) for c in calls if any("mergeCommitAllowed" in a for a in c)] == [True]
 
 
 def test_merge_from_outside_with_dash_c_tears_the_worktree_down(repo):
