@@ -20,7 +20,7 @@ import sets
 import ship
 import store
 import tools
-from lines import asked, before, code, runs_first
+from lines import asked, before, code, held_up, runs_first
 from settings import fits, state
 
 SECTIONS = {
@@ -150,11 +150,10 @@ def build(prs, settings, open_sessions, now, old=False, owed=()):
             rows.old += 1
         else:
             found[pr["section"]].append(pr)
-    # One that lands after another waits when that one does.
-    while stuck := [pr for pr in found["merge"] if not {pr["ref"] for pr in found["merge"]}.issuperset(before(pr))]:
-        found["merge"] = [pr for pr in found["merge"] if pr not in stuck]
-        found["waits"] += [{**pr, "section": "waits", "say": ["ready, but not the one before it"]} for pr in stuck]
-    found["merge"] = sum(in_order([[pr] for pr in found["merge"]]), [])   # for the order inside a shared row
+    ready = {pr["ref"]: pr for pr in found["merge"]}
+    for ref in held_up({ref: before(pr) for ref, pr in ready.items()}):
+        found["waits"].append({**ready.pop(ref), "section": "waits", "say": ["ready, but not the one before it"]})
+    found["merge"] = sum(in_order([[pr] for pr in ready.values()]), [])   # for the order inside a shared row
     found["left"].sort(key=lambda pr: not pr["could_merge"])
     on_your_yes = {pr["ref"] for pr in found["merge"]}
     # Said once above the list, not at each PR.

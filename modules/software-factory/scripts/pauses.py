@@ -10,10 +10,10 @@ Nothing starts and nothing lands (`refuse`), the watcher names no step, a landin
 worktrees stay, and they keep their places among those that may run at once. Reading and showing go on, and say first
 that everything is paused (`everything`).
 
-pauses.json holds {name: {"until": <epoch seconds>, "note", "set": <when, in epoch seconds>}}. An item's name is its key.
-A PR's always has its owner, `octocat/hello#7`: what the lists show as `hello#7` today may need it tomorrow. `load` gives
-the names that they show now. pause-all.json is there while everything is paused, with only its `set`. Only this file
-writes the two."""
+pauses.json holds {name: {"until": <epoch seconds>, "note", "set": <when, in epoch seconds>}}. An item's name is its
+key. A PR's always has its owner, `octocat/hello#7`: what the lists show as `hello#7` today may need it tomorrow. `load`
+gives the names that they show now. pause-all.json is there while everything is paused, with only its `set`. Only this
+file writes the two."""
 import argparse
 import re
 import time
@@ -53,11 +53,8 @@ def load(known, repos, urls):
         if name in known:
             return items.finished(known[name])
         return bool(re.fullmatch(names.PULL_NAME, name)) and name not in still_open
-    return {shown(name, known, repos): pause for name, pause in store.load(store.PAUSES()).items() if not over(name)}
-
-
-def shown(name, known, repos):
-    return next(iter(names.find(name, known, repos)), name)
+    return {names.shown(name, known, repos): pause for name, pause in store.load(store.PAUSES()).items()
+            if not over(name)}
 
 
 def set_aside(prs, now):
@@ -176,7 +173,7 @@ def main(argv):
     repos = {names.PULL.match(pr["url"])[1] for pr in prs.values()}
     pauses = store.load(store.PAUSES())
     # Also what is paused: a pause must still end when its item is on no list any more.
-    lists = {**{shown(name, known, repos): name for name in pauses}, **{key: key for key in known},
+    lists = {**{names.shown(name, known, repos): name for name in pauses}, **{key: key for key in known},
              **{name: names.full(pr["url"]) for name, pr in prs.items()}}
     of_sets = {one["name"]: asked.left(one, known) for one in asked.live()}
     words = [item for word in a.names for item in of_sets.get(word) or [word]]   # a set (asked.py) stands for its items
@@ -193,7 +190,7 @@ def main(argv):
         store.save(store.PAUSES(), pauses)
     if said := everything():
         print(said)
-    for name, pause in sorted((shown(name, known, repos), pause) for name, pause in pauses.items()):
+    for name, pause in sorted((names.shown(name, known, repos), pause) for name, pause in pauses.items()):
         state = "active" if pause["until"] > now else "OVER: resume, extend or clear it"
         print(f"{name} paused until {ends(pause['until'])} ({state})"
               f"{': ' + pause['note'] if pause['note'] else ''}")

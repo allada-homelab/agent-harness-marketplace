@@ -80,7 +80,7 @@ import ship
 import sidebar
 import store
 import workers
-from lines import before, code
+from lines import before, code, held_up
 from owed import steps
 
 POLL = 300
@@ -125,11 +125,10 @@ def snapshot(prev, judge):
     of them may land without asking. Raises ship.Fail."""
     setup, known, now = settings.load(), items.known(), round(time.time())
     patterns = [part.toml["read"]["key"] for part in parts.active(setup) if "key" in part.toml.get("read", {})]
-    rows, below, prs = {}, {}, my_prs.search(setup)
+    rows, ready, prs = {}, {}, my_prs.search(setup)
     for pr in prs:
         if sets.hidden(pr, setup):
             continue
-        below[pr["url"]] = before(pr)
         its, was = facts.of(pr["repo"], setup, pr["marker"]), prev.get(pr["url"])
         act = my_prs.next_action(pr, its)
         # Without the links to review threads at its end: they change with every reply.
@@ -144,12 +143,10 @@ def snapshot(prev, judge):
             "title": pr["title"], "url": pr["url"], **turn, "draft": pr["isDraft"], "decision": pr["reviewDecision"],
             "approved": my_prs.approved(pr, its), "approval": "; ".join(pr["approval"]),
             "tickets": names.tied(pr, known), "could_tie": names.could_tie(pr, patterns), "branch": pr["headRefName"]}
-    # One that lands after another waits when that one does.
-    at = {pr["ref"]: pr["url"] for pr in prs}
-    while stuck := [(url, late) for url, first in below.items() if rows[url]["step"] == "merge"
-                    and (late := [ref for ref in first if rows.get(at.get(ref), {}).get("step") != "merge"])]:
-        for url, late in stuck:
-            rows[url].update(who="others", action=f"ready, but it lands after {' and '.join(late)}", step="")
+        if turn["step"] == "merge":
+            ready[pr["ref"]] = pr
+    for ref, late in held_up({ref: before(pr) for ref, pr in ready.items()}).items():
+        rows[ready[ref]["url"]].update(who="others", action=f"ready, but it lands after {' and '.join(late)}", step="")
     try:
         may, held = alone.landings(prs, setup, now) if judge else ({}, {})
     except Exception as e:   # what was so stays so: `software-factory alone` and `land` ask again themselves

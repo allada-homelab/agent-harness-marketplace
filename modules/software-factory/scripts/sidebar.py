@@ -131,7 +131,7 @@ def claims(now, known, repos):
     for resource, claim in tools.claims(now).items():
         kind, _, name = resource.partition(":")
         if kind != "task":
-            name = next(iter(names.find(name, known, repos)), name)
+            name = names.shown(name, known, repos)
         stage = re.search(r"factory: (\d)", claim["purpose"])
         doing_now, _, title = claim["purpose"].removeprefix("factory:").partition(" · ")
         found[name] = {**claim, "kind": kind, "stage": int(stage[1]) if stage else None, "doing": doing_now.strip(),

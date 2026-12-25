@@ -161,8 +161,8 @@ def on(key):
 
     def its(name):
         return prs[name]["tickets"] if name in prs else []
-    key = pauses.shown(key, known, repos)
-    found = [(pauses.shown(w["key"], known, repos), w) for w in workers()]
+    key = names.shown(key, known, repos)
+    found = [(names.shown(w["key"], known, repos), w) for w in workers()]
     for one in (key, *its(key), *(names.asks(prs[key]["branch"]) if key in prs else ())):
         if those := [w for name, w in found if one in (name, *its(name)[:1])]:
             return those
