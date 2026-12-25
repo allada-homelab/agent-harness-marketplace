@@ -180,6 +180,15 @@ elif argv[:2] == ["api", "graphql"] and any("latestOpinionatedReviews" in a for 
     print(json.dumps({"data": {"repository": {"pullRequest": {"latestOpinionatedReviews": {"nodes": [
         {"state": state, "author": {"__typename": kind}, "commit": {"oid": (commit or ["h1"])[0]}}
         for state, kind, *commit in cur]}}}}}))
+elif argv[:2] == ["api", "graphql"] and any("BASE_REF_CHANGED_EVENT" in a for a in argv):
+    # targeted: {a branch the PR targets or targeted before: the commits the branch's own PR ended in, the last one first}.
+    print(json.dumps({"data": {"repository": {"pullRequest": {"timelineItems": {"nodes": [
+        {"was": branch} for branch in replay.get("targeted", {}) if branch != replay["pr_view"][0]["baseRefName"]]}}}}}))
+elif argv[:2] == ["api", "graphql"] and any("HEAD_REF_FORCE_PUSHED_EVENT" in a for a in argv):
+    ends = replay.get("targeted", {}).get(next(a[2:] for a in argv if a.startswith("b=")))
+    print(json.dumps({"data": {"repository": {"pullRequests": {"nodes": [
+        {"isCrossRepository": False, "headRefOid": ends[0],
+         "timelineItems": {"nodes": [{"beforeCommit": {"oid": sha}} for sha in ends[1:]]}}] if ends else []}}}}))
 elif argv[:2] == ["api", "graphql"] and any("mutation" in a for a in argv):
     print(json.dumps({"data": {"addPullRequestReviewThreadReply": {"comment": {"url": "https://github.com/o/r/pull/7#r1"}}}}))
 elif argv[:2] == ["api", "graphql"] and any("isInMergeQueue" in a for a in argv):

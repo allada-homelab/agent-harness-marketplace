@@ -1225,7 +1225,7 @@ def test_a_yes_for_a_commit_holds_only_while_the_base_is_all_that_came_in(repo, 
     r = run("watch", "--merge", "--head", agreed[:9], cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS")], head=head)]})
     assert r.returncode == rc and bool(merge_calls(wt)) == (rc == 0), r.stderr + r.stdout
     if rc:
-        assert "something else changed" in r.stderr and "not merged" in r.stderr
+        assert "not just the approved" in r.stderr and "not merged" in r.stderr
     else:
         assert f"{head[:12]} makes the same change as the approved {agreed[:9]}" in r.stdout
 
@@ -1240,6 +1240,82 @@ def test_a_yes_for_a_commit_that_is_not_here_needs_its_whole_id(repo, tmp_path):
     assert r.returncode == 2 and "whole id" in r.stderr and "not merged" in r.stderr and merge_calls(late) == [], r.stderr
     r = run("watch", "7", "--merge", "--head", agreed, cwd=late, replay=replay)
     assert last(r).startswith("pr-flow: watch merged"), r.stderr + r.stdout
+
+
+def off_its_lower_pr(repo, left):
+    """PR 7 was approved on feat/a, where it showed b.py alone. Then feat/a went, as `left` says, and main has no a.py, which PR
+    7's branch still holds. Return (its worktree, its view on main, what GitHub knows of feat/a)."""
+    root, _ = repo
+    wt, view = stacked_pr(repo)
+    lower = root / ".claude" / "worktrees" / "feat-a"
+    held = [git("rev-parse", "HEAD", cwd=lower)]
+    if left in ("renamed a.py", "amended"):
+        git("mv", "a.py", "c.py", cwd=lower)
+        git("commit", "-q", *(["--amend", "--no-edit"] if left == "amended" else ["-m", "c"]), cwd=lower)
+        held.insert(0, git("rev-parse", "HEAD", cwd=lower))
+    if left != "closed":
+        git("merge", "-q", "--squash", "feat/a", cwd=root)
+        git("commit", "-q", "-m", "a, squashed", cwd=root)
+    if left == "reverted":
+        git("revert", "--no-edit", "HEAD", cwd=root)
+    git("commit", "-q", "--allow-empty", "-m", "news", cwd=root)
+    git("push", "-q", "origin", "main", ":feat/a", cwd=root)
+    return wt, dict(view, baseRefName="main"), {"feat/a": held}
+
+
+def onto_main(wt, how):
+    """Bring main into the branch of `wt`, with a merge or by a rebase of its own last commit, and push; return its new head."""
+    git("fetch", "-q", "origin", "main", cwd=wt)
+    git(*{"merge": ["merge", "--no-edit", "origin/main"], "rebase": ["rebase", "--onto", "origin/main", "HEAD~1"]}[how], cwd=wt)
+    git("push", "-q", "--force", "origin", "HEAD", cwd=wt)
+    return git("rev-parse", "HEAD", cwd=wt)
+
+
+@pytest.mark.parametrize("how, rc", [("merge", 2), ("rebase", 0)])   # a merge keeps a.py, so PR 7 now adds it to main
+@pytest.mark.parametrize("left", ["renamed a.py", "amended", "closed", "reverted"])
+def test_a_yes_for_a_stacked_pr_does_not_cover_what_the_pr_below_it_held(repo, left, how, rc):
+    wt, view, held = off_its_lower_pr(repo, left)
+    r = run("watch", "--merge", "--head", view["headRefOid"], cwd=wt,
+            replay={"pr_view": [dict(view, headRefOid=onto_main(wt, how))], "targeted": held})
+    assert r.returncode == rc and bool(merge_calls(wt)) == (rc == 0), r.stderr + r.stdout
+
+
+def test_a_yes_does_not_cover_what_a_force_push_took_off_the_base(repo):
+    wt, view = stacked_pr(repo)
+    held = git("rev-parse", "origin/feat/a", cwd=wt)
+    new = git("commit-tree", "origin/main^{tree}", "-p", "origin/main", "-m", "without a.py", cwd=wt)
+    git("push", "-q", "--force", "origin", f"{new}:refs/heads/feat/a", cwd=wt)
+    git("merge", "-q", "--no-edit", new, cwd=wt)
+    git("push", "-q", "origin", "HEAD", cwd=wt)
+    r = run("watch", "--merge", "--into", "feat/a", "--head", view["headRefOid"], cwd=wt,
+            replay={"pr_view": [dict(view, headRefOid=git("rev-parse", "HEAD", cwd=wt))], "targeted": {"feat/a": [new, held]}})
+    assert r.returncode == 2 and "not just the approved" in r.stderr and merge_calls(wt) == [], r.stderr + r.stdout
+
+
+@pytest.mark.parametrize("known_by", ["targeted", "merged_heads"])   # the second for a PR that was on main from the start
+def test_a_yes_holds_after_a_rebase_off_a_squash_merged_pr_whose_file_it_edits(repo, known_by):
+    root, _ = repo
+    lower, a = pushed_pr_branch(repo, "a", ["a.py"])
+    assert run("start", "b", "--base", "feat/a", cwd=root).returncode == 0
+    wt = lower.parent / "feat-b"
+    (wt / "a.py").write_text("x\nof b\n")
+    git("commit", "-q", "-a", "-m", "b", cwd=wt)
+    approved = git("rev-parse", "HEAD", cwd=wt)
+    git("merge", "-q", "--squash", "feat/a", cwd=root)
+    git("commit", "-q", "-m", "a, squashed", cwd=root)
+    git("push", "-q", "origin", "main", cwd=root)
+    view = dict(pr(checks=[check("SUCCESS")], head=onto_main(wt, "rebase")), baseRefName="main")
+    r = run("watch", "--merge", "--head", approved, cwd=wt,
+            replay={"pr_view": [view], known_by: {"targeted": {"feat/a": [a]}, "merged_heads": [a]}[known_by]})
+    assert last(r).startswith("pr-flow: watch merged") and "left out" not in r.stdout, r.stderr + r.stdout
+
+
+@pytest.mark.parametrize("branch, rc", [("feat/a", 0), ("feat/gone", 2)])
+def test_a_yes_for_a_pr_on_a_branch_that_had_no_pr_needs_that_branch(repo, branch, rc):
+    wt, view = stacked_pr(repo)
+    r = run("watch", "--merge", "--head", view["headRefOid"], cwd=wt,
+            replay={"pr_view": [dict(view, baseRefName="main", headRefOid=onto_main(wt, "rebase"))], "targeted": {branch: []}})
+    assert r.returncode == rc and bool(merge_calls(wt)) == (rc == 0) == ("needs a new go" not in r.stderr), r.stderr + r.stdout
 
 
 @pytest.mark.parametrize("approved, rc", [("head", 0), ("0123456789", 2)])

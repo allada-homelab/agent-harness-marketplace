@@ -173,7 +173,10 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
    conflict (`DIRTY`) or `UNKNOWN` mergeability is never green.
    When the go was for one commit (a reviewed or approved one), add `--head <sha>`, the
    whole id. The go still holds once only the base was merged in or the same change was
-   rebased, as `sync` does; any other push ends the watch unmerged (exit 2): ask again.
+   rebased, as `sync` does. After any other change, the watch ends unmerged (exit 2): ask
+   again. That includes a stacked PR that would now also bring in something of the PR below
+   it. Only the files are compared: a commit that was pushed and then reverted does not end
+   the go, and both land.
    `--merge` binds to the exact green commit (`--match-head-commit`) and refuses
    (exit 2) if the head moved. A PR GitHub holds in a merge queue (or for
    auto-merge) after the merge call is waited on within `--timeout`. A `green` reached only because a wait timed out
