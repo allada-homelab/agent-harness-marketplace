@@ -299,6 +299,19 @@ def test_what_is_paused_is_not_proposed(factory, world):
     assert factory.read(MINE + POOL, FOUR[:2])[0]["pool"] == ["EX-22", "EX-23", "EX-26"]
 
 
+def test_what_waits_for_another_item_is_not_proposed(factory):
+    held = item("EX-24", pri=1, needs=[("EX-21", "open")])
+    freed = item("EX-25", pri=1, needs=[("EX-9", "done")])
+    pool = factory.read([*MINE, *POOL, held, freed], FOUR[:2])[0]["pool"]
+    assert "EX-25" in pool and "EX-24" not in pool
+
+
+def test_nobodys_items_are_proposed_and_those_a_stranger_or_a_bot_wrote_come_last(factory):
+    bots = item("EX-1", when=None, pri=1, mine=None, by={"name": "weekly[bot]", "trusted": False})
+    nobodys = item("EX-2", when=None, pri=3, mine=None)
+    assert factory.read([bots, nobodys, item("EX-3", when=None, mine=False)])[0]["pool"] == ["EX-2", "EX-1"]
+
+
 def test_a_list_without_groups_is_up_now_as_a_whole(factory):
     listed = [item("EX-1", when=None, pri=2), item("EX-2", when=None, pri=1), item("EX-3", when=None, mine=False),
               item("EX-4", when=None, state="landed"), item("EX-5", when="next", pri=3)]

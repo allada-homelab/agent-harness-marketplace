@@ -107,9 +107,14 @@ def begin(mine, readers, fresh):
     except ship.Fail as e:
         lines["GitHub"] = f"{e}. The open pull requests are those of the watcher's last look"
     named = dict.fromkeys([*(key for its in prs.values() for key in its), *typed(known, keys.values(), now)])
-    return {"asked": {"now": now, "me": me, "repos": mine.patterns(), "prs": [*prs]},
-            "known": {name: [*(key for key, item in known.items()
-                               if item.get("part") == name and item["state"] not in ("done", "dropped")),
+    repos = mine.patterns()
+
+    def still(key, item):
+        """Whether an item that was listed is asked about again: until it is over, or its repo is off the list."""
+        return item["state"] not in ("done", "dropped") and (
+            key in named or not item["repo"] or not repos or settings.fits(item["repo"], repos))
+    return {"asked": {"now": now, "me": me, "repos": repos, "prs": [*prs]},
+            "known": {name: [*(key for key, item in known.items() if item.get("part") == name and still(key, item)),
                              *(word for word in named if word not in known and re.fullmatch(key, word))]
                       for name, key in keys.items()},
             "round": 0, "lines": lines}
@@ -188,7 +193,7 @@ def due(now, awake):
         if left := its.get("left_out"):
             some = ", ".join(f"{key} ({why})" for key, why in [*left.items()][:3])
             more = f" and {len(left) - 3} more" if len(left) > 3 else ""
-            out[f"left out {name} {' '.join(left)}"] = f"left out, because {name} gave it in a wrong form: {some}{more}"
+            out[f"left out {name} {' '.join(left)}"] = f"left out of the items of {name}: {some}{more}"
     prs = {pr["url"] for pr in store.load(store.WATCH()).values()}
     repos = {names.PULL.match(url)[1] for url in prs}
     for i, one in state.get("signals", {}).items():

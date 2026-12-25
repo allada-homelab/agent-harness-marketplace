@@ -35,7 +35,7 @@ Never put a password into `[part.<name>]` of the settings: `software-factory wor
 ## Each program
 
 It gets one JSON object on standard input, prints one on standard output, and exits with 0. It only reads, and keeps no files. A
-run may take 60 seconds and sees `PATH`, `HOME` and `LANG` of your environment. `python3` is 3.11 or newer.
+run may take 60 seconds and sees `PATH`, `HOME`, `LANG` and the variables that sign `gh` in. `python3` is 3.11 or newer.
 
 When it can't read, it prints `{"error": "<one line that says what to do>"}`. Never give an empty list because a read failed: some
 services answer a wrong password or project with one, so ask first whether you are signed in and the project is there. After an
