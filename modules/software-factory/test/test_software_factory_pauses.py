@@ -142,6 +142,15 @@ def test_a_pull_request_is_kept_with_its_owner_however_it_is_written(desk, word)
     assert [*desk.saved()] == ["octocat/hello#7"]
 
 
+def test_an_item_of_a_file_may_be_named_as_its_file_writes_it(desk):
+    listed = desk.store.load(desk.store.ITEMS())
+    listed["tickets"]["hello#EX-41b"] = {"part": "linear", "done": False}
+    desk.store.save(desk.store.ITEMS(), listed)
+    assert desk.run("EX-41b", "--days", "7") == (["hello#EX-41b paused until 12-31 (active)", NOT_THIS], "")
+    desk.store.ITEMS().unlink()   # it is on no list any more
+    assert desk.run("EX-41b", "--clear") == (["nothing is paused"], "")
+
+
 def test_a_pause_holds_when_a_second_repo_of_that_name_joins_the_lists(desk):
     desk.run("hello#7", "--days", "7")
     desk.opened("mona/hello", 3)
