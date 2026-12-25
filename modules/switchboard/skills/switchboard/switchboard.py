@@ -1956,6 +1956,8 @@ def cmd_lease(args) -> None:
         mins = args.ttl or (USER_LEASE_MIN if is_user(row["id"]) else MIN_LEASE_MIN)
         t = now()
         new_expires = t + mins * 60
+        if lease and args.ttl is None:  # only a length somebody names may shorten it
+            new_expires = max(new_expires, lease["expires"])
         db.execute("BEGIN IMMEDIATE")
         try:
             cur = db.execute(

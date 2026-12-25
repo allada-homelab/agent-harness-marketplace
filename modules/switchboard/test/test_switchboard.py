@@ -903,6 +903,12 @@ class Switchboard(unittest.TestCase):
         self.assertEqual(left(), (240, "two"))
         self.cli("A", "lease", "box", "acquire", "--ttl", "5m")
         self.assertEqual(left(), (240, "two"))
+        self.cli("A", "lease", "box", "renew")
+        self.assertEqual(left(), (240, "two"), "a renew without a length is no 60 minutes from now")
+        self.cli("A", "lease", "box", "renew", "--ttl", "30m")
+        self.assertEqual(left(), (30, "two"))
+        self.cli("A", "lease", "box", "renew")
+        self.assertEqual(left(), (60, "two"))
 
     def test_the_example_adapter_works(self):
         (self.home / "state" / "adapters" / "demo.py").write_text((MODULE.parent / "references" / "example-adapter.py").read_text())
