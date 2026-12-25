@@ -14,7 +14,10 @@ def alive(pid):
         os.kill(pid, 0)
     except OSError:   # "not permitted" too: that number belongs to another user's program now
         return False
-    return True
+    try:   # a container often has nobody who clears away what has ended: Linux still lists it, as Z
+        return Path(f"/proc/{pid}/stat").read_bytes().rpartition(b")")[2].split()[0] != b"Z"
+    except OSError:   # macOS has no such file
+        return True
 
 
 def sessions():

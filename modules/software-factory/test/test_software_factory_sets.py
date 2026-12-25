@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -61,6 +62,17 @@ def test_a_session_whose_program_has_ended_is_not_open(sets, session):
     ended.wait()
     session(status="busy", pid=ended.pid)
     assert sets.sessions() == {}
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="only Linux says so")
+def test_what_has_ended_and_was_not_cleared_away_runs_no_more(sets):
+    """As under the first process of many a container."""
+    p = subprocess.Popen(["sleep", "300"])
+    assert sets.alive(p.pid)
+    p.kill()
+    os.waitid(os.P_PID, p.pid, os.WEXITED | os.WNOWAIT)
+    assert not sets.alive(p.pid)
+    p.wait()
 
 
 def test_a_session_without_a_link_can_have_made_no_pr(sets, session):
