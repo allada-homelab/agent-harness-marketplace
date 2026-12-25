@@ -1,0 +1,444 @@
+"""scripts/workers.py against a stand-in `claude` that does what Claude Code 2.1.358 was seen doing: `--resume --bg`
+starts a copy of a session whose process still runs, else wakes it; `stop` returns before the process has ended."""
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+GUARD = Path(__file__).resolve().parent.parent / "hooks" / "worker-guard.py"
+CLAUDE = """#!{python}
+import json, os, subprocess, sys
+from pathlib import Path
+here, args = Path(__file__).parent, sys.argv[1:]
+rows = json.loads((here / "rows.json").read_text())
+with open(here / "ran.jsonl", "a") as f: f.write(json.dumps([os.getcwd(), *args]) + "\\n")
+def keep(rows): (here / "rows.json").write_text(json.dumps(rows))
+def runs(pid): return pid and subprocess.run(["kill", "-0", str(pid)], capture_output=True).returncode == 0
+its = lambda row: args[1] in (row["id"], row["sessionId"])
+if args[0] == "agents":
+    if (here / "down").exists(): sys.exit("no daemon\\nis there")
+    print(json.dumps(rows))
+elif args[0] == "--bg": print("hm" if (here / "odd").exists() else f"backgrounded · new1 · {args[2]}")
+elif args[0] == "stop":
+    for row in filter(its, rows):
+        if pid := row.pop("pid", None):
+            subprocess.Popen(["sh", "-c", f"exec >/dev/null 2>&1; sleep 0.5; kill {pid}"])
+    keep(rows)
+elif args[0] == "--resume":
+    row = next(filter(its, rows))
+    if (here / "copies").exists() or runs(int((here / "pid").read_text() or 0) if (here / "pid").exists() else 0):
+        keep([*rows, {**row, "id": "copy1", "state": "working"}])
+        print("note: it is already running, so this started a copy as copy1.\\nbackgrounded · copy1")
+    else: print(f"note: woke session {row['id']} with its saved options\\nbackgrounded · {row['id']} · x")
+elif args[0] == "rm":
+    keep([row for row in rows if not its(row)])
+    print(f"removed {args[1]}")
+"""
+BRIEF = """Work: Say hello to everybody.
+Item: EX-12, Say hello, https://example.com/EX-12
+Repo: octocat/hello, clone: {}
+The user said:
+2026-12-24 "do EX-12"
+"""
+
+
+@pytest.fixture
+def desk(load, world, monkeypatch, capsys):
+    """A computer with the stand-in `claude`. `rows(...)`: the sessions it lists. `run(...)`: (exit code, what
+    workers.py prints). `wrote(key, id, text)`: the next message in a transcript. `ran(verb)`: the last such call."""
+    bin_ = world.tmp / "bin"
+    (bin_ / "claude").write_text(CLAUDE.replace("{python}", sys.executable))
+    (bin_ / "claude").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_}:/usr/bin:/bin")
+    calls = {"claude.ai Example": ["ListIssues", "GetIssue"]}
+    on = [SimpleNamespace(toml={"read": {"calls": calls}}), SimpleNamespace(toml={})]
+    monkeypatch.setattr(load("parts"), "active", lambda settings: on)
+    monkeypatch.setattr(load("parts"), "wrong", lambda settings: [])
+    world.settings(user='version = 1\n[on]\nparts = ["linear"]\n')
+    workers = load("workers")
+    ship = load("ship")
+    clone = world.tmp / "code" / "hello"
+    clone.mkdir(parents=True)
+    log = world.claude / "projects" / "-code-hello"
+    log.mkdir(parents=True)
+    started = []
+
+    def rows(*given):
+        (bin_ / "rows.json").write_text(json.dumps(given))
+
+    def row(key="EX-12", state="done", **more):
+        """Its process, with `pid=True`, is one that really runs; nobody here is its parent, so it can end."""
+        if more.get("pid"):
+            leaves = "sleep 30 >/dev/null 2>&1 & echo $!"
+            out = subprocess.run(["sh", "-c", leaves], capture_output=True, text=True).stdout
+            more["pid"] = int(out)
+            started.append(out.strip())
+            (bin_ / "pid").write_text(out)
+        return {"id": f"{key}-id", "sessionId": f"{key}-session", "name": f"software-factory {key}",
+                "kind": "background", "cwd": str(clone), "state": state, **more}
+
+    def wrote(key, uuid, text, **more):
+        said = {"type": "assistant", "uuid": uuid, "message": {"content": [{"type": "text", "text": text}]}, **more}
+        with open(log / f"{key}-session.jsonl", "a") as f:
+            f.write(json.dumps(said) + "\n")
+
+    def run(*args):
+        capsys.readouterr()
+        try:
+            workers.main(list(map(str, args)))
+        except ship.Fail as e:
+            return 1, str(e)
+        return 0, capsys.readouterr().out.rstrip("\n")
+
+    def ran(verb):
+        log = bin_ / "ran.jsonl"
+        every = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+        return next((call for call in reversed(every) if call[1] == verb), None)
+
+    brief = world.tmp / "brief.md"
+    brief.write_text(BRIEF.format(clone))
+    rows()
+    yield SimpleNamespace(rows=rows, row=row, wrote=wrote, run=run, ran=ran, brief=brief, clone=clone, log=log,
+                          bin=bin_, due=workers.due, world=world, parts=on)
+    for pid in started:
+        subprocess.run(["kill", pid], capture_output=True)
+
+
+NOTICE = ('now ask to be told when its turn ends: '
+          'SendMessage({to: "software-factory EX-12", message: "", notify_when_idle: true})')
+
+
+def test_other_sessions_are_no_workers(desk):
+    desk.rows(desk.row(name="my own session"), desk.row(name=None), desk.row(kind="interactive"),
+              desk.row(name="factory EX-12"))   # another plugin's worker
+    assert desk.run("ls") == (0, "no workers")
+
+
+def test_a_worker_starts_in_the_clone_and_is_told_who_writes_what_to_read_and_its_claim(desk):
+    code, said = desk.run("start", "EX-12", 'Say "hello"  to `mona` $(y)', desk.brief)
+    assert (code, said) == (0, f"worker EX-12 started: claude attach new1\n{NOTICE}")
+    cwd, *args = desk.ran("--bg")
+    assert Path(cwd) == desk.clone.resolve()
+    assert args[:6] == ["--bg", "--name", "software-factory EX-12", "--model", "opus", "--settings"]
+    lead, first, brief = args[7].split("\n\n")
+    assert lead.startswith('Factory worker EX-12: Say "hello" to `mona` $(y)\n') and "not the user" in lead
+    for step in ("build", "open", "check"):
+        assert f"\nsoftware-factory words {step} --repo octocat/hello --item EX-12\n" in first
+    claim = first.rpartition("Your claim: ")[2]
+    shell = f'switchboard() {{ printf "%s\\n" "$@"; }}; {claim}'
+    given = subprocess.run(["sh", "-c", shell], capture_output=True, text=True)
+    assert given.stdout.splitlines() == ["lease", "ticket:EX-12", "acquire", "--ttl", "72h", "--purpose",
+                                         'factory: 3 build · Say "hello" to `mona` $(y)']
+    assert brief == desk.brief.read_text()
+
+
+def test_its_settings_hold_the_guard_and_no_second_worktree(desk):
+    desk.run("start", "EX-12", "Say hello", desk.brief)
+    its = json.loads(desk.ran("--bg")[7])
+    assert its["worktree"] == {"bgIsolation": "none"}
+    (group,), = its["hooks"].values()
+    assert group["matcher"] == "^(Bash|Monitor|PowerShell|RemoteTrigger)$|mcp__claude_ai_Example__"
+    (hook,) = group["hooks"]
+    assert (hook["command"], hook["onFailure"]) == ("python3", "block")
+    # The plugin's folder goes away after an update: the guard is a copy in the state folder.
+    assert Path(hook["args"][0]).parent == desk.world.state and Path(hook["args"][0]).read_text() == GUARD.read_text()
+    example = "mcp__claude_ai_Example__"
+    for tool, command, code in (("Bash", "gh pr merge 7", 2), ("Bash", "gh pr view 7", 0),
+                                (example + "CreateIssue", "", 2), (example + "GetIssue", "", 0)):
+        event = json.dumps({"tool_name": tool, "tool_input": {"command": command}, "cwd": str(desk.clone)})
+        p = subprocess.run([sys.executable, *hook["args"]], input=event, text=True, capture_output=True)
+        assert p.returncode == code, (tool, command)
+
+
+def test_without_a_part_that_reads_a_connector_the_guard_sees_shell_commands_only(desk):
+    desk.parts.clear()
+    desk.run("start", "EX-12", "Say hello", desk.brief)
+    hook, = json.loads(desk.ran("--bg")[7])["hooks"]["PreToolUse"]
+    assert hook["matcher"] == "^(Bash|Monitor|PowerShell|RemoteTrigger)$"
+
+
+def test_nobody_starts_while_a_mistake_may_hide_which_connectors_are_read(desk):
+    desk.world.settings(user='version = 1\n[on]\nparts = "my-list"\n')
+    code, said = desk.run("start", "EX-12", "Say hello", desk.brief)
+    assert code == 1 and "no worker starts while a mistake in your settings" in said and not desk.ran("--bg")
+
+
+def test_a_key_is_quoted_in_the_first_commands(desk):
+    desk.run("start", "EX-1;ls", "Say hello", desk.brief)
+    assert "words build --repo octocat/hello --item 'EX-1;ls'\n" in desk.ran("--bg")[8]
+
+
+@pytest.mark.parametrize("key, listed, claim, about", [
+    ("hello#7", [], "'pr:hello#7'", "--pr https://github.com/octocat/hello/pull/7"),
+    ("octocat/hello#7", [], "'pr:octocat/hello#7'", "--pr https://github.com/octocat/hello/pull/7"),
+    ("octocat/hello#12", ["octocat/hello#12"], "'ticket:octocat/hello#12'", "--item 'octocat/hello#12'"),
+    ("hello#12", ["octocat/hello#12"], "'ticket:octocat/hello#12'", "--item 'octocat/hello#12'"),
+    ("dark-mode", [], "ticket:dark-mode", "--item dark-mode"),
+])
+def test_an_item_a_pull_request_and_an_ask_have_each_their_claim_and_words(desk, load, key, listed, claim, about):
+    desk.world.state.mkdir(exist_ok=True)
+    (desk.world.state / "items.json").write_text(json.dumps(
+        {**load("items").BEFORE, "tickets": dict.fromkeys(listed, {"part": "linear"})}))
+    assert desk.run("start", key, "Say hello", desk.brief)[0] == 0
+    prompt = desk.ran("--bg")[8]
+    assert f"lease {claim} acquire" in prompt and f"words build --repo octocat/hello {about}\n" in prompt
+
+
+@pytest.mark.parametrize("brief, why", [
+    ("Repo: octocat/hello, clone: /\n", "starts with `Work:"),
+    ("Work: Say hello.\n", "`Repo: <owner/repo>, clone: <its folder>`"),
+    ("Work: Say hello.\nRepo: octocat/hello, clone: ~/nowhere\n", "nowhere is no folder"),
+])
+def test_a_brief_without_its_work_or_its_folder_starts_nobody(desk, brief, why):
+    desk.brief.write_text(brief)
+    code, said = desk.run("start", "EX-12", "Say hello", desk.brief)
+    assert code == 1 and why in said and not desk.ran("--bg")
+
+
+def test_no_second_worker_on_the_same_work(desk):
+    desk.rows(desk.row())
+    code, said = desk.run("start", "EX-12", "Say hello", desk.brief)
+    assert code == 1 and "EX-12 has a worker already, EX-12 (EX-12-id returned)" in said and not desk.ran("--bg")
+
+
+@pytest.mark.parametrize("key", ["hello#8", "octocat/hello#8"])
+@pytest.mark.parametrize("worker, branch", [("dark-mode", "feat/dark-mode"), ("fix-login", "fix/login"),
+                                            ("EX-12", "x"), ("hello#8", "x"), ("octocat/hello#8", "x")])
+def test_the_worker_of_an_item_or_an_ask_is_the_one_of_its_pull_request_too(desk, key, worker, branch):
+    desk.world.state.mkdir(exist_ok=True)
+    (desk.world.state / "watch-state.json").write_text(json.dumps({"hello#8": {
+        "url": "https://github.com/octocat/hello/pull/8", "tickets": ["EX-12"], "branch": branch}}))
+    desk.rows(desk.row(worker), desk.row("mode"), desk.row("mona/hello#8"), desk.row("hello#18"))
+    code, said = desk.run("start", key, "Dark mode", desk.brief)
+    assert code == 1 and f"{key} has a worker already, {worker} ({worker}-id returned)" in said
+    assert desk.run("tell", key, desk.brief)[1].startswith(f"worker {worker} goes on: ")
+
+
+PULLS = {"hello#8": {"url": "https://github.com/octocat/hello/pull/8", "tickets": ["EX-12"], "branch": "x"}}
+
+
+def open_pulls(desk, **rows):
+    """open_pulls(desk, hello_8=["EX-12"]): the watcher has hello#8, of EX-12. A branch in place of items: of none."""
+    desk.world.state.mkdir(exist_ok=True)
+    (desk.world.state / "watch-state.json").write_text(json.dumps({name.replace("_", "#"): {
+        "url": f"https://github.com/octocat/hello/pull/{name[6:]}", "tickets": its if isinstance(its, list) else [],
+        "branch": "x" if isinstance(its, list) else its} for name, its in rows.items()}))
+
+
+def test_all_pull_requests_of_an_item_have_one_worker(desk):
+    open_pulls(desk, hello_8=["EX-12"], hello_9=["EX-12"])
+    desk.rows(desk.row("hello#8"))
+    code, said = desk.run("start", "hello#9", "Say hello", desk.brief)
+    assert code == 1 and "hello#9 has a worker already, hello#8" in said and not desk.ran("--bg")
+
+
+def test_a_worker_of_an_item_has_its_name_and_goes_on_after_a_merge(desk):
+    open_pulls(desk, hello_8=["EX-12"], hello_9=["EX-12"])
+    code, said = desk.run("start", "hello#8", "Say hello", desk.brief)
+    assert code == 0 and said.startswith("worker EX-12 started") and "lease ticket:EX-12 acquire" in desk.ran("--bg")[8]
+    open_pulls(desk, hello_9=["EX-12"])
+    desk.rows(desk.row("EX-12"))
+    assert desk.run("tell", "hello#9", desk.brief)[0] == 0
+
+
+def test_a_worker_is_found_by_any_item_of_its_pull_request(desk):
+    open_pulls(desk, hello_8=["EX-12", "EX-13"])
+    desk.rows(desk.row("EX-13"))
+    assert desk.run("start", "hello#8", "Say hello", desk.brief)[0] == 1
+    assert desk.run("tell", "hello#8", desk.brief)[0] == 0
+
+
+def test_an_ask_with_an_open_pull_request_goes_on_under_the_name_of_that_one(desk):
+    open_pulls(desk, hello_8="feat/dark-mode")
+    code, said = desk.run("start", "dark-mode", "Dark mode", desk.brief)
+    assert code == 1 and "dark-mode has an open pull request: hello#8." in said and not desk.ran("--bg")
+
+
+@pytest.mark.parametrize("file, holds", [("watch-state.json", PULLS), ("watch-state-reported.json", {"prs": PULLS})])
+def test_an_item_with_an_open_pull_request_goes_on_under_the_name_of_that_one(desk, file, holds):
+    """Also one that the last look missed: it is still among those that the watcher told of."""
+    desk.world.state.mkdir(exist_ok=True)
+    (desk.world.state / file).write_text(json.dumps(holds))
+    code, said = desk.run("start", "EX-12", "Say hello", desk.brief)
+    assert code == 1 and "EX-12 has an open pull request: hello#8." in said and not desk.ran("--bg")
+    assert desk.run("start", "hello#8", "Say hello", desk.brief)[0] == 0
+
+
+@pytest.mark.parametrize("key", ["hello#8", "octocat/hello#8"])
+def test_the_worker_of_a_pull_request_with_an_item_claims_the_item(desk, key):
+    desk.world.state.mkdir(exist_ok=True)
+    (desk.world.state / "watch-state.json").write_text(json.dumps(PULLS))
+    assert desk.run("start", key, "Say hello", desk.brief)[0] == 0
+    prompt = desk.ran("--bg")[8]
+    assert "lease ticket:EX-12 acquire" in prompt and "--pr https://github.com/octocat/hello/pull/8\n" in prompt
+
+
+def test_a_pull_request_with_a_worker_of_its_own_and_one_on_its_item_means_its_own(desk):
+    desk.world.state.mkdir(exist_ok=True)
+    (desk.world.state / "watch-state.json").write_text(json.dumps(PULLS))
+    desk.rows(desk.row("EX-12"), desk.row("hello#8"))
+    assert desk.run("tell", "hello#8", desk.brief)[1].startswith("worker hello#8 goes on: ")
+
+
+def test_a_brief_about_another_repo_of_the_same_name_is_refused(desk):
+    desk.world.state.mkdir(exist_ok=True)
+    pull = {"branch": "feat/x", "url": "https://github.com/example/hello/pull/9", "tickets": []}
+    (desk.world.state / "watch-state.json").write_text(json.dumps({"hello#9": pull}))
+    code, said = desk.run("start", "hello#9", "Say hello", desk.brief)
+    assert code == 1 and "example/hello/pull/9" in said and "names octocat/hello" in said and not desk.ran("--bg")
+
+
+@pytest.mark.parametrize("key", ["dark mode", "EX-12 again", ""])
+def test_a_key_by_which_nobody_would_find_the_worker_again_is_refused(desk, key):
+    code, said = desk.run("start", key, "Dark mode", desk.brief)
+    assert code == 1 and "such as dark-mode" in said and not desk.ran("--bg")
+
+
+def test_tell_waits_for_the_process_to_end_so_that_no_copy_starts(desk):
+    desk.rows(desk.row(pid=True, status="idle"))
+    assert desk.run("tell", "EX-12", desk.brief) == (0, f"worker EX-12 goes on: claude attach EX-12-id\n{NOTICE}")
+    cwd, *args = desk.ran("--resume")
+    # No option beside these two: with one, Claude Code starts a copy, and the copy has no guard.
+    assert Path(cwd) == desk.clone.resolve() and args[:3] == ["--resume", "EX-12-session", "--bg"] and len(args) == 4
+    assert args[3].startswith("Factory worker EX-12: next turn\n") and args[3].endswith(BRIEF.format(desk.clone))
+
+
+def test_a_copy_that_starts_all_the_same_is_taken_away_and_said(desk):
+    desk.rows(desk.row())
+    (desk.bin / "copies").touch()
+    code, said = desk.run("tell", "EX-12", desk.brief)
+    assert code == 1 and "started a copy (copy1)" in said and desk.ran("stop")[2] == "copy1"
+    assert desk.run("ls") == (0, "EX-12 returned · claude attach EX-12-id")
+
+
+@pytest.mark.parametrize("more, state", [
+    ({"state": "working", "status": "busy"}, "working"),
+    ({"state": "done", "status": "busy"}, "working"),   # its turn has ended, a command that it started runs on
+    ({"state": "blocked", "status": "waiting", "waitingFor": "permission prompt"}, "waits (permission prompt)"),
+])
+@pytest.mark.parametrize("verb", ["tell", "rm"])
+def test_one_in_the_middle_of_a_turn_or_at_a_dialog_is_left_alone(desk, more, state, verb):
+    desk.rows(desk.row(pid=1, **more))
+    code, said = desk.run(verb, "EX-12", *([desk.brief] if verb == "tell" else []))
+    assert code == 1 and f"EX-12 {state}: wait for it" in said and "claude attach EX-12-id" in said
+    assert not desk.ran("stop")
+
+
+def test_an_idle_process_has_returned_whatever_its_state_says(desk):
+    """Seen on Claude Code 2.1.358: a finished turn that stays `working`."""
+    desk.wrote("EX-12", "a1", "It is pushed")
+    desk.rows(desk.row(state="working", status="busy", pid=1))
+    assert desk.run("ls")[1].startswith("EX-12 working · ") and desk.due() == {}
+    desk.rows(desk.row(state="working", status="idle", pid=True))
+    assert desk.run("ls")[1].startswith("EX-12 returned · ")
+    assert desk.due() == {"EX-12-id returned a1": "worker EX-12 returned: read `software-factory report EX-12`"}
+    assert desk.run("report", "EX-12") == (0, "It is pushed")
+    assert desk.due() == {"EX-12-id returned a1": ""}
+    assert desk.run("tell", "EX-12", desk.brief)[0] == 0
+    desk.rows(desk.row(state="working", status="idle", pid=True))
+    assert desk.run("rm", "EX-12") == (0, "removed EX-12-id")
+
+
+def test_of_two_workers_with_one_name_none_is_told(desk):
+    desk.rows(desk.row(), desk.row(id="other"))
+    code, said = desk.run("tell", "EX-12", desk.brief)
+    assert code == 1 and said.startswith("EX-12 has 2 workers; EX-12-id returned; other returned. Keep one: claude rm ")
+
+
+def test_the_watcher_gets_one_line_for_each_worker_to_look_at(desk):
+    desk.rows(desk.row("EX-1", "working"), desk.row("EX-2"),
+              desk.row("EX-3", "blocked", waitingFor="permission prompt"), desk.row("EX-4", "failed", status="idle"),
+              desk.row("EX-5", "blocked"), desk.row("EX-6", "stopped"))
+    desk.wrote("EX-2", "u1", "It is pushed")
+    desk.wrote("EX-2", "u2", "")
+    with open(desk.log / "EX-2-session.jsonl", "a") as f:
+        f.write('{"type": "user", "uuid": "u3", "mess\n')   # one that is being written
+    assert desk.due() == {
+        "EX-2-id returned u2": "worker EX-2 returned: read `software-factory report EX-2`",
+        "EX-3-id waits (permission prompt) ":
+            "worker EX-3 waits (permission prompt): only the user can answer it: claude attach EX-3-id",
+        "EX-4-id failed ": "worker EX-4 failed: `software-factory tell EX-4` it to go on",
+        "EX-5-id returned ": "worker EX-5 returned: read `software-factory report EX-5`",
+        "EX-6-id stopped ": "worker EX-6 stopped: `software-factory tell EX-6` it to go on"}
+
+
+def test_a_report_silences_its_turn_and_no_other(desk):
+    desk.rows(desk.row(), desk.row("EX-4", "failed"))
+    desk.wrote("EX-12", "u1", "It is pushed")
+    desk.wrote("EX-12", "u2", "")
+    assert desk.run("report", "EX-12") == (0, "It is pushed")   # the newest message holds no text
+    assert desk.due()["EX-12-id returned u2"] == "" and desk.due()["EX-4-id failed "].startswith("worker EX-4 failed")
+    desk.wrote("EX-12", "u3", "The second one\nQuestion: A or B?")
+    assert desk.due()["EX-12-id returned u3"].startswith("worker EX-12 returned")
+    assert desk.run("report", "EX-12") == (0, "The second one\nQuestion: A or B?")
+
+
+def test_a_command_that_ends_after_the_report_does_not_hide_it(desk):
+    """Seen on 2.1.358: what ran in the background starts one more turn. The answer to an earlier prompt is no part."""
+    desk.rows(desk.row())
+    for uuid, text, by in (("p1", "The brief", "human"), ("a1", "The first report", None), ("p2", "Go on", "human"),
+                           ("a2", "I look at it", None), ("a3", "It is pushed", None),
+                           ("p3", "`sleep` has ended", "task-notification"), ("a4", "Nothing to do", None)):
+        desk.wrote("EX-12", uuid, text, **({"type": "user", "origin": {"kind": by}} if by else {}))
+    assert desk.run("report", "EX-12") == (0, "It is pushed\n\nNothing to do")
+
+
+def test_a_stop_hook_after_the_report_does_not_hide_it(desk):
+    """Such a message has no `origin`."""
+    desk.rows(desk.row())
+    desk.wrote("EX-12", "a1", "It is pushed. Question: A or B?")
+    desk.wrote("EX-12", "h1", "", type="user", isMeta=True, message={"content": "Stop hook feedback: save it"})
+    desk.wrote("EX-12", "a2", "Saved nothing.")
+    assert desk.run("report", "EX-12") == (0, "It is pushed. Question: A or B?\n\nSaved nothing.")
+
+
+def test_a_second_dialog_is_news_and_no_report_silences_one(desk):
+    desk.rows(desk.row(state="blocked", waitingFor="permission prompt"))
+    for turn in ("d1", "d2"):
+        desk.wrote("EX-12", turn, "")
+        desk.run("report", "EX-12")
+        assert desk.due()[f"EX-12-id waits (permission prompt) {turn}"].startswith("worker EX-12 waits")
+
+
+def test_a_turn_that_a_usage_limit_broke_off_has_stopped_and_is_due_when_the_limit_is_over(desk):
+    limit = "You've hit your 5-hour limit · resets 8pm"
+    desk.rows(desk.row())
+    desk.wrote("EX-12", "u1", "Half of it is done")
+    broke_off = {"isApiErrorMessage": True, "error": "rate_limit"}
+    desk.wrote("EX-12", "u2", limit, **broke_off, quotaLimits={"resetsAt": time.time() + 600})
+    assert desk.run("ls") == (0, f"EX-12 stopped ({limit}) · claude attach EX-12-id") and desk.due() == {}
+    desk.wrote("EX-12", "u3", limit, **broke_off, quotaLimits={"resetsAt": time.time() - 1})
+    assert desk.due() == {f"EX-12-id stopped ({limit}) u3":
+                          f"worker EX-12 stopped ({limit}): `software-factory tell EX-12` it to go on"}
+    assert desk.run("tell", "EX-12", desk.brief)[0] == 0
+    desk.wrote("EX-12", "u4", "Overloaded", isApiErrorMessage=True, error="server_error")   # nothing to wait for
+    assert [*desk.due()] == ["EX-12-id stopped (Overloaded) u4"]
+    desk.wrote("EX-12", "u5", "All of it is done")
+    assert [*desk.due()] == ["EX-12-id returned u5"]
+
+
+def test_rm_takes_it_off_the_list(desk):
+    desk.rows(desk.row())
+    assert desk.run("rm", "EX-12") == (0, "removed EX-12-id")
+    assert desk.run("ls") == (0, "no workers")
+    assert desk.run("report", "EX-12") == (1, "EX-12 has 0 workers")
+
+
+def test_a_brief_that_cannot_be_read_is_named(desk, capsys):
+    with pytest.raises(SystemExit):
+        desk.run("start", "EX-12", "Say hello", desk.world.tmp / "gone.md")
+    assert "gone.md can't be read" in capsys.readouterr().err and not desk.ran("--bg")
+
+
+def test_what_claude_says_when_it_fails_is_said(desk, monkeypatch):
+    (desk.bin / "odd").touch()
+    assert desk.run("start", "EX-12", "Say hello", desk.brief) == (1, "no session id in: hm")
+    (desk.bin / "down").touch()
+    assert desk.run("ls") == (1, '`claude agents` says "no daemon is there"')
+    monkeypatch.setenv("PATH", "/nowhere")
+    code, said = desk.run("ls")
+    assert code == 1 and "`claude agents` does not start" in said

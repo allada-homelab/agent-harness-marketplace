@@ -53,8 +53,8 @@ def desk(load, world, monkeypatch, pr):
         for p in prs:
             d.github[p["url"]] = p
             entry = {"url": p["url"], "ref": p["ref"], "sha": p["headRefOid"], "deploys": [], "base": p["baseRefName"],
-                     "brings": [], "draft": p["isDraft"], "approval": p["approval"], "at_work": "", "no_review": False,
-                     "ok": section == "merge"}
+                     "brings": [], "draft": p["isDraft"], "approval": p["approval"], "at_work": "", "aside": "",
+                     "no_review": False, "ok": section == "merge"}
             saved.append({**entry, **over})
         d.rows.append({"n": len(d.rows) + 1, "section": section, "prs": saved})
         return prs[0]
@@ -141,6 +141,23 @@ def test_one_word_that_names_nothing_stops_the_whole_answer(desk, word, sentence
     assert nothing_happened(desk)
 
 
+@pytest.mark.parametrize("word", ["2", "1-3"])
+def test_a_number_whose_row_asks_for_no_merge_is_refused_with_what_it_asks(desk, word):
+    desk.put("merge", desk.pr(7))
+    desk.rows.append({"n": 2, "section": "read it and approve", "prs": []})
+    desk.put("merge", desk.pr(8))
+    with pytest.raises(desk.refused, match='row 2 asks for no merge but says "read it and approve"'):
+        desk.say(word)
+    assert nothing_happened(desk)
+    assert lands(desk.say("1", "3")) == ["hello#7", "hello#8"]
+
+
+def test_but_not_a_row_that_asks_for_no_merge_leaves_the_others(desk):
+    desk.put("merge", desk.pr(7))
+    desk.rows.append({"n": 2, "section": "read it and approve", "prs": []})
+    assert lands(desk.say("green", but=["2"])) == ["hello#7"]
+
+
 def test_a_name_is_the_whole_name_of_a_repo(desk):
     desk.put("merge", desk.pr(7, "octocat/othello"))
     desk.put("merge", desk.pr(7))
@@ -186,12 +203,14 @@ def test_the_green_ones_leave_out_what_the_list_did_not_call_green_and_say_why(d
     desk.put("merge", desk.pr(3), ok=False, at_work='session "k3s upgrade" is on it')
     desk.put("merge", desk.pr(4), ok=False, brings=["hello#1", "hello#99"])
     desk.put("merge", desk.pr(5), ok=False)
+    desk.put("merge", desk.pr(7), ok=False, aside="on hold")
     desk.put("drafts", desk.pr(6, isDraft=True))
     desk.put("fix", desk.pr(8))
     desk.github[url(99)] = desk.pr(99)
     assert lands(desk.say("green")) == ["hello#1"]
     assert ('Left out of "the green ones": hello#2 (no review); hello#3 (session "k3s upgrade" is on it); '
-            "hello#4 (brings hello#99); hello#5 (your settings have a mistake about its repo); hello#6 (a draft)"
+            "hello#4 (brings hello#99); hello#5 (your settings have a mistake about its repo); hello#7 (on hold); "
+            "hello#6 (a draft)"
             ) in desk.text
     assert "hello#8" not in desk.text
 
@@ -203,6 +222,58 @@ def test_a_green_one_that_a_session_took_up_since_the_list_is_left_out_but_lands
     assert 'Left out of "the green ones": hello#8 (pushed 1 minute ago)' in desk.text
     assert lands(desk.say("green", "2")) == ["hello#7", "hello#8", "notes#3"]
     assert "Left out" not in desk.text
+
+
+def test_a_green_one_that_a_worker_has_claimed_since_the_list_is_left_out_but_lands_when_named(desk, load, monkeypatch):
+    three(desk)
+    claim = {"purpose": "factory: 5 finish · hello", "holder": "hello-1", "alive": True}
+    monkeypatch.setattr(load("tools"), "claims", lambda now: {"pr:hello#8": claim})
+    assert lands(desk.say("green")) == ["hello#7", "notes#3"]
+    assert 'Left out of "the green ones": hello#8 (session "hello-1" is on it)' in desk.text
+    assert lands(desk.say("2")) == ["hello#8"]
+    assert '(hello#8: session "hello-1" is on it; you named it all the same)' in desk.text
+
+
+@pytest.fixture
+def aside(desk, load, world):
+    """Since the list, hello#7 is paused and hello#8 on hold; so is EX-1 paused, which notes#3 belongs to. Gives what
+    is paused still."""
+    items, store = load("items"), load("store")
+    three(desk)[2]["body"] = "Part of EX-1"
+    desk.settings('version = 1\n[on]\nparts = ["linear"]\n')
+    store.save(store.ITEMS(), {**items.BEFORE, "tickets": {"EX-1": {"part": "linear"}}})
+    store.USER().write_text("## Focus order\n\n- hello#8 the export [hold]\n")
+    pause = {"until": world.now + 2 * 86400, "note": "", "set": 1}
+    store.save(store.PAUSES(), {"octocat/hello#7": pause, "EX-1": pause})
+    return lambda: [*store.load(store.PAUSES())]
+
+
+def test_what_the_user_put_aside_is_none_of_the_green_ones(desk, aside):
+    assert lands(desk.say("green")) == []
+    assert ('Left out of "the green ones": hello#7 (paused until 12-26); hello#8 (on hold); '
+            "notes#3 (EX-1 is paused until 12-26)") in desk.text
+    assert aside() == ["octocat/hello#7", "EX-1"]
+
+
+def test_what_the_user_put_aside_lands_when_named_and_its_own_pause_ends(desk, aside):
+    assert lands(desk.say("1-3")) == ["hello#7", "hello#8", "notes#3"]
+    assert "    (hello#7: its pause ends)\n    (hello#8: it was on hold)\n" in desk.text
+    assert "    (notes#3: EX-1 stays paused)\n" in desk.text
+    assert aside() == ["EX-1"]
+
+
+def test_a_line_of_user_md_with_a_mistake_holds_its_pull_request_and_is_the_reason(desk, load):
+    three(desk)
+    desk.state.mkdir(exist_ok=True)
+    load("store").USER().write_text("## Focus order\n\n- hello#8 the export [due Friday]\n")
+    assert lands(desk.say("green")) == ["hello#7", "notes#3"]
+    assert "Left out of \"the green ones\": hello#8 (its line in user.md can't be read)" in desk.text
+
+
+def test_a_pause_stays_while_its_pull_request_asks_something_first(desk, aside):
+    desk.github[url(7)]["marker"] = "the public blog"
+    assert lands(desk.say("1")) == [] and "pause" not in desk.text
+    assert aside() == ["octocat/hello#7", "EX-1"]
 
 
 def test_what_the_user_took_out_is_not_told_as_left_out(desk):
@@ -676,6 +747,14 @@ def test_a_mistake_about_everything_holds_everything(desk):
     desk.settings("not a settings file")
     assert lands(desk.say("1-3")) == []
     assert "hello#7, hello#8, notes#3  your settings have a mistake about its repo, mend it first: user.toml can't" in desk.text
+
+
+def test_a_mistake_in_your_own_words_holds_nothing(desk):
+    three(desk)
+    desk.settings("version = 1\n")
+    (desk.state.parent / "config/words").mkdir(parents=True)
+    (desk.state.parent / "config/words/chekc.md").write_text("Say it in one line.")
+    assert lands(desk.say("1-3")) == ["hello#7", "hello#8", "notes#3"]
 
 
 # --- what is read, said and noted ---

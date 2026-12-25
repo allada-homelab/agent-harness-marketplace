@@ -1,6 +1,6 @@
 ---
 name: settings
-description: Adds, changes, removes, explains and undoes any setting of the software factory from a plain sentence, such as "stop showing the bot's PRs", "merging the blog repo deploys it", "at work nothing merges without the ownership label", "what have I set for hello?", "undo that" or "set this up for me". Use whenever the user says which of their pull requests are listed, hidden, left alone or ready to land, or what the checks, approvals, reviews and deploys of a repo mean there. Not for the settings of Claude Code itself.
+description: Adds, changes, removes, explains and undoes any setting of the software factory from a plain sentence, such as "stop showing the bot's PRs", "merging the blog repo deploys it", "at work nothing merges without the ownership label", "docs may merge without asking me", "what have I set for hello?", "undo that" or "set this up for me". Use whenever the user says which of their pull requests are listed, hidden, left alone or ready to land, what the checks, approvals, reviews and deploys of a repo mean there, what may happen without asking them, or how a step of the work is done or left out from now on. Not for the settings of Claude Code itself.
 argument-hint: "<what you want, in your own words>"
 user-invocable: true
 allowed-tools: Read, Bash(software-factory settings *), Bash(software-factory check)
@@ -12,7 +12,8 @@ harness: [claude]
 What the user wants: $ARGUMENTS. When that is empty, take it from what they typed last, or show what is set and ask.
 
 Two files hold the settings: `user.toml`, for all their computers, and `account.toml`, for the account on this one.
-`account.toml` wins. No program writes them; you do, with Edit and Write.
+`account.toml` wins. Beside them lie the user's own words for a step of the work, each a text file of its own. No
+program writes any of these; you do, with Edit and Write.
 
 - Run every command by itself, without `cd`, `echo` or a second command joined to it, so that the user isn't asked to
   allow it.
@@ -26,8 +27,9 @@ Two files hold the settings: `user.toml`, for all their computers, and `account.
   and leave the files alone.
 - **`software-factory settings` prints every setting there is.** Take names, values and meanings from there, not from
   memory. When none of them does what the user wants, say so, name the nearest one if that helps, change nothing, and
-  promise nothing in its place: a wish such as "merge those without asking me" is no yes to a merge. A name you make
-  up is read as a typing mistake.
+  promise nothing in its place. A name you make up is read as a typing mistake.
+
+And a change here is never a yes to a merge: nothing lands, is mended or posted by you because of it.
 
 ## A change, step by step
 
@@ -67,6 +69,25 @@ Two files hold the settings: `user.toml`, for all their computers, and `account.
    and say what went wrong.
 7. **Say**, in two or three sentences and no more: which file, the lines as they stand now, and what is different in
    their list of pull requests from now on. After removing: also what holds instead.
+
+## Something that may happen without asking
+
+Such a rule speaks for the user when they are not there, so it holds a sentence of theirs.
+
+- **The sentence is theirs, word for word**, typed to you, with every condition and exception in it, also one that no
+  other line of the rule can say. Never make one up, shorten or mend it. It has to allow the thing for good: "merge 3"
+  is an answer about today. Without such a sentence, ask them to say it in their own words.
+- **The other lines say no more than the sentence.** When it doesn't tell which repos or which kind of change, ask.
+- A new rule, a new sentence in an old one, or one that reaches further always lets more through: step 4. Show the
+  whole rule, say what will happen without them, and from the print what still waits for them all the same.
+- Taking a rule out or making it narrower is done at once.
+
+## How a step of the work is done
+
+A wish such as "always update the changelog before you hand a pull request back" is no line in the two files but goes
+into the user's own words for that step. The print lists the steps and the files there are. Choose the group in place
+of the file: the one whose repos they mean, or all. Write what they said, as short as they said it, and leave out what
+the plugin does anyway. Steps 4 to 7 hold here too; such a file has no version line.
 
 ## "What have I set for …?"
 

@@ -1,11 +1,10 @@
 """What GitHub says about one pull request (PR): its checks, what people wrote and nobody answered, its approvals, and
-whether a review has read its present code. `facts` is what `facts.of` gives for its repo. This file needs no other of
+whether its repo asks for a review of it. `facts` is what `facts.of` gives for its repo. This file needs no other of
 ours, so that each of them can raise `Fail`."""
 import json
 import os
 import re
 import subprocess
-from pathlib import Path
 
 TESTS = r"(^|/)(tests?|__tests__)/|(^|/)test_[^/]*$|_test\.[^/]*$|\.(spec|test|stories)\.[^/]*$"
 PROSE = r"(^|/)\.wiki/|\.md$"
@@ -26,6 +25,12 @@ RUN_ID = re.compile(r"/actions/runs/(\d+)")
 THREADS = """query($owner:String!,$name:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$name){
 pullRequest(number:$number){reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor}
 nodes{isResolved isOutdated comments(last:1){nodes{author{login} body url}}}}}}}"""
+# What `rollup_checks` needs of each check.
+CHECK = """__typename ... on StatusContext{context state description}
+... on CheckRun{name status conclusion startedAt detailsUrl checkSuite{workflowRun{event workflow{name}}}}"""
+CHECKS = """query($owner:String!,$name:String!,$sha:GitObjectID!,$endCursor:String){repository(owner:$owner,name:$name){
+object(oid:$sha){... on Commit{statusCheckRollup{contexts(first:100,after:$endCursor){pageInfo{hasNextPage endCursor}
+nodes{CHECK}}}}}}}""".replace("CHECK", CHECK)
 # What to do about a failed call, by what gh says; the first that fits.
 ADVICE = (("rate limit", "GitHub's limit is used up; it lets you read again within the hour"),
           ("auth login|Bad credentials", "run `gh auth login`"),
@@ -68,14 +73,15 @@ def read(*args):
 # Checks
 
 def contexts(pr):
-    """What the search gave of the checks on the PR's last commit: at most 100, also older runs of the same check."""
+    """What GitHub has of the checks on the PR's last commit, also older runs of the same check. A search gives at most
+    100, and `more_checks` the rest."""
     commit = pr["commits"]["nodes"]
     rollup = commit and commit[0]["commit"]["statusCheckRollup"]
     return rollup["contexts"] if rollup else {"pageInfo": {"hasNextPage": False}, "nodes": []}
 
 
 def rollup_checks(pr):
-    """The checks on the PR's last commit, as `gh pr checks` lists them, from the fields of the search."""
+    """The checks on the PR's last commit, as `gh pr checks` lists them, those that were cancelled and repeated too."""
     # Like gh, keep the newest per status name, and per check name, workflow and event.
     seen, found = set(), []
     for c in sorted(contexts(pr)["nodes"], key=lambda c: c.get("startedAt") or "", reverse=True):
@@ -92,14 +98,14 @@ def rollup_checks(pr):
     return found
 
 
-def listed_checks(pr):
-    """The same from `gh pr checks`, for a PR with more checks than a search gives."""
-    return read("pr", "checks", pr["url"], "--json", "name,state,bucket,description,link,workflow")
-
-
-def every_check(pr):
-    """The checks on the PR's last commit, those that were cancelled and repeated too."""
-    return pr.get("listed") or rollup_checks(pr)
+def more_checks(pr):
+    """What `contexts` lacks, for a PR with more checks than a search gives."""
+    (owner, name), sha = pr["repo"].split("/"), pr["commits"]["nodes"][0]["commit"]["oid"]
+    pages = read("api", "graphql", "--paginate", "--slurp", "-f", f"owner={owner}", "-f", f"name={name}",
+                 "-f", f"sha={sha}", "-f", f"endCursor={contexts(pr)['pageInfo']['endCursor']}",
+                 "-f", f"query={CHECKS}")
+    return [node for page in pages
+            for node in page["data"]["repository"]["object"]["statusCheckRollup"]["contexts"]["nodes"]]
 
 
 def newest_runs(pr):
@@ -116,7 +122,7 @@ def aside(facts, name):
 
 def checks(pr, facts):
     """The checks on the last commit, and those that keep CI from green: failed, pending, missing (of `must_run`)."""
-    found = [dict(c) for c in every_check(pr)]
+    found = rollup_checks(pr)
     # A newer run of the workflow (a label or an edited text starts one) cancels the one before it. Its checks may not
     # be listed yet, so the cancelled one is pending until that run ends, then nothing. When that run was cancelled too
     # or has no such check, nobody ran it.
@@ -213,59 +219,7 @@ def unanswered_top_level(pr, facts):
     return list(dict.fromkeys(owed))
 
 
-# Your own review of the code, by the skill dual-agent-pr-review
-
-def reviews(pr):
-    """(folder, the commit it read) of each finished review of the PR, oldest first."""
-    runs = Path(os.environ.get("DUAL_REVIEW_RUNS") or Path.home() / ".claude/dual-review/runs")
-    found = []
-    for about in runs.glob(f"*-pr{pr['number']}-*/pr.json"):
-        said = json.loads(about.read_text())
-        # final.md is written last.
-        if said["url"] == pr["url"] and (about.parent / "final.md").exists():
-            found.append((about.parent, said["headRefOid"]))
-    return sorted(found, key=lambda run: run[0].name[-15:])   # a folder's name ends in its start, YYYYmmdd-HHMMSS
-
-
-def code_changes(patch):
-    """{path: its added and removed lines} for each file of a diff that changes what runs."""
-    files, path, inside = {}, "", False
-    for line in patch.splitlines():
-        if line.startswith("diff --git "):
-            path, inside = line.rpartition(" b/")[2], False
-            files[path] = []
-        elif line.startswith("@@"):
-            inside = True
-        elif inside and line[:1] in ("+", "-"):
-            files[path].append(line)
-    return {path: lines for path, lines in files.items() if not NOT_RUN.search(path)}
-
-
-def unreviewed(pr):
-    """The files whose code differs from what the PR's newest finished review read, or None when none read it. Only
-    added and removed lines count, so a rebase or a merge of the base is no change."""
-    done = reviews(pr)
-    if not done:
-        return None
-    folder, commit = done[-1]
-    if commit == pr["headRefOid"]:
-        return []
-    was = code_changes((folder / "diff.patch").read_text(encoding="utf-8", errors="replace"))
-    try:
-        now = code_changes(run("pr", "diff", pr["url"]))
-    except Fail as e:
-        if "HTTP 406" not in str(e):
-            raise
-        return sorted(was)   # GitHub shows no diff this large: nobody can say what stayed the same
-    return sorted(path for path in was | now if was.get(path) != now.get(path))
-
-
 def asks_review(pr, facts):
     """Whether the PR's repo asks for a review of a change like this one."""
     code = pr["paths"] is None or any(not NOT_RUN.search(path) for path in pr["paths"])
     return code and (facts["review"] == "each" or facts["review"] == "big" and pr["big"])
-
-
-def no_review(pr, facts):
-    """Whether the PR's repo asks for a review that its present code has not had."""
-    return asks_review(pr, facts) and unreviewed(pr) != []

@@ -15,9 +15,9 @@ def computer(load, world):
     class Fail(Exception):
         pass
 
-    mine = SimpleNamespace(groups={"personal": ("octocat/*",)}, on=("personal",), mistakes=())
-    here = SimpleNamespace(mine=mine, prs={"personal": [{}, {}, {}]}, wrong_facts=[], searched=[], Fail=Fail,
-                           world=world)
+    mine = SimpleNamespace(groups={"personal": ("octocat/*",)}, on=("personal",), mistakes=(), parts=(), lines=())
+    here = SimpleNamespace(mine=mine, prs={"personal": [{}, {}, {}]}, parts=[], wrong=[],
+                           searched=[], Fail=Fail, world=world)
 
     def search(settings, group=None):
         assert settings is mine
@@ -40,8 +40,10 @@ def computer(load, world):
     here.pr_flow.chmod(0o755)
     with pytest.MonkeyPatch.context() as patch:   # undone before `load` puts other modules' names back
         for name, holds in {"settings": {"load": lambda: mine, "folder": lambda: world.config,
-                                         "FILES": ("user.toml", "account.toml")},
-                            "facts": {"mistakes": lambda settings: here.wrong_facts},
+                                         "state": lambda: world.state, "FILES": ("user.toml", "account.toml"),
+                                         "part_folders": lambda: {"linear": world.tmp, "slack": world.tmp}},
+                            "parts": {"active": lambda settings: here.parts,
+                                      "mistakes": lambda settings: [*mine.mistakes, *here.wrong]},
                             "ship": {**vars(load("ship")), "Fail": Fail}, "my_prs": {"search": search}}.items():
             stand_in = ModuleType(name)
             vars(stand_in).update(holds)
@@ -165,13 +167,14 @@ def test_a_pr_flow_too_old_to_land_the_named_commit_is_not_well(computer):
 def test_every_mistake_in_the_files_is_a_line_with_the_way_out(computer):
     computer.github(octocat=SEES)
     computer.mine.mistakes = (mistake("user.toml: [on] leaves is not a setting"),)
-    computer.wrong_facts = [mistake('account.toml: [repo."octocat/hello"] review = 7')]
+    computer.wrong = [mistake('account.toml: [repo."octocat/hello"] review = 7'), mistake("there is no part slak")]
     lines, well = computer.lines()
     assert not well
-    first, second = wrong(lines)
+    first, second, third = wrong(lines)
     assert "user.toml: [on] leaves is not a setting" in first
     assert 'account.toml: [repo."octocat/hello"] review = 7' in second
-    assert all("`/software-factory:settings`" in line for line in (first, second))
+    assert "there is no part slak" in third
+    assert all("`/software-factory:settings`" in line for line in (first, second, third))
 
 
 def test_both_files_are_named_also_one_that_links_to_nothing(computer):
@@ -180,6 +183,36 @@ def test_both_files_are_named_also_one_that_links_to_nothing(computer):
     (computer.world.config / "account.toml").symlink_to(computer.world.tmp / "gone.toml")
     lines, _ = computer.lines()
     assert lines[4:6] == [f"ok  settings file {computer.world.config}/{name}.toml" for name in ("user", "account")]
+
+
+def test_each_part_that_is_on_is_named_and_whether_it_is_your_own(computer):
+    computer.github(octocat=SEES)
+    own, ours = computer.world.config / "parts/slack", computer.world.tmp / "plugin/parts/linear"
+    computer.parts = [SimpleNamespace(name="slack", folder=own), SimpleNamespace(name="linear", folder=ours)]
+    lines, well = computer.lines()
+    assert well
+    assert lines[5:7] == [f"ok  part slack, your own: {own}", f"ok  part linear: {ours}"]
+
+
+def test_the_last_read_of_a_part_is_told_and_one_that_failed_is_not_well(computer, load):
+    computer.github(octocat=SEES)
+    computer.parts = [SimpleNamespace(name=name, folder=computer.world.tmp / name) for name in ("linear", "slack")]
+    store = load("store")
+    store.save(store.READS(), {"parts": {"linear": {"said": "27 open"},
+                                         "slack": {"said": "2 replies", "error": "say which channel"}}})
+    lines, well = computer.lines()
+    assert "ok  part linear, its last read: 27 open" in lines
+    assert not well and wrong(lines) == ["!   part slack: its last read failed. say which channel"]
+
+
+def test_settings_for_a_part_that_is_off_wait_and_for_an_unknown_one_are_not_well(computer):
+    computer.github(octocat=SEES)
+    computer.mine.parts = ("linear",)
+    computer.mine.lines = [("user.toml", "[part.*]", name, {}) for name in ("linear", "slack", "slak")]
+    lines, well = computer.lines()
+    assert "ok  user.toml: the lines under [part.slack] wait until that part is on" in lines
+    assert not well and wrong(lines) == ["!   user.toml: the lines under [part.slak] do nothing, because there is no such "
+                                         "part, only linear, slack. Correct the name, or take them out"]
 
 
 def test_no_files_and_no_groups_are_fine_and_every_repo_counts(computer):

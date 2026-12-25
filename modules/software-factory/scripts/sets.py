@@ -5,6 +5,8 @@ import os
 from datetime import datetime
 from pathlib import Path
 
+import items
+import names
 import ship
 from settings import fits
 
@@ -62,6 +64,31 @@ def at_work(pr, prs, open_sessions, now):
         return ""
     ago = "less than a minute" if minutes < 1 else "1 minute" if minutes == 1 else f"{minutes} minutes"
     return f"{what} {ago} ago"
+
+
+def claimed(prs, now):
+    """{url: who is on it, in words} for each of these PRs that an agent of the factory has a claim on: on the PR, on
+    one of its items or on its ask. Empty where nobody can say, such as without switchboard."""
+    import sidebar   # here, not at the top: sidebar imports this module, by way of evidence
+
+    known, repos = items.known(), {pr["repo"] for pr in prs}
+    try:
+        claims = sidebar.claims(now, known, repos)
+    except ship.Fail:
+        return {}
+    at = {name: claim["holder"] for name, claim in claims.items() if sidebar.agent_on(claim)}
+    found = {}
+    for pr in prs:
+        its = (names.ref(pr["url"], repos), *names.tied(pr, known), *names.asks(pr["headRefName"]))
+        if who := next((at[name] for name in its if name in at), ""):
+            found[pr["url"]] = f'session "{who}" is on it'
+    return found
+
+
+def busy(prs, open_sessions, now):
+    """{url: why somebody seems to be at work on it, in words, or ""} for each of `prs`, the whole list."""
+    by_claim = claimed(prs, now)
+    return {pr["url"]: by_claim.get(pr["url"]) or at_work(pr, prs, open_sessions, now) for pr in prs}
 
 
 def brings(pr, prs):

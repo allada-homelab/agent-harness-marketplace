@@ -1,4 +1,5 @@
-"""What holds for one repo: the defaults of table.py, then the [repo.*] tables of user.toml, then of account.toml."""
+"""What holds for one repo: the defaults of table.py, then the [repo.*] tables of the parts that are on, then those of
+user.toml, then of account.toml."""
 import table
 from settings import Mistake, fits
 

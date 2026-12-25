@@ -30,8 +30,8 @@ def status(name, state, description=""):
 
 
 def checks(*contexts, more=False):
-    found = {"pageInfo": {"hasNextPage": more}, "nodes": list(contexts)}
-    return {"nodes": [{"commit": {"statusCheckRollup": {"contexts": found}}}]}
+    found = {"pageInfo": {"hasNextPage": more, "endCursor": "c100"}, "nodes": list(contexts)}
+    return {"nodes": [{"commit": {"oid": "a8", "statusCheckRollup": {"contexts": found}}}]}
 
 
 def thread(body, url, author="mona", **over):
@@ -246,10 +246,8 @@ def test_threads_and_checks_that_a_search_cuts_off_are_read(search, world, node,
     pages = [{"data": {"repository": {"pullRequest": {"reviewThreads": threads(one)}}}}
              for one in (thread("Fixed in abc", "t1"), thread("why?", "t2"))]
     world.answers(pages, "number=7")
-    rest = {"description": "", "link": "", "workflow": "ci"}
-    world.answers([{"name": "test", "state": "SUCCESS", "bucket": "pass", **rest},
-                   {"name": "e2e", "state": "FAILURE", "bucket": "fail", **rest}],
-                  "pr checks https://github.com/octocat/hello/pull/8")
+    world.answers([{"data": {"repository": {"object": checks(one)["nodes"][0]["commit"]}}}
+                   for one in (job("lint"), job("e2e", "FAILURE"))], "sha=a8 -f endCursor=c100")
     seven, eight = search(node(7, reviewThreads=threads(thread("Fixed in abc", "t1"), more=True)),
                           node(8, commits=checks(job("test"), more=True)))
     next_action = load("my_prs").next_action
@@ -391,17 +389,17 @@ OK = {"reviewDecision": "APPROVED"}
      ("others", "waits for a review: owners approved, but GitHub still wants an approval", "")),
     # Checks that only a person can clear.
     (SHOTS, {**OK, "commits": checks(job("test"), status("UI Review", "PENDING", "2 changes"))},
-     ("you", "accept the new screenshots: UI Review (2 changes)", "")),
+     ("you", "accept the new screenshots: UI Review (2 changes)", "person_checks")),
     (SHOTS, {**WAITS, "commits": checks(job("test"), status("UI Review", "PENDING", "2 changes"))},
      ("you", "accept the new screenshots: UI Review (2 changes); waits for a review", "")),
     (SHOTS, {**OK, "commits": checks(job("test"), job("UI Review", "FAILURE"))},
-     ("you", "accept the new screenshots: UI Review", "")),
+     ("you", "accept the new screenshots: UI Review", "person_checks")),
     # A step between the approval and the merge.
     (PLAN, {**OK, "commits": checks(status("plan/app", "SUCCESS"))},
-     ("you", "approved and green: apply, then merge", "")),
+     ("you", "approved and green: apply, then merge", "before_merge")),
     (PLAN, {**OK, "commits": checks(status("plan/app", "SUCCESS"), status("apply", "PENDING"),
                                     status("apply: app", "PENDING"))},
-     ("you", "approved and green: apply, then merge", "")),
+     ("you", "approved and green: apply, then merge", "before_merge")),
     (PLAN, {**OK, "commits": checks(status("plan/app", "SUCCESS"), status("apply", "SUCCESS"))},
      ("you", "could merge now", "merge")),
     (PLAN, {**OK, "commits": checks(status("plan/app", "PENDING"))}, ("others", "still running: plan/app", "")),
@@ -412,7 +410,7 @@ OK = {"reviewDecision": "APPROVED"}
      ("agent", "red: test", "")),
     # Approved, but.
     (PLAN, {**OK, "mergeStateStatus": "UNSTABLE", "commits": checks(status("plan/app", "SUCCESS"), status("apply", "PENDING"))},
-     ("you", "approved and green: apply, then merge", "")),
+     ("you", "approved and green: apply, then merge", "before_merge")),
     ({}, {**OK, "mergeStateStatus": "BLOCKED"}, ("you", "GitHub does not let it merge (blocked): look at its page", "")),
     ({}, {**OK, "mergeStateStatus": "BEHIND"}, ("agent", "GitHub wants the newest main in it first", "")),
     ({}, {**OK, "mergeable": "UNKNOWN", "mergeStateStatus": "UNKNOWN"},
@@ -583,13 +581,13 @@ def test_a_diff_too_large_for_github_to_show_counts_as_changed(act, world, revie
     ("each", {"paths": None}, True), ("big", {"big": True, "paths": ["fixtures/a.json"]}, False),
 ])
 def test_no_review_when_the_repo_asks_for_one(load, world, pr, how, fields, want):
-    assert load("ship").no_review(pr(**fields), {**FACTS, "review": how}) is want
+    assert load("tools").no_review(pr(**fields), {**FACTS, "review": how}) is want
 
 
 def test_a_review_of_the_present_code_is_a_review_and_an_older_one_is_not(load, world, pr, reviewed):
-    ship, each = load("ship"), {**FACTS, "review": "each"}
+    tools, each = load("tools"), {**FACTS, "review": "each"}
     world.answers(patch("a.py", "+x = 2"), "pr diff")
     reviewed("20261224-100000", patch("a.py", "+x = 1"))
-    assert ship.no_review(pr(), each)
+    assert tools.no_review(pr(), each)
     reviewed("20261224-110000", sha=pr()["headRefOid"])
-    assert not ship.no_review(pr(), each)
+    assert not tools.no_review(pr(), each)
