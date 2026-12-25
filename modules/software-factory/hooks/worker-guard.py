@@ -1,4 +1,4 @@
-"""The guard in the session of a build worker of the factory. Whatever its brief says, a worker does not merge, open or
+"""The guard in the session of a worker of the factory. Whatever its brief says, a worker does not merge, open or
 make a pull request that is no draft, ask people for a review, push to the default branch, write to a tracker, or start
 and steer other sessions: all of it is for the main session, after the user's yes. scripts/workers.py puts the guard
 into the worker's own settings, where it holds for its agents too; no other session runs it.

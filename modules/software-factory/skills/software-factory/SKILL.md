@@ -149,20 +149,20 @@ one line that says so, without list or recap.
 
 ## Who does the work
 
-**At most five tasks at once,** of every kind: a build worker that is working, or an agent that you started. What a task
+**At most five tasks at once,** of every kind: a worker at work, or an agent that you started. What a task
 starts for itself does not count. The rest waits for a free place. "Work on X now" starts X at once, whatever the
 targets say, up to that limit.
 
 - **One command:** you, such as starting a PR's checks or `software-factory packet` in a worktree that exists.
 - **An answer in a thread or to a person's comment that needs no code,** because it is fixed already or out of scope:
   you, as `check` says. A valid finding that belongs elsewhere gets its item first, and the answer links it.
-- **Code:** a worker, one per item, as `start` says.
+- **What they give you, and all code:** a worker for each item, a session of its own (`start`), never you.
 - **A row that is the user's or others':** nobody; say what it waits on. Only a green draft that they named goes to a
   worker, to finish it, once an approach is picked.
 - **A row that names another session** is that session's. Never claim, redirect or take over its work.
 
-**A hand-back is a claim, not a proof.** Read it (`software-factory report <key>` for a build worker) and claim the item
-as `checking`, as `start` says. A line of `check` without an answer goes back to the worker. Then:
+**A hand-back is a claim, not a proof.** Read it (`software-factory report <key>` for a worker) and claim the item as
+`checking`, as `start` says. A line of `check` without an answer goes back to the worker. Then:
 
 - **A question:** ask the user, and give the answer to the same worker.
 - **Blocked,** by a check that also fails elsewhere or by another session: write what it waits for under "Waiting on
@@ -174,8 +174,8 @@ as `checking`, as `start` says. A line of `check` without an answer goes back to
 - Only then `note` the result. When the tracker moved an item by itself that the user wanted to stay, put it back and
   say so.
 
-The same worker goes on with `software-factory tell` (a build worker) or SendMessage (an agent). Only when it is gone,
-start a new one, with the question and the answer in its brief.
+The same worker goes on with `software-factory tell` (an agent with SendMessage). Only when it is gone, start a new one,
+with question and answer in its brief.
 
 ## Every reply ends with what waits on them
 
