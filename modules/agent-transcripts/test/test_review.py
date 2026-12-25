@@ -2542,6 +2542,11 @@ def test_thread_lists_sessions_mentioning_a_term_in_time_order(index, tmp_path, 
     assert out.index("th1") < out.index("th2") and "th3" not in out
     assert "open a PR for the cache fix" in out
     assert "merge PR 4242 now that it is green" in out  # a bare /clear is not the request
+    assert "not shown" not in out
+
+    assert cp.main(["--dest", str(tmp_path), "thread", "4242", "--limit", "1"]) == 0
+    out = capsys.readouterr().out
+    assert "th2" not in out and "1 later sessions not shown; --limit 2 shows all" in out
 
 
 # ------------------------------------------------- mine orchestration and reader hygiene

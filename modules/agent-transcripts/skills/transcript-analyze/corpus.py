@@ -214,10 +214,9 @@ def cmd_thread(conn, args) -> int:
         " FROM messages_fts JOIN messages m ON m.id = messages_fts.rowid"
         " JOIN sessions s ON s.id = m.session_id"
         " WHERE messages_fts MATCH ? AND s.kind = 'main'"
-        " GROUP BY s.id ORDER BY s.started_at, s.id LIMIT ?",
-        (quote_term(args.term), args.limit)).fetchall()
+        " GROUP BY s.id ORDER BY s.started_at, s.id", (quote_term(args.term),)).fetchall()
     rows = []
-    for db_id, native_id, harness, started_at, n, first in hits:
+    for db_id, native_id, harness, started_at, n, first in hits[:args.limit]:
         shipped = sum(len(found) for _, found in git_actions(conn, db_id))
         rows.append([(started_at or "")[:16], native_id, n, first, shipped,
                      capped(first_and_typed(human_texts(conn, db_id, harness))[0], 100)])
@@ -225,6 +224,8 @@ def cmd_thread(conn, args) -> int:
         print(f"no session mentions {args.term!r}")
         return 0
     print(render_table(["started", "session", "hits", "first", "git", "request"], rows))
+    if len(hits) > len(rows):
+        print(f"\n{len(hits) - len(rows)} later sessions not shown; --limit {len(hits)} shows all")
     print("\n`review.py read <session> --around <first>` opens the first mention")
     return 0
 
