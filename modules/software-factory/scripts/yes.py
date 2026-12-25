@@ -295,9 +295,9 @@ def joined(prs, now, its):
     return fit
 
 
-def left_out(listed, known, green, aside, now):
+def left_out(listed, known, green, claimed, aside, now):
     """{url: why "the green ones" does not cover it}: what the list did not call green, though it needs nothing but the
-    user, and what somebody has been at work on since, or the user has put `aside`."""
+    user, and what somebody has been at work on since or has `claimed`, or the user has put `aside`."""
     could = {pr["ref"] for pr in listed.values() if pr["section"] == "merge"}
     left = {}
     for url, pr in listed.items():
@@ -309,8 +309,8 @@ def left_out(listed, known, green, aside, now):
                          or "your settings have a mistake about its repo")
     others, sessions = still_open(known), sets.sessions()
     for url in green & others.keys():
-        if why := sets.at_work(others[url], list(others.values()), sessions, now) or "; ".join(
-                why for why, _ in aside.get(url, ())):
+        if why := (claimed.get(url) or sets.at_work(others[url], list(others.values()), sessions, now)
+                   or "; ".join(why for why, _ in aside.get(url, ()))):
             left[url] = why
     return left
 
@@ -336,8 +336,9 @@ def read(words, but, deploy, said, now):
     mine = settings.load()
     brought = [sister(url, ref) for url in near for ref in listed[url]["brings"]]
     known = my_prs.reread(list(dict.fromkeys(near + brought))) if near else {}
-    aside = pauses.set_aside([*still_open(known).values()], now)
-    left = left_out(listed, known, green, aside, now) if "green" in words else {}
+    now_open = [*still_open(known).values()]
+    claimed, aside = sets.claimed(now_open, now), pauses.set_aside(now_open, now)
+    left = left_out(listed, known, green, claimed, aside, now) if "green" in words else {}
     wanted = [url for url in listed if url not in out and (url in one_by_one or url in green and url not in left)]
 
     unsaid = swept([word for word in words if word != "green"], listed)
@@ -346,7 +347,7 @@ def read(words, but, deploy, said, now):
     others, sessions = list(check.open.values()), sets.sessions() if check.lands else {}
     lands = [Landing(url, name[url], known[url]["repo"], listed[url]["sha"],
                      tuple(other for other in check.lands[:place] if other in check.needs[url]),
-                     sets.at_work(known[url], others, sessions, now),
+                     claimed.get(url) or sets.at_work(known[url], others, sessions, now),
                      "; ".join(done for _, done in aside.get(url, ())))
              for place, url in enumerate(check.lands)]
     noted = [{"url": landing.url, "sha": landing.sha, "after": landing.after} for landing in lands]

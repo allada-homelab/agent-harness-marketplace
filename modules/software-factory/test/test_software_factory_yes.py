@@ -207,6 +207,16 @@ def test_a_green_one_that_a_session_took_up_since_the_list_is_left_out_but_lands
     assert "Left out" not in desk.text
 
 
+def test_a_green_one_that_a_worker_has_claimed_since_the_list_is_left_out_but_lands_when_named(desk, load, monkeypatch):
+    three(desk)
+    claim = {"purpose": "factory: 5 finish · hello", "holder": "hello-1", "alive": True}
+    monkeypatch.setattr(load("tools"), "claims", lambda now: {"pr:hello#8": claim})
+    assert lands(desk.say("green")) == ["hello#7", "notes#3"]
+    assert 'Left out of "the green ones": hello#8 (session "hello-1" is on it)' in desk.text
+    assert lands(desk.say("2")) == ["hello#8"]
+    assert '(hello#8: session "hello-1" is on it; you named it all the same)' in desk.text
+
+
 @pytest.fixture
 def aside(desk, load, world):
     """Since the list, hello#7 is paused and hello#8 on hold; so is EX-1 paused, which notes#3 belongs to. Gives what

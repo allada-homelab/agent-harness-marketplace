@@ -86,9 +86,9 @@ def marks(pr):
     return found
 
 
-def look(pr, prs, settings, open_sessions, aside, now):
+def look(pr, prs, settings, open_sessions, claimed, aside, now):
     """A copy of the PR with its section and all the list says about it but `ok`, which depends on the other rows.
-    `aside`: what pauses.set_aside says of it."""
+    `claimed` and `aside`: what sets.claimed and pauses.set_aside say of it."""
     its = facts.of(pr["repo"], settings, pr["marker"])
     action = my_prs.next_action(pr, its)
     would = section_of(action)
@@ -98,7 +98,7 @@ def look(pr, prs, settings, open_sessions, aside, now):
           "finished": would == "drafts",
           "wrong": bool(its["wrong"]) or any(m.repos and fits(pr["repo"], m.repos) for m in settings.mistakes),
           "sha": pr["headRefOid"], "base": pr["baseRefName"], "draft": pr["isDraft"], "deploys": deploys(pr, its["deploys"]),
-          "brings": sets.brings(pr, prs), "at_work": sets.at_work(pr, prs, open_sessions, now),
+          "brings": sets.brings(pr, prs), "at_work": claimed or sets.at_work(pr, prs, open_sessions, now),
           "aside": "; ".join(why for why, _ in aside), "no_review": tools.no_review(pr, its)}
     return {**pr, "marks": marks(pr)}
 
@@ -121,12 +121,13 @@ def in_order(shared):
 
 def build(prs, settings, open_sessions, now, old=False):
     """The rows of `prs`, numbered through all sections. `old`: also those not pushed for a week."""
-    rows, found, aside = Rows(), {section: [] for section in SECTIONS}, pauses.set_aside(prs, now)
+    rows, found = Rows(), {section: [] for section in SECTIONS}
+    claimed, aside = sets.claimed(prs, now), pauses.set_aside(prs, now)
     for pr in prs:
         if sets.hidden(pr, settings):
             rows.hidden += 1
             continue
-        pr = look(pr, prs, settings, open_sessions, aside.get(pr["url"], ()), now)
+        pr = look(pr, prs, settings, open_sessions, claimed.get(pr["url"]), aside.get(pr["url"], ()), now)
         if pr["section"] != "merge" and not old and now - datetime.fromisoformat(pr["pushed"]).timestamp() > WEEK:
             rows.old += 1
         else:

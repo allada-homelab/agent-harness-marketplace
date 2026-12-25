@@ -26,7 +26,7 @@ said = "you may mend my PRs"
 def factory(load, world, pr):
     """may("land", rules, paths=[…], **what else is so about the PR): the sentence, or ""."""
     parts, missing = ModuleType("parts"), []
-    parts.wrong = lambda settings: missing
+    parts.wrong, parts.counts = lambda settings: missing, lambda settings: lambda part: True
 
     def may(do, rules, *others, sessions={}, number=7, **over):
         world.settings(user=f"version = 1\n{rules}")
