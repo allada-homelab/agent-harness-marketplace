@@ -278,6 +278,12 @@ def test_excerpt_next_reads_a_later_chunk(index, capsys):
     assert "exit code 1" in out
 
 
+def test_excerpt_next_goes_on_from_an_ids_run_without_a_term(index, capsys):
+    ex.main(["--next", "10", "--offset", "3", "--count", "1", "--dest", str(index)])
+    out = capsys.readouterr().out
+    assert "messages 3–4 of 5" in out and "permission denied" in out
+
+
 # ---------------------------------------------------------------------- cluster
 
 

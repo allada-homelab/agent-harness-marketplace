@@ -20,7 +20,7 @@ another agent and re-read without re-running the search.
 
     # Explicit sessions, and read the messages AFTER the head window.
     uv run --script ./excerpt.py --ids 18651,18761 --run devcontainer-audit
-    uv run --script ./excerpt.py --next 18651 --offset 30 --count 30
+    uv run --script ./excerpt.py --next 18651 --offset 30 --count 30   # a --term run: repeat its --term
 """
 
 from __future__ import annotations
@@ -235,14 +235,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--width", type=int, default=700, help="chars per matching message (default 700)")
     ap.add_argument("--user-width", type=int, default=1200, help="chars for the first user message (default 1200)")
     # --next chunk-read mode
-    ap.add_argument("--next", type=int, help="session id: print the next chunk of matching messages")
+    ap.add_argument("--next", type=int, help="session id: print the next chunk of its messages; give"
+                    " the --term and filters of the run it goes on from")
     ap.add_argument("--offset", type=int, default=30, help="offset for --next (default: head)")
     ap.add_argument("--count", type=int, default=30, help="how many messages for --next (default 30)")
     ap.add_argument("--json", action="store_true", help="also print the manifest JSON to stdout")
     args = ap.parse_args(argv)
 
-    if not args.term and not args.ids:
-        ap.error("one of --term or --ids is required")
+    if not args.term and not args.ids and args.next is None:
+        ap.error("one of --term, --ids or --next is required")
     if args.term and args.ids:
         ap.error("--term and --ids are mutually exclusive")
     args.include_user = not args.no_user
@@ -253,8 +254,6 @@ def main(argv: list[str] | None = None) -> int:
         require_fresh_fts(conn)
 
     if args.next is not None:
-        if not args.term:
-            ap.error("--next requires --term so the matching set is known")
         return cmd_next(conn, args)
 
     ids = session_ids(conn, args)

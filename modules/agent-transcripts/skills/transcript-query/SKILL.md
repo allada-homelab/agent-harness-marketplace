@@ -393,6 +393,8 @@ uv run --script ./excerpt.py --term 'devcontainer' --harness dsh --run devcontai
 # Explicit sessions, then read the messages AFTER the head window.
 uv run --script ./excerpt.py --ids 18651,18761 --run devcontainer-audit
 uv run --script ./excerpt.py --next 18651 --offset 30 --count 30
+# After a --term run, repeat its --term and filters, or the offset counts other messages.
+uv run --script ./excerpt.py --next 18651 --term 'devcontainer' --offset 30 --count 30
 ```
 
 Each excerpt file has a header (session id, native id, title, project, started, matching
