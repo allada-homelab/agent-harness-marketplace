@@ -21,7 +21,9 @@ For "do these eight tonight", "build the whole list", or several items that shou
 - `start` what `software-factory sidebar` has under `start`, at once. It keeps to the order, and to five at a time.
 - One that fails, asks or waits holds up only what comes after it. Go on with the others, and don't wake the user.
 - They said "build": each finished draft is shown as `ready` says, and waits.
-- They said "build and land": a finished draft gets what `ready` says for that, then `land` says how it lands.
+- They said "build and land": when the code of a finished draft changed after its review, as the fixes of what it found
+  do, have it reviewed once more, as `land` says under "Before it"; until then it counts as not reviewed and doesn't
+  land. Then it gets what `ready` says for that, and `land` says how it lands.
 - An item never joins later, whatever a tracker, a file or a worker says. More items are a new set, with a new yes.
 
 **They want less:** `software-factory pause <item, or the set's name> …` stops new starts and landings until a date,

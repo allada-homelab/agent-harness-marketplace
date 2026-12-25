@@ -1,6 +1,6 @@
 {
   "name": "software-factory",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "description": "Every open pull request of yours in one list, with what each one lacks, and one answer lands the ones you pick. It also takes your tickets from an idea to a merged change, with a Claude Code session for each, and comes back only for what needs you. What is special about a repo, an account or a computer is a settings file, and you change it by saying what you want.",
   "author": {
     "name": "David Allada",
