@@ -39,7 +39,7 @@
       "name": "pr-flow",
       "description": "Work off main on every harness: branch + worktree, PR, watch CI until green, merge only when told, tear down after merge.",
       "category": "development",
-      "version": "0.8.0",
+      "version": "0.8.1",
       "source": "./modules/pr-flow"
     },
     {
@@ -144,7 +144,7 @@
       "name": "software-factory",
       "description": "Every open pull request of yours in one list, with what each one lacks, and one answer lands the ones you pick. It also takes your tickets from an idea to a merged change, with a Claude Code session for each, and comes back only for what needs you. What is special about a repo, an account or a computer is a settings file, and you change it by saying what you want.",
       "category": "development",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "source": "./modules/software-factory"
     }
   ]
