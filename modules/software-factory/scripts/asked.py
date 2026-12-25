@@ -1,15 +1,19 @@
-"""A set: what one ask of the user started. It has a name, its items, the user's words, and whether these were "build"
-or "build and land". `software-factory set`:
+"""A set: what one ask of the user started. It has a name, its items, the words with which they asked for it, and those
+with which they let what comes of it land, if they did. `software-factory set`:
 
-  set '<name>' EX-1 EX-2 …                 show what would happen, and the question to ask them. It starts nothing
-  set '<name>' --said '<words>' [--land]   their yes to what this session was shown last under that name
-  set '<name>' --end                       end it: nothing more starts or lands. What runs goes on
-  set                                      every set that goes on, item by item, and those that ended in the last week
+  set '<name>' EX-1 EX-2 …       show what would happen. It starts nothing
+  set '<name>' --said '<words>'  they asked to build what this session was shown last under that name: start it
+  set '<name>' --land '<words>'  what is finished of it may also land; --no-land: each waits for their yes. Until one of
+                                 these, `software-factory needs` asks them. Only steps/set.md of the skill keeps words
+                                 from counting here that they said before they saw the plan
+  set '<name>' --end             end it: nothing more starts or lands. What runs goes on
+  set                            every set that goes on, item by item, and those that ended in the last week
 
 sets.jsonl only grows, so that no write is lost. The newest line of a name says how that set stands:
 
-  {"at", "session", "name", "said", "land", "items"}   the user started it. `items`: {item: its title and url}, for
-                                                       once the item is over and on no list
+  {"at", "session", "name", "said", "land", "items", "unknown"}   the user started it. `land`: the words that let it
+      land, "" when they said no, None until they answer. `items`: {item: its title and url}, for once the item is over
+      and on no list. `unknown`: the repos of which nobody knew what a merge deploys
   {"at", "name", "over"}                               it has ended, and how
 
 Whether an item may start, sidebar.py says, by the same rules as for the user's own order; whether a pull request may
@@ -94,11 +98,18 @@ def row(one, its, age):
     if many["you"]:
         said.append(f"on you: {', '.join(item['key'] for item in its if item['how'] == 'you')}")
     return {"key": one["name"], "title": "", "what": " · ".join(said), "why": "", "age": age, "url": "",
-            "detail": f"{answer(one)}: \"{one['said']}\"", "items": its}
+            "detail": words_of(one), "items": its}
 
 
-def answer(one):
-    return "build and land" if one["land"] else "build"
+def words_of(one):
+    return f'build: "{one["said"]}"' + (f' · land: "{one["land"]}"' if one["land"] else "")
+
+
+def question(one, mine):
+    """What the user still has to say about a set, with what they need to know for it."""
+    silent = [repo for repo in one["unknown"] if not facts.says_deploys(repo, mine, None)]
+    return "may each of it that is finished, green and reviewed as its repo asks also land by itself?" + (
+        f" Not known whether a merge deploys anything: {', '.join(silent)}" if silent else "")
 
 
 def in_rounds(its):
@@ -122,6 +133,13 @@ def free(name):
     """Refuses the name of a set that goes on."""
     if any(one["name"] == name for one in live()):
         raise ship.Fail(f'"{name}" goes on already: take another name, or end that one with --end')
+
+
+def running(name):
+    """The set of this name that goes on."""
+    if not (found := [one for one in live() if one["name"] == name]):
+        raise ship.Fail(f'no set called "{name}" goes on')
+    return found[0]
 
 
 def named(asked_for):
@@ -166,7 +184,7 @@ def preview(name, asked_for, now):
         raise ship.Fail("your items were not read for two hours: call software_factory_refresh, then run this again")
     one = {"name": name,
            "items": {key: {"title": known[key]["title"], "url": known[key]["url"] or ""} for key in keys}}
-    trial = {**one, "at": now, "said": "", "land": False}
+    trial = {**one, "at": now, "said": "", "land": ""}   # "": it asks nothing
     its = next(row for row in sidebar.current(now, also=[trial])["sets"] if row["key"] == name)["items"]
     turn, by_key = in_rounds(its), {item["key"]: item for item in its}
     rounds = max(turn.values(), default=0)
@@ -197,14 +215,15 @@ def preview(name, asked_for, now):
         f"{repo}: " + " and ".join(f"{what} (a change in `{folder}`)" if folder else what
                                    for folder, what in its_folders.items())
         for repo, its_folders in deploys.items() if its_folders])
-    if silent := [repo for repo in repos if not facts.says_deploys(repo, mine, markers[repo])]:
-        lines += [f"Not known whether a merge deploys anything: {', '.join(silent)}. If one of them does, say so "
-                  "before your yes.", ""]
+    one["unknown"] = [repo for repo in repos if not facts.says_deploys(repo, mine, markers[repo])]
+    if one["unknown"]:
+        lines += [f"Not known whether a merge deploys anything: {', '.join(one['unknown'])}. If one of them does, say "
+                  "so before anything lands.", ""]
     prs, others = store.load(store.WATCH()), [other for other in live() if not other["land"]]
-    lines += listed('Also with "build and land" these wait for your yes:', [
+    lines += listed("These wait for your yes, also when the others may land by themselves:", [
         *(f"{key}: its pull request {ref} is older than this set"
           for key in keys for ref, pr in prs.items() if key in pr["tickets"]),
-        *(f'{key}: the set "{other["name"]}", which is only to build, has it too'
+        *(f'{key}: the set "{other["name"]}", which may not land, has it too'
           for key in keys for other in others if key in other["items"])])
     if unknown:
         lines += [f"No repo is named on {', '.join(unknown)}: once it is built, it waits for their yes unless it is "
@@ -213,15 +232,12 @@ def preview(name, asked_for, now):
                                                       for repo, its_keys in repos.items() if (stop := place(repo))])
     lines += [
         "At most five are built at once, or as many as your target says, also while you are away, as long as this "
-        "session stays open and the computer awake.", "", "Ask the user, as one question with two answers:",
-        '- "build": each comes back as a finished draft, for them to approve' + (
-            ". One of a later round starts only when those before it have landed, so by itself it gets no further than "
-            "round 1" if rounds > 1 else ""),
-        '- "build and land": one that is finished, green and has the review its repo asks for also lands by itself. '
-        "One that deploys, asks something or leaves a step for after its merge still waits for them, and so does each "
-        "change to hooks, workflows, settings of permissions or agents, and what the factory itself goes by",
-        f"On their answer: software-factory set {shlex.quote(name)} --said '<their own words>', with --land for "
-        '"build and land"']
+        "session stays open and the computer awake. Each comes back as a finished draft, for you to approve." + (
+            " One of a later round starts only when those before it have landed, so while nothing lands by itself it "
+            "gets no further than round 1." if rounds > 1 else ""), "",
+        "If you say so, each one that is finished, green and has the review its repo asks for also lands by itself. "
+        "One that deploys, asks something or leaves a step for after its merge waits for you all the same, and so does "
+        "each change to hooks, workflows, settings of permissions or agents, and what the factory itself goes by."]
     store.save(shown(), one)
     return lines
 
@@ -241,30 +257,35 @@ def shown():
     return rows.place().with_suffix(".set.json")
 
 
-def start(name, said, land, now):
+def start(name, said, now):
     import sidebar
 
     pauses.refuse()
-    if not said.strip():
-        raise ship.Fail("--said takes the user's own words: without them there is no yes")
     free(name)
     seen = store.load(shown())
     if seen.get("name") != name:
         raise ship.Fail(f'this session was not shown a set "{name}": run software-factory set {shlex.quote(name)} with '
                         "its items first, and show the user what it prints")
-    one = {"at": now, "session": os.environ.get("CLAUDE_CODE_SESSION_ID", ""), "name": name, "said": said, "land": land,
-           "items": seen["items"]}
-    write(one)
-    shown().unlink()   # one yes starts it once
-    return [f'Understood: {answer(one)} the {rows.count(len(one["items"]), "item", "items")} of "{name}".   '
-            f'Your words: "{" ".join(said.split())}"',
+    write({**seen, "at": now, "session": os.environ.get("CLAUDE_CODE_SESSION_ID", ""), "said": said, "land": None})
+    shown().unlink()   # one ask starts it once
+    return [f'Understood: build the {rows.count(len(seen["items"]), "item", "items")} of "{name}".   '
+            f'Your words: "{said}"',
             *(f"start {kind}: {r['key']} {r['title']}" for kind, its in sidebar.current(now)["start"].items()
               for r in its if r.get("set") == name)]
 
 
+def landing(name, said):
+    """`said`: their words, or "" when each merge is to wait for their yes."""
+    write({**running(name), "land": said})
+    if not said:
+        return [f'Understood: each finished one of "{name}" waits for your yes']
+    return [f'Understood: what is finished of "{name}" also lands.   Your words: "{said}"',
+            "Now take the mark `asks` off each of its finished drafts that asks for nothing but the approval, then run "
+            "`software-factory alone`"]
+
+
 def end(name, now):
-    if name not in {one["name"] for one in live()}:
-        raise ship.Fail(f'no set called "{name}" goes on')
+    running(name)
     write({"at": now, "name": name, "over": ""})   # "": they know, so it is no news
     return [f'"{name}" has ended. Nothing more starts or lands for it. Its workers, branches and worktrees stay. '
             "A landing that runs already goes on; `software-factory pause all` stops it"]
@@ -296,7 +317,7 @@ def progress(now):
     for one, end in ended(now):
         when = f"{datetime.fromtimestamp(end['at']):%m-%d %H:%M}"
         lines += block(f"{one['name']}: {end['over'] or 'ended by the user'}, {when}",
-                       f'{answer(one)}: "{one["said"]}"',
+                       words_of(one),
                        [(key, its["title"], its["url"], "done" if is_over(key, known, {}) else "not done")
                         for key, its in one["items"].items()])
     return lines
@@ -304,28 +325,32 @@ def progress(now):
 
 def main(argv):
     p = argparse.ArgumentParser(prog="software-factory set", description=(
-        "Several items that the user starts with one yes: shows them first, notes the yes, and says how far they are."))
+        "Several items that the user starts with one ask: shows them first, notes their words, says how far they are."))
     p.add_argument("name", nargs="?", help="what the user calls it")
     p.add_argument("items", nargs="*", metavar="item", help="such as EX-12: shows what would happen and starts nothing")
-    p.add_argument("--said", metavar="WORDS", help="the user's own words, once they were shown it: starts it")
-    p.add_argument("--land", action="store_true", help='they said "build and land", not only "build"')
+    p.add_argument("--said", metavar="WORDS", help="the user's own words that ask to build it: starts it")
+    p.add_argument("--land", metavar="WORDS", help="their own words, once they were shown it, that it may also land")
+    p.add_argument("--no-land", action="store_true", help="they answered no: each merge waits for their yes")
     p.add_argument("--end", action="store_true", help="end it; workers, branches and worktrees stay")
     a, now = p.parse_args(argv), time.time()
     name = " ".join((a.name or "").split())
-    if (a.said is not None) + a.end + bool(a.items) > 1:
-        p.error("the items, --said and --end: one of these at a time")
-    if a.land and a.said is None:
-        p.error("--land goes with --said")
+    if (a.said is not None) + (a.land is not None) + a.no_land + a.end + bool(a.items) > 1:
+        p.error("the items, --said, --land, --no-land and --end: one of these at a time")
     if a.name is not None and not name:
         raise ship.Fail("a set has a name")
+    said = " ".join((a.said or a.land or "").split())
+    if not said and (a.said, a.land) != (None, None):
+        raise ship.Fail("--said and --land take the user's own words: without them there is no yes")
     if a.said is not None:
-        lines = start(name, a.said, a.land, now)
+        lines = start(name, said, now)
+    elif a.land is not None or a.no_land:
+        lines = landing(name, said)
     elif a.end:
         lines = end(name, now)
     elif a.items:
         lines = preview(name, a.items, now)
     elif name:
-        p.error("name its items too, or say what to do with it: --said or --end")
+        p.error("name its items too, or say what to do with it: --said, --land, --no-land or --end")
     else:
         lines = progress(now)
     print("\n".join(lines))

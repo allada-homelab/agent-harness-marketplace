@@ -156,13 +156,13 @@ Each stage can be left out for a group of repos, and has its own page of words, 
 
 ### Several at once, also at night
 
-"Do EX-1 to EX-8 tonight." You first see what would happen: which items can start, in which order, the longest chain, what
-can't start and why, and what a merge would deploy. Then one question with two answers:
+"Do EX-1 to EX-8 tonight." Building starts at once, so you can go to bed: at most five at a time, each one as soon as what it
+waits for has landed, and each comes back as a finished draft for you. You see which items can start, in which order, the
+longest chain, what can't start and why, and what a merge would deploy.
 
-| You say | What happens |
-|---|---|
-| "build" | At most five are built at once, each one as soon as what it waits for has landed. Each comes back as a finished draft for you |
-| "build and land" | The same, and one that is finished, green and reviewed as its repo asks also lands by itself |
+Then one question: may what is finished, green and reviewed as its repo asks also land by itself? It stays in your list until
+you answer. Nothing of the set lands before your yes, also when you said "and land what is good" at the start, because you had
+not seen the plan yet. Until then the items that wait for others stay where they are, unless you land the first ones yourself.
 
 It goes on while you are away, and in the morning you hear what landed, what failed and what waits for you. One that asks you
 something, deploys, was written by somebody you don't work with, or that somebody commented on waits for you all the same. So

@@ -12,7 +12,7 @@ from test_software_factory_sidebar import picked
 HOUR, NINE = 3600, 1798102800   # nine in the morning; hello#7 was opened at ten, and it is a quarter to four now
 URL = "https://github.com/octocat/hello/pull/7"
 RULE = '[[alone]]\ndo = "land"\nrepos = ["octocat/*"]\nsaid = "green ones of mine may merge"\n'
-LANDS = {"hello#7": "build and land, good night"}
+LANDS = {"hello#7": "yes, land them, good night"}
 BY_RULE = {"hello#7": "green ones of mine may merge"}
 
 
@@ -70,8 +70,8 @@ def desk(load, world, pr, monkeypatch, capsys):
             "EX-9": picked(part="linear")}})
         if s.store.SETS().exists():
             s.store.SETS().unlink()
-        s.asked.write({"at": NINE, "session": "", "name": "notes", "said": "build and land, good night", "land": True,
-                       "items": {"EX-1": {}, "EX-2": {}}, **(one or {})})
+        s.asked.write({"at": NINE, "session": "", "name": "notes", "said": "build these",
+                       "land": "yes, land them, good night", "items": {"EX-1": {}, "EX-2": {}}, **(one or {})})
         s.store.save(s.store.PACKETS(), {URL: packet} if packet else {})
         its = {"key": "EX-1", "id": "w1", "state": "done", "status": "idle", "at": "m", "error": "", "resets": 0}
         d.workers, d.claims = [] if worker is False else [{**its, **(worker or {})}], claims or {}
@@ -100,7 +100,7 @@ def desk(load, world, pr, monkeypatch, capsys):
     return d
 
 
-# ---- by a set that they told to build and land
+# ---- by a set that they let land
 
 def test_the_finished_draft_of_a_set_lands_by_the_words_that_started_it(desk):
     assert desk.lands() == LANDS
@@ -162,7 +162,7 @@ def test_a_pull_request_that_is_not_just_what_they_agreed_to_waits(desk, over):
     {"item": {"needs_input": True}},
     {"item": {"done": True}},
     {"read": 3 * HOUR},                                          # what it asks by now, nobody knows
-    {"one": {"land": False}},
+    {"one": {"land": ""}},
     {"one": {"items": {"EX-2": {}}}},
     {"packet": None},                                            # nobody has handed it back as finished
     {"packet": "c" * 40},
@@ -346,7 +346,7 @@ def test_a_change_to_a_workflow_goes_by_a_rule_for_the_whole_repo_and_never_by_a
 @pytest.mark.parametrize("changed", [
     {"item": {"trusted": False}},
     {"item": {"needs_input": True}},
-    {"one": {"land": False}},   # they said "build", so it comes back to them
+    {"one": {"land": ""}},   # they have not said that it may land, so it comes back to them
 ], ids=str)
 def test_a_rule_does_not_land_the_work_of_an_item_that_waits_for_them(desk, changed):
     assert desk.lands(settings=RULE, pr={"isDraft": False}, one={"items": {"EX-2": {}}}) == BY_RULE
@@ -358,7 +358,7 @@ def test_a_rule_does_not_land_the_work_of_an_item_that_waits_for_them(desk, chan
 def test_the_command_shows_the_words_the_change_and_how_to_land_it(desk):
     desk.set_up(settings=RULE)
     assert desk.run()[1:] == [
-        "", f"hello#7 Say hello: {URL}", '  They started the set "notes" with: "build and land, good night"',
+        "", f"hello#7 Say hello: {URL}", '  They let the set "notes" land with: "yes, land them, good night"',
         f"  See the change: gh pr diff {URL}", "  software-factory land 1"]
     desk.set_up(settings=RULE, pr_={"body": "", "isDraft": False})
     assert desk.run()[3] == '  Their rule: "green ones of mine may merge"'
@@ -369,7 +369,7 @@ def test_its_note_is_one_that_land_takes_and_names_the_commit_that_was_handed_ba
     desk.run()
     assert load("land").agreed(1) == [{"url": URL, "sha": f"{7:040x}", "after": [], "holds": [], "alone": True}]
     note = json.loads(desk.yes.notes().read_text())
-    assert (note["said"], note["alone"], note["deploys"]) == ("build and land, good night", True, [])
+    assert (note["said"], note["alone"], note["deploys"]) == ("yes, land them, good night", True, [])
 
 
 def test_with_nothing_to_land_it_says_so_and_writes_no_note(desk):
@@ -422,7 +422,7 @@ def test_land_goes_on_with_a_note_that_still_holds(desk):
 
 
 @pytest.mark.parametrize("changed", [
-    {"pr_": {"body": "Fixes EX-1\n\nAsks: in French too?"}}, {"one": {"land": False}}, {"item": {"trusted": False}},
+    {"pr_": {"body": "Fixes EX-1\n\nAsks: in French too?"}}, {"one": {"land": ""}}, {"item": {"trusted": False}},
     {"packet": "c" * 40}], ids=str)
 def test_land_refuses_a_note_that_nothing_covers_any_more(desk, changed):
     desk.set_up()
@@ -459,7 +459,7 @@ def test_land_may_go_on_after_the_merge(desk, monkeypatch):
 
 
 def test_a_yes_of_the_user_is_not_asked_again(desk):
-    desk.set_up(one={"land": False})
+    desk.set_up(one={"land": ""})
     desk.yes.note({"said": "land hello#7", "lands": [{"url": URL, "sha": f"{7:040x}", "after": [], "holds": []}]})
     desk.alone.still(1)
 

@@ -113,7 +113,7 @@ class Board:
     def set(self, name, *its, over=""):
         """The user's yes to these items at once, an hour ago; with `over` that this set has ended."""
         line = {"at": NOW - HOUR, "name": name, "over": over} if over else {
-            "at": NOW - HOUR, "session": "here", "name": name, "said": "build them", "land": False,
+            "at": NOW - HOUR, "session": "here", "name": name, "said": "build them", "land": "",
             "items": dict.fromkeys(its, {"title": "", "url": ""})}
         self.asked.write(line)
 
