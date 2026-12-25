@@ -51,12 +51,13 @@ def github(*args):
     except FileNotFoundError:
         raise Fail("`gh` is not installed: see https://cli.github.com, then run `gh auth login`") from None
     if ran.returncode:
-        said = " ".join(ran.stderr.split())[:200]
-        # Any other that GitHub gives for one repo, but not for all: those of ADVICE, or when it is down.
-        if re.search("resolve to a Repository|HTTP 4|SAML|IP allow list", said) and not re.search(
-                "HTTP 401|HTTP 429|rate limit", said):
-            raise Mistake(f'GitHub said "{said}": sign in with an account that may read it, `gh auth login`')
-        raise Fail(f'GitHub said "{said}": {next(do for words, do in ADVICE if re.search(words, said))}')
+        said = " ".join(ran.stderr.split())
+        # What it refuses for one repo, but not for all: those of ADVICE, or when it is down. GraphQL refuses without a
+        # code, and says so in its answer.
+        refused = "HTTP 4" in said or re.search('"type": *"(FORBIDDEN|NOT_FOUND)"', ran.stdout)
+        if refused and not re.search("HTTP 401|HTTP 429|rate limit", said):
+            raise Mistake(f'GitHub said "{said[:200]}": sign in with an account that may read it, `gh auth login`')
+        raise Fail(f'GitHub said "{said[:200]}": {next(do for words, do in ADVICE if re.search(words, said))}')
     return json.loads(ran.stdout)
 
 def iso(t):

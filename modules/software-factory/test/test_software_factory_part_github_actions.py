@@ -34,7 +34,9 @@ if github["fails"]: sys.exit(github["fails"])
 def answer(it): print(json.dumps(it)); sys.exit()
 if where == "graphql" and "owner" in given:
     its = github["notes_files" if given["name"] == "notes" else "files"]
-    if isinstance(its, str): sys.exit(its)
+    if isinstance(its, list):   # gh prints the answer too, and gives no code: GraphQL refuses with HTTP 200
+        print(json.dumps({"data": {"repository": None}, "errors": [{"type": its[0], "message": its[1]}]}))
+        sys.exit("gh: " + its[1])
     files = [{"path": path, "object": {"text": text} if text else {}} for path, text in its.items()]
     answer({"data": {"repository": {"defaultBranchRef": {"name": github["branch"]},
                                     "object": {"entries": files} if files else None}}})
@@ -346,19 +348,24 @@ def test_the_default_branch_may_have_any_name(github):
 
 # One repo that can't be read
 
+RESTRICTED = ("Although you appear to have the correct authorization credentials, the `octocat` organization has enabled "
+              "OAuth App access restrictions, meaning that data access to third-parties is limited. For more "
+              "information on these restrictions, including how to enable this app, visit https://docs.github.com")
 WRONG = [
     pytest.param({"notes_files": {}}, "none of its workflows have a step", id="it has no such step"),
     pytest.param({"notes_files": {DEPLOY: f"on:\n  workflow_call:\n{JOBS}"}}, "nobody can be sure",
                  id="no push starts it"),
-    pytest.param({"notes_files": "gh: Could not resolve to a Repository with the name 'octocat/notes'."},
+    pytest.param({"notes_files": ["NOT_FOUND", "Could not resolve to a Repository with the name 'octocat/notes'."]},
                  "`gh auth login`", id="nobody finds it"),
-    pytest.param({"notes_files": "gh: Resource protected by organization SAML enforcement."}, "`gh auth login`",
-                 id="its organization wants a sign-in of its own"),
-    pytest.param({"notes_files": "gh: the `octocat` organization has an IP allow list enabled"}, "`gh auth login`",
-                 id="its organization lets in only some addresses"),
+    pytest.param({"notes_files": ["FORBIDDEN", "Resource protected by organization SAML enforcement."]},
+                 "`gh auth login`", id="its organization wants a sign-in of its own"),
+    pytest.param({"notes_files": ["FORBIDDEN", "Resource not accessible by personal access token"]},
+                 "`gh auth login`", id="the token may not read its files"),
     pytest.param({"no_notes_runs": "gh: Not Found (HTTP 404)"}, "`gh auth login`", id="its runs can't be seen"),
     pytest.param({"no_notes_runs": "gh: Resource not accessible by personal access token (HTTP 403)"},
-                 "`gh auth login`", id="the token may not read its runs")]
+                 "`gh auth login`", id="the token may not read its runs"),
+    pytest.param({"no_notes_runs": f"gh: {RESTRICTED} (HTTP 403)"}, "`gh auth login`",
+                 id="its organization has not let this app in")]
 
 
 @pytest.mark.parametrize("notes, told", WRONG)
