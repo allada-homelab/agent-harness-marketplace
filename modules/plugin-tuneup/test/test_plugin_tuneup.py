@@ -468,6 +468,16 @@ def test_evidence_leaves_out_a_subagent_that_ran_this_skill_and_not_the_ones_bes
     assert "0 uses" in machine("evidence", "demo")
 
 
+@pytest.mark.parametrize(("command", "uses"), [
+    ('for p in helper demo; do plugin-tuneup begin "$p" --only bugs; done', 0),
+    ('ALL="helper demo/other"\nfor p in $ALL\ndo\n  plugin-tuneup begin ${p}\ndone', 0),
+    ("for p in helper demo; do plugin-tuneup status $p; done; for p in helper; do plugin-tuneup begin $p; done", 1),
+])
+def test_evidence_leaves_out_a_run_that_a_loop_began(machine, command, uses):
+    machine.session("s", call("1", ago(days=1), command=command), call("2", ago(days=1), command="demo go"))
+    assert f": {uses} uses in" in machine("evidence", "demo")
+
+
 def test_around_shows_the_conversation_at_a_moment(machine):
     when = ago(days=2)
     machine.session("s", *[typed(f"early {n}", ago(days=3), f"e{n}") for n in range(9)], call("1", when, command="demo go"),

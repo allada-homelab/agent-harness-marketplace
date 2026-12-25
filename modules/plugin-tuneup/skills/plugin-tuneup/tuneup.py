@@ -374,8 +374,14 @@ def ran(command, scripts, commands):
 def begins(command, name):
     """Whether a shell command starts a run of this skill on the plugin. `set` and `finish` do not tell: the user's session records
     decisions and merges with them in the middle of other work."""
-    return any(re.search(r"(?:^|/)(?:plugin-tuneup|tuneup\.py)$", words[0]) and words[1:2] == ["begin"]
-               and any(re.fullmatch(rf"{re.escape(name)}(?:[@:/].*)?", w) for w in words[2:]) for words in programs(command))
+    loops = {}   # {"$p": the words of `for p in ...`}
+    for words in programs(command):
+        if words[0] == "for" and words[2:3] == ["in"]:
+            loops[f"${words[1]}"] = loops[f"${{{words[1]}}}"] = words[3:]
+        elif re.search(r"(?:^|/)(?:plugin-tuneup|tuneup\.py)$", words[0]) and words[1:2] == ["begin"]:
+            if any(re.fullmatch(rf"{re.escape(name)}(?:[@:/].*)?", w) for word in words[2:] for w in loops.get(word, [word])):
+                return True
+    return False
 
 
 def installs(target):

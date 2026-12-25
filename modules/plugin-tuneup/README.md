@@ -75,6 +75,9 @@ A target is an installed plugin's name, `<plugin>/<skill>` or
   That a session was resumed is seen by a hook that runs at its start or by the
   costs that Claude Code writes when it ends. One that was killed, in a setup
   without such a hook, counts for the version it began with.
+- It leaves out the sessions that ran this skill on the plugin. A run that was
+  begun in a shell loop shows when the loop names the plugins itself, not when
+  they come from an array, a file or another command.
 - Sessions in a temporary folder count as tests and are left out. Sessions that
   a script started (`claude -p`, the SDK) and uses that a schedule started count,
   and are named.
