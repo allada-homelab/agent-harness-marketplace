@@ -730,7 +730,7 @@ modules:
     command, or a polling loop without a limit) and name the better way to wait.
   skills: []
 - name: software-factory
-  version: 0.3.2
+  version: 0.3.3
   kinds:
   - skills
   - dsh-plugin
