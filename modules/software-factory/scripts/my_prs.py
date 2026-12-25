@@ -7,6 +7,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import NamedTuple
+from urllib.parse import quote
 
 import ship
 from settings import fits, scope
@@ -24,7 +25,7 @@ PARTS = (
     ... on StatusContext{context state description}
     ... on CheckRun{name status conclusion startedAt detailsUrl checkSuite{workflowRun{event workflow{name}}}}}}}}}}""",
     """url files(first:100){totalCount nodes{path additions deletions changeType}}
-    history:commits(last:100){nodes{commit{oid committedDate messageHeadline author{name} parents{totalCount}}}}
+    history:commits(last:100){totalCount nodes{commit{oid committedDate messageHeadline author{name} parents{totalCount}}}}
     first:commits(first:1){nodes{commit{author{name}}}}
     author{login} reviews(last:100){nodes{author{__typename login} body state submittedAt}}
     comments(last:100){nodes{author{__typename login} body createdAt}}
@@ -89,10 +90,15 @@ def add_plain_keys(pr):
 
 
 def read_the_rest(pr):
-    """What a search does not say or cuts off: old names of renamed files, threads after 50, checks after 100."""
+    """What a search does not say or cuts off: old names of renamed files, commits before the last 100, threads after 50,
+    checks after 100."""
     if pr["paths"] and any(file.get("changeType") == "RENAMED" for file in pr["files"]["nodes"]):
         files = ship.read("api", f"repos/{pr['repo']}/pulls/{pr['number']}/files?per_page=100")
         pr["paths"] += [file["previous_filename"] for file in files if "previous_filename" in file]
+    if pr["history"]["totalCount"] > len(pr["history"]["nodes"]):   # the PR's own list of commits ends at 250
+        pages = ship.read("api", "--paginate", "--slurp",
+                          f"repos/{pr['repo']}/compare/{quote(pr['baseRefName'])}...{pr['headRefOid']}?per_page=100")
+        pr["shas"] = [c["sha"] for page in pages for c in page["commits"] if len(c["parents"]) < 2]
     if pr["reviewThreads"]["pageInfo"]["hasNextPage"]:
         pr["reviewThreads"]["nodes"] = ship.review_threads(pr)
     if ship.contexts(pr)["pageInfo"]["hasNextPage"]:
@@ -162,6 +168,11 @@ def some(names):
     return f"{', '.join(names[:3])}{more}"
 
 
+def some_threads(urls):
+    """2 review threads: [1](…) [2](…)"""
+    return f"{len(urls)} review thread{'s' if urls[1:] else ''}: {' '.join(f'[{n}]({url})' for n, url in enumerate(urls, 1))}"
+
+
 def told(names):
     """`{what you are told: [the checks it is about]}` as one sentence."""
     return "; ".join(f"{say}: {', '.join(about)}" for say, about in names.items())
@@ -198,7 +209,8 @@ def next_action(pr, facts):
     if just_pushed:
         return Action("others", "pushed just now, its checks have not started")
     state = pr["mergeStateStatus"]
-    if state == "UNSTABLE" and all(c["bucket"] in ("pass", "skipping") for c in checks):
+    # GitHub also counts a cancelled check that a newer run replaced, which `checks` has no more.
+    if state == "UNSTABLE" and all(c["bucket"] in ("pass", "skipping") for c in ship.every_check(pr)):
         return Action("you", "a workflow that GitHub leaves out of the checks has not passed, it may wait for an approval: "
                              "look at its page")
     if pr["isDraft"]:
@@ -207,7 +219,7 @@ def next_action(pr, facts):
         # What they wrote is answered, or a line above had said so. GitHub waits for their next review.
         if people := ship.against(pr):
             return Action("others", f"waits for {' and '.join(people)} to look again")
-        return Action("agent", "make the changes a review asked for")
+        return Action("agent", "a review asks for changes: make what is missing, then ask for a new look")
     ok = approved(pr, facts)
     owed_by = next((c for c in checks if c["name"] == facts["owed_by"]), {})
     review = f"waits for a review{': ' if owed_by.get('description') else ''}{owed_by.get('description') or ''}"
@@ -221,13 +233,16 @@ def next_action(pr, facts):
     if not ok:
         return Action("others", review)
     if pr["baseRepository"]["viewerPermission"] in ("READ", "TRIAGE"):
-        return Action("others", "ready, but only somebody with write access to the repo can merge it")
+        return Action("others", "only somebody with write access to the repo can merge it")
     # The one place a PR's code is held to a review: never while it is being built.
     if ship.asks_review(pr, facts) and (changed := ship.unreviewed(pr)):
         return Action("agent", f"changed after its review: review it again ({some(changed)})")
-    if threads := ship.open_threads(pr["reviewThreads"]["nodes"]):   # pr-flow lands over none, answered or not
-        links = " ".join(f"[{n}]({t['comments']['nodes'][0]['url']})" for n, t in enumerate(threads, 1))
-        return Action("agent", f"finish and close {len(threads)} review thread{'s' if threads[1:] else ''}: {links}")
+    # All of these are answered, or a line above had said so, but pr-flow lands over none that is open.
+    last = [thread["comments"]["nodes"][0] for thread in ship.open_threads(pr["reviewThreads"]["nodes"])]
+    if done := [c["url"] for c in last if c["body"].startswith(ship.REPLIED) or "?" not in c["body"]]:
+        return Action("agent", f"finish and close {some_threads(done)}")
+    if last:
+        return Action("others", f"waits for an answer in {some_threads([c['url'] for c in last])}")
     first = facts["before_merge"]
     if (first and any(c["name"].startswith(first["when"]) for c in checks)
             and not any(c["name"] == first["unless"] and c["bucket"] == "pass" for c in checks)):

@@ -96,7 +96,7 @@ def test_a_pr_gets_its_plain_keys(search, node):
         body="See https://claude.ai/code/session_01Old and\nhttps://claude.ai/code/session_01Example\n",
         files={"totalCount": 2, "nodes": [{"path": "hello.py", "additions": 12, "deletions": 3},
                                           {"path": "docs/a.md", "additions": 8, "deletions": 1}]},
-        history={"nodes": [commit("c1", "2026-12-24T10:00:00Z", "Octo Cat"),
+        history={"totalCount": 2, "nodes": [commit("c1", "2026-12-24T10:00:00Z", "Octo Cat"),
                            commit("c2", "2026-12-24T12:00:00Z", "Hubot (bot)")]},
         first={"nodes": [{"commit": {"author": {"name": "Mona"}}}]})
     seven["baseRepository"].update(defaultBranchRef={"name": "trunk"}, marker={"text": "the public site\n"})
@@ -230,6 +230,18 @@ def test_a_merge_state_github_has_not_worked_out_is_asked_for_again(search, worl
     assert sum("p0:resource" in asked for asked in world.asked()) == 1
 
 
+def test_the_commits_of_a_pr_with_more_than_a_search_gives_are_read(search, world, node):
+    """Without them a PR that takes in many others would not name the oldest ones. Merges are none of them, as always."""
+    def commits(*oids, parents=1):
+        return [{"sha": oid, "parents": [{}] * parents} for oid in oids]
+    world.answers([{"commits": commits("c1", "c2") + commits("m1", parents=2)}, {"commits": commits("c3")}],
+                  f"--paginate --slurp repos/octocat/hello/compare/main...{7:040x}")
+    seven = node()
+    seven["history"]["totalCount"] = 101
+    [pr] = search(seven)
+    assert pr["shas"] == ["c1", "c2", "c3"]
+
+
 def test_threads_and_checks_that_a_search_cuts_off_are_read(search, world, node, load):
     pages = [{"data": {"repository": {"pullRequest": {"reviewThreads": threads(one)}}}}
              for one in (thread("Fixed in abc", "t1"), thread("why?", "t2"))]
@@ -248,7 +260,7 @@ def test_threads_and_checks_that_a_search_cuts_off_are_read(search, world, node,
 # Reading some of them again
 
 def test_reread_gives_the_prs_asked_for_whatever_became_of_them(load, world, node):
-    merged, closed = node(8, state="MERGED"), node(3, "octocat/notes", state="CLOSED", history={"nodes": []})
+    merged, closed = node(8, state="MERGED"), node(3, "octocat/notes", state="CLOSED", history={"totalCount": 0, "nodes": []})
     world.answers({"data": {"p0": merged, "p1": closed}}, "p1:resource")
     world.answers(page(node(6, headRefName="feat/a"), node(7, baseRefName="feat/a")))
     urls = [node(7)["url"], merged["url"], closed["url"]]
@@ -368,7 +380,7 @@ OK = {"reviewDecision": "APPROVED"}
     (LABEL, {}, ("others", "has not run yet: build", "")),
     ({}, {"isDraft": True, "mergeStateStatus": "DRAFT"}, ("you", "a finished draft", "draft")),
     # Approvals.
-    ({}, {"reviewDecision": "CHANGES_REQUESTED"}, ("agent", "make the changes a review asked for", "")),
+    ({}, {"reviewDecision": "CHANGES_REQUESTED"}, ("agent", "a review asks for changes: make what is missing, then ask for a new look", "")),
     ({}, WAITS, ("others", "waits for a review", "")),
     (OWNERS, {**WAITS, "commits": checks(job("test"), status("owners", "PENDING", "Waiting on the platform team"))},
      ("others", "waits for a review: Waiting on the platform team", "")),
@@ -411,16 +423,26 @@ def test_the_next_action(act, facts, fields, want):
     assert (found.who, found.action, found.step) == want
 
 
-@pytest.mark.parametrize("state, run, newest, want", [
-    ("CANCELLED", 8, (None, 9), "still running: test"),
-    ("CANCELLED", 8, ("success", 9), "could merge now"),
-    ("CANCELLED", 8, ("cancelled", 9), "red: test (cancelled)"),
-    ("CANCELLED", 9, ("cancelled", 9), "red: test (cancelled)"),
+@pytest.mark.parametrize("run, newest, want", [
+    (8, (None, 9), "still running: test"),
+    (8, ("success", 9), "red: test (cancelled)"),   # it has no such check, so nobody ran it
+    (8, ("startup_failure", 9), "red: test (cancelled)"),
+    (8, ("cancelled", 9), "red: test (cancelled)"),
+    (9, ("cancelled", 9), "red: test (cancelled)"),
 ])
-def test_a_cancelled_check_waits_for_the_newer_run_that_replaced_it(act, world, state, run, newest, want):
+def test_a_cancelled_check_waits_for_the_newer_run_that_replaced_it(act, world, run, newest, want):
     runs = [{"id": newest[1], "name": "ci", "conclusion": newest[0]}, {"id": 7, "name": "ci", "conclusion": "success"}]
     world.answers({"workflow_runs": runs}, f"repos/octocat/hello/actions/runs?head_sha={7:040x}")
-    assert act(commits=checks(job("lint"), job("test", state, run=run))).action == want
+    assert act(commits=checks(job("lint"), job("test", "CANCELLED", run=run))).action == want
+
+
+@pytest.mark.parametrize("state", ["CLEAN", "UNSTABLE"])
+def test_a_cancelled_check_that_a_newer_run_repeated_is_gone_though_github_still_counts_it(act, world, state):
+    """One push starts the workflow for the branch and for the PR, and the second run cancels the first."""
+    world.answers({"workflow_runs": [{"id": 9, "name": "ci", "conclusion": "success"}]}, "actions/runs?head_sha")
+    first = job("test", "CANCELLED", run=8)
+    first["checkSuite"]["workflowRun"]["event"] = "push"
+    assert act(mergeStateStatus=state, commits=checks(first, job("test", run=9))).step == "merge"
 
 
 def test_no_checks_yet_is_running_for_five_minutes_after_the_push(act):
@@ -459,10 +481,11 @@ def test_a_person_who_wrote_below_the_code_is_answered_by_name(act):
 def test_what_an_approval_says_beside_its_yes(load, pr):
     assert load("ship").approval_notes(pr(reviews=[
         review(person("mona"), "LGTM. The only ask:\nno autofocus | please", "APPROVED"),
+        review(person("mona4"), "a" * 121, "APPROVED"),
         review(person("mona2"), "Lgtm!", "APPROVED"),
         review(person("mona3"), "rename x", "APPROVED"), review(bot("helper"), "Risk: low", "APPROVED")],
         comments=[comment(person("octocat"), "Fixed in abc123 @mona3", "2026-12-24T12:00:00Z")])
-    ) == '@mona: "LGTM. The only ask: no autofocus / please"'
+    ) == ['@mona: "LGTM. The only ask: no autofocus / please"', f'@mona4: "{"a" * 119}…"']
 
 
 def test_who_asked_for_changes_looks_again_once_all_is_answered(act):
@@ -475,9 +498,14 @@ def test_who_asked_for_changes_looks_again_once_all_is_answered(act):
 
 def test_an_answered_thread_that_is_still_open_holds_back_the_merge(act):
     found = act(reviewThreads=threads(
-        thread("Fixed in abc123", "t1"), thread("please rename this", "t2", author="octocat"),
-        thread("nit", "t3", isResolved=True)))
+        thread("Fixed in abc123, see app?tab=2", "t1"), thread("I renamed it.", "t2", author="octocat"),
+        thread("which loop?", "t3", author="octocat"), thread("nit", "t4", isResolved=True)))
     assert (found.who, found.action) == ("agent", "finish and close 2 review threads: [1](t1) [2](t2)")
+
+
+def test_a_question_to_the_reviewer_waits_for_them(act):
+    found = act(reviewThreads=threads(thread("Do you mean the outer loop?", "t1", author="octocat")))
+    assert (found.who, found.action) == ("others", "waits for an answer in 1 review thread: [1](t1)")
 
 
 @pytest.mark.parametrize("permission, who", [("READ", "others"), ("TRIAGE", "others"), ("WRITE", "you")])

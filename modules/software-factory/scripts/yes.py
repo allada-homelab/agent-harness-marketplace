@@ -159,7 +159,10 @@ class Check:
         self.lands = in_order(self.lands, self.needs)
 
     def judge(self, url):
-        pr = self.known[url]
+        pr = self.known.get(url)
+        if not pr:
+            self.cannot[url] = "GitHub no longer shows it"
+            return
         its = facts.of(pr["repo"], self.mine, pr["marker"])
         if lacks := missing(pr, its):
             self.cannot[url] = lacks
@@ -194,8 +197,8 @@ class Check:
             yield change
         if pr["isDraft"] and not seen["draft"]:
             yield f"it was made a draft again after you saw it ({ON_A_NEW_LIST})"
-        if pr["approval"] and pr["approval"] != seen["approval"]:
-            yield f"first read {pr['approval']}, which the list did not show ({ON_A_NEW_LIST})"
+        if new := [note for note in pr["approval"] if note not in seen["approval"]]:
+            yield f"first read {'; '.join(new)}, which the list did not show ({ON_A_NEW_LIST})"
         merged = {other["headRefName"] for other in self.known.values() if other["state"] == "MERGED"}
         if pr["baseRefName"] == pr["default"] and seen["base"] not in {pr["default"], *merged}:
             yield (f'it aimed at branch "{seen["base"]}" when you saw it, and at {pr["default"]} now, so it lands what that '
@@ -219,9 +222,13 @@ class Check:
             unseen = [f" ({self.refs([url])} is not on this list, it is old or hidden by your settings: {url})"
                       for url in more if url not in self.listed]
             yield f"It brings {self.refs(more)}. {every}?{''.join(unseen)}"
-        if below and below not in self.wanted:
-            yield f"it can land only after {self.refs([below])}: name both"
-        elif not below and pr["baseRefName"] != pr["default"]:
+        if below:
+            if below not in self.wanted:
+                yield f"it can land only after {self.refs([below])}: name both"
+        elif pr["onto"]:
+            yield (f"it can land only after {pr['onto']}, which is not on this list, it is old or hidden by your settings: "
+                   f"{sister(pr['url'], pr['onto'])}")
+        elif pr["baseRefName"] != pr["default"]:
             yield (f'it aims at branch "{pr["baseRefName"]}", not {pr["default"]}: change that on GitHub and name it '
                    "on a new list, or merge it on GitHub yourself")
 
