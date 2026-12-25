@@ -486,7 +486,7 @@ modules:
     summary: Improve a repo unattended with many parallel subagents until a set time, then stop everything
       and report.
 - name: okf-wiki
-  version: 0.3.15
+  version: 0.3.16
   kinds:
   - skills
   - dsh-plugin
