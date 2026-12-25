@@ -202,6 +202,10 @@ def test_evidence_counts_a_failure_only_when_the_call_tells_that_it_is_the_plugi
     ("demo go > log 2>&1; rc=$?; tail -1 log; echo \"rc=$rc\"", "the part is locked\nrc=2", 1),
     ("demo go | tail -1; echo rc=${PIPESTATUS[0]}", "the part is locked\nrc=2", 1),
     ('for p in a b; do demo go $p; echo "$p rc=$?"; done', "a rc=0\nb rc=2", 1),
+    ('for p in "a 1" "b 2"; do demo go $p; echo "$p rc=$?"; done', "a 1 rc=0\nb 2 rc=2", 1),
+    ("run() { demo go; local rc=$?; ls /x; echo rc=$rc; }; run", "rc=2", 1),
+    ("for l in 211; do demo go $l; echo $l=$?; done", "211=0", 0),
+    ("for p in 17 18; do demo go $p; echo $p $?; done", "ended with code 12\n17 0\n18 0", 0),
     ("demo go; a=$?; ls /x; b=$?; echo $a $b", "0 1", 0),
     ("demo go; echo rc=$?; ls /x; echo rc=$?", "rc=0\nrc=1", 0),
     ("demo go | grep part; echo rc=$?", "rc=1", 0),                                            # grep found nothing

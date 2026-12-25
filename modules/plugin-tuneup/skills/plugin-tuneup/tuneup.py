@@ -413,7 +413,7 @@ def ended(every, code, silent=True):
 def kept(command):
     """{variable: [how many programs had run when it took their exit code]}, for each `rc=$?`."""
     found = defaultdict(list)
-    for m in re.finditer(rf'\b(\w+)="?{CODE}', command):
+    for m in re.finditer(rf'(?:^|[;&|(){{}}\n]|\b(?:then|else|do|local))\s*(\w+)="?{CODE}', command):   # not the `rc=` of `echo rc=$?`
         found[m[1]].append(len(list(programs(command[:m.start()]))))
     return found
 
@@ -427,7 +427,9 @@ def printed(command, places, said):
     for at, words in enumerate(every):
         parts = re.split(rf"({is_code}|\$\w+|\$\{{[^}}]*\}}|\$\(\))", " ".join(plain(words)[1:])) if words[0] == "echo" else []
         if shown := [x for x in parts if re.fullmatch(is_code, x)]:
-            line = "".join(r"(\d+)" if x in shown else ".*" if x[:1] == "$" else re.escape(x) for x in parts)
+            # A value can hold spaces, but without a word such as `rc=` beside it any line that ends with a number would do.
+            value = r".{0,200}" if any(re.search("[A-Za-z]", x) for x in parts if x[:1] != "$") else r"\S{0,99}"
+            line = "".join(r"(\d+)" if x in shown else value if x[:1] == "$" else re.escape(x) for x in parts)
             lines, same = [m.groups() for m in re.finditer(rf"(?m)^{line}$", said)], [n for n, w in enumerate(every) if w == words]
             if len(lines) == len(same):   # else it is in a loop, and each line can be the one
                 lines = [lines[same.index(at)]]
