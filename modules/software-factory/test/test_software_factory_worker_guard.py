@@ -64,6 +64,8 @@ def clone(tmp_path):
     ("gh pr close 7", JUDGE),
     ("gh pr review 7 --approve", JUDGE),
     ("gh api -X PATCH repos/octocat/hello/pulls/7 -f state=closed", JUDGE),
+    ("curl -q -sS -H @\"$HOME/.config/plane/write-key\" -X PATCH 'https://plane.example.org/api/v1/x/' -d '{}'", ISSUE),
+    ("cp ~/.config/plane/write-key key", ISSUE),
     ("gh issue create --title 'Say hello'", ISSUE),
     ("gh api repos/octocat/hello/issues -f title='Say hello'", ISSUE),
     ("gh api --method=PATCH repos/octocat/hello/issues/12 -f state=closed", ISSUE),

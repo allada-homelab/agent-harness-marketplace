@@ -1,10 +1,14 @@
-Search as the step `groom` says. When nothing covers it, put the new item into a JSON file: `name`, `description_html`,
-`assignees` with the user's id, and `state` with the id of the group `backlog`. For an ask that starts now, take the
-group `unstarted`. The user's id is the one in `<api>/projects/<project>/members/` whose `display_name` is `me` in the
-settings of this part; the step `note` shows how to get those of the states, and `<api>/projects/` has the projects.
+Search as the step `groom` says. Without a `write-key` beside the `read-key` the user makes the new item: give them its
+title and its text to paste, and the link `<url>/<workspace>/projects/<project>/issues/`. Go on once they tell you its
+key.
+
+With one, put the item into a JSON file, with your tool for files: `name`, `description_html`, `assignees` with the
+user's id, and `state` with the id of the group `backlog`. For an ask that starts now, take the group `unstarted`. The
+user's id is the one in `<api>/projects/<project>/members/` whose `display_name` is `me` in the settings of this part;
+the step `note` shows how to get those of the states, and `<api>/projects/` has the projects.
 
 ```
-curl -sS -w '%{http_code}\n' -H @"$HOME/.config/plane/write-key" -H 'Content-Type: application/json' \
+curl -q -sS -w '%{http_code}\n' -H @"$HOME/.config/plane/write-key" -H 'Content-Type: application/json' \
   -X POST '<api>/projects/<project>/work-items/' -d @<file>
 ```
 
@@ -13,7 +17,7 @@ for the item before you try again: it may be there. Then tie it to the item it w
 the one that has to be done first:
 
 ```
-curl -sS -w '%{http_code}\n' -H @"$HOME/.config/plane/write-key" -H 'Content-Type: application/json' \
+curl -q -sS -w '%{http_code}\n' -H @"$HOME/.config/plane/write-key" -H 'Content-Type: application/json' \
   -X POST '<api>/projects/<project>/work-items/<its id>/relations/' \
   -d '{"relation_type": "relates_to", "issues": ["<id>"]}'
 ```

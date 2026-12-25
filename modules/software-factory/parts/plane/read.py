@@ -12,7 +12,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPException
 from pathlib import Path
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urljoin
 from urllib.request import HTTPErrorProcessor, Request, build_opener
 
 KEY = Path.home() / ".config/plane/read-key"   # one line, `X-API-Key: <the token>`, as curl takes it with -H @<file>
@@ -21,6 +21,17 @@ REPO = "repo:"   # how a label starts that names the repo of an item
 STATES = {"backlog": "open", "unstarted": "open", "started": "started", "completed": "done", "cancelled": "dropped"}
 PRIORITIES = {"urgent": 1, "high": 2, "medium": 3, "low": 4}
 GUEST = 5
+OLDEST = (1, 5)   # before it any guest can change what another account wrote
+# How each setting has to look, and what to write. A wrong one would make a wrong board without a word.
+FORMS = {
+    "url": (lambda v: isinstance(v, str) and re.fullmatch(r"https?://[^/\s]+/?", v),
+            'url = "https://plane.example.org", with nothing behind the name'),
+    "workspace": (lambda v: v and isinstance(v, str), 'workspace = "home"'),
+    "me": (lambda v: v and isinstance(v, str), 'me = "mona", your display name in Plane'),
+    "projects": (lambda v: v and isinstance(v, dict) and all(
+        isinstance(repo, str) and re.fullmatch(r"([\w.-]+/[\w.-]+)?", repo) for repo in v.values()),
+        'projects = { EX = "octocat/hello", CC = "" }'),
+    "landed": (lambda v: isinstance(v, list), 'landed = ["Merged, not deployed"]')}
 ITEM = {"expand": "state,labels,assignees,created_by",
         "fields": "id,project,sequence_id,name,parent,priority,target_date,state,labels,assignees,created_by"}
 
@@ -45,6 +56,9 @@ class Plain(HTTPErrorProcessor):
 class Plane:
     def __init__(self, url, workspace):
         try:
+            for file in (KEY, KEY.with_name("write-key")):
+                if file.exists() and file.stat().st_mode & 0o077:
+                    raise Fail(f"others on this computer can read the token in {file}: run `chmod 600 {file}`")
             line = KEY.read_text().strip()
         except (OSError, ValueError):
             line = ""
@@ -53,11 +67,13 @@ class Plane:
             raise Fail(f"no token of Plane in {KEY}, or it is not one line `X-API-Key: <the token>`: the first lines "
                        "of this part's part.toml say how to make one")
         self.url, self.workspace, self.token = url, workspace, found[1]
+        self.home = f"{url}/api/v1/workspaces/{quote(workspace, safe='')}/"
         self.opener = build_opener(Plain)
 
     def get(self, path, **query):
+        """What Plane answers for this path below the workspace, or for one of its own that starts with a slash."""
         # Some gateways refuse the name that Python gives itself.
-        call = Request(f"{self.url}/api/v1/workspaces/{quote(self.workspace, safe='')}/{path}?{urlencode(query)}",
+        call = Request(f"{urljoin(self.home, path)}?{urlencode(query)}",
                        headers={"X-API-Key": self.token, "User-Agent": "software-factory"})
         try:
             with self.opener.open(call, timeout=15) as answer:
@@ -90,17 +106,26 @@ class Plane:
         return f'Plane answered {status} "{said}": it is read again in a few minutes'
 
     def rows(self, path, **query):
-        """All rows of a list, page by page, and how many there should be."""
-        rows, more, cursor = [], True, "100:0:0"
+        """All rows of a list, page by page, and how many there should be: the most that a page said. When one is taken
+        away meanwhile, all behind it move up, and one falls between two pages."""
+        rows, more, cursor, total = [], True, "100:0:0", 0
         while more:
             page = self.get(path, per_page=100, cursor=cursor, **query)
             rows += page["results"]
-            more, cursor = page["next_page_results"], page["next_cursor"]
-        return rows, page["total_count"]
+            more, cursor, total = page["next_page_results"], page["next_cursor"], max(total, page["total_count"])
+        return rows, total
+
+
+def check_version(plane):
+    version = plane.get("/api/instances/")["instance"]["current_version"] or ""
+    found = re.match(r"v?([1-9]\d*)\.(\d+)", version)   # one that does not know its own says nothing, or 0.1.0
+    if found and tuple(map(int, found.groups())) < OLDEST:
+        raise Fail(f"{plane.url} is Plane {version}, and this part needs {'.'.join(map(str, OLDEST))} or newer: before "
+                   "that any guest can change what another account wrote")
 
 
 def projects(plane, wanted):
-    """{id: identifier} of all projects, and the ids of those in the settings, once each can be read whole."""
+    """{id: project} of all projects, and the ids of those in the settings, once each can be read whole."""
     there = {one["identifier"]: one for one in plane.rows("projects/")[0]}
     for name in wanted:
         one = there.get(name)
@@ -112,31 +137,35 @@ def projects(plane, wanted):
             raise Fail(f"the project {name} is archived in Plane: take it out of `projects` under [part.plane]")
         if one["member_role"] == GUEST and not one["guest_view_all_features"]:
             raise Fail(f"Plane hides most items of {name} from the guest whose token this is: in that project, under "
-                       'Settings > Members, switch on "Grant view access to all work items for guest users"')
-    return {one["id"]: name for name, one in there.items()}, [there[name]["id"] for name in wanted]
+                       'Settings > Members, switch on "Guest access"')
+    return {one["id"]: one for one in there.values()}, [there[name]["id"] for name in wanted]
 
 
 def accounts(people, name):
-    """The ids of the user's account. A wrong name would make each item of theirs look like somebody else's."""
-    if not (found := {one["id"] for one in people if one["display_name"] == name}):
+    """The user's one account, as {id}. A wrong name would make each item of theirs look like somebody else's."""
+    found = {one["id"] for one in people if one["display_name"] == name}
+    if len(found) > 1:
+        raise Fail(f"{len(found)} people in these projects of Plane are called {name}: take a display name there that "
+                   "only you have, and write it as `me` under [part.plane]")
+    if not found:
         raise Fail(f"nobody in these projects of Plane is called {name}: write your display name there as `me` under "
                    f"[part.plane], one of {', '.join(sorted({one['display_name'] for one in people}))}")
     return found
 
 
 def read(settings, known):
-    lacks = [name for name in ("url", "workspace", "me", "projects") if not settings.get(name)]
-    if lacks or not isinstance(settings["projects"], dict) or not re.match(r"https?://", settings["url"]):
-        return {"error": 'write under [part.plane] in your settings: url = "https://…", workspace = "home", '
-                         'me = "<your display name>", projects = { EX = "octocat/hello" }'}
+    settings = {"landed": [], **settings}
+    if wrong := [form for name, (fits, form) in FORMS.items() if not fits(settings.get(name))]:
+        return {"error": f"write under [part.plane] in your settings, in this form: {'; '.join(wrong)}"}
     plane = Plane(settings["url"].rstrip("/"), settings["workspace"])
-    names, wanted = projects(plane, settings["projects"])
+    check_version(plane)
+    there, wanted = projects(plane, settings["projects"])
 
     def key(row):
-        return f"{names[row['project']]}-{row['sequence_id']}"
+        return f"{there[row['project']]['identifier']}-{row['sequence_id']}"
 
     def state(row):
-        if row["state"]["name"] in settings.get("landed", ()):
+        if row["state"]["name"] in settings["landed"]:
             return "landed"
         return STATES.get(row["state"]["group"], row["state"]["group"])
 
@@ -145,12 +174,14 @@ def read(settings, known):
 
     def elsewhere(other):
         """What blocks an item and is not in a list, as a need."""
+        id_, project = other
         try:
-            row = plane.get(f"projects/{other[1]}/work-items/{other[0]}/", **ITEM)
+            row = plane.get(f"projects/{project}/work-items/{id_}/", **ITEM)
         except Fail as e:
-            if e.status == 404:   # archived, which only a finished one can be
+            # Archived, which only a finished item can be; but an archived project takes the open ones along.
+            if e.status == 404 and project in there and not there[project]["archived_at"]:
                 return None
-            if e.status == 403:
+            if e.status in (403, 404):
                 return {"key": "one that Plane does not show", "state": "unknown"}
             raise
         return {"key": key(row), "state": state(row)}
@@ -185,7 +216,7 @@ def read(settings, known):
         out = {"key": key(row), "title": row["name"], "url": f"{plane.url}/{plane.workspace}/browse/{key(row)}/",
                "state": state(row), "word": row["state"]["name"], "mine": mine,
                "by": {"name": (row["created_by"] or {}).get("display_name") or "somebody", "trusted": False},
-               "repo": (named or [settings["projects"][names[row["project"]]]])[0] or None,
+               "repo": (named or [settings["projects"][there[row["project"]]["identifier"]]])[0] or None,
                "marks": ["groomed", *marks] if marks else [],
                "needs": [*(first[one] for one in before if first[one]),
                          *({**first[one], "sub": True} for one in subs.get(id_, ()) if one not in before)],

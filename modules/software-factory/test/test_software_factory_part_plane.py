@@ -1,5 +1,5 @@
 """The part `plane`, run as the core runs it, against a made-up Plane: a server that answers in the form of Plane's own
-source (Community Edition 1.4.3 and 1.5.3), and refuses what that would refuse."""
+source (Community Edition 1.5.3), and refuses what that would refuse."""
 import json
 import os
 import re
@@ -30,8 +30,8 @@ def project(name, **over):
 
 
 def thing(key, word="Todo", labels=(), who=(OCTO,), blocked_by=(), parent=None, **over):
-    """A work item of the user's that nothing is said about. `gone`: it is archived; `hidden`: its project is not the
-    account's."""
+    """A work item of the user's that nothing is said about. `gone`: it is archived, or its project is; `hidden`: its
+    project is not the account's."""
     name, number = key.split("-")
     return {"id": f"id-{key}", "project": f"id-{name}", "sequence_id": int(number), "name": f"Title of {key}",
             "description_html": f"<p>Text of {key}</p>", "priority": "none", "target_date": None,
@@ -40,12 +40,18 @@ def thing(key, word="Todo", labels=(), who=(OCTO,), blocked_by=(), parent=None, 
             "created_by": OCTO, "blocked_by": list(blocked_by), "comments": [], **over}
 
 
+class Server(ThreadingHTTPServer):
+    request_queue_size = 128   # with 5, as it is at first, it refuses some of the calls that come side by side
+
+
 class Plane:
     """`change(path, status, answer)` may give another status and answer; a text is sent as it is. `asked`: the method
     and path of each call. `ties`: the relations that were written."""
 
-    def __init__(self, *things, projects=(project("EX"),), change=lambda path, status, answer: (status, answer)):
+    def __init__(self, *things, projects=(project("EX"),), change=lambda path, status, answer: (status, answer),
+                 version="1.5.3"):
         self.things, self.projects, self.change = {one["id"]: one for one in things}, projects, change
+        self.version = version
         self.asked, self.ties, self.people = [], [], [OCTO, MONA, GUEST]
         plane = self
 
@@ -69,13 +75,17 @@ class Plane:
             def log_message(self, *_):
                 pass
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = Server(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_port}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def answer(self, method, path, query, body, token):
+        if path == "/api/instances/":
+            return 200, {"config": {}, "instance": {"current_version": self.version}}
         if token not in (READS, WRITES):
             return 403, {"detail": "Given API token is not valid"}
+        if path == "/api/v1/users/me/":
+            return 200, GUEST if token == READS else OCTO
         if not path.startswith("/api/v1/workspaces/example/"):
             return (403, {"detail": "no permission"}) if path.startswith("/api/v1/") else (200, "<!doctype html>")
         what = path.removeprefix("/api/v1/workspaces/example/").strip("/").split("/")
@@ -177,8 +187,9 @@ def plane():
 def home(tmp_path):
     keys = tmp_path / ".config" / "plane"
     keys.mkdir(parents=True)
-    (keys / "read-key").write_text(f"X-API-Key: {READS}\n")
-    (keys / "write-key").write_text(f"X-API-Key: {WRITES}\n")
+    for name, token in (("read-key", READS), ("write-key", WRITES)):
+        (keys / name).write_text(f"X-API-Key: {token}\n")
+        (keys / name).chmod(0o600)
     return tmp_path
 
 
@@ -247,7 +258,7 @@ def test_the_marks_are_two_labels(plane, read):
 def test_a_label_names_the_repo_before_the_project_does(plane, read):
     it = plane(thing("EX-1"), thing("EX-2", labels=["repo:octocat/notes"]), thing("CC-1"),
                thing("CC-2", labels=["repo: octocat/blog"]), projects=[project("EX"), project("CC")])
-    out = by_key(read(it, projects={"EX": "octocat/hello", "CC": ""}))
+    out = by_key(read(it, projects={"EX": "octocat/hello", "CC": ""}))   # as part.toml shows it
     assert {key: one.get("repo") for key, one in out.items()} == {
         "EX-1": "octocat/hello", "EX-2": "octocat/notes", "CC-1": None, "CC-2": "octocat/blog"}
 
@@ -278,39 +289,83 @@ def test_what_blocks_it_from_elsewhere_is_looked_up(plane, read):
     assert it.asked.count("GET /api/v1/workspaces/example/projects/id-CC/work-items/id-CC-1/") == 1
 
 
+def test_an_open_item_of_an_archived_project_still_holds_it_up(plane, read):
+    """Plane gives a 404 for each item there, as for an archived one, which is finished."""
+    it = plane(thing("EX-1", blocked_by=["OLD-1"]), thing("OLD-1", gone=True),
+               projects=[project("EX"), project("OLD", archived_at="2026-12-01T00:00:00Z")])
+    assert by_key(read(it))["EX-1"]["needs"] == [{"key": "one that Plane does not show", "state": "unknown"}]
+
+
 def test_a_long_list_is_read_to_its_end(plane, read):
     out = read(plane(*(thing(f"EX-{number}", "Done") for number in range(1, 250)), thing("EX-250")), known=["EX-1"])
     assert (list(by_key(out)), out["whole"], out["said"]) == (["EX-1", "EX-250"], True, "1 open")
 
 
-def test_a_list_that_changed_while_it_was_read_is_not_whole(plane, read):
-    out = read(plane(thing("EX-1"), change=lambda path, status, answer: (
-        status, {**answer, "total_count": 2} if path.endswith("/work-items/") else answer)))
-    assert (out["whole"], out["said"]) == (False, "1 open; 1 could not be read")
+def test_an_item_that_falls_between_two_pages_makes_the_read_not_whole(plane, read):
+    def change(path, status, answer):   # after the first page EX-3 is taken away, so EX-101 moves up onto it
+        if path.endswith("/work-items/") and answer["next_page_results"]:
+            del it.things["id-EX-3"]
+        return status, answer
+    it = plane(*(thing(f"EX-{number}", "Todo" if number > 100 else "Done") for number in range(1, 151)), change=change)
+    out = read(it)
+    assert "EX-101" not in by_key(out) and (out["whole"], out["said"]) == (False, "49 open; 1 could not be read")
+
+
+def test_a_read_makes_a_call_for_each_open_item_and_four_more(plane, read):
+    """part.toml says from how many items on two reads in a minute are too much for Plane."""
+    it = plane(*(thing(f"EX-{number}") for number in range(1, 8)), thing("EX-8", "Done"))
+    assert "error" not in read(it) and len(it.asked) == 7 + 4
 
 
 # What it can't read is an error, never a shorter list
 
-@pytest.mark.parametrize("over, says", [
-    ({"url": ""}, "url ="), ({"url": "plane.example.org"}, "https://"), ({"me": ""}, "me ="),
-    ({"projects": ["EX"]}, "projects ="), ({"projects": {}}, "projects =")])
-def test_without_its_settings_it_says_what_to_write(plane, read, over, says):
+@pytest.mark.parametrize("name, value", [
+    ("url", ""), ("url", "plane.example.org"), ("url", "https://plane.example.org/x"), ("url", 3), ("workspace", ""),
+    ("me", ""), ("me", ["octo"]), ("projects", ["EX"]), ("projects", {}), ("projects", {"EX": "hello"}),
+    ("projects", {"EX": "https://github.com/octocat/hello"}), ("projects", {"EX": ["octocat/hello"]}),
+    ("landed", "Merged, not deployed")])
+def test_a_setting_in_a_wrong_form_is_an_error_that_shows_the_right_one(plane, read, name, value):
     it = plane()
-    assert says in read(it, **over)["error"] and it.asked == []
+    error = read(it, **{name: value})["error"]
+    assert re.findall(r"(\w+) = ", error.partition("in this form: ")[2])[0] == name and it.asked == []
 
 
-@pytest.mark.parametrize("line", [None, "", "\n", READS, f"X-API-Key: {READS}\nX-API-Key: b", f"X-API-Key: {READS} é"])
+ODD = " é", "é", "…", "\u200b", "\u00a0x", "\tx", "\x00x", "\x7f", "\x85x", "\rX: y"   # what no header may have
+
+
+@pytest.mark.parametrize("line", [None, "", "\n", READS, f"X-API-Key: {READS}\nX-API-Key: b",
+                                  *(f"X-API-Key: {READS}{odd}" for odd in ODD)])
 def test_without_a_token_it_says_where_to_put_one(plane, read, home, line):
     file, it = home / ".config/plane/read-key", plane()
     file.unlink() if line is None else file.write_text(line)
     assert str(file) in read(it)["error"] and "part.toml" in read(it)["error"] and it.asked == []
 
 
+def test_an_address_with_a_slash_at_its_end_is_read_too(plane, read):
+    it = plane(thing("EX-1"))
+    assert by_key(read(it, url=f"{it.url}/"))["EX-1"]["url"] == f"{it.url}/example/browse/EX-1/"
+
+
+@pytest.mark.parametrize("name", ["read-key", "write-key"])
+def test_a_token_that_others_can_read_is_an_error(plane, read, home, name):
+    file, it = home / ".config/plane" / name, plane()
+    file.chmod(0o640)
+    assert f"`chmod 600 {file}`" in read(it)["error"] and it.asked == []
+
+
+@pytest.mark.parametrize("version, well", [
+    ("v1.4.3", False), ("1.4.9", False), ("1.5.0", True), ("v1.10.1", True), ("2.0.0", True),
+    ("", True), (None, True), ("v0.1.0", True)])   # the last three say that it does not know
+def test_an_older_plane_is_an_error_when_it_says_its_version(plane, read, version, well):
+    out = read(plane(thing("EX-1"), version=version))
+    assert "items" in out if well else f"is Plane {version}, and this part needs 1.5 or newer" in out["error"]
+
+
 @pytest.mark.parametrize("over, says", [
     ({"is_member": False, "member_role": None}, "in no project EX of Plane, only in CC"),
     ({"identifier": "OLD"}, "in no project EX of Plane, only in CC, OLD"),
     ({"archived_at": "2026-12-01T00:00:00Z"}, "archived"),
-    ({"guest_view_all_features": False}, "Grant view access to all work items for guest users")])
+    ({"guest_view_all_features": False}, '"Guest access"')])
 def test_a_project_that_can_not_be_read_whole_is_an_error(plane, read, over, says):
     assert says in read(plane(thing("EX-1"), projects=[project("EX", **over), project("CC")]))["error"]
 
@@ -325,7 +380,14 @@ def test_a_name_that_nobody_has_is_an_error_and_not_somebody_else(plane, read):
     assert "Octo Cat" in error and "one of factory, mona, octo" in error
 
 
-@pytest.mark.parametrize("where", ["/projects/", "/members/", "/work-items/", "/relations/", "/id-CC-1/"])
+def test_a_name_that_two_people_have_is_an_error(plane, read):
+    it = plane(thing("EX-1", who=[{"id": "id-twin", "display_name": "octo"}]))
+    it.people.append({"id": "id-twin", "display_name": "octo"})
+    assert "2 people in these projects of Plane are called octo" in read(it)["error"]
+
+
+@pytest.mark.parametrize("where", [
+    "/instances/", "/projects/", "/members/", "/work-items/", "/relations/", "/id-CC-1/"])
 @pytest.mark.parametrize("bad, says", [
     ((429, {"error_message": "RATE_LIMIT_EXCEEDED"}), "API_KEY_RATE_LIMIT"),
     ((401, {"detail": "Authentication credentials were not provided."}), "does not take the token"),
@@ -387,7 +449,7 @@ def run(home):
     def make(plane, step, number, *values):
         command = re.findall(r"```\n(.*?)```", WORDS[step], re.S)[number]
         for name, value in (("<item>", "<api>/projects/id-EX/work-items/id-EX-12"),
-                            ("<api>", f"{plane.url}/api/v1/workspaces/example")):
+                            ("<api>", "<url>/api/v1/workspaces/example"), ("<url>", plane.url)):
             command = command.replace(name, value)
         left = iter(values)
         command = re.sub(r"<[a-z][\w ]*>", lambda _: next(left), command)
@@ -400,13 +462,14 @@ def run(home):
 
 
 def test_the_commands_that_read_give_the_whole_item(plane, run):
-    it = plane(thing("EX-12", blocked_by=["EX-9"], comments=[{"id": "id-c", "comment_html": "<p>Factory brief</p>"}]),
-               thing("EX-9", name="Say hello first"))
+    note = {"id": "id-c", "comment_html": "<p>Factory brief</p>", "actor": GUEST, "updated_by": None}
+    it = plane(thing("EX-12", blocked_by=["EX-9"], comments=[note]), thing("EX-9", name="Say hello first"))
     one = json.loads(run(it, "read", 0, "EX-12")[0])
     assert (one["id"], one["project"], one["state"]["name"], one["assignees"], one["description_html"]) == (
         "id-EX-12", "id-EX", "Todo", [OCTO], "<p>Text of EX-12</p>")
     said = run(it, "read", 1)[0]
-    assert "Factory brief" in said and '"blocked_by": [{"project_id": "id-EX", "issue_id": "id-EX-9"}]' in said
+    assert json.dumps(note) in said and '"blocked_by": [{"project_id": "id-EX", "issue_id": "id-EX-9"}]' in said
+    assert said.endswith(json.dumps(GUEST)), "the account whose comments count as notes"
     assert json.loads(run(it, "read", 2, "id-EX", "id-EX-9")[0])["description_html"] == "<p>Text of EX-9</p>"
     assert [one["sequence_id"] for one in json.loads(run(it, "groom", 0, "id-EX")[0])["results"]] == [12, 9]
     assert [one["id"] for one in json.loads(run(it, "groom", 1, "hello")[0])["issues"]] == ["id-EX-9"]
@@ -448,3 +511,56 @@ def test_the_key_of_a_guest_changes_no_item(plane, run, home):
 
 def test_the_words_set_the_labels_that_the_reader_looks_for():
     assert set(re.findall(r"Factory: [a-z ]+", "".join(WORDS.values()))) == {ASKS, PICKED}
+
+
+def test_the_words_say_whose_note_counts_and_the_step_that_changes_one_asks_the_same():
+    """Anybody with an account can write `Factory brief`, and an admin can rewrite the factory's own."""
+    rule = WORDS["read"].partition("**A note of the factory**")[2].partition("**")[0]
+    assert all(word in rule for word in ("`actor`", "`users/me`", "`updated_by`"))
+    assert "a note of the factory, as the step `read` says" in " ".join(WORDS["note"].split())
+
+
+COMMANDS = {f"{step} {number}": command for step, text in WORDS.items() for number, command in enumerate(
+    re.findall(r"```\n(.*?)```", text, re.S) + re.findall(r"`(gh .*?)`", text))}
+
+
+@pytest.mark.parametrize("name", COMMANDS)
+def test_text_of_an_item_that_gets_into_a_command_runs_nothing(name, tmp_path):
+    """The words allow only letters, digits and spaces there. This is for the session that forgets it."""
+    for program in ("curl", "gh"):
+        (tmp_path / program).write_text("#!/bin/sh\n")
+        (tmp_path / program).chmod(0o755)
+    command = re.sub(r"<(?!file>|owner)[a-z][\w ]*>", lambda _: "crash $(touch ran) in `touch ran`", COMMANDS[name])
+    done = subprocess.run(["bash", "-c", command.replace("<file>", "x").replace("<owner/repo>", "octocat/hello")],
+                          cwd=tmp_path, capture_output=True, text=True, timeout=30,
+                          env={"PATH": f"{tmp_path}:{os.environ['PATH']}", "HOME": str(tmp_path)})
+    assert (done.returncode, done.stderr, (tmp_path / "ran").exists()) == (0, "", False)
+
+
+def test_the_words_let_only_plain_words_into_a_query():
+    assert "only letters, digits and spaces, in single quotes" in " ".join(WORDS["groom"].split())
+
+
+def test_the_users_own_settings_of_curl_neither_show_nor_send_the_token(plane, run, home):
+    (home / ".curlrc").write_text("location\nverbose\n")   # `run` lets nothing be said beside the answer
+    other = plane()
+    it = plane(change=lambda path, status, answer: (302, f"{other.url}/{{}}"))
+    run(it, "read", 0, "EX-12")
+    assert len(it.asked) == 1 and other.asked == []
+
+
+def test_every_curl_in_the_words_leaves_those_settings_out():
+    assert [text for text in COMMANDS.values() if "curl" in text and not text.startswith("curl -q -sS ")] == []
+
+
+def test_the_set_up_says_what_nobody_would_guess():
+    """Its first lines are all that a user reads before the first item."""
+    said = " ".join(re.findall(r"^# *(.*)", (PART / "part.toml").read_text(), re.M))
+    for text in ("Nothing from Plane starts by itself", "never counts as your answer", "1.5 or newer", '"Guest access"',
+                 "`http://` others", "in a terminal of your own", "Never paste it to Claude", "about 25 open items"):
+        assert text in said
+
+
+@pytest.mark.parametrize("step", ["note", "close", "file"])
+def test_each_step_that_writes_says_what_to_do_without_a_write_key(step):
+    assert re.search(r"[Ww]ithout a `write-key`|When that file is not there", WORDS[step])

@@ -1,25 +1,29 @@
+# Nothing from Plane starts by itself: you name each item in the session. Answer there too: what is written in Plane
+# never counts as your answer, because a program with your token looks like you.
 # In your settings:
 #   [part.plane]
-#   url       = "https://plane.example.org"      as your browser has it, with nothing behind the name
+#   url       = "https://plane.example.org"      as your browser has it, with nothing behind the name. With `http://`
+#                others in that network can read the token
 #   workspace = "home"                           the word that follows it there
-#   me        = "mona"                           your display name in Plane
+#   me        = "mona"                           your display name in Plane, which nobody else may have
 #   projects  = { EX = "octocat/hello", CC = "" }    each project to read, and the repo its items are about; one with
 #                a label `repo:octocat/notes` is about that repo. "" when only such labels say it
 #   landed    = ["Merged, not deployed"]         only if you have them: states for what is merged and not over yet
+# Plane has to be 1.5 or newer: before that any guest can change what another account wrote.
 # The token never goes in there. Best is one that can only read, but a token of Plane can do all that its account may.
 # So make an account of its own for the factory, a guest of the workspace and of each of these projects; in each, under
-# Settings > Members, switch on "Grant view access to all work items for guest users". Signed in with that account, take
-# Profile settings > Personal Access Tokens > Add personal access token. Then run this, paste the token, and press Enter
-# and Ctrl-D:
+# Settings > Members, switch on "Guest access", so that it sees all items. Signed in with that account, take
+# Profile settings > Personal Access Tokens > Add personal access token. Then run this in a terminal of your own, paste
+# the token, and press Enter and Ctrl-D. Never paste it to Claude:
 #   mkdir -p ~/.config/plane; (umask 077; { printf 'X-API-Key: '; cat; } > ~/.config/plane/read-key)
 # A guest can comment and change nothing else. For Claude to set the state and labels of an item after your yes, put a
 # token of an account that is a member into `~/.config/plane/write-key` the same way. Every session on this computer can
 # read both files. Without a `write-key` none can change an item, and you do it yourself in Plane.
 # Create two labels in each project: `Factory: needs input` and `Factory: approach picked`.
-# A read makes a call for each open item, and Plane allows 60 a minute: with more items than about 50, raise
-# API_KEY_RATE_LIMIT on its server, such as to 600/minute.
+# A read makes a call for each open item, and Claude's own calls count too. Plane allows 60 a minute: with more than
+# about 25 open items, raise API_KEY_RATE_LIMIT on its server, such as to 600/minute.
 contract = 1
-about    = "Work items of a Plane that you host yourself (Community Edition 1.4 or newer), read over its API"
+about    = "Work items of a Plane that you host yourself (Community Edition 1.5 or newer), read over its API"
 
 [read]
 run   = ["python3", "read.py"]

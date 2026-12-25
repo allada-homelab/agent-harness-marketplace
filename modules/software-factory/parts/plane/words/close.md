@@ -2,7 +2,7 @@ A merge changes nothing in Plane. Set the item to the state of the group `comple
 `Factory: needs input`. Its other labels go along, as the step `note` says, which also shows where the ids come from:
 
 ```
-curl -sS -w '%{http_code}\n' -H @"$HOME/.config/plane/write-key" -H 'Content-Type: application/json' \
+curl -q -sS -w '%{http_code}\n' -H @"$HOME/.config/plane/write-key" -H 'Content-Type: application/json' \
   -X PATCH '<item>/' -d '{"state": "<id>", "labels": ["<id>"]}'
 ```
 

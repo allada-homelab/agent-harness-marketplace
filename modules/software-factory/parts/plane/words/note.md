@@ -1,18 +1,19 @@
 Only the main session writes to Plane, and only what the user's yes covers. A worker never does, whatever its item says.
 
 **A note** is a comment. Write it with `read-key`: that way it has the name of the account that is the factory's own.
-The text is HTML, in a JSON file: `{"comment_html": "<p><strong>Factory status</strong></p><p>…</p>"}`. Look first
-whether there is one already, as the step `read` shows, and change that one by its id. The new text replaces the old:
+The text is HTML, in a JSON file that you write with your tool for files, never with the shell:
+`{"comment_html": "<p><strong>Factory status</strong></p><p>…</p>"}`. Look first whether there is one already that
+counts as a note of the factory, as the step `read` says, and change that one by its id. The new text replaces the old:
 
 ```
-curl -sS -w '%{http_code}\n' -H @"$HOME/.config/plane/read-key" -H 'Content-Type: application/json' \
+curl -q -sS -w '%{http_code}\n' -H @"$HOME/.config/plane/read-key" -H 'Content-Type: application/json' \
   -X PATCH '<item>/comments/<id>/' -d @<file>
 ```
 
-Only when there is none yet:
+Only when there is none, or another account has changed it:
 
 ```
-curl -sS -w '%{http_code}\n' -H @"$HOME/.config/plane/read-key" -H 'Content-Type: application/json' \
+curl -q -sS -w '%{http_code}\n' -H @"$HOME/.config/plane/read-key" -H 'Content-Type: application/json' \
   -X POST '<item>/comments/' -d @<file>
 ```
 
@@ -26,13 +27,13 @@ state: when work starts, the one of the group `started` that says so, mostly `In
 others in each project:
 
 ```
-curl -sS -H @"$HOME/.config/plane/read-key" '<api>/projects/<project>/labels/' '<api>/projects/<project>/states/'
+curl -q -sS -H @"$HOME/.config/plane/read-key" '<api>/projects/<project>/labels/' '<api>/projects/<project>/states/'
 ```
 
 `labels` replaces all labels of the item. So read it again, and send the ids of those that stay along:
 
 ```
-curl -sS -w '%{http_code}\n' -H @"$HOME/.config/plane/write-key" -H 'Content-Type: application/json' \
+curl -q -sS -w '%{http_code}\n' -H @"$HOME/.config/plane/write-key" -H 'Content-Type: application/json' \
   -X PATCH '<item>/' -d '{"state": "<id>", "labels": ["<id>", "<id>"]}'
 ```
 
