@@ -8,6 +8,7 @@ import shlex
 import shutil
 import sqlite3
 import subprocess
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -117,9 +118,9 @@ NO_REVIEWER = ("the plugin dual-agent-pr-review is not there: "
                "`/plugin install dual-agent-pr-review@agent-harness-marketplace`")
 
 
-def stopped(run, now):
+def stopped(run):
     """Whether an unfinished review goes on no more: nothing has been written in its folder for STOPPED_AFTER."""
-    return now - max(file.stat().st_mtime for file in run["folder"].rglob("*")) > STOPPED_AFTER
+    return time.time() - max(file.stat().st_mtime for file in run["folder"].rglob("*")) > STOPPED_AFTER
 
 
 def no_reviewer():
@@ -137,12 +138,11 @@ def no_reviewer():
 
 
 def review_of(pr):
-    """The newest finished review of the PR, or None without one: its `folder`, the `sha` it read, its `open` findings,
-    and the files that `changed` since."""
+    """The newest finished one of `runs`, or None without one, with its `open` findings and the files that `changed`
+    since."""
     if not (last := _newest(pr)):
         return None
-    return {"folder": last["folder"], "sha": last["sha"], "open": _still_open(last["folder"]),
-            "changed": _changed(pr, last)}
+    return {**last, "open": still_open(last["folder"]), "changed": _changed(pr, last)}
 
 
 def unreviewed(pr):
@@ -216,7 +216,8 @@ def _newest(pr):
     return next((run for run in reversed(runs(pr)) if run["finished"]), None)
 
 
-def _still_open(folder):
+def still_open(folder):
+    """The findings of a run that its judge did not drop: those to act on."""
     raised = {f["id"]: f for f in findings(folder)}
     decisions = folder / "decisions.json"
     if not decisions.exists():

@@ -17,15 +17,14 @@ no record on this computer shows it, never a guess.
   be about an older commit.
 
 Below the table, for a PR that was named, three lists put together what its checks, the user's own review, the review
-bots and people say. A finding of the review is to fix until dispositions.md answers it. That file lies in the PR's
-worktree: from another folder the findings are listed only as long as the code is what the review read."""
+bots that the settings name and people say. Run it for a draft in its worktree: only there it knows which findings
+dispositions.md answers, and names all that `software-factory packet` would refuse for."""
 import argparse
 import glob
 import re
 import textwrap
-import time
 from concurrent.futures import ThreadPoolExecutor
-from functools import cache
+from functools import cache, partial
 from pathlib import Path
 
 import facts
@@ -46,7 +45,6 @@ NO_CODE = "not needed (no code that runs)"
 LIVE = re.compile(r"^(?:[ \t>*_-]*Live:[*_]*|#+[ \t]+Live:?)\s*((?!#+ )\S.*)$", re.M)
 REMOTE = re.compile(r"^\s*url = .*?([\w.-]+/[\w.-]+?)(?:\.git)?/?$", re.M)
 FIELDS = "number,url,title,body,headRefName,headRefOid,commits,files,changedFiles"
-COMMENTS = "comments(last:100){nodes{author{login} body url createdAt updatedAt}}"
 
 
 def all_files(pr):
@@ -156,54 +154,75 @@ def each(ask, urls):
         return list(pool.map(ask, urls))
 
 
-def silent(bot, pr, comments):
-    """Whether a bot that the PR's author called has written nothing since. Some only edit the comment they have."""
-    calls = [c["createdAt"] for c in comments if c["author"]["login"] == pr["author"]["login"]
-             and "call" in bot and bot["call"] in c["body"]]
-    said = [c["updatedAt"] for c in packet.wrote(bot, comments)]
-    said += [r["submittedAt"] or "" for r in pr["reviews"] if r["author"]["login"] == bot["by"]]
-    return max(said, default="") < max(calls, default="")
-
-
-def came_back(url):
-    """What came back on this PR, what still runs, and what is to fix or to answer, as lines."""
-    [pr] = my_prs.reread_alone([url]).values()
-    its = facts.of(pr["repo"], settings.load(), pr["marker"])
-    found, failed, pending, missing = ship.checks(pr, its)
-    logs = {ship.ended(c): c["link"] for c in found}
-    back = [f"checks: {sum(c['bucket'] == 'pass' for c in found)} passed, {len(failed)} failed"]
-    runs = [*pending, *(f"{name}, which has not started" for name in missing)]
-    fix = [" · ".join(filter(None, (f"{name} is red", ship.aside(its, name), logs[name]))) for name in failed]
-    if pr["mergeable"] == "CONFLICTING":
-        fix.append(f"{my_prs.CONFLICT} {pr['baseRefName']}")
-
-    reviews = tools.runs(pr)
-    if last := tools.review_of(pr):
-        said = packet.answers(last["folder"])
-        unsure = said is None and last["changed"]   # a push may have fixed them, and nothing here says which
-        if not unsure:
-            fix += [packet.label(finding) for finding in last["open"] if not (said or {}).get(finding["id"])]
-        back.append(f"your review of {last['sha'][:9]}, {len(last['open'])} of {len(tools.findings(last['folder']))} "
-                    f"findings to act on{', but the code has changed since' if unsure else ''}: "
-                    f"{last['folder']}/final.md")
-    if reviews and not reviews[-1]["finished"]:
-        folder = reviews[-1]["folder"]
-        if tools.stopped(reviews[-1], time.time()):
+def own_review(pr, its, head):
+    """What the user's own review adds to each of the three lists. `head` is what `packet.here` says about a draft."""
+    back, runs, fix, done = [], [], [], tools.runs(pr)
+    if done and not done[-1]["finished"]:
+        folder = done[-1]["folder"]
+        if tools.stopped(done[-1]):
             fix.append(f"your review stopped halfway: `dual-review next {folder}` goes on with it")
         else:
             runs.append(f"your review in {folder}")
-    # One that a later push outdated is no gap yet: before the merge my_prs.next_action asks for a new one.
-    if not reviews and ship.asks_review(pr, its):
-        fix.append(" · ".join(filter(None, ("no review of yours, and this repo asks for one", tools.no_reviewer()))))
+    last = packet.held(pr, head) if head else tools.review_of(pr)
+    if last and last["finished"]:
+        folder, left = last["folder"], packet.settled(last, head)[0]
+        back.append(f"your review of {last['sha'][:9]}, {len(tools.still_open(folder))} of "
+                    f"{len(tools.findings(folder))} findings to act on: {folder}/final.md")
+        if left and not head and packet.answers(folder) is None and last["changed"]:
+            left = [f"{len(left)} finding(s) of your review, and the code has changed since: only in the worktree of the pull "
+                    "request this command sees which have their answer, so run it there"]
+        fix += left
+    if (head or not done) and not runs and not fix:
+        try:
+            proof = packet.review(pr, its, head)[0]
+        except ship.Fail as e:
+            fix.append(str(e))
+        else:
+            back += [] if done or not ship.asks_review(pr, its) else [proof]   # none here can review it
+    return back, runs, fix
 
+
+def came_back(url):
+    """What came back on this PR, what still runs, and what is to fix or to answer, as lines. In the worktree of a draft
+    the last two hold whatever `packet` would refuse for, so when both are empty, it passes."""
+    [pr] = my_prs.reread_alone([url]).values()
+    its = facts.of(pr["repo"], settings.load(), pr["marker"])
+    head = packet.here(pr) if pr["isDraft"] else ""
+    found, failed, pending, missing = ship.checks(pr, its)
+    red = [c for c in found if ship.ended(c) in failed]
+    back = [f"checks: {sum(c['bucket'] == 'pass' for c in found)} passed, {len(red)} failed"]
+    if people := packet.to_people(found, its):
+        back.append(f"left to people: {people}")
+    back += [f"an approval with a text, {said}" for said in pr["approval"]]
+
+    runs = list(pending)
+    fix = [" · ".join(filter(None, (f"{ship.ended(c)} is red", ship.aside(its, c["name"]), c["link"]))) for c in red]
+    if pr["mergeable"] == "CONFLICTING":
+        fix.append(f"{my_prs.CONFLICT} {pr['baseRefName']}")
+    if missing and (label := ship.label_to_start(pr, its)):
+        fix.append(f"{', '.join(missing)} has not run: a draft needs the label `{label}`")
+    else:
+        runs += [f"{name}, which has not started" for name in missing]
     fix += packet.unanswered(pr, its)
-    nodes = my_prs.ask_for([url], COMMENTS)[url]["comments"]["nodes"] if its["bots"] else []
-    comments = [{**c, "author": c["author"] or my_prs.GHOST} for c in nodes]
+    # What the user's list says beside all that, such as that no check has started yet.
+    if not runs and not fix and not (left := my_prs.next_action(pr, its)).step:
+        (runs if left.who == "others" else fix).append(left.action)
+
     for name, bot in its["bots"].items():
-        if silent(bot, pr, comments):
+        at, where = packet.last_word(bot, pr)
+        if at < max((c["createdAt"] for c in pr["comments"] if c["author"]["login"] == pr["author"]["login"]
+                     and "call" in bot and bot["call"] in c["body"]), default=""):
             runs.append(f"{name}, which has written nothing since it was called")
-        elif packet.wrote(bot, comments):
-            back.append(f"{name}: {packet.last_word(bot, comments)}")
+        elif at:
+            back.append(f"{name}: {where}")
+    fix += packet.refusal(packet.bots, pr, its)
+    if head:
+        fix += packet.refusal(packet.pushed, pr, head)
+        fix += packet.refusal(packet.spec) or packet.refusal(packet.ticket, pr)
+    for those, more in zip((back, runs, fix), own_review(pr, its, head)):
+        those += more
+    if pr["state"] != "OPEN":   # only what somebody wrote can still have its answer
+        back, runs, fix = [f"it is {pr['state'].lower()}", *back], pending, packet.unanswered(pr, its)
     return [line for title, those in (("Came back", back), ("Still running", runs), ("To fix or to answer", fix))
             for line in (f"{title} ({len(those)}):" if those else f"{title}: nothing", *(f"- {one}" for one in those))]
 
@@ -235,7 +254,9 @@ def main(argv):
         setup = settings.load()
         urls = [pr["url"] for pr in my_prs.search(setup) if not sets.hidden(pr, setup)]
     among = [names.PULL.match(url)[1] for url in urls]
+    rows, lists = [partial(row, url, among) for url in urls], [partial(came_back, url) for url in named]
+    found = each(lambda ask: ask(), rows + lists)
     print("\n".join(["| PR | Dual review | /simplify | Local test | Live |", "|---|---|---|---|---|",
-                     *each(lambda url: row(url, among), urls)]))
-    for url, lines in zip(named, each(came_back, named)):
+                     *found[:len(urls)]]))
+    for url, lines in zip(named, found[len(urls):]):
         print("\n".join(["", names.ref(url, among), *lines]))

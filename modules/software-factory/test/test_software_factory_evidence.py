@@ -2,6 +2,7 @@
 and the results files in the user's clones. Every PR here has two commits: `a7…`, then the head `b7…`."""
 import json
 import os
+from datetime import UTC, datetime
 
 import pytest
 
@@ -251,8 +252,8 @@ def on_it(*jobs, **over):
     return {"commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": contexts}}}]}, **over}
 
 
-def wrote(login, body, hour, edited=None):
-    return {"author": {"login": login}, "body": body, "url": f"{link(7)}#{login}{hour}",
+def wrote(login, body, hour, edited=None, kind="Bot"):
+    return {"author": {"__typename": kind, "login": login}, "body": body, "url": f"{link(7)}#{login}{hour}",
             "createdAt": f"2026-12-24T{hour}:00:00Z", "updatedAt": f"2026-12-24T{edited or hour}:00:00Z"}
 
 
@@ -264,8 +265,7 @@ def lists(told, load, world, monkeypatch, tmp_path):
     monkeypatch.setattr(load("tools"), "no_reviewer", lambda: "")
 
     def ask(github, comments=(), **over):
-        world.answers({"data": {"p0": {"comments": {"nodes": list(comments)}}}}, "updatedAt")
-        return told(on_it=github, **over).partition("\n\nhello#7\n")[2]
+        return told(on_it={"comments": {"nodes": list(comments)}, **github}, **over).partition("\n\nhello#7\n")[2]
     return ask
 
 
@@ -284,25 +284,33 @@ def test_all_answers_on_a_pull_request_come_from_one_command(lists, review, worl
     folder = review(7, "b700000000", ids=["CC-1", "CC-2"])
     thread = {"isResolved": False, "isOutdated": False, "comments": {"nodes": [
         {"author": {"login": "scribe"}, "body": "a typo", "url": link(7) + "#t1"}]}}
-    said = {"author": {"__typename": "User", "login": "mona"}, "body": "why?", "createdAt": "2026-12-24T10:00:00Z"}
-    github = on_it(job("docs"), job("test", "FAILURE"), job("e2e", None, "IN_PROGRESS"), comments={"nodes": [said]},
+    github = on_it(job("docs"), job("test", "FAILURE"), job("e2e", None, "IN_PROGRESS"),
                    reviewThreads={"pageInfo": {"hasNextPage": False}, "nodes": [thread]})
-    assert lists(github, [wrote("octocat", "@reviewer @second", 10), wrote("scribe", "one typo", 11)]) == f"""\
+    said = [wrote("octocat", "@reviewer @second", 10), wrote("scribe", "one typo", 11),
+            wrote("mona", "why?", 12, kind="User")]
+    assert lists(github, said) == f"""\
 Came back (3):
 - checks: 1 passed, 1 failed
-- your review of b70000000, 2 of 2 findings to act on: {folder}/final.md
 - reviewer: {link(7)}#scribe11
+- your review of b70000000, 2 of 2 findings to act on: {folder}/final.md
 Still running (3):
 - e2e
 - types, which has not started
 - second, which has written nothing since it was called
 To fix or to answer (5):
 - test is red · https://ci.example/test
-- CC-1 (blocking) a.py:3 title of CC-1
-- CC-2 (blocking) a.py:3 title of CC-2
 - no answer in the review thread {link(7)}#t1
 - no answer to what @mona wrote on the pull request
+- CC-1 (blocking) a.py:3 title of CC-1: no answer yet
+- CC-2 (blocking) a.py:3 title of CC-2: no answer yet
 """
+
+
+def test_it_asks_github_twice_for_a_pull_request(lists, world):
+    """Once for the table and once for the lists."""
+    world.settings(account=BOTS)
+    lists(on_it())
+    assert len(world.asked()) == 2
 
 
 def test_nothing_is_left_when_all_is_green_and_answered(lists, review):
@@ -314,17 +322,64 @@ def test_a_conflict_is_to_fix(lists):
     assert "\n- conflicts with main\n" in lists(on_it(mergeable="CONFLICTING"))
 
 
+def test_two_red_checks_of_one_name_have_a_line_each(lists):
+    def red(workflow):
+        its_run = {"workflowRun": {"event": "push", "workflow": {"name": workflow}}}
+        return {**job("build", "FAILURE"), "detailsUrl": f"https://ci.example/{workflow}", "checkSuite": its_run}
+    found = lists(on_it(red("mac"), red("web")))
+    assert "0 passed, 2 failed" in found
+    assert "\n- build is red · https://ci.example/mac\n- build is red · https://ci.example/web\n" in found
+
+
+def test_a_check_that_people_answer_is_theirs(lists, world):
+    world.settings(account='version = 1\n[repo."octocat/hello"]\nperson_checks = {"UI" = "accept the pictures"}\n')
+    found = lists(on_it(job("UI", "FAILURE")))
+    assert "0 passed, 0 failed\n- left to people: UI (failure)\n" in found
+
+
+def test_checks_that_a_label_starts_are_not_waited_for(lists, world):
+    world.settings(account='version = 1\n[repo."octocat/hello"]\nmust_run = ["types"]\nstart_ci = "label:run-ci"\n')
+    found = lists(on_it(isDraft=True))
+    assert "Still running: nothing\n" in found and "\n- types has not run: a draft needs the label `run-ci`\n" in found
+
+
+def test_a_push_whose_checks_github_does_not_list_yet(lists, node):
+    history = node()["history"]
+    history["nodes"][0]["commit"]["committedDate"] = datetime.now(UTC).isoformat()
+    assert "Still running (1):\n- pushed just now, its checks have not started\n" in lists(on_it(history=history))
+
+
+def test_a_text_in_an_approval_is_shown(lists):
+    said = {**wrote("mona", "LGTM, but rename the flag", 11, kind="User"), "state": "APPROVED",
+            "submittedAt": "2026-12-24T11:00:00Z"}
+    found = lists(on_it(reviews={"nodes": [said]}))
+    assert '\n- an approval with a text, @mona: "LGTM, but rename the flag"\n' in found
+
+
+@pytest.mark.parametrize("state, said", [("MERGED", "it is merged"), ("CLOSED", "it is closed")])
+def test_after_the_merge_only_people_wait_for_an_answer(lists, world, state, said):
+    world.settings(account=BOTS)
+    found = lists(on_it(job("test", "FAILURE"), state=state), [wrote("mona", "why?", 12, kind="User")])
+    assert f"\n- {said}\n" in found
+    assert found.endswith("nothing\nTo fix or to answer (1):\n- no answer to what @mona wrote on the pull request\n")
+
+
+def test_an_author_whose_account_is_gone(lists):
+    assert "To fix or to answer: nothing" in lists(on_it(author=None))
+
+
 def test_a_finding_is_to_fix_until_it_has_its_answer(lists, review, dispositions):
-    """Also after a push."""
-    dispositions(review(7, "a700000000", ids=["CC-1", "CC-2"]), "CC-1 | fixed b700000000")
-    assert lists(on_it(), now="+y").endswith("To fix or to answer (1):\n- CC-2 (blocking) a.py:3 title of CC-2\n")
+    """Also after a push. A line without a commit or a reason is no answer."""
+    dispositions(review(7, "a700000000", ids=["CC-1", "CC-2", "CC-3", "CC-4"]),
+                 "CC-1 | fixed b700000000", "CC-2 | declined | by design", "CC-3 | todo", "CC-4 | declined |")
+    left = lists(on_it(), now="+y").partition("To fix or to answer (2):\n")[2]
+    assert [line[:6] for line in left.splitlines()] == ["- CC-3", "- CC-4"]
 
 
 def test_after_a_push_nobody_can_say_elsewhere_which_findings_are_left(lists, review):
     review(7, "a700000000", ids=["CC-1"])
     found = lists(on_it(), now="+y")
-    assert ", 1 of 1 findings to act on, but the code has changed since: " in found
-    assert found.endswith("To fix or to answer: nothing\n")
+    assert "To fix or to answer (1):\n- 1 finding(s) of your review, and the code has changed since: only in" in found
 
 
 def test_a_review_runs_as_long_as_it_writes_something(lists, review):
@@ -343,26 +398,34 @@ def test_a_review_that_stopped_halfway_is_not_waited_for(lists, review, world):
 
 
 @pytest.mark.parametrize("wants, said", [
-    ("each", "To fix or to answer (1):\n- no review of yours, and this repo asks for one\n"),
-    ("off", "To fix or to answer: nothing\n")])
+    ("each", "To fix or to answer (1):\n- no review has read this branch"), ("off", "To fix or to answer: nothing\n")])
 def test_a_review_is_missing_only_where_the_repo_asks_for_one(lists, world, wants, said):
     world.settings(account=f'version = 1\n[repo."octocat/hello"]\nreview = "{wants}"\n')
-    assert lists(on_it()).endswith(said)
+    assert said in lists(on_it())
 
 
-def test_a_missing_review_plugin_is_the_reason(lists, load, monkeypatch, world):
+def test_a_review_that_nobody_can_run_here_is_not_to_fix(lists, load, monkeypatch, world):
     world.settings(account='version = 1\n[repo."octocat/hello"]\nreview = "each"\n')
     monkeypatch.setattr(load("tools"), "no_reviewer", lambda: "install it")
-    assert "\n- no review of yours, and this repo asks for one · install it\n" in lists(on_it())
+    found = lists(on_it())
+    assert "\n- NOT reviewed, although this repo asks for it: install it\n" in found
+    assert found.endswith("To fix or to answer: nothing\n")
 
 
-@pytest.mark.parametrize("over, comment", [
-    ({}, wrote("scribe", "fine", "09", edited=11)),   # it edits the one comment it has
-    ({"reviews": {"nodes": [{"author": {"__typename": "Bot", "login": "scribe"}, "body": "fine", "state": "COMMENTED",
-                             "submittedAt": "2026-12-24T11:00:00Z"}]}}, wrote("hubot", "hm", 11))])
-def test_a_bot_has_answered_with_an_edit_or_a_review_too(lists, world, over, comment):
-    world.settings(account=BOTS.replace('must_run = ["types"]\n', ""))
-    assert "Still running: nothing" in lists(on_it(**over), [wrote("octocat", "@reviewer", 10), comment])
+@pytest.mark.parametrize("where, said", [
+    ("comments", wrote("scribe", "fine", "09", edited=11)),   # it edits the one comment it has
+    ("reviews", {**wrote("scribe", "fine", 11), "state": "COMMENTED", "submittedAt": "2026-12-24T11:00:00Z"})])
+def test_a_bot_answers_with_an_edit_or_a_review_too(lists, world, where, said):
+    world.settings(account=BOTS.partition("must_run")[0] + 'bots = {reviewer = {by = "scribe", call = "@reviewer"}}\n')
+    github = on_it(comments={"nodes": [wrote("octocat", "@reviewer", 10)]}, reviews={"nodes": []})
+    github[where]["nodes"].append(said)
+    found = lists(github)
+    assert f"\n- reviewer: {said['url']}\n" in found and "Still running: nothing\n" in found
+
+
+def test_a_bot_that_nobody_called(lists, world):
+    world.settings(account=BOTS)
+    assert "\n- nobody has called reviewer, second. Fix: `gh pr comment " in lists(on_it())
 
 
 # --- which pull requests

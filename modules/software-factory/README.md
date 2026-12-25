@@ -104,7 +104,7 @@ Each stage can be left out for a group of repos, and has its own page of words, 
 
 - `/software-factory-sidebar` opens a pane beside the chat with everything that waits for you.
 - `software-factory evidence hello#7` says what came back on a pull request from its checks, your own review, the review
-  bots and people, what still runs, and what is left to fix.
+  bots that your settings name and people, what still runs, and what is left to fix.
 - `software-factory board` is all of it as a table, `software-factory needs` only what waits for you.
 - It never merges, deploys, asks people for a review or writes to them without your yes. A guard in each worker refuses the
   plain ways to do so in your place. It can't see all of them, such as what a script file does.

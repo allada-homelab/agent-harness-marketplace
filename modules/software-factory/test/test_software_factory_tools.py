@@ -187,7 +187,8 @@ def test_the_newest_finished_review_is_the_one_that_counts(tools, pr, world, rev
     reviewed("20261224-130000.old", sha="four")   # put aside by hand
     # A rebase moved it, and GitHub writes longer hashes.
     world.answers(patch("a.py", "+x = 1", at=90, base="33333334444", now="55555556666"), "pr diff")
-    assert tools.review_of(pr()) == {"folder": first, "sha": "one", "open": [], "changed": []}
+    assert tools.review_of(pr()) == {"folder": first, "sha": "one", "finished": True, "peer": "", "open": [],
+                                     "changed": []}
     assert [(run["sha"], run["finished"]) for run in tools.runs(pr())] == [("one", True), ("two", False)]
     assert tools.runs(pr())[0]["folder"] == first
 
