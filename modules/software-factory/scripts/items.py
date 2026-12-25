@@ -300,5 +300,7 @@ def main(argv):
     if a.cmd == "dismiss":
         print(dismiss())
     else:
-        key = next(iter(names.find(a.key, known())), a.key)   # hello#12 is the item octocat/hello#12
+        every = known()   # hello#12 is the item octocat/hello#12 there, and ex-12 is EX-12
+        key = next(iter(names.find(a.key, every)), None)
+        key = key or {one.lower(): one for one in every}.get(a.key.lower(), a.key)
         print(done(key) if a.cmd == "done" else mark_groomed(key))

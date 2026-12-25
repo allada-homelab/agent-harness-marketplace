@@ -269,10 +269,20 @@ def test_what_is_over_is_not_asked_about_again_but_what_only_landed_is(desk):
     desk.user("## Focus order\n- EX-9 the old one\n")
     desk.drive()
     assert desk.told("tracker")[0]["known"] == ["EX-1", "EX-7", "EX-9"] and desk.items.read()["done"] == ["EX-9"]
+    desk.user("")
     desk.items.done("EX-1")
     desk.items.landed(["EX-3"])
     desk.drive(at=5 * MINUTE)
     assert desk.told("tracker")[-1]["known"] == ["EX-3", "EX-7"]
+
+
+def test_what_was_over_is_back_when_it_is_open_again_and_the_user_names_it(desk):
+    desk.user("## Focus order\n- EX-9 the old one\n")
+    desk.drive()
+    assert desk.items.known()["EX-9"] == {}
+    desk.others = {**desk.others, "EX-9": ticket("EX-9")}
+    desk.drive(at=5 * MINUTE)
+    assert desk.items.known()["EX-9"]["state"] == "open" and desk.items.read()["done"] == []
 
 
 def test_an_item_of_one_part_is_not_asked_of_another(desk):

@@ -525,9 +525,10 @@ def test_groomed_needs_a_first_read(factory, capsys):
         factory.cli(capsys, "groomed", "EX-71")
 
 
-def test_a_key_may_be_written_short(factory, capsys):
-    factory.read([item("octocat/hello#12")])
+def test_a_key_may_be_written_short_and_in_any_capitals(factory, capsys):
+    factory.read([item("octocat/hello#12"), item("EX-1")])
     assert factory.cli(capsys, "groomed", "hello#12") == "octocat/hello#12 groomed"
+    assert factory.cli(capsys, "groomed", "ex-1") == "EX-1 groomed"
     assert factory.cli(capsys, "done", "EX-404") == "EX-404 done; no longer blocks: none"
 
 

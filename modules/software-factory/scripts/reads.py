@@ -107,15 +107,23 @@ def begin(mine, readers, fresh):
             prs = {pr["url"]: names.could_tie(pr, keys.values()) for pr in my_prs.search(mine)}
     except ship.Fail as e:
         lines["GitHub"] = f"{e}. The open pull requests are those of the watcher's last look"
-    named = dict.fromkeys([*(key for its in prs.values() for key in its), *typed(known, keys.values(), now)])
+    by_user = [*typed(known, keys.values(), now)]
+    named = dict.fromkeys([*(key for its in prs.values() for key in its), *by_user])
+
+    def over(item):
+        return item.get("state", "done") in ("done", "dropped")
 
     def still(key, item):
         """Whether an item that was listed is asked about again: until it is over, or its repo is off the list."""
-        return item["state"] not in ("done", "dropped") and (
-            key in named or mine.lists(item["repo"]))
+        return not over(item) and (key in named or mine.lists(item["repo"]))
+
+    def new(word):
+        """Whether it may be an item that is not listed: nobody knows it, or it is over and may be open again, because
+        the user names it."""
+        return word not in known or (word in by_user and over(known[word]))
     return {"asked": {"now": now, "me": me, "repos": mine.patterns(), "prs": [*prs]},
             "known": {name: [*(key for key, item in known.items() if item.get("part") == name and still(key, item)),
-                             *(word for word in named if word not in known and re.fullmatch(key, word))]
+                             *(word for word in named if new(word) and re.fullmatch(key, word))]
                       for name, key in keys.items()},
             "round": 0, "lines": lines}
 
