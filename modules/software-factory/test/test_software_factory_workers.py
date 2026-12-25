@@ -154,8 +154,8 @@ def test_one_that_only_studies_its_work_reads_the_step_groom_and_gives_its_claim
     assert "switchboard lease ticket:EX-12 acquire --ttl 72h --purpose 'factory: 1 groom · Say hello'" in first
     assert [line for line in first if line.startswith("software-factory")] == [
         "software-factory words groom --repo octocat/hello --item EX-12"]
-    assert first[-1] == ("switchboard lease ticket:EX-12 release --result 'pass: the brief is done' "
-                         "--state 'NOT checked'")
+    assert first[-2:] == ['switchboard doing ""', "switchboard lease ticket:EX-12 release "
+                          "--result 'pass: the brief is done' --state 'NOT checked'"]
 
 
 @pytest.mark.parametrize("draft, stage", [(True, "3 build"), (False, "5 finish")])

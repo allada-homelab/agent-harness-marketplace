@@ -97,5 +97,5 @@ log into it, not even a title: give the link, and name who wrote it. For an agen
   once, each time. It gives one notice when that turn has ended, and none after 12 hours. What it misses, a dialog or a
   restart, the watcher says within 5 minutes.
 
-Mark the item as started, as `note` says. The number of workers a target allows is counted from the claims, so keep
-their stages right.
+When the worker builds, mark the item as started, as `note` says. The number of workers a target allows is counted from
+the claims, so keep their stages right.

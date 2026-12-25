@@ -57,8 +57,9 @@ Your claim: {claim}"""
 GROOM = """You study this and change nothing. Run these two commands first, and do what the second one prints:
 {claim}
 software-factory words groom {about}
-When another session has the claim, end with "blocked" and its name. When your brief is done, give the claim back, and
-end your turn with the brief as your last message:
+When another session has the claim, end with "blocked" and its name. When your brief is done, clear your status and give
+the claim back, and end your turn with the brief as your last message:
+switchboard doing ""
 switchboard lease {work} release --result 'pass: the brief is done' --state 'NOT checked'"""
 
 
