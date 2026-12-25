@@ -193,14 +193,17 @@ cache write. After that, every API call in the session reads it from the cache a
 until a compaction removes it. So a 4,000-token result read again by 200 later Opus 5.6 calls
 costs about 40,000 more units, on top of the 8,000-unit write. The next recipe charges each
 result as `tokens × (2 + the rate of each later call)`. The token count is an estimate of
-characters ÷ 4, and the result's context ends at the next compaction summary (Claude only;
-other harnesses mark compaction differently). Each result row belongs to exactly one call
+characters ÷ 4 (of an output Claude cut, only the preview: the `<full-output>` that ingest
+appended never entered the context), and the result's context ends at the next compaction
+summary (Claude only; other harnesses mark compaction differently). Each result row belongs to exactly one call
 (seen 2026-11-18), so no result is counted twice:
 
 ```sql
 -- recipe: tool-residency
 WITH seq AS (
-  SELECT m.id, m.session_id, length(m.text) AS chars,
+  SELECT m.id, m.session_id,
+         coalesce(nullif(instr(m.text, char(10) || char(10) || '<full-output>'), 0) - 1,
+                  length(m.text)) AS chars,
          sum(m.output_tokens IS NOT NULL) OVER w AS calls_before,
          total(CASE WHEN m.output_tokens IS NOT NULL THEN cache_read_rate(m.model) END)
            OVER w AS rate_before,

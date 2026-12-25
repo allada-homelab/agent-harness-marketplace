@@ -187,6 +187,20 @@ def test_every_recipe_weighs_a_cache_read_by_its_model(costed):
     assert {r[0]: r[4] for r in _run(costed, residency, "2026-01-01")}["Read"] == 2.15
 
 
+def test_residency_counts_only_the_preview_of_a_cut_output(costed):
+    """What ingest appends from Claude's saved copy never entered the context."""
+    import transcripts as tr
+
+    conn = sqlite3.connect(costed / "transcripts.db")
+    preview = "<persisted-output>\nPreview</persisted-output>".ljust(4000)
+    conn.execute("UPDATE messages SET text = ? WHERE id = 3",
+                 (f"{preview}\n\n<{tr.FULL_OUTPUT}>\n{'x' * 60000}\n</{tr.FULL_OUTPUT}>",))
+    conn.commit()
+    conn.close()
+    residency = _cost_recipes()[2]
+    assert {r[0]: r[2] for r in _run(costed, residency, "2026-01-01")}["Read"] == 1000
+
+
 def test_drill_down_reuses_the_residency_steps(costed):
     _, _, residency, drill, _ = _cost_recipes()
     sql = residency[: residency.index("SELECT t.name")] + drill
