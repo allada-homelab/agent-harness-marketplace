@@ -4,10 +4,11 @@ import json
 import os
 import signal
 import subprocess
+import sys
 import time
 
 import pytest
-from pr_flow_testlib import gh_calls, git, popen, run
+from pr_flow_testlib import SCRIPT, gh_calls, git, popen, run
 from test_teardown import alive
 from test_watch import LIMIT, check, commit, job, last, opened, pr, status
 
@@ -208,9 +209,25 @@ def test_the_listener_never_outlives_the_watch(repo, end):
     elif end != "timeout":
         (wt / ".gh-events.view").write_text(json.dumps(GREEN if end == "verdict" else {"__fail__": "HTTP 502"}))
     out, err = p.communicate(timeout=60)
+    late = time.monotonic() + 5
+    while alive(pid) and time.monotonic() < late:   # a killed one is there until the system has cleared it away
+        time.sleep(0.01)
     assert not alive(pid), out + err
-    want = {"verdict": 0, "timeout": 14, "error": 2, signal.SIGTERM: 143, signal.SIGHUP: 129}.get(end)
-    assert p.returncode == want or end == signal.SIGINT, out + err
+    want = {"verdict": 0, "timeout": 14, "error": 2}
+    assert p.returncode == (want[end] if end in want else -end), out + err
+
+
+IN_A_DEL = """import runpy, signal, sys
+class Gone:
+    def __del__(self): signal.raise_signal(int(sys.argv[2]))
+with runpy.run_path(sys.argv[1])["Events"](reviews=False): Gone()
+print("it goes on")"""
+
+
+@pytest.mark.parametrize("end", [signal.SIGTERM, signal.SIGHUP, signal.SIGINT])
+def test_a_signal_ends_the_watch_also_where_python_drops_an_exception(end):
+    r = subprocess.run([sys.executable, "-c", IN_A_DEL, str(SCRIPT), str(int(end))], capture_output=True, text=True, timeout=30)
+    assert (r.returncode, r.stdout) == (-end, ""), r.stderr
 
 
 def test_a_killed_watch_leaves_a_listener_with_an_end(repo):

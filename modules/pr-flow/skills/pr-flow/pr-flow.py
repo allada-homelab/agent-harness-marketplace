@@ -2193,18 +2193,28 @@ class Events:
         self.types = ",".join(f"com.github.pull_request.{kind}.v1" for kind in kinds)
 
     def __enter__(self):
-        # By default these end this process at once and leave the child running.
-        self.signals = [s for s in (signal.SIGTERM, signal.SIGHUP) if signal.getsignal(s) == signal.SIG_DFL]
+        # By default SIGTERM and SIGHUP end this process at once and leave the child running.
+        self.signals = {s: was for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+                        if (was := signal.getsignal(s)) in (signal.SIG_DFL, signal.default_int_handler)}
         for s in self.signals:
-            signal.signal(s, lambda signum, _: sys.exit(128 + signum))
+            signal.signal(s, self.end)
         return self
+
+    def end(self, signum, _):
+        """Ends this process on the spot. An exception could get lost, in a `__del__`, and the watch would go on and merge;
+        or leave a lock of `subprocess` taken, and the watch would wait for it for ever."""
+        if self.child:
+            self.child.kill()
+        signal.signal(signum, signal.SIG_DFL)
+        signal.raise_signal(signum)
+        os._exit(128 + signum)   # the first process of a container does not end by a signal
 
     def stop(self, *_):
         if self.child:
             self.child.kill()
             self.child.wait()
-        for s in self.signals:
-            signal.signal(s, signal.SIG_DFL)
+        for s, was in self.signals.items():
+            signal.signal(s, was)
 
     __exit__ = stop
 
@@ -2319,7 +2329,7 @@ def watch(a, events):
             except (Fail, subprocess.TimeoutExpired) as e:
                 warn(f"could not rerun {run}: {e}")
                 return False
-        print(f"reran {', '.join(str(check_name(c)) for c in failed)} once: a GitHub {'/'.join(sorted(kinds))} failed it, not the change")
+        print(f"reran {', '.join(str(check_name(c)) for c in failed)} once: a GitHub {'/'.join(sorted(kinds))} failed it, not the change", flush=True)
         fail_since = None
         return True
 
@@ -2434,7 +2444,7 @@ def watch(a, events):
                 and deploys_on_merge(cwd, base, pr.get("headRefOid")) is None)))
             if readied:
                 gh("pr", "ready", pr.get("url") or str(pr["number"]), cwd=cwd)
-                print(f"marked draft PR {pr.get('url', '')} ready for review: its merge is authorized")
+                print(f"marked draft PR {pr.get('url', '')} ready for review: its merge is authorized", flush=True)
             def judge(checks_settled=False):
                 nonlocal seen_runs
                 seen_runs = []
