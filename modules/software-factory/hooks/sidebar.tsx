@@ -246,7 +246,7 @@ export const register: Register = on => {
             </Box>
             {data.focus.map((r, i) => line('focus', r, { color: 'warning', hotkey: digit(i), wrap: true }))}
           </Box>
-          {part('sets', data.sets, `SETS (${data.sets.length})`, 'started with one yes', {}, () => ({ wrap: true }))}
+          {part('sets', data.sets, `SETS (${data.sets.length})`, 'started with one ask', {}, () => ({ wrap: true }))}
           {part('yours', data.yours, `YOUR TASKS (${data.yours.length})`, 'work you carry')}
           {part('stalled', data.stalled, `STALLED (${data.stalled.length})`, "an agent's turn, and none is on it",
             { color: 'error' }, (_, i) => ({ color: 'error', hotkey: digit(n + i) }))}

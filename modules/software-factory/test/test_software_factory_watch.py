@@ -483,7 +483,7 @@ def test_a_look_that_missed_one_repeats_no_start(missing):
 
 def test_a_set_does_not_end_in_the_look_that_missed_one(missing):
     """Its item is done, but this pull request of it is still to land."""
-    missing.asked.write({"at": NOW, "name": "notes", "said": "go on", "land": True, "items": {"EX-12": {}}})
+    missing.asked.write({"at": NOW, "name": "notes", "said": "go on", "land": "yes", "items": {"EX-12": {}}})
     missing.gone = {f"{HELLO}/8": missing.pr(8, body="Fixes EX-12")}
     missing.items.done("EX-12")
     assert missing.look("--once") == ["nothing new (1 open PRs)"] and missing.asked.live()
@@ -821,7 +821,7 @@ def test_at_night_only_what_cannot_wait_wakes(night):
 def busy(night):
     """The same night, in which a set of EX-1 and EX-2 goes on. hello#8 is EX-1's."""
     night.listed(EX_1={"title": "Say hello", "done": False}, EX_2={"title": "Say more", "done": False})
-    night.asked.write({"at": NOW, "name": "notes", "land": True, "items": {"EX-1": {}, "EX-2": {}}})
+    night.asked.write({"at": NOW, "name": "notes", "said": "go", "land": "yes", "items": {"EX-1": {}, "EX-2": {}}})
     night.open[1] = night.pr(8, body="Part of EX-1", **DRAFT)
     night.look()
     night.awake.clear()

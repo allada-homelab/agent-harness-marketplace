@@ -14,7 +14,7 @@ OWN = {
     "board": ("board", (), "every item of yours with its pull requests, and whose turn each one is"),
     "needs": ("needs", (), "what waits on you now, numbered"),
     "words": ("words", (), "what to know before a step of the work"),
-    "set": ("asked", (), "several items that the user starts with one yes, and how far they are"),
+    "set": ("asked", (), "several items that the user starts with one ask, and how far they are"),
     "start": ("workers", ("start",), "start a worker for an item"),
     "tell": ("workers", ("tell",), "give a worker its next instruction"),
     "report": ("workers", ("report",), "what a worker said last"),

@@ -94,7 +94,7 @@ NOT_THIS = "A landing that runs already goes on; `software-factory pause all` st
 
 def test_a_set_is_paused_and_cleared_by_its_name_which_means_what_is_left_of_it(desk, load):
     desk.store.save(desk.store.ITEMS(), {**desk.store.load(desk.store.ITEMS()), "done": ["EX-3"]})
-    load("asked").write({"at": 0, "name": "the notes", "land": False, "items": {"EX-1": {}, "EX-2": {}, "EX-3": {}}})
+    load("asked").write({"at": 0, "name": "the notes", "said": "go", "land": "", "items": {"EX-1": {}, "EX-2": {}, "EX-3": {}}})
     desk.run("the notes", "--days", "2")
     assert list(desk.saved()) == ["EX-1", "EX-2"]
     desk.run("the notes", "--clear")

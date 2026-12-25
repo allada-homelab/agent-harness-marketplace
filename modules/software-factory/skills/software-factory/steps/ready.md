@@ -1,6 +1,6 @@
 # ready: show a finished draft, and ask for the approval
 
-**Of a set that they told to "build and land":** do 1 to 3 without the mark `asks`, and in place of 4 what `land` says
+**Of a set that they let land:** do 1 to 3 without the mark `asks`, and in place of 4 what `land` says
 under "What lands without asking". What does not land so stands in their list by itself.
 
 When its checks are green, those of `must_run` among them, or only those of `person_checks` are left:
