@@ -10,7 +10,7 @@ export type Fold = { id: 'low' | 'paused'; label: string; rows: Row[] }
 // What `software-factory sidebar` prints. `links`: the address of every item and pull request that a row
 // names, under its name as the row writes it.
 export type Board = {
-  ready: Row[]; focus: Row[]; yours: Row[]; stalled: Row[]; next: Row[]; agents: Row[]; waiting: Row[]; folds: Fold[]
+  sets: Row[]; ready: Row[]; focus: Row[]; yours: Row[]; stalled: Row[]; next: Row[]; agents: Row[]; waiting: Row[]; folds: Fold[]
   links: Record<string, string>; tagsNote?: string
   reviews?: Row[]; reviewsNote?: string
   coming: Row[]; pulse: { text: string; warn?: boolean }[]

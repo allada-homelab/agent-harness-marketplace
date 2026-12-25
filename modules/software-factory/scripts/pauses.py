@@ -9,6 +9,7 @@ import argparse
 import time
 from datetime import datetime
 
+import asked
 import items
 import names
 import ship
@@ -29,11 +30,12 @@ def ends(until):
 
 
 def named(words, pauses):
-    """The items and PRs that the user's words name, as the lists write them."""
+    """The items and PRs that the user's words name, as the lists write them. A set (asked.py) names its items."""
     repos = {names.PULL.match(pr["url"])[1] for pr in store.load(store.WATCH()).values()}
     # Also what is paused: a pause must still end when its item is on no list any more.
     known = {**items.known(), **pauses}
-    found = {word: names.find(word, known, repos) for word in words}
+    sets = {one["name"]: asked.left(one, items.known()) for one in asked.live()}
+    found = {word: sets.get(word) or names.find(word, known, repos) for word in words}
     for word, its in found.items():
         if not its:
             raise ship.Fail(f"{word!r} is no item on your lists, and no pull request, which is written like hello#7")
@@ -47,7 +49,8 @@ def day(text):
 def main(argv):
     p = argparse.ArgumentParser(prog="software-factory pause", description=(
         "Puts items and pull requests aside until a date, at most 90 days ahead, and prints every pause there is."))
-    p.add_argument("names", nargs="*", metavar="name", help="such as EX-12 or hello#7; without one it only prints")
+    p.add_argument("names", nargs="*", metavar="name", help="such as EX-12, hello#7 or the name of a set; without one "
+                                                              "it only prints")
     how = p.add_mutually_exclusive_group()
     how.add_argument("--days", type=float, metavar="N", help="pause for so many days")
     how.add_argument("--until", type=day, metavar="YYYY-MM-DD", help="pause until that day begins")

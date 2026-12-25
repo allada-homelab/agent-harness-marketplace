@@ -85,7 +85,7 @@ def merged_today(prs, repos, now):
 
 def others(view, merged):
     """[(heading, rows)] of the user's open work that does not wait for them, and what merged today."""
-    return [("Moving", [*view["agents"], *view["stalled"]]), ("Waiting on others", view["waiting"]),
+    return [("Sets", view["sets"]), ("Moving", [*view["agents"], *view["stalled"]]), ("Waiting on others", view["waiting"]),
             ("In your hands", view["yours"]),
             ("Not started", [r for r in view["next"] if not r["what"].startswith("your turn: ")]),   # in `later` too
             ("Set aside", [sidebar.row(what=NOTE.sub("", fold["label"])) for fold in view["folds"]]),

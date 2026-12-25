@@ -8,7 +8,7 @@ const PANE = 'software-factory'
 const COMMAND = 'software-factory-sidebar'
 const TITLE = 'Software factory'
 // Change the tag when Board's fields change: it declines what an earlier version stored.
-const board = atom({ plugin: 'software-factory', key: 'board' } as const, null, { shape: 'board-1' })
+const board = atom({ plugin: 'software-factory', key: 'board' } as const, null, { shape: 'board-2' })
 const isOpen = atom({ plugin: 'software-factory', key: 'isSidebarOpen' } as const, false)
 // Rows and folds the person opened, so a refresh keeps them.
 const toggled = atom({ plugin: 'software-factory', key: 'toggled' } as const, [] as string[])
@@ -256,6 +256,7 @@ export const register: Register = on => {
             </Box>
             {data.focus.map((r, i) => line('focus', r, { color: 'warning', hotkey: digit(i), wrap: true }))}
           </Box>
+          {part('sets', data.sets, `SETS (${data.sets.length})`, 'started with one yes', {}, () => ({ wrap: true }))}
           {part('yours', data.yours, `YOUR TASKS (${data.yours.length})`, 'work you carry')}
           {part('stalled', data.stalled, `STALLED (${data.stalled.length})`, "an agent's turn, and none is on it",
             { color: 'error' }, (_, i) => ({ color: 'error', hotkey: digit(n + i) }))}

@@ -61,7 +61,8 @@ def needs(load, world, monkeypatch, capsys):
         "hello#4": pull(4, "web: still being built", draft=True, action="still running: test")})
     os.utime(store.WATCH(), (world.now, world.now))
     store.USER().write_text(USER)
-    view = {name: [] for name in ("ready", "focus", "later", "yours", "stalled", "agents", "waiting", "next", "folds")}
+    view = {name: [] for name in ("ready", "focus", "later", "yours", "stalled", "agents", "waiting", "next", "folds",
+                                  "sets")}
     links = {f"hello#{n}": link(n) for n in range(1, 5)}
 
     def github(number, repo="octocat/hello"):
@@ -196,12 +197,12 @@ def test_a_draft_that_is_still_being_built_has_no_proof_and_a_ready_one_has(need
 def test_all_open_work_stands_above_the_list_by_its_state(needs):
     row = needs.row
     one = [row(key="EX-9", what="x")]
-    needs.shows(focus=one, agents=one, stalled=one, waiting=one, yours=one,
+    needs.shows(focus=one, agents=one, stalled=one, waiting=one, yours=one, sets=[row(key="notes", what="1 of 3 done")],
                 next=[*one, row(key="EX-7", what="your turn: pick the fix")],
                 folds=[{"id": "low", "label": "tidy the notes (2026-12-01) (low)", "rows": one}])
     out = needs.run("--all")[0]
     assert [text for text in out if text.startswith("#")] == [
-        "### Moving (2)", "### Waiting on others (1)", "### In your hands (1)", "### Not started (1)",
+        "### Sets (1)", "### Moving (2)", "### Waiting on others (1)", "### In your hands (1)", "### Not started (1)",
         "### Set aside (1)", "### Needs you now (1)"]
     assert "- tidy the notes (low)" in out
     assert [text for text in needs.run()[0] if text.startswith("#")] == ["### Needs you now (1)"]

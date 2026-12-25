@@ -36,6 +36,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
+import asked
 import items
 import my_prs
 import names
@@ -122,9 +123,11 @@ def begin(mine, readers, fresh):
 
 def typed(known, keys, now):
     """The names that the lines of user.md are about, also those that only look like a key: whether they are items, a
-    reader has to say. What a line merely mentions ("as EX-12 did") is not asked about."""
+    reader has to say. The items of a set (asked.py) are named by the user too. What a line merely mentions ("as EX-12
+    did") is not asked about."""
     text = store.user()
     known = {**dict.fromkeys(names.candidates(text, keys), {}), **known}
+    yield from (key for one in asked.live() for key in one["items"])
     for one in sidebar.focus_order(text, known):
         yield from (*one["refs"], one["after"])
     for heading in ("Waiting on you", "Waiting on others"):

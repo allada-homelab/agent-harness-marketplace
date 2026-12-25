@@ -22,8 +22,11 @@
 - `stalled`: an agent owes the PR's next step, or held the item at an agent's stage, and nobody has been on it for
   STALL_AFTER; each with a prompt. Not on their `[hold]`: that stays in `next`.
 - `start`: {"build": rows, "groom": rows}, the workers to start now. Each free place (`Target <kind> agents: <n>` less
-  the items claimed at that stage) takes the next row of the Focus order that `may_start`. Empty in quiet mode
-  (quiet.py): workers that run finish, no new one starts.
+  the items claimed at that stage) takes the next row that `may_start`: first those of a set (asked.py), which the user
+  started with a yes, so also in quiet mode (quiet.py) and, without a target, up to MOST; then those of the Focus
+  order, in the day only. Workers that run finish.
+- `sets`: one row for each set that goes on: how many of its items are done, at work, waiting or the user's. `items` has
+  them one by one, {key, title, url, how, what, by}. Of these, `next` shows only what stands in the Focus order too.
 - `next`: the rest of the Focus order, in order: what nobody holds and what waits for the user's go (`[hold]`). Due
   within DUE_SOON days sets `warn`. Then the items that items.py suggests, tagged `suggested`, until the user confirms
   them.
@@ -64,6 +67,7 @@ import time
 from datetime import date, datetime, timedelta
 from glob import glob
 
+import asked
 import facts
 import items
 import live
@@ -81,6 +85,7 @@ STAGES = {1: "grooming", 2: "waiting on your pick", 3: "building", 4: "testing",
 DOING = {"checking": "checking worker result"}                # the words of a claim that has no stage number
 WORKER_STAGES = {"build": 3, "groom": 1}                      # the claims that count toward the user's targets
 START_TAGS = {"build": ["ready"], "groom": ["not groomed"]}   # the rows that each kind of worker starts on
+MOST = 5                    # workers at once for what the user asked for, where they gave no target
 SHIP = ("merge", "before_merge", "person_checks")             # my_prs.Action's steps with only the user's own left
 FOCUS = 3                   # asks in `focus` before those in the user's order move to their line in `next`
 DUE_SOON = 2                # days
@@ -256,6 +261,16 @@ def focus_order(text, known, repos=()):
                       "hold": "hold" in tags or bool(wrong), "you": "you" in tags, "low": line.startswith("low:"),
                       "wrong": f'"{line}": {"; ".join(wrong)}' if wrong else ""})
     return found
+
+
+def with_sets(order, sets, known):
+    """The Focus order, and below it a line for each item of these sets that has none there. What the user put last is
+    not last any more once they started it with a set."""
+    of_sets = dict.fromkeys(key for one in sets for key in one["items"])
+    there = {ref for one in order for ref in one["refs"]}
+    return [*({**one, "low": one["low"] and of_sets.keys().isdisjoint(one["refs"])} for one in order),
+            *({"refs": [key], "title": known[key]["title"], "due": "", "planned": "", "after": "", "hold": False,
+               "you": False, "low": False, "wrong": ""} for key in of_sets if known.get(key) and key not in there)]
 
 
 def span(when):
@@ -451,8 +466,9 @@ def reviews(prs, now, repos):
 
 # The board
 
-def current(now, state=None):
-    """What `software-factory sidebar` prints. `state`: one of items.py that is not saved yet."""
+def current(now, state=None, also=()):
+    """What `software-factory sidebar` prints. `state`: one of items.py that is not saved yet. `also`: sets that the
+    user has not started yet, to see what would happen."""
     text, every, mine = store.user(), items.known(state), settings.load()
     state = state or items.load(now)
     tickets, finished = (state["tickets"], state["done"]) if state else ({}, [])
@@ -465,7 +481,10 @@ def current(now, state=None):
     where = {*repos, *(repo for repo, _ in links), *(repo for repo in mine.patterns() if "*" not in repo)}
     paused_all = store.load(store.PAUSES())
     active = pauses.active(paused_all, now)
-    order = focus_order(text, known, repos)
+    sets = [*asked.live(), *also]
+    set_of = {key: one["name"] for one in sets for key in one["items"]}
+    own = focus_order(text, known, repos)
+    order = with_sets(own, sets, known)   # from len(own) on they have no line of their own in `next`
     ready, asks, stalled, agents, waiting = [], [], [], [], []   # asks: (rank, order index or None, row)
     folds = {"low": [], "paused": []}
     words_of = {}                        # order index: [what its line in `next` says]
@@ -584,11 +603,11 @@ def current(now, state=None):
                     or any(set(on) & set(refs) and set(named) - set(on) - set(refs) for on, _, named in on_others))
 
     # What waits on the user wins: their line goes to `focus`, and an agent's claim on the same item draws no other row.
-    asked = set()
+    waited_for = set()
     for refs, line, owed in on_user:
         if not set(refs) & covered:
             ask({**line, "title": title(i := place(refs)) or line["title"]}, i, owed)
-            asked.update(refs)
+            waited_for.update(refs)
 
     # What another session says it does claims the first item or PR it names, or the PR on its branch, unless a live
     # claim holds that; one that names neither is a row of its own.
@@ -648,7 +667,7 @@ def current(now, state=None):
 
     for key, claim in sorted(held.items()):
         # A PR's claim drew with its PR above; one on a PR that is not open draws nothing, but a session's.
-        if key in active or key in pr_of or key in asked or key in prs or claim["kind"] == "pr":
+        if key in active or key in pr_of or key in waited_for or key in prs or claim["kind"] == "pr":
             continue
         i = place([key])
         line = row(key=key, title=claim["title"] or title(i), url=address(key) if is_pull(key) else "")
@@ -679,7 +698,7 @@ def current(now, state=None):
     def drawn_next(i, key):
         """Whether an ask's item has a line in `next` that shows it: in the order, not low, in no other part, and for a
         PR's ask, keyed by that PR."""
-        return (i is not None and not order[i]["low"] and i not in placed
+        return (i is not None and i < len(own) and not order[i]["low"] and i not in placed
                 and (not is_pull(key) or key == item_key(order[i])))
 
     # Past FOCUS, an ask that its line in `next` shows moves there; any other stays, so none is hidden.
@@ -832,21 +851,52 @@ def current(now, state=None):
             focus.append(row(what=" · ".join(["nothing can start", *theirs])))
 
     taken = {name for name, claim in held.items() if claim["alive"]} | {line["key"] for line in later}
+    taken |= {key for pr in prs.values() for key in pr["tickets"]}   # also of a PR that is paused
+
+    def unread_of(rec):
+        """The lines of the settings that can't be read and may be about the repo of this record."""
+        return settings.about(rec["repo"], unread) if rec["repo"] else unread
 
     def may_start(r, kind):
         """Whether a worker takes this row by itself. The row of an item that has a PR has the PR's key."""
         rec = tickets.get(r["key"])
         return bool(rec and r.get("tags") == START_TAGS[kind] and rec["state"] == "open" and rec["trusted"]
-                    and rec["mine"] is not False and r["key"] not in taken
-                    and not (settings.about(rec["repo"], unread) if rec["repo"] else unread))
+                    and rec["mine"] is not False and r["key"] not in taken and not unread_of(rec))
 
     hushed, start = quiet.since(now, quiet.last_prompt()), {}
-    for kind, stage in WORKER_STAGES.items():
-        free = 0 if hushed else max(0, agent_target(text, kind) - live_workers(held, stage))
-        start[kind] = [{"key": r["key"], "title": r["title"]} for r in upcoming if may_start(r, kind)][:free]
+    running = {kind: live_workers(held, stage) for kind, stage in WORKER_STAGES.items()}
+    for kind in WORKER_STAGES:
+        target, fit = agent_target(text, kind), [r for r in upcoming if may_start(r, kind)]
+        free = max(0, target - running[kind] if target else MOST - sum(running.values()))
+        of_sets = [{"key": r["key"], "title": r["title"], "set": set_of[r["key"]]} for r in fit if r["key"] in set_of]
+        others = [{"key": r["key"], "title": r["title"]} for r in fit if r["key"] not in set_of]
+        start[kind] = [*of_sets, *(others if target and not hushed else ())][:free]
+        running[kind] += len(start[kind])
 
-    board = {"ready": ready, "focus": focus, "later": later, "yours": yours, "stalled": stalled, "start": start,
-             "next": upcoming, "agents": agents, "waiting": waiting, "coming": times[:COMING],
+    places = {"you": [*ready, *focus, *later, *yours], "at work": [*agents, *stalled, *waiting], "waits": upcoming}
+
+    def stands(key):
+        """An item of a set: `how` it stands, `what` its row says, and `by` which open ones it waits. It is `done`,
+        `paused`, `at work` (also while its pull request waits for others), `waits` for a free place or for what has to
+        land first, or waits on `you`: only the user gets it on."""
+        rec, spot = known.get(key), pr_of.get(key, key)
+        how, r = next(((how, r) for how, rows in places.items() for r in rows if spot in r["key"].split()),
+                      ("you", row(what="on none of your lists")))
+        if how == "waits" and not r.get("blocked") and not any(may_start(r, kind) for kind in WORKER_STAGES):
+            how, r = "you", {**r, "what": "mend your settings first" if rec and unread_of(rec) else r["what"]}
+        if rec is not None and (not rec or rec["done"]):
+            how, r = "done", row()
+        elif key in active or any(key in pr["tickets"] and name in active for name, pr in prs.items()):
+            how, r = "paused", row()
+        return {"key": key, "title": (rec or {}).get("title", ""), "url": (rec or {}).get("url") or "", "how": how,
+                "what": joined(r["what"], r.get("blocked", "")), "by": blockers(key, {key})}
+
+    # Those of a set that have no line in the order show in the row of their set, but for one that is still to close.
+    shown_there = {key for one in order[len(own):] for key in one["refs"] if not known[key]["landed"]}
+    board = {"sets": [asked.row(one, [stands(key) for key in one["items"]], age(now - one["at"])) for one in sets],
+             "ready": ready, "focus": focus, "later": later, "yours": yours, "stalled": stalled, "start": start,
+             "next": [r for r in upcoming if r["key"] not in shown_there], "agents": agents, "waiting": waiting,
+             "coming": times[:COMING],
              "pulse": [*pulse(looked, text, held, mine.clones, hushed)],
              "folds": [{"id": name, "label": labels[name], "rows": rows} for name, rows in folds.items() if rows]}
     if {key for key, rec in every.items() if rec} - tickets.keys() or (not state and giving(mine, "items")):

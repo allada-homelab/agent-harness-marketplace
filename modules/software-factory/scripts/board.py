@@ -12,6 +12,7 @@ import re
 import time
 from collections import Counter
 
+import asked
 import facts
 import items
 import my_prs
@@ -155,6 +156,7 @@ def text(now):
     mistakes = [f"- {m.text}" for m in (*setup.mistakes, *facts.mistakes(setup), *parts.wrong(setup))]
     blocks = ["\n".join(["Mistakes in your settings:", *mistakes])] if mistakes else []
     blocks += [*not_fresh(readers, now), *filter(None, [nobody_knows])]
+    blocks += [f"Set {one['key']}: {one['what']}" for one in (sidebar.current(now)["sets"] if asked.live() else ())]
     head = ("Item", "Status", "Priority", "Due", "PRs", "Next", "Who", "Waits for")
     for (_, title), lines in sorted(groups.items()):
         blocks += [f"## {title}", table(head, lines)]

@@ -30,6 +30,7 @@ import argparse
 import time
 from datetime import UTC, datetime
 
+import asked
 import names
 import pauses
 import settings
@@ -193,8 +194,8 @@ def write(answers, now):
     # moving; suggestions fill "next up", the user's own items first, up to NEXT_UP rows.
     view = sidebar.current(now, state)
     order = sidebar.focus_order(store.user(), known(state))
-    paused = pauses.active(store.load(store.PAUSES()), now)
-    pool, suggested, unclear = suggest(tickets, order, paused, NEXT_UP - len(view["next"]))
+    aside = pauses.active(store.load(store.PAUSES()), now) | {key for one in asked.live() for key in one["items"]}
+    pool, suggested, unclear = suggest(tickets, order, aside, NEXT_UP - len(view["next"]))
     state.update(pool=pool, suggested=suggested, unclear=unclear)
     lull = not (view["ready"] or view["focus"] or view["agents"])
     state["lull_since"] = (state["lull_since"] or iso(now)) if lull else None
@@ -204,7 +205,7 @@ def write(answers, now):
     lulled = lull and now - epoch(state["lull_since"]) >= LULL
     last = state["groom_prompt"]
     if (groomed < GROOMED_MIN or lulled) and not (last and now - epoch(last["at"]) < PROMPT_EVERY):
-        bare = sum(1 for key, t in up_now(tickets).items() if not t["groomed"] and key not in paused)
+        bare = sum(1 for key, t in up_now(tickets).items() if not t["groomed"] and key not in aside)
         state["groom_prompt"] = {"at": iso(now), "not_groomed": bare, "shown_until": iso(now + PROMPT_SHOWN)}
     store.save(store.ITEMS(), state)
     return state

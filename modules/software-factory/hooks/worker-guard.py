@@ -35,6 +35,7 @@ ISSUE = "A worker never writes to a tracker. The main session does. `gh issue li
 PUSH = "A worker never pushes to the default branch, only to a branch of its own."
 SESSION = ("A worker never starts, wakes or stops another Claude session: that one would run without the rules that "
            "hold here. An agent of your own is fine.")
+SET = "A worker never starts or ends a set. The main session does, in the user's own words."
 TOOL = "A worker only reads with this connector, and {} is not one of the tools that only read."
 # What a call of GitHub's API is that writes to such a path, or that sends such a mutation.
 PATHS = {r"/pulls/[^/]+/merge$|/merges$": MERGE, r"/requested_reviewers$": REVIEW, r"/pulls/[^/]+/reviews": JUDGE,
@@ -163,8 +164,10 @@ def refused(line, start):
             return DRAFT
         elif name == "pr-flow" and "watch" in plain and any(w.startswith("--merge") for w in args):
             return MERGE
-        elif name == "software-factory" and plain[:1] in (["land"], ["yes"]):
+        elif name == "software-factory" and plain[:1] in (["land"], ["yes"], ["alone"]):
             return MERGE
+        elif name == "software-factory" and plain[:1] == ["set"]:
+            return SET
         elif name == "software-factory" and {"start", "tell", "rm"}.intersection([w for w in plain if w != "workers"][:1]):
             return SESSION
         elif name == "claude" and not CLAUDE_READS.intersection(args[:1]):

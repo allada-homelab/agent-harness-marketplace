@@ -253,6 +253,12 @@ def test_known_is_what_the_user_wrote_what_a_pull_request_names_and_what_was_lis
     assert desk.told("tracker")[-1]["known"] == ["EX-1", "EX-3", "EX-7"]
 
 
+def test_the_items_of_a_set_are_asked_about_though_no_list_of_the_user_has_them(desk, load):
+    load("asked").write({"at": 0, "name": "notes", "land": False, "items": ["EX-30", "EX-31"]})
+    desk.drive()
+    assert {"EX-30", "EX-31"} <= set(desk.told("tracker")[0]["known"])
+
+
 def test_what_was_listed_in_a_repo_that_is_off_the_list_now_is_not_asked_about_again(desk):
     """Unless the user or an open pull request names it."""
     desk.tickets = [[ticket("EX-3", repo="octocat/hello"), ticket("EX-4", repo="octocat/notes"),

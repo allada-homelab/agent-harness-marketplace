@@ -17,7 +17,7 @@ def desk(load, world, monkeypatch, capsys):
     time.tzset()
     pauses, items, store, ship = load("pauses"), load("items"), load("store"), load("ship")
     monkeypatch.setattr(pauses, "time", SimpleNamespace(time=lambda: world.now))
-    store.save(store.ITEMS(), {**items.BEFORE, "tickets": {"EX-1": {}, "EX-2": {}}})
+    store.save(store.ITEMS(), {**items.BEFORE, "tickets": {"EX-1": {"done": False}, "EX-2": {"done": False}}})
     store.save(store.WATCH(), {name: {"url": f"https://github.com/octocat/{name.replace('#', '/pull/')}"}
                                for name in ("hello#7", "notes#9")})
 
@@ -60,6 +60,15 @@ def test_a_pause_that_is_refused_writes_nothing(desk, argv, says):
 
 
 # --- pause, list, clear
+
+def test_a_set_is_paused_and_cleared_by_its_name_which_means_what_is_left_of_it(desk, load):
+    desk.store.save(desk.store.ITEMS(), {**desk.store.load(desk.store.ITEMS()), "done": ["EX-3"]})
+    load("asked").write({"at": 0, "name": "the notes", "land": False, "items": ["EX-1", "EX-2", "EX-3"]})
+    desk.run("the notes", "--days", "2")
+    assert list(desk.saved()) == ["EX-1", "EX-2"]
+    desk.run("the notes", "--clear")
+    assert desk.saved() == {}
+
 
 def test_several_things_are_paused_at_once_with_a_note(desk):
     lines, _ = desk.run("EX-1", "hello#7", "--days", "7", "--note", "hackathon")

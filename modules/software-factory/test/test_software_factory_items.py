@@ -293,6 +293,11 @@ def test_a_tie_at_the_cut_is_asked(factory):
     assert lists(factory.read([*MINE, *same], FOUR[:2])[0]) == ([], ["EX-41", "EX-42", "EX-43", "EX-44", "EX-45"])
 
 
+def test_what_is_in_a_set_is_not_proposed(factory, load):
+    load("asked").write({"at": 0, "name": "notes", "land": False, "items": ["EX-21"]})
+    assert factory.read(MINE + POOL, FOUR[:2])[0]["pool"] == ["EX-22", "EX-23", "EX-26"]
+
+
 def test_what_is_paused_is_not_proposed(factory, world):
     until = {"EX-21": world.now + HOUR, "EX-22": world.now - HOUR}
     factory.store.save(factory.store.PAUSES(), {key: {"until": at} for key, at in until.items()})
