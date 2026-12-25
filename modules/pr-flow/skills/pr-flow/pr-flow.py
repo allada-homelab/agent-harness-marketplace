@@ -2514,17 +2514,20 @@ def watch(a, events):
         print("merge-ready. On the user's go, merge with `pr-flow watch --merge`, not `gh pr merge`: "
               "it merges exactly this commit and tears the worktree down")
         brings_others(base)
-    if verdict == "merged" and into:
+    if verdict == "merged" and not into:
+        print(f"merged into {base}")
+    elif verdict == "merged":
         commit, there = landed(ctx.main_root, pr, into)   # another session may have removed the worktree by now
         if there:
             print(f"on {into} as {commit}")
         else:
             verdict = "not-landed"
             print(f"GitHub merged this PR into {base}, but "
-                  + (f"did not say whether {into} has it; keeping the worktree — run this again" if there is None else
-                     f"{into} does not have the commit it became ({commit[:12]}); keeping the worktree. A PR merges only once: "
-                     f"merge the branch that has it, or take its commits to a new branch and PR. If {base} was squash-merged "
-                     f"since, look on {into} for the change first: it is there under another commit"))
+                  + (f"did not say whether {into} has it" if there is None else
+                     f"{into} does not have the commit it became ({commit[:12]})") + "; keeping the worktree"
+                  + (" — run this again" if there is None or base == into else
+                     f". A PR merges only once: merge {base}, or take its commits to a new branch and PR. If {base} was "
+                     f"squash-merged since, look on {into} for the change first: it is there under another commit"))
     if verdict == "merged" and (not ctx.is_main or worktree_for_branch(ctx.main_root, ctx.branch)):
         # Ruling 1: a PR merged by someone else may not yet be an ancestor of the base in
         # this worktree — teardown failing here must never turn a merged verdict into exit 2.

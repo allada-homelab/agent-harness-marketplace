@@ -22,7 +22,7 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
 2. **Start** — `pr-flow start <slug>` from the main checkout (`<slug>` becomes
    `feat/<slug>`, and `fix-<x>`, `docs-<x>` or `chore-<x>` become `fix/<x>` and so on; `--base
    <branch>` builds off a non-default branch and is remembered for
-   `open`/`watch`/`teardown`). It prints the worktree path under
+   `open`/`watch`/`teardown`; a merge into it also needs `--into`). It prints the worktree path under
    `.claude/worktrees/` (use that printed path, never a guessed one) and
    maintains the `.agents/worktrees` symlink. To keep working on an existing
    PR's branch, run `pr-flow start --pr <number>`: the worktree starts at the
@@ -121,7 +121,9 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
      behind-the-base hint means sync as for `conflict` if branch protection
      requires up-to-date branches.
    - `merged` (0): already merged and torn down. After `--merge` the output names the
-     commit it became, which GitHub found on the branch.
+     commit it became, which GitHub found on the target branch. Without it, the output names
+     the branch the PR merged into: if that is not the repo's default one, say so, because
+     the default branch may not have the change yet.
    - `checks-failed` (10): every failed check is named (the others get 3 minutes to
      finish) with its log. For one that `also fails on <base>`, compare the two
      logs: the same failure is not this PR's, so say so instead of changing the PR. Else fix in the worktree, commit, push, watch again.

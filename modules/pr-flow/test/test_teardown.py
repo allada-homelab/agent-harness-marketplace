@@ -717,6 +717,7 @@ def test_a_merge_that_the_base_does_not_have_is_not_landed_and_keeps_the_worktre
             replay={"pr_view": [pr(state=state, checks=[check("SUCCESS")], head=head)], "merge_commit": head})
     assert r.returncode == 18 and last(r) == "pr-flow: watch not-landed https://github.com/o/r/pull/7", r.stdout + r.stderr
     assert f"main does not have the commit it became ({head[:12]})" in r.stdout and wt.exists()
+    assert "run this again" in r.stdout and "squash-merged" not in r.stdout
 
 
 def test_a_pr_that_merged_into_another_base_earlier_is_not_landed(repo):
@@ -726,9 +727,17 @@ def test_a_pr_that_merged_into_another_base_earlier_is_not_landed(repo):
     view = dict(view, state="MERGED")
     r = run("-C", str(wt), "watch", "--merge", cwd=root, replay={"pr_view": [view], "merge_commit": view["headRefOid"]})
     assert last(r).startswith("pr-flow: watch not-landed") and "merged this PR into feat/a" in r.stdout and wt.exists(), r.stdout + r.stderr
+    assert "merge feat/a, or take its commits to a new branch" in r.stdout and "run this again" not in r.stdout
     r = run("-C", str(wt), "watch", "--merge", "--into", "feat/a", cwd=root,
             replay={"pr_view": [view], "merge_commit": view["headRefOid"]})
     assert last(r).startswith("pr-flow: watch merged") and not wt.exists(), r.stdout + r.stderr
+
+
+def test_a_plain_watch_names_the_branch_that_a_pr_merged_into(repo):
+    root, _ = repo
+    wt, view = stacked_pr(repo)
+    r = run("-C", str(wt), "watch", cwd=root, replay={"pr_view": [dict(view, state="MERGED")]})
+    assert last(r).startswith("pr-flow: watch merged") and "merged into feat/a" in r.stdout and not wt.exists(), r.stdout + r.stderr
 
 
 def test_a_landed_merge_names_its_commit(repo):
