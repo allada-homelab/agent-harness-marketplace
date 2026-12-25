@@ -63,7 +63,7 @@ def needs(load, world, monkeypatch, capsys):
     os.utime(store.WATCH(), (world.now, world.now))
     store.USER().write_text(USER)
     view = {name: [] for name in ("ready", "focus", "later", "yours", "stalled", "agents", "waiting", "next", "folds",
-                                  "sets")}
+                                  "sets")} | {"paused": ""}
     links = {f"hello#{n}": link(n) for n in range(1, 5)}
 
     def github(number, repo="octocat/hello"):
@@ -122,6 +122,11 @@ def test_nothing_waits(needs):
     needs.shows()
     needs.store.USER().unlink()
     assert needs.run("--all") == (["### Needs you now: nothing"], [])
+
+
+def test_its_first_line_says_that_everything_is_paused(needs):
+    needs.shows(paused="Everything is paused")
+    assert needs.run("--all")[0][:3] == ["Everything is paused", "", "### Needs you now: nothing"]
 
 
 def test_the_choices_of_an_ask_stand_behind_it(needs):

@@ -25,7 +25,7 @@ OWN = {
     "live": ("live", (), "which of your merged changes do not run yet"),
     "done": ("owed", (), "tick off a step after a merge, once it is done"),
     "items": ("items", (), "note what happened to an item before its tracker is read again"),
-    "pause": ("pauses", (), "put items and pull requests aside until a date"),
+    "pause": ("pauses", (), "put items and pull requests aside until a date, or stop everything with `pause all`"),
     "reviews": ("review_queue", (), "the pull requests of others that wait for your review"),
     "watch": ("watch", (), "wait until something may need a step, and say what"),
     "sidebar": ("sidebar", (), "the same work as JSON, for the pane"),
@@ -54,13 +54,17 @@ def show(a):
 
 
 def yes(a):
+    import pauses
     import yes as answer
+    pauses.refuse()
     print(answer.text(answer.read(a.what, a.but, a.deploy, a.said, time.time(), a.answered, a.then)))
 
 
 def land(a):
     import alone
     import land as lander
+    import pauses
+    pauses.refuse()
     alone.still(a.number)
     for end in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         if signal.getsignal(end) != signal.SIG_IGN:   # as `nohup` sets it

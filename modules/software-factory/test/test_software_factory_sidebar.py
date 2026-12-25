@@ -382,7 +382,8 @@ def test_no_files_at_all_is_only_the_watchers_row(board):
     board.store.WATCH().unlink()
     watcher = {"key": "PR watcher", "title": "", "what": "has not run: no PR rows", "why": "", "age": "", "url": ""}
     assert board() == {
-        "ready": [], "focus": [watcher], "later": [], "yours": [], "stalled": [], "start": {"build": [], "groom": []},
+        "paused": "", "ready": [], "focus": [watcher], "later": [], "yours": [], "stalled": [],
+        "start": {"build": [], "groom": []},
         "next": [], "agents": [], "waiting": [], "coming": [], "folds": [], "links": {}, "sets": [],
         "pulse": [{"text": "watcher ?"}, {"text": "workers 0 build/0"}, {"text": "0 groom/0"}]}
 
@@ -1392,6 +1393,19 @@ def test_nor_while_twelve_finished_pull_requests_wait_for_a_yes(places):
 def test_without_a_target_nothing_would_start_so_no_line_says_that_it_waits(board):
     board.prs(**{f"hello_{n}": pr(n, say=FINISHED) for n in range(1, 13)})
     assert not [line for line in board()["pulse"] if "no starts" in line["text"]]
+
+
+def test_while_everything_is_paused_nothing_starts_and_no_step_is_owed(places):
+    places.set("notes", "EX-17")
+    places.prs(hello_7=pr(7, since=HOUR))
+    before = places()
+    assert starts(before)["build"] and keys(before["stalled"]) == ["hello#7"]
+    places.store.save(places.store.PAUSES(), {"all": {"set": NOW}})
+    out = places()
+    assert out["paused"] == "Everything is paused since 12-24 15:43, until `software-factory pause all --end`"
+    assert starts(out) == {"build": [], "groom": []} and out["stalled"] == []
+    assert of(get(out["agents"], "hello#7"), "what", "prompt", "meta") == (
+        "paused · red: lint", None, None)
 
 
 # ---- a set: several items that the user started with one yes

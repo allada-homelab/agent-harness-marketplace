@@ -239,6 +239,12 @@ def test_a_pause_makes_it_nobodys_turn_until_it_ends(board, node):
                          "alone; 1 PRs without an item")
 
 
+def test_its_first_line_says_that_everything_is_paused(board):
+    lines = board.draw({"EX-1": item(picked=True)}, pauses={"all": {"set": board.now}})
+    assert lines[0] == "Everything is paused since 12-24 15:43, until `software-factory pause all --end`"
+    assert cells(lines, "EX-1")
+
+
 def test_a_set_that_goes_on_stands_above_the_table_in_one_line(board, load):
     load("asked").write({"at": board.now, "name": "notes", "said": "go", "land": False, "items": ["EX-1", "EX-2"],
                          "about": {}})

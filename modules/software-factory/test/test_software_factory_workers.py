@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 GUARD = Path(__file__).resolve().parent.parent / "hooks" / "worker-guard.py"
+PAUSE = GUARD.parent.parent / "bin" / "software-factory"
 CLAUDE = """#!{python}
 import json, os, subprocess, sys
 from pathlib import Path
@@ -24,7 +25,10 @@ if args[0] == "agents":
     print(json.dumps(rows))
 elif args[0] == "--bg": print("hm" if (here / "odd").exists() else f"backgrounded · new1 · {args[2]}")
 elif args[0] == "stop":
+    if (here / "stuck").exists(): sys.exit("no answer")
     for row in filter(its, rows):
+        if row["state"] == "working": row["state"] = "stopped"
+        row.pop("status", None)
         if pid := row.pop("pid", None):
             subprocess.Popen(["sh", "-c", f"exec >/dev/null 2>&1; sleep 0.5; kill {pid}"])
     keep(rows)
@@ -333,6 +337,129 @@ def test_a_turn_that_a_usage_limit_broke_off_has_stopped_and_is_due_when_the_lim
     assert [*desk.due()] == ["EX-12-id stopped (Overloaded) u4"]
     desk.wrote("EX-12", "u5", "")   # it went on, with a call that says nothing
     assert [*desk.due()] == ["EX-12-id returned u5"]
+
+
+# ---- all of them, for `software-factory pause all`
+
+@pytest.fixture
+def leaves(desk):
+    """`leaves("cd here && sleep 300")`: runs this, and gives the id of a process that it leaves behind. Nobody here is
+    its parent, so once it has ended it is gone. What still runs in the end is ended."""
+    left = []
+
+    def run(command):
+        """`command` starts one in the background."""
+        its = subprocess.run(["sh", "-c", f"{command} >/dev/null 2>&1 & echo $!"], capture_output=True, text=True)
+        left.append(int(its.stdout))
+        return left[-1]
+    yield run
+    for pid in left:
+        subprocess.run(["kill", str(pid)], capture_output=True)
+
+
+@pytest.fixture
+def stop_all(desk, load):
+    """What it says; whether all went well."""
+    return lambda: [*map(tuple, load("workers").stop_all())]
+
+
+def child(pid):
+    """The process that this one has started, once it has."""
+    while not (found := subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True).stdout.split()):
+        time.sleep(0.02)
+    return int(found[0])
+
+
+def runs(pid):
+    return subprocess.run(["kill", "-0", str(pid)], capture_output=True).returncode == 0
+
+
+def test_a_worker_in_the_middle_of_its_work_is_stopped_with_what_it_left_running(desk, leaves, stop_all):
+    """`claude stop` ends the worker's own process only: the `sleep` that this one started runs on."""
+    its = leaves("sh -c 'sleep 301 & wait'")
+    command = child(its)
+    desk.rows({**desk.row(state="working", status="busy"), "pid": its})
+    assert stop_all() == [(True, "stopped: worker EX-12, and what it left running: sleep 301")]
+    assert not runs(its) and not runs(command)
+    assert desk.ran("stop")[1:] == ["stop", "EX-12-id"] and desk.ran("rm") is None
+    assert [*desk.due().values()] == ["worker EX-12 stopped: `software-factory tell EX-12` it to go on"]
+
+
+def test_what_was_cut_loose_is_known_by_the_worktree_that_the_worker_worked_in(desk, leaves, stop_all):
+    """The user's own command there, whose parent lives, stays, and so does one in the clone."""
+    tree = desk.world.tmp / "hello.worktrees" / "ex-12"
+    (tree / "src").mkdir(parents=True)
+    (tree / ".git").write_text(f"gitdir: {desk.clone}/.git/worktrees/ex-12\n")
+    (desk.clone / ".git").mkdir()
+    desk.wrote("EX-12", "a", "Off I go.", cwd=str(desk.clone))
+    desk.wrote("EX-12", "b", "Here now.", cwd=str(tree / "src"))
+    loose, in_clone = leaves(f"cd '{tree}/src' && exec sleep 302"), leaves(f"cd '{desk.clone}' && exec sleep 303")
+    users = subprocess.Popen(["sleep", "304"], cwd=tree)
+    desk.rows(desk.row(state="working", status="busy", pid=True))
+    try:
+        assert stop_all() == [(True, "stopped: worker EX-12, and what it left running: sleep 302")]
+        assert (runs(loose), runs(in_clone), users.poll()) == (False, True, None)
+    finally:
+        users.kill()
+        users.wait()
+
+
+def test_an_app_that_has_the_worktree_open_stays(desk, leaves, load):
+    tree, app = desk.world.tmp / "tree", desk.world.tmp / "Editor.app" / "Contents" / "editor"
+    tree.mkdir()
+    (tree / ".git").write_text(f"gitdir: {desk.clone}/.git/worktrees/tree\n")
+    app.parent.mkdir(parents=True)
+    app.write_text("while :; do sleep 0.1; done\n")
+    desk.wrote("EX-12", "a", "Here now.", cwd=str(tree))
+    leaves(f"cd '{tree}' && exec sh '{app}'")
+    assert load("workers").detached(desk.row(), load("tools").processes()) == []
+
+
+def test_said_inside_a_worker_it_does_not_end_itself(desk, leaves):
+    """The user has opened the worker with `claude attach`, and runs the command there."""
+    go, out = desk.world.tmp / "go", desk.world.tmp / "said"
+    its = leaves(f"sh -c 'until [ -e {go} ]; do sleep 0.05; done; "
+                 f"{sys.executable} {PAUSE} pause all >{out}; sleep 305'")
+    desk.rows({**desk.row(state="working", status="busy"), "pid": its})
+    go.touch()
+    ends = time.monotonic() + 20
+    while "stopped: worker EX-12" not in (out.read_text() if out.exists() else ""):
+        assert time.monotonic() < ends
+        time.sleep(0.1)
+
+
+def test_one_that_does_not_go_when_it_is_asked_to_is_ended_by_force(desk, leaves, load, monkeypatch):
+    workers = load("workers")
+    monkeypatch.setattr(workers, "ended", lambda pids, seconds, really=workers.ended: really(pids, 0.5))
+    deaf = leaves("sh -c 'trap \"\" TERM; while :; do sleep 0.1; done'")
+    child(deaf)
+    assert workers.end([deaf]) and not runs(deaf)
+
+
+@pytest.mark.parametrize("more, stopped", [
+    ({"state": "working", "status": "busy"}, True),
+    ({"state": "blocked", "status": "waiting", "waitingFor": "permission prompt"}, True),
+    ({"state": "done", "status": "shell"}, True),             # its turn is over, and a command of its runs
+    ({"state": "done", "status": "idle"}, False),
+    ({"state": "done"}, False)], ids=str)
+def test_only_one_that_does_something_is_stopped(desk, stop_all, more, stopped):
+    desk.rows(desk.row(**more, **({"pid": True} if "status" in more else {})))
+    assert stop_all() == ([(True, "stopped: worker EX-12")] if stopped else [])
+    assert bool(desk.ran("stop")) == stopped
+
+
+def test_one_that_can_not_be_stopped_is_named(desk, stop_all):
+    desk.rows(desk.row(state="working", status="busy", pid=True))
+    (desk.bin / "stuck").touch()
+    assert stop_all() == [(False, 'NOT stopped: worker EX-12: `claude stop` says "no answer"')]
+
+
+def test_while_everything_is_paused_nobody_starts_and_nobody_goes_on(desk, load):
+    desk.rows(desk.row())
+    load("store").save(load("store").PAUSES(), {"all": {"set": 0}})
+    told = [desk.run("start", "EX-13", "Sing", desk.brief), desk.run("tell", "EX-12", desk.brief)]
+    assert [(code, said[:27]) for code, said in told] == [(1, "nothing starts or lands now")] * 2
+    assert desk.ran("--bg") is None and desk.ran("--resume") is None
 
 
 def test_rm_takes_it_off_the_list(desk):

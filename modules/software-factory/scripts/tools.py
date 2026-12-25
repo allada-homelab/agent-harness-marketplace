@@ -52,7 +52,7 @@ def doing_sessions(now):
                              " (SELECT 1 FROM leases l WHERE l.holder = s.id AND l.expires > ?"
                              " AND (l.resource LIKE 'ticket:%' OR l.resource LIKE 'pr:%'))", now - QUIET_AFTER, now)
             if _open(r, now)]
-    mine = _lineage() if rows else set()
+    mine = lineage() if rows else set()
     return [(r["name"], r["doing"], _places(r)) for r in rows if r["pid"] not in mine]
 
 
@@ -97,15 +97,23 @@ def _open(session, now):
     return True
 
 
-def _lineage():
+def lineage():
     """This process and those above it: the session that asks is one of them."""
-    out = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True, timeout=10).stdout
-    above = dict(tuple(map(int, line.split())) for line in out.splitlines() if line.strip())
+    every = processes()
     pid, seen = os.getpid(), set()
     while pid > 1 and pid not in seen:
         seen.add(pid)
-        pid = above.get(pid, 0)
+        pid, _ = every.get(pid, (0, ""))
     return seen
+
+
+def processes():
+    """{process: (the one that started it, its command)} for all on this computer. One whose parent has ended is a child
+    of process 1."""
+    out = subprocess.run(["ps", "-axww", "-o", "pid=,ppid=,command="], capture_output=True, text=True, errors="replace",
+                         timeout=10).stdout
+    lines = re.findall(r"^ *(\d+) +(\d+) +(.*)$", out, re.M)
+    return {int(pid): (int(parent), command) for pid, parent, command in lines}
 
 
 # The dual review. Each run has a folder `<repo>-pr7-YYYYmmdd-HHMMSS`; one that somebody renamed counts no more.

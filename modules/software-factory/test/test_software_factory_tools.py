@@ -102,7 +102,7 @@ def test_a_branch_belongs_to_the_repos_that_the_sessions_folder_is_a_clone_of(to
 
 def test_sessions_that_say_what_they_do_are_named_unless_a_claim_says_it(tools, board, world, monkeypatch):
     now, pid = world.now, os.getppid()
-    monkeypatch.setattr(tools, "_lineage", lambda: {os.getpid()})
+    monkeypatch.setattr(tools, "lineage", lambda: {os.getpid()})
     board([("here", "hello-9", os.getpid(), now, None, None, "this session"),
            ("a", "hello-3", pid, now, None, "dev", "tidying"), ("b", "hello-4", pid, now, None, None, "on EX-1"),
            ("c", "hello-5", pid, now - 3700, None, None, "long ago"), ("d", "hello-6", pid, now, now, None, "ended"),
@@ -113,7 +113,7 @@ def test_sessions_that_say_what_they_do_are_named_unless_a_claim_says_it(tools, 
 
 
 def test_the_session_that_asks_is_among_the_processes_above_this_one(tools):
-    assert {os.getpid(), os.getppid()} <= tools._lineage()
+    assert {os.getpid(), os.getppid()} <= tools.lineage()
 
 
 def test_what_switchboard_has_just_written_is_read_and_its_files_stay_as_they_are(tools, board, world):

@@ -248,6 +248,9 @@ Target groom agents: 1
 ahead; ask for one when they gave none. Items paused together share the start of their note (`search work: <why>`),
 which folds them into one row. Until then take no step on them; after it, ask whether to resume, extend or clear.
 
+"Stop everything" is `software-factory pause all`: nothing starts or lands, and running workers stop. Stop your own
+agents too. Until the user's own words end it (`--end`, and do what that prints), take no step: only show and answer.
+
 ## The board
 
 For no arguments, or a question about all their work: refresh, run `software-factory board` and show it as it is. Then

@@ -208,6 +208,15 @@ def test_with_nothing_to_land_it_says_so_and_writes_no_note(desk):
     assert not desk.yes.notes().exists()
 
 
+def test_while_everything_is_paused_nothing_may_land_whoever_says_so(desk):
+    desk.set_up(settings=RULE)
+    desk.run()
+    desk.store.save(desk.store.PAUSES(), {"all": {"set": desk.now}})
+    assert [line.partition(" since ")[0] for line in desk.run()] == ["Everything is paused"]
+    with pytest.raises(desk.ship.Fail, match="may not land"):
+        desk.alone.still(1)
+
+
 def test_it_leaves_the_list_that_the_user_was_shown_alone(desk, load):
     desk.set_up()
     desk.run()

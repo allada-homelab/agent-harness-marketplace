@@ -9,7 +9,7 @@ import ship
 from settings import fits
 
 
-def _alive(pid):
+def alive(pid):
     try:
         os.kill(pid, 0)
     except OSError:   # "not permitted" too: that number belongs to another user's program now
@@ -25,14 +25,14 @@ def sessions():
     for path in folder.glob("*.json"):   # keys lie beside them: open nothing else
         try:
             one = json.loads(path.read_text())
-            alive = _alive(one["pid"])
+            runs = alive(one["pid"])
         except FileNotFoundError:   # closed since the folder was read
             continue
         except (OSError, ValueError, KeyError) as e:
             raise ship.Fail(f"can't tell which Claude Code sessions are open: {path} can't be read ({e}). Try again; "
                             "if that doesn't help, delete that file") from e
         link = one.get("bridgeSessionId")
-        if link and alive:
+        if link and runs:
             # Besides `idle` and `busy` there are `waiting` (for the user, in the middle of its work) and `shell` (a
             # command still runs, such as one that watches a PR).
             found[link] = {"name": one.get("name") or link, "busy": one.get("status") != "idle",

@@ -21,7 +21,8 @@ For "do these eight tonight", "build the whole list", or several items that shou
 
 **They want less:** `software-factory pause <item, or the set's name> …` stops new starts and landings until a date,
 `software-factory set "<name>" --end` for good. Both leave the workers, branches and worktrees that are there. A landing
-that runs already goes on: stop its command when they mean that one too.
+that runs already goes on: stop its command when they mean that one too. "Stop everything" is `software-factory pause
+all`, which ends that and the running workers as well.
 
 **In the morning,** or whenever they ask, run `software-factory set`. For each set say in one reply what landed, what
 failed and why, what could not start, and what waits on them, with links. It ends by itself when nothing of it is left.

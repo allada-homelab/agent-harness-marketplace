@@ -173,7 +173,8 @@ def text(now):
             f"{who}{on(linked, key)}", cell(", ".join(stops))])
 
     mistakes = [f"- {m.text}" for m in (*setup.mistakes, *facts.mistakes(setup), *parts.wrong(setup))]
-    blocks = ["\n".join(["Mistakes in your settings:", *mistakes])] if mistakes else []
+    blocks = [said] if (said := pauses.everything()) else []
+    blocks += ["\n".join(["Mistakes in your settings:", *mistakes])] if mistakes else []
     blocks += [*not_fresh(readers, now), *filter(None, [nobody_knows])]
     blocks += [f"Set {one['key']}: {one['what']}" for one in (sidebar.current(now)["sets"] if asked.live() else ())]
     head = ("Item", "Status", "Priority", "Due", "PRs", "Next", "Who", "Waits for")

@@ -154,6 +154,8 @@ def main(argv):
     asks += [to_send(r) for r in view.get("reviews", ()) if r.get("drafted") or r.get("approvable")]
     if asks:   # without a number of its own, those of the last list still count
         keep(asks, mine, now)
+    if view["paused"]:
+        print(f"{view['paused']}\n")
     for heading, those in others(view, merged_today(merged, repos, now)) if everything else ():
         if those:
             show(heading, those)

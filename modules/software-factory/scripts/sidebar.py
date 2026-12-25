@@ -2,6 +2,8 @@
 (hooks/sidebar.tsx), the watcher, and the list of asks that ends a reply (needs.py). Each item and each pull request
 (PR) is one row, in the part for whoever acts next:
 
+- `paused`: that everything is, since when and how it ends (pauses.py), else "". Then nothing is `stalled` and nothing
+  is in `start`.
 - `ready`: a PR that only the user's last step keeps from landing: approved and green, or green but for a check that
   only a person can clear.
 - `focus`: what only the user can do, in their Focus order, then the rest by age: a PR's part for them, a "Waiting on
@@ -831,6 +833,10 @@ def current(now, state=None, also=(), missed=None):
             due, soon = due_words(rec["due"] or "", now)
             upcoming.append(tagged(row(key=key, title=rec["title"], what="confirm to add to your order", why=due,
                                        **({"warn": True} if soon else {})), ["suggested", *items.tags(rec)]))
+    if everything := pauses.everything():   # no agent owes a step
+        agents += [{**{k: v for k, v in r.items() if k not in ("meta", "prompt")}, "what": f"paused · {r['what']}"}
+                   for r in stalled]
+        stalled.clear()
     soonest = min((paused_all[name]["until"] for name in active), default=None)
     # One shared note names the fold by its words before any colon: "search work paused to 12-29".
     notes = {paused_all[name]["note"].partition(":")[0].strip() for name in active}
@@ -914,11 +920,11 @@ def current(now, state=None, also=(), missed=None):
         told = store.load(store.REPORTED()).get("prs") or {}
         missed = not {pr["url"] for pr in told.values()} <= {pr["url"] for pr in prs.values()}
     # An item may have a pull request by now that nobody knows of.
-    old = not watched or looked > STALE_WATCHER or missed
+    none = everything or not watched or looked > STALE_WATCHER or missed
     running = {kind: live_workers(held, stage) for kind, stage in WORKER_STAGES.items()}
     for kind in WORKER_STAGES:
         target, fit = agent_target(text, kind), [r for r in upcoming if may_start(r, kind)]
-        free = 0 if old else max(0, target - running[kind] if target else MOST - sum(running.values()))
+        free = 0 if none else max(0, target - running[kind] if target else MOST - sum(running.values()))
         of_sets = [{"key": r["key"], "title": r["title"], "set": set_of[r["key"]]} for r in fit if r["key"] in set_of]
         others = [{"key": r["key"], "title": r["title"]} for r in fit if r["key"] not in set_of]
         start[kind] = [*of_sets, *(others if target and not hushed and not full else ())][:free]
@@ -957,7 +963,8 @@ def current(now, state=None, also=(), missed=None):
 
     # Those of a set that have no line in the order show in the row of their set, but for one that is still to close.
     shown_there = {key for one in order[len(own):] for key in one["refs"] if not known[key]["landed"]}
-    board = {"sets": [asked.row(one, [stands(key) for key in one["items"]], age(now - one["at"])) for one in sets],
+    board = {"paused": everything,
+             "sets": [asked.row(one, [stands(key) for key in one["items"]], age(now - one["at"])) for one in sets],
              "ready": ready, "focus": focus, "later": later, "yours": yours, "stalled": stalled, "start": start,
              "next": [r for r in upcoming if r["key"] not in shown_there], "agents": agents, "waiting": waiting,
              "coming": times[:COMING],

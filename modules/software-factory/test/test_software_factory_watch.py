@@ -557,6 +557,30 @@ def test_a_paused_one_that_merged_is_told(desk):
     assert desk.look() == [f"hello#8 merged: Say hello {HELLO}/8"]
 
 
+def test_while_everything_is_paused_only_what_ended_and_the_users_timers_are_told(desk):
+    desk.look()
+    desk.store.save(desk.store.PAUSES(), {"all": {"set": NOW}, "EX-9": {"until": NOW - MIN, "note": ""}})
+    desk.user("## Timers\n\n- 2026-12-24T09:00Z call the dentist\n")
+    desk.says.update(start={"build": [{"key": "EX-1", "title": "Say more"}]}, workers={"w": "worker EX-2 returned"},
+                     live={"x": "live: hello#6 a fix"}, reads={"said a": "reply from hubot"})
+    desk.gone = {f"{HELLO}/8": desk.pr(8, state="MERGED")}
+    desk.open = [desk.pr(7, **RED)]
+    assert desk.look() == [f"hello#8 merged: Say hello {HELLO}/8", "timer due: 2026-12-24T09:00Z call the dentist"]
+    assert desk.look("--once") == ["nothing new (1 open PRs)"]
+
+
+def test_what_waited_for_the_end_of_that_pause_is_told_then_and_what_nobody_did_before_it_again(desk):
+    desk.look()
+    desk.says.update(start={"build": [{"key": "EX-1", "title": "Say more"}]}, workers={"w": "worker EX-2 returned"})
+    assert desk.look() == ["start build: EX-1 Say more", "worker EX-2 returned"]
+    desk.store.save(desk.store.PAUSES(), {"all": {"set": NOW}})
+    desk.open[0] = desk.pr(7, **RED)
+    assert desk.look() == []
+    desk.paused()
+    assert desk.look() == [f"hello#7 Say hello: agent: answer 1 review comment -> agent: red: test {HELLO}/7",
+                           "start build: EX-1 Say more", "worker EX-2 returned"]
+
+
 def test_a_timer_is_told_once_when_its_time_has_come(desk):
     desk.listed(EX_12={"title": "a"})
     desk.look()
@@ -807,6 +831,15 @@ def test_nothing_else_wakes_for_a_set(busy):
     assert [line.split(":")[0] for line in busy.look()] == [
         "morning", "hello#7 Say hello", "reply from hubot", "Groom the backlog", "start build",
         "approved by the user"]
+
+
+def test_the_morning_waits_for_the_end_of_a_pause_of_everything(busy):
+    busy.store.save(busy.store.PAUSES(), {"all": {"set": busy.now}})
+    busy.says["reads"] = {"said a": "reply from hubot"}
+    busy.now = at("2026-12-18T08:05")
+    assert busy.look() == []
+    busy.paused()
+    assert busy.look()[0] == "morning"
 
 
 @pytest.mark.parametrize("over", [{"paused": True}, {"done": True}], ids=str)

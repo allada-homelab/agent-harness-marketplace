@@ -46,6 +46,9 @@ changes, also when it was opened that night, a line of `## Timers`, a worker. Th
 it looks every POLL seconds, the trackers are read, and what the set needs wakes the session too, as does what may land
 without asking. All other lines still wait for the digest.
 
+**While everything is paused** (`pause all`, pauses.py) it tells only of a PR that merged or closed and of a line of
+`## Timers`. All else waits for the end of that pause, and what was said shortly before is then said once more.
+
 **One watcher at a time.** A new one replaces the one that holds store.LOCK, which prints REPLACED and ends. That file
 has its process id and, on the next line, its session's id: the trackers and chats are read in that session. A watcher
 whose session is gone ends at its next look. A session keeps the version of the plugin that it began with, so at each
@@ -436,11 +439,11 @@ def watch(argv, once, parent, same):
         every = {*gone, *after}
         unsure = missing.keys() - gone.keys()
         paused = pauses.load(items.known(), {names.PULL.match(url)[1] for url in every}, {*after, *unsure})
-        aside = pauses.active(paused, now)
+        aside, everything = pauses.active(paused, now), pauses.everything()
         pending, untold = {}, set()   # `untold`: whose change waits for the end of a pause or for the digest
         for url in sorted(every, key=in_order):
             name = name_of(url, every)
-            if url in after and aside & {name, *after[url]["tickets"]}:
+            if url in after and (everything or aside & {name, *after[url]["tickets"]}):
                 untold.add(url)
                 continue
             if what := gone.get(url) or change(before.get(url), after[url]):
@@ -451,7 +454,10 @@ def watch(argv, once, parent, same):
         fired = {i for i in fired if i in holds or i.split(" ")[0] in silent}
         due = [i for i, line in holds.items() if line and i not in fired]
         told = []
-        if quiet.digest_due(now, last, marks.get("quiet"), marks.get("digest", 0)):
+        if everything:
+            due = [i for i in due if i in clock]
+            fired = {i for i in fired if not i.startswith(("owed ", "workers "))}   # nobody may act on them now
+        elif quiet.digest_due(now, last, marks.get("quiet"), marks.get("digest", 0)):
             told, marks["digest"] = ["morning", *how_far(now)], now
         elif hushing:
             due = [i for i in due if i in clock or i.startswith("workers ") or at_work and i.startswith("owed night ")]

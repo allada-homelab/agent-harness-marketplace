@@ -100,7 +100,10 @@ def behind_a_link(paths):
 
 def landings(prs, mine, now):
     """{address: its Landing} for those of `prs`, all the open ones of the user, that may land now without another
-    question. Everything is read again each time: nothing is remembered from the last look."""
+    question; none while everything is paused. Everything is read again each time: nothing is remembered from the last
+    look."""
+    if pauses.everything():
+        return {}
     known, sessions, live = items.known(), sets.sessions(), asked.live()
     aside, every, found = pauses.set_aside(prs, now), {pr["url"]: pr for pr in prs}, {}
     for pr in prs:
@@ -161,7 +164,7 @@ def main(argv):
     prs = my_prs.search(mine)
     found = landings(prs, mine, now)
     lines = ["May land now without asking. For each, first read the user's words beside the change. What their words "
-             "leave out waits for them."] if found else ["Nothing may land now without asking."]
+             "leave out waits for them."] if found else [pauses.everything() or "Nothing may land now without asking."]
     for pr in prs:
         if one := found.get(pr["url"]):
             number = yes.note({"at": now, "session": os.environ.get("CLAUDE_CODE_SESSION_ID", ""), "said": one.said,

@@ -33,8 +33,8 @@ def rows(load, world, settings, monkeypatch):
         "facts": SimpleNamespace(of=facts_of, mistakes=lambda mine: mine.wrong_facts),
         "tools": SimpleNamespace(no_review=lambda pr, facts: pr.get("_no_review", False)),
         "parts": SimpleNamespace(wrong=lambda mine: mine.wrong_parts),
-        "pauses": SimpleNamespace(set_aside=lambda prs, now: {pr["url"]: [(pr["_aside"], "")] for pr in prs
-                                                              if "_aside" in pr}),
+        "pauses": SimpleNamespace(everything=lambda: "", set_aside=lambda prs, now: {
+            pr["url"]: [(pr["_aside"], "")] for pr in prs if "_aside" in pr}),
         "sets": SimpleNamespace(brings=lambda pr, prs: pr.get("_brings", []),
                                 at_work=lambda pr, prs, open_sessions, now: pr.get("_at_work", ""),
                                 left_alone=lambda pr, mine: pr.get("_left", False),
@@ -408,6 +408,11 @@ def test_a_mistake_in_your_own_words_or_a_part_is_named_and_holds_up_no_merge(sa
     assert saved(pr())["hello#7"]["ok"]
     assert text(pr()).startswith("Mistakes in your settings:\n- words/all/chekc.md is read at no step\n"
                                  "- parts/slack/part.toml is not there\n\n")
+
+
+def test_its_first_line_says_that_everything_is_paused(rows, text, pr, monkeypatch):
+    monkeypatch.setattr(rows.pauses, "everything", lambda: "Everything is paused")
+    assert text(pr()).startswith("Everything is paused\n\n")
 
 
 def test_a_session_gets_its_own_last_list(rows, build, pr, world, monkeypatch):

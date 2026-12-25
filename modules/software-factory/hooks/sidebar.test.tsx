@@ -21,6 +21,7 @@ const issue = (key: string) => `https://tracker.example.com/${key}`
 
 // A whole state, as `software-factory sidebar` prints it.
 const BOARD: Board = {
+  paused: '',
   sets: [row('notes clean-up', '', '3 of 9 done · 2 at work · 4 waits', { age: '6h' })],
   ready: [row('hello#90', 'CSV export', 'approved + green: merge', { url: pull(90) }),
     row('notes#31', 'remove the old theme', 'approved + green: apply, then merge', { url: pull(31, 'notes') })],
@@ -186,6 +187,22 @@ test('nothing in FOCUS says so, whatever sits in a fold', async ($, on) => {
   expect(await ui.find({ type: 'Text', text: /FOCUS · nothing for you/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /need you/ })).toBeUndefined()
   expect((await ui.find({ key: 'fold:low' }))?.text).toMatch(/▸ 1\s*docs drafts \(low\)/)
+  await ui.unmount()
+})
+
+test('while everything is paused, that is the first line of the pane', async ($, on) => {
+  const paused = 'Everything is paused since 12-24 21:04, until `software-factory pause all --end`'
+  let board: Board = { ...BOARD, paused }
+  serve(on, () => board)
+  await $.session.start(START)
+  await $.command.run(RUN)
+  let ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ type: 'Box' }))?.text?.startsWith(paused)).toBe(true)
+  await ui.unmount()
+  board = BOARD
+  await $.command.run(RUN)
+  ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /is paused/ })).toBeUndefined()
   await ui.unmount()
 })
 

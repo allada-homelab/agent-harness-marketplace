@@ -8,7 +8,7 @@ import pytest
 
 GUARD = Path(__file__).resolve().parent.parent / "hooks" / "worker-guard.py"
 HELD = {"mcp__claude_ai_Example__": ["ListIssues"]}
-SET = "never starts or ends a set"
+SET = "never starts or ends a set or a pause"
 MERGE, READY, ISSUE = "never merges", "out of draft", "never writes to a tracker"
 REVIEW, JUDGE = "never asks people for a review", "never closes a pull request and never writes a review"
 PUSH, SESSION = "never pushes to the default branch", "another Claude session"
@@ -48,6 +48,7 @@ def clone(tmp_path):
     ("software-factory alone", MERGE),
     ("software-factory set notes EX-1 EX-2", SET),
     ("software-factory set notes --said 'build and land' --land", SET),
+    ("software-factory pause all --end", SET),
     ("gh pr merge 7 --squash", MERGE),
     ("gh pr -R octocat/hello merge 7", MERGE),
     ("gh pr merge", MERGE),

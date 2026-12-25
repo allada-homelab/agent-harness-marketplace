@@ -563,12 +563,12 @@ def test_a_question_in_the_text_of_the_joined_one_holds_all_of_them(github):
     assert "MERGED" not in github.state().states.values()
 
 
-def land_and(github, number, meanwhile):
-    """Lands, and does this to the repo while the checks of the joined one run."""
+def land_and(github, number, meanwhile, when=lambda github: 10 in watched(github)):
+    """Lands, and does this to the repo while the checks of the joined one run, or at another moment."""
     with ThreadPoolExecutor() as pool:
         end = pool.submit(github.land, number)
         try:
-            until(lambda: 10 in watched(github))
+            until(lambda: when(github))
             with Hub(github.root, HELLO) as hub:
                 meanwhile(hub)
         finally:
@@ -792,6 +792,129 @@ def test_stopped_with_nobody_there_to_read_it_nothing_more_happens(github):
     p.stdout.close()
     os.killpg(p.pid, signal.SIGINT)
     assert p.wait(5) == 128 + signal.SIGINT
+
+
+# Everything is paused
+
+STAYS = "What has landed stays, and after that the same command goes on from here"
+
+
+@pytest.fixture
+def paused(load, github):
+    """`paused()`, or `paused(False)` for the end of it."""
+    store = load("store")
+    return lambda on=True: store.save(store.PAUSES(), {"all": {"set": github.world.now}} if on else {})
+
+
+@pytest.fixture
+def paused_after(load, monkeypatch, paused):
+    """`paused_after("joined")`: everything is paused once `land` has said a line with this word."""
+    def when(word, say=load("land").Repo.say):
+        monkeypatch.setattr(load("land").Repo, "say", lambda repo, line: (say(repo, line), word in line and paused()))
+    return when
+
+
+@pytest.mark.parametrize("numbers", [(7,), (7, 8)], ids=["alone", "joined"])
+def test_while_everything_is_paused_nothing_is_touched_and_the_same_command_lands_it_later(github, paused, numbers):
+    hub = github.repo()
+    github.pr(7, {"a.py": "a\nmine\n", "c.py": "c\n"})
+    github.pr(8, {"d.py": "d\n"})
+    hub.commit("main", {"c.py": "c\n"})   # so the first one has to be brought up to date
+    number = github.agree(*numbers)
+    paused()
+    fine, said = github.land(number)
+    assert not fine and "nothing landed. Not landed: hello#7 (everything is paused)" in said[-2]
+    assert said[-1].startswith("Everything is paused since ") and said[-1].endswith(STAYS)
+    assert github.state().log == []
+    paused(False)
+    assert github.land(number)[0]
+
+
+def test_paused_while_the_checks_run_it_ends_at_once_and_nothing_lands(github, load, monkeypatch, paused):
+    monkeypatch.setattr(load("land"), "PAUSE", 30)   # so it would show if it gave GitHub time for a merge
+    three(github, runs=True)
+    number, began = github.agree(7, 8, 9), time.monotonic()
+    with ThreadPoolExecutor() as pool:
+        pool.submit(lambda: (until(lambda: 10 in watched(github)), paused()))
+        fine, said = github.land(number)
+    assert not fine and said[-1].endswith(STAYS) and time.monotonic() - began < 30
+    assert github.state().states == {7: "OPEN", 8: "OPEN", 9: "OPEN", 10: "OPEN"}
+    github.change(runs=False)
+    paused(False)
+    assert github.land(number)[0] and github.state().log == JOINED
+
+
+def test_paused_after_they_were_joined_the_joined_one_is_not_even_watched(github, paused_after):
+    three(github)
+    paused_after("are joined")
+    assert not github.land(github.agree(7, 8, 9))[0]
+    assert github.state().log == JOINED[:5] and watched(github) == {}
+
+
+def test_paused_between_two_merges_the_second_one_does_not_come(github, paused_after):
+    github.repo(fails=[["c.py", "d.py"]])   # together they are red, so they go one by one
+    github.pr(7, {"c.py": "c\n"})
+    github.pr(8, {"d.py": "d\n"})
+    paused_after("landed hello#7")
+    fine, said = github.land(github.agree(7, 8))
+    assert said[-2] == "octocat/hello: landed hello#7. Not landed: hello#8 (everything is paused)"
+    assert github.state().states == {7: "MERGED", 8: "OPEN", 9: "CLOSED"}
+
+
+ASKED = "GitHub was asked to merge it already, so it may still land"
+
+
+@pytest.mark.parametrize("numbers", [(7,), (7, 8)], ids=["alone", "joined"])
+@pytest.mark.parametrize("through", [True, False], ids=["it gets through", "it stays in the merge queue"])
+def test_what_github_is_merging_at_that_moment_is_told_as_what_it_is(github, paused, numbers, through):
+    github.repo(queue=True)
+    github.pr(7, {"c.py": "c\n"})
+    github.pr(8, {"d.py": "d\n"})
+    landing = "7" if numbers == (7,) else "9"
+    _, said = land_and(github, github.agree(*numbers), lambda hub: (paused(), through and hub.land(landing, "merge")),
+                       when=lambda github: f"queue {landing}" in github.state().log)
+    assert said[-2].count(ASKED) == (0 if through else len(numbers))
+    assert said[-2].startswith(f"octocat/hello: {'landed hello#7' if through else 'nothing landed'}")
+
+
+@pytest.mark.parametrize("landing, looks, how", [([link(7)], 3, ""), ([], 1, "everything is paused")],
+                         ids=["pr-flow was merging it", "its checks ran"])
+def test_a_merge_that_was_just_asked_for_has_a_minute_to_show(github, load, monkeypatch, landing, looks, how):
+    github.repo()
+    github.pr(7, {"c.py": "c\n"})
+    repo = load("land").Repo(HELLO, [{"url": link(7), "after": []}], {}, 1, load("settings").load())
+    repo.default, asked = "main", []
+
+    def look(urls, *_):
+        asked.append(urls)
+        return {link(7): {"url": link(7), "state": "MERGED" if len(asked) == 3 else "OPEN", "baseRefName": "main",
+                          "isInMergeQueue": False, "autoMergeRequest": None}}
+    monkeypatch.setattr(repo, "look", look)
+    repo.leave(landing)
+    assert (len(asked), repo.ends) == (looks, {link(7): how})
+
+
+def test_a_step_after_the_merge_is_told_once_that_is_over(github, paused):
+    github.repo(queue=True)
+    github.pr(7, {"c.py": "c\n"}, body=SEED)
+    number = github.agree(7)
+    _, said = land_and(github, number, lambda hub: (paused(), hub.land("7", "merge")),
+                       when=lambda github: "queue 7" in github.state().log)
+    assert said[-2] == "octocat/hello: landed hello#7" and said[-1].endswith(STAYS)
+    paused(False)
+    assert github.land(number)[1][-1].startswith(OWED)
+
+
+@pytest.mark.parametrize("command", [["land", "1"], ["yes", "hello#7", "--said", "merge it"]], ids=" ".join)
+def test_the_command_itself_says_what_ends_the_pause(github, paused, command):
+    github.repo()
+    github.pr(7, {"c.py": "c\n"})
+    assert github.world.run("list").returncode == 0
+    github.agree(7)
+    paused()
+    p = github.world.run(*command)
+    assert (p.returncode, p.stdout) == (1, "") and "until `software-factory pause all --end`" in p.stderr
+    assert len((github.world.state / "yes.jsonl").read_text().splitlines()) == 1
 
 
 # Started again

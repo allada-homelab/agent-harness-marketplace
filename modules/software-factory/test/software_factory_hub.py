@@ -60,6 +60,7 @@ class Hub:
         never calls a PR merged by itself. `pushed`: files somebody pushes right after an update, `instead`: right
         before it, so that GitHub gives it up; `brought`: a branch that somebody merges into it at that moment. `runs`:
         the check `slow` runs until this is changed. `no_ci`: no commit gets a check, and each was made just now.
+        `queue`: a merge only puts a PR into the merge queue, where it stays.
         `then`: {number: what somebody does with that PR while the joined one is checked}."""
         self.dir.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(["git", "init", "-q", "--bare", str(self.dir)], check=True)
@@ -68,7 +69,7 @@ class Hub:
         self.file.write_text(json.dumps({
             "default": "main", "methods": ["merge", "squash", "rebase"], "fails": [], "late": {}, "strict": False,
             "tidy": False, "kill": 0, "unknown": 0, "deaf": False, "pushed": None, "instead": None,
-            "brought": "", "runs": False, "no_ci": False, "then": {}, "prs": {}, "log": [], **over}))
+            "brought": "", "runs": False, "no_ci": False, "queue": False, "then": {}, "prs": {}, "log": [], **over}))
         return self
 
     # git
@@ -131,7 +132,7 @@ class Hub:
     def open(self, number, head, base="main", **over):
         pr = {"head": head, "base": base, "state": "OPEN", "title": f"Work {number}", "body": "", "draft": False,
               "author": "octocat", "fork": False, "decision": None, "merged": None, "was": [], "threads": [],
-              "comments": [], **over}
+              "comments": [], "queued": False, **over}
         self.st["prs"][str(number)] = pr
         self.sync()
         return self.url(number)
@@ -192,7 +193,8 @@ class Hub:
             "url": self.url(number), "number": int(number), "title": pr["title"], "body": pr["body"],
             "state": pr["state"], "isDraft": pr["draft"], "isCrossRepository": pr["fork"],
             "viewerDidAuthor": pr["author"] == "octocat", "headRefName": pr["head"], "headRefOid": sha,
-            "baseRefName": pr["base"], "createdAt": HOUR_AGO, "mergeable": mergeable, "mergeStateStatus": state,
+            "isInMergeQueue": pr["queued"], "autoMergeRequest": None, "baseRefName": pr["base"],
+            "createdAt": HOUR_AGO, "mergeable": mergeable, "mergeStateStatus": state,
             "reviewDecision": pr["decision"], "additions": 1, "deletions": 0, "author": {"login": pr["author"]},
             "labels": {"nodes": []}, "reviews": {"nodes": []}, "comments": {"nodes": pr["comments"]},
             "baseRepository": {"nameWithOwner": self.name, "viewerPermission": "ADMIN", "marker": None,
@@ -352,9 +354,9 @@ def graphql(root, given):
         return {"data": {"repository": {"pullRequest": {"reviewThreads": there}}}}
     if "isInMergeQueue" in query:
         with Hub(root, f"{given['o']}/{given['r']}") as hub:
-            state = hub.st["prs"][given["n"]]["state"]
+            pr = hub.st["prs"][given["n"]]
         return {"data": {"repository": {"pullRequest": {
-            "state": state, "isInMergeQueue": False, "mergeQueueEntry": None, "autoMergeRequest": None}}}}
+            "state": pr["state"], "isInMergeQueue": pr["queued"], "mergeQueueEntry": None, "autoMergeRequest": None}}}}
     if "history(first:10)" in query:
         return {"data": {"repository": {"ref": {"target": {"history": {"nodes": []}}}}}}
     raise AssertionError(f"the stand-in does not know this question: {query}")
@@ -433,7 +435,10 @@ def program(root, args):
         if verb == "merge":
             if pr["sha"] != option(args, "--match-head-commit"):
                 raise Refused("GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)")
-            hub.land(number, next(m for m in ("merge", "squash", "rebase") if f"--{m}" in args))
+            if hub.st["queue"]:
+                pr["queued"], verb = True, "queue"
+            else:
+                hub.land(number, next(m for m in ("merge", "squash", "rebase") if f"--{m}" in args))
         elif verb == "ready":
             pr["draft"] = False
         elif verb == "close":

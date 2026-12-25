@@ -244,6 +244,7 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column" gap={1}>
         <Box overflowY="scroll" flexDirection="column" gap={1} paddingRight={3}>
+          {data.paused && <Text key="paused" bold color="warning">{data.paused}</Text>}
           {part('ready', data.ready, `READY TO SHIP (${data.ready.length})`, '', {}, () => ({ wrap: true }))}
           <Box flexDirection="column">
             <Box flexDirection="row" gap={1}>

@@ -141,6 +141,10 @@ something, deploys, was written by somebody you don't work with, or that somebod
 does each change to hooks, workflows, or the settings of permissions and agents: it could widen what happens without you.
 "Pause EX-3" and "end that set" stop it; what is built already stays.
 
+"Stop everything" stops all of it at once: nothing starts or lands any more, and workers stop with the commands they left
+running. Nothing is deleted. A merge that GitHub is making at that moment may still go through, and you are told so. It holds
+until you say "go on".
+
 Leave that Claude Code session open and the computer awake. If either stops, open a new session and say
 `/software-factory:software-factory`: it goes on from its files and GitHub. When your plan's five-hour limit is reached, work
 stops, and it should go on by itself within about ten minutes after the limit is over. If it doesn't, type the same there.

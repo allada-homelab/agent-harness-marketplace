@@ -4,9 +4,15 @@ While a pause holds, the watcher says nothing about them, the sidebar folds them
 on them. Once its date has come, the user is asked to resume, extend or clear it, until they do. A pause of what is
 over, an item that is done or dropped or a PR that is open no more, holds nothing and asks nothing.
 
-pauses.json holds {name: {"status": "paused", "until": <epoch seconds>, "note", "set": <when, in epoch seconds>}}. Only
-this file writes it. An item's name is its key. A PR's always has its owner, `octocat/hello#7`: what the lists show as
-`hello#7` today may need it tomorrow. `load` gives the names that they show now."""
+**`pause all` stops everything at once** until `pause all --end`: it has no date, and nobody is asked about it later.
+Nothing starts and nothing lands (`refuse`), the watcher names no step, a landing that runs ends before its next merge
+(land.py), and the workers that run are stopped with the commands they left running (workers.py). Branches, worktrees
+and claims stay. Reading and showing go on, and say first that everything is paused (`everything`).
+
+pauses.json holds {name: {"status": "paused", "until": <epoch seconds>, "note", "set": <when, in epoch seconds>}}, and
+under ALL, while everything is paused, only its `set`. Only this file writes it. An item's name is its key. A PR's
+always has its owner, `octocat/hello#7`: what the lists show as `hello#7` today may need it tomorrow. `load` gives the
+names that they show now."""
 import argparse
 import re
 import time
@@ -17,16 +23,34 @@ import items
 import names
 import ship
 import store
+import workers
 
+ALL = "all"
 DAY = 24 * 3600
 MOST = 90 * DAY   # a pause without an end would be forgotten
 
 
+def everything():
+    """The sentence that says so and how it ends, while everything is paused; else ""."""
+    if not (pause := store.load(store.PAUSES()).get(ALL)):
+        return ""
+    since = datetime.fromtimestamp(pause["set"])
+    return f"Everything is paused since {since:%m-%d %H:%M}, until `software-factory pause all --end`"
+
+
+def refuse():
+    """Raises ship.Fail while everything is paused: for what would start or land something."""
+    if said := everything():
+        raise ship.Fail(f"nothing starts or lands now. {said}, which only the user can ask for")
+
+
 def kept(repos):
-    """What pauses.json holds. Older files have a PR without its owner: it stands for that number in each of `repos`
-    that has the name."""
+    """What pauses.json holds of items and PRs. Older files have a PR without its owner: it stands for that number in
+    each of `repos` that has the name."""
     out = {}
     for name, pause in store.load(store.PAUSES()).items():
+        if name == ALL:
+            continue
         short, _, number = name.partition("#")
         own = [f"{repo}#{number}" for repo in repos if number and repo.partition("/")[2] == short]
         out |= dict.fromkeys(own or [name], pause)
@@ -73,17 +97,23 @@ def set_aside(prs, now):
     return found
 
 
+def keep(pauses):
+    """Saves these pauses of items and PRs, beside that of everything."""
+    store.save(store.PAUSES(), {**{name: pause for name, pause in store.load(store.PAUSES()).items() if name == ALL},
+                                **pauses})
+
+
 def end(urls):
     """Ends the pauses of the PRs at `urls`, but none of an item: there may be more to do for it."""
     before = kept({names.PULL.match(url)[1] for url in urls})
     after = {name: pause for name, pause in before.items() if name not in map(names.full, urls)}
     if after != before:
-        store.save(store.PAUSES(), after)
+        keep(after)
 
 
 def active(pauses, now):
     """The names whose pause has not ended."""
-    return {name for name, pause in pauses.items() if pause["until"] > now}
+    return {name for name, pause in pauses.items() if name == ALL or pause["until"] > now}
 
 
 def ends(until):
@@ -103,25 +133,57 @@ def named(words, lists, repos):
     return [own[name.lower()] for its in found.values() for name in its]
 
 
+def stop(now):
+    """Pauses everything, then stops what runs. Whether all of it was stopped."""
+    held = store.load(store.PAUSES())
+    store.save(store.PAUSES(), {ALL: {"set": round(now)}, **held})   # first: what starts from now on is refused
+    print(f"{everything()}. A landing that runs ends before its next merge. Branches, worktrees and claims stay.")
+    fine = True
+    try:
+        for well, said in workers.stop_all():
+            print(said)
+            fine = fine and well
+    except ship.Fail as e:
+        raise ship.Fail(f"the workers that run were NOT stopped: {e}") from e
+    return fine
+
+
+def go_on():
+    held = store.load(store.PAUSES())
+    if not held.pop(ALL, None):
+        raise ship.Fail("there is no pause of everything to end")
+    store.save(store.PAUSES(), held)
+    print("Everything goes on. Take up again what waited: `software-factory workers` says who was stopped, "
+          "`software-factory sidebar` what may start, `software-factory alone` what may land without asking. A landing "
+          "that ended goes on with the same command.")
+
+
 def day(text):
     return datetime.strptime(text, "%Y-%m-%d")
 
 
 def main(argv):
     p = argparse.ArgumentParser(prog="software-factory pause", description=(
-        "Puts items and pull requests aside until a date, at most 90 days ahead, and prints every pause there is."))
-    p.add_argument("names", nargs="*", metavar="name", help="such as EX-12, hello#7 or the name of a set; without one "
-                                                              "it only prints")
+        "Puts items and pull requests aside until a date, at most 90 days ahead, and prints every pause there is. "
+        "`pause all` stops everything at once, the workers that run too, until `pause all --end`."))
+    p.add_argument("names", nargs="*", metavar="name", help="such as EX-12, hello#7 or the name of a set, or `all`; "
+                                                              "without one it only prints")
     how = p.add_mutually_exclusive_group()
     how.add_argument("--days", type=float, metavar="N", help="pause for so many days")
     how.add_argument("--until", type=day, metavar="YYYY-MM-DD", help="pause until that day begins")
     how.add_argument("--clear", action="store_true", help="end the pause")
+    how.add_argument("--end", action="store_true", help="with `all`: everything goes on")
     p.add_argument("--note", default="", help="why. Notes that begin alike, as in `search work: <why>`, make one line "
                                               "of the sidebar")
     a = p.parse_args(argv)
-    if bool(a.names) != (a.clear or a.days is not None or a.until is not None):
+    dated, now = a.clear or a.days is not None or a.until is not None, time.time()
+    if ALL in a.names or a.end:
+        if a.names != [ALL] or dated or a.note:
+            p.error("it is `pause all`, and `pause all --end`: no other name, no date and no note")
+        return go_on() if a.end else 0 if stop(now) else 1
+    if bool(a.names) != dated:
         p.error("a name goes with --days, --until or --clear, and each of those with a name")
-    now, known, prs = time.time(), items.known(), store.load(store.WATCH())
+    known, prs = items.known(), store.load(store.WATCH())
     repos = {names.PULL.match(pr["url"])[1] for pr in prs.values()}
     pauses = kept(repos)
     # Also what is paused: a pause must still end when its item is on no list any more.
@@ -139,7 +201,9 @@ def main(argv):
         for name in named(words, lists, repos):
             pauses[name] = {"status": "paused", "until": round(until), "note": a.note, "set": round(now)}
     if a.names:
-        store.save(store.PAUSES(), pauses)
+        keep(pauses)
+    if said := everything():
+        print(said)
     for name, pause in sorted((shown(name, known, repos), pause) for name, pause in pauses.items()):
         state = "active" if pause["until"] > now else "OVER: resume, extend or clear it"
         print(f"{name} {pause['status']} until {ends(pause['until'])} ({state})"

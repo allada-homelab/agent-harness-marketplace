@@ -196,7 +196,8 @@ def lines(row):
 def text(rows, settings, now):
     """The whole list as Markdown."""
     mistakes = [*settings.mistakes, *parts.wrong(settings), *facts.mistakes(settings)]
-    blocks = ["\n".join(["Mistakes in your settings:", *(
+    blocks = [said] if (said := pauses.everything()) else []
+    blocks += ["\n".join(["Mistakes in your settings:", *(
         f"- {m.text}{'' if m.repos or m.lands else '. Nothing lands until it is mended'}" for m in mistakes)])
     ] if mistakes else []
     first = [count(rows.old + sum(len(row.prs) for row in rows if row.section != "owed"), "open PR", "open PRs"),

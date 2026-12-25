@@ -60,7 +60,7 @@ def left(one, known):
 def going(now):
     """Whether a set is at work: something of it is neither over nor paused."""
     known, paused = items.known(), pauses.active(store.load(store.PAUSES()), now)
-    return any(set(left(one, known)) - paused for one in live())
+    return not pauses.everything() and any(set(left(one, known)) - paused for one in live())
 
 
 def news(now):
@@ -221,6 +221,7 @@ def shown():
 def start(name, said, land, now):
     import sidebar
 
+    pauses.refuse()
     if not said.strip():
         raise ship.Fail("--said takes the user's own words: without them there is no yes")
     free(name)

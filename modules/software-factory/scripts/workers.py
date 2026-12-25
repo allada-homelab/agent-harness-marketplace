@@ -18,13 +18,15 @@ Each worker runs with hooks/worker-guard.py, which Claude Code keeps with the se
 `tell` gives no other option and the worker's process has ended. Else it starts a copy, a second worker on the same work
 (Claude Code 2.1.358). So `tell` leaves a worker alone that is in the middle of a turn, stops an idle one, waits until
 its process has ended, and takes a copy away that starts all the same. After `rm` nobody may resume it: it would come
-back without the guard."""
+back without the guard. So `stop_all`, for `software-factory pause all`, uses `claude stop` only. That leaves the
+commands alive that a worker started in the background, so it ends those itself."""
 import argparse
 import json
 import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import time
 from datetime import datetime
@@ -33,6 +35,8 @@ from pathlib import Path
 import items
 import names
 import parts
+import pauses
+import sets
 import settings
 import ship
 import store
@@ -82,9 +86,8 @@ def last(session):
     in the background leaves one that starts no turn. Read from the end: a build's transcript is large, and the watcher
     asks again and again. A line that can't be read is one that is being written."""
     found, answered = {"at": "", "time": 0, "said": "", "error": "", "resets": 0}, False
-    config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
-    for path in (config / "projects").glob(f"*/{session}.jsonl"):
-        for line in reversed(path.read_text(encoding="utf-8", errors="replace").split("\n")):
+    for transcript in transcripts(session):
+        for line in reversed(transcript.split("\n")):
             try:
                 row = json.loads(line) if '"user"' in line or '"assistant"' in line else {}
             except ValueError:
@@ -103,6 +106,12 @@ def last(session):
             if text:
                 return {**found, "said": text}
     return found
+
+
+def transcripts(session):
+    config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    return [path.read_text(encoding="utf-8", errors="replace")
+            for path in (config / "projects").glob(f"*/{session}.jsonl")]
 
 
 def on(key):
@@ -168,19 +177,115 @@ def halt(w):
     """Stops an idle worker and waits until its process has ended."""
     if state(w) == "working" or w.get("waitingFor"):
         raise ship.Fail(f"{w['key']} {state(w)}: wait for it, or the user can step in with claude attach {w['id']}")
-    if "pid" not in w:
-        return
+    if "pid" in w:
+        stop(w)
+
+
+def stop(w):
+    """Stops a worker, whatever it does, and waits until its process has ended."""
     claude("stop", w["id"])
-    for _ in range(100):
-        try:
-            os.kill(w["pid"], 0)
-        except ProcessLookupError:
-            return
+    if "pid" in w and not ended([w["pid"]], 20):
+        raise ship.Fail(f"its process {w['pid']} is still there 20 s after claude stop {w['id']}")
+
+
+def ended(pids, seconds):
+    """Whether these processes are gone, at the latest after so many seconds."""
+    until = time.monotonic() + seconds
+    while any(map(sets.alive, pids)):
+        if time.monotonic() > until:
+            return False
         time.sleep(0.2)
-    raise ship.Fail(f"{w['key']}: process {w['pid']} is still there 20 s after claude stop {w['id']}")
+    return True
+
+
+# Stopping them all
+
+def stop_all():
+    """(whether it went well, a line about it) for each worker that is in a turn, waits for an answer to a dialog, or
+    has a command running: it is stopped, then what it left running. An idle one stays as it is: its report may still be
+    unread."""
+    for w in workers():
+        if not state(w).startswith(("working", "waits")) and w.get("status", "idle") == "idle":
+            continue
+        below = under([w["pid"]], tools.processes()) if "pid" in w else set()   # nobody knows them once it has ended
+        try:
+            stop(w)
+        except ship.Fail as e:
+            yield False, f"NOT stopped: worker {w['key']}: {e}"
+            continue
+        every = tools.processes()
+        left = {pid for pid in below | under(detached(w, every), every) if pid in every} - tools.lineage()
+        done = end(left)
+        what = "; ".join(sorted(every[pid][1][:80] for pid in left))
+        yield done, f"stopped: worker {w['key']}" + (
+            f"{', and what it left running' if done else ', but NOT all that it left running'}: {what}" if left else "")
+
+
+def under(tops, every):
+    """These processes and all that they started. `every`: tools.processes()."""
+    found = set()
+    while tops:
+        found.update(tops)
+        tops = [pid for pid, (parent, _) in every.items() if parent in tops and pid not in found]
+    return found
+
+
+def detached(w, every):
+    """The commands that were cut loose from this worker, such as with `nohup`, by the folder they work in: a worktree
+    of its. The clone is everybody's. One with a living parent, such as a shell in a terminal, is somebody's, and so is
+    an app of macOS that has the folder open. pr-flow goes by the same when it takes a worktree away."""
+    trees = worktrees(w)
+    loose = [pid for pid, (parent, command) in every.items() if parent == 1 and ".app/Contents/" not in command]
+    return [pid for pid, folder in (folders(loose) if trees else {}).items()
+            if any(folder.is_relative_to(tree) for tree in trees)]
+
+
+def worktrees(w):
+    """The worktrees that a worker has worked in, by its transcript."""
+    places, found = set(), set()
+    for line in "\n".join(transcripts(w["sessionId"])).split("\n"):
+        try:
+            places.add(json.loads(line).get("cwd") or "/")
+        except ValueError:   # an empty line, or one that was being written
+            pass
+    for place in map(Path, places):
+        top = next((folder for folder in (place, *place.parents) if (folder / ".git").exists()), None)
+        # In a clone it is a folder. In a submodule it is a file too, but one that names another place.
+        if top and (top / ".git").is_file() and "/worktrees/" in (top / ".git").read_text():
+            found.add(top.resolve())
+    return found
+
+
+def folders(pids):
+    """{process: the folder it works in} for those of these that may be asked."""
+    if Path("/proc/self/cwd").exists():   # Linux
+        found = {}
+        for pid in pids:
+            try:
+                found[pid] = Path(f"/proc/{pid}/cwd").resolve(strict=True)
+            except OSError:
+                pass
+        return found
+    asked = subprocess.run(["/usr/sbin/lsof", "-a", "-d", "cwd", "-Fpn", "-p", ",".join(map(str, pids))],
+                           capture_output=True, text=True, errors="replace", timeout=30).stdout
+    return {int(pid): Path(folder) for pid, folder in re.findall(r"^p(\d+)\nfcwd\nn(.*)$", asked, re.M)}
+
+
+def end(pids):
+    """Ends these processes, by force those that don't go within five seconds. Whether all are gone."""
+    for how in (signal.SIGTERM, signal.SIGKILL):
+        for pid in pids:
+            try:
+                os.kill(pid, how)
+            except (ProcessLookupError, PermissionError):
+                pass
+        if ended(pids, 5):
+            return True
+    return False
 
 
 def start(key, title, brief):
+    pauses.refuse()
     if not re.fullmatch(r"\S+", key):
         raise ship.Fail(f"{key!r} is no key: its worker is found again by it, so write one word, such as dark-mode")
     if had := on(key):
@@ -226,6 +331,7 @@ def own_settings():
 
 
 def tell(w, message):
+    pauses.refuse()
     halt(w)
     prompt = LEAD.format(key=w["key"], title="next turn") + "\n\n" + message
     if (new := begun(claude("--resume", w["sessionId"], "--bg", prompt, cwd=w["cwd"]))) != w["id"]:

@@ -3,7 +3,9 @@
 pr-flow is the only thing that merges into a default branch. This file does what pr-flow, which sees one pull request
 (PR), can't: it joins several of a repo in one branch, so that they are checked once, brings a PR up to date when its
 green is old, and goes on with the others when one stays behind. It remembers nothing: what has landed, and whether they
-were joined before, is read from GitHub, so a start that was cut off is made good by starting it again."""
+were joined before, is read from GitHub, so a start that was cut off is made good by starting it again.
+
+Once everything is paused (`pause all`, pauses.py), it ends before its next merge, the same way."""
 import fcntl
 import json
 import os
@@ -21,6 +23,7 @@ import facts
 import lines
 import my_prs
 import names
+import pauses
 import settings
 import ship
 import yes
@@ -29,10 +32,12 @@ from live import repo_of
 LOOKS, PAUSE = 30, 2   # how often, and how many seconds apart, GitHub is asked for what it does a moment later
 TRIES = 3              # how often pr-flow is started when it ends without a verdict
 MOST_FILES = 300       # GitHub's compare lists no more
+GLANCE = 1             # seconds between two looks whether everything is paused, while pr-flow runs
 LONGEST = 6 * 3600     # seconds that pr-flow waits for the checks: GitHub ends a job after six hours
 RUNNING = set()        # the pr-flow of each repo, for `stop`
 MARK = "Joined by software-factory land"
 LOOK = """url state headRefOid headRefName baseRefName mergeStateStatus reviewDecision
+isInMergeQueue autoMergeRequest{enabledAt}
 baseRepository{mergeCommitAllowed defaultBranchRef{name}}
 commits(last:20){nodes{commit{oid parents(first:2){nodes{oid}}}}}"""
 EARLIER = """query($owner:String!,$name:String!,$branch:String!,$ref:String!,$default:String!){
@@ -44,6 +49,7 @@ WHY = {"green": "no check has reported on it, and nothing says whether one still
        "other-base": "it aims at another branch than the default one",
        "brings-others": "it would also land another open pull request, one that your yes does not cover",
        "not-landed": "GitHub calls it merged, but does not show it on the default branch"}
+HELD = "everything is paused"
 # How my_prs.next_action begins what only takes time.
 JUST_PUSHED = "pushed just now"
 NOT_YET = ("has not run yet", "still running", JUST_PUSHED)
@@ -56,6 +62,16 @@ CONFIG = """[remote "origin"]
 	helper = !gh auth git-credential
 """
 NO_FILES = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"   # git's own name for a folder without files
+
+
+class Paused(Exception):
+    """Everything is paused, so nothing more happens. Holds the addresses of the PRs that pr-flow was landing then, the
+    one that joins them first."""
+
+
+def go_on():
+    if pauses.everything():
+        raise Paused()
 
 
 def patient(ask):
@@ -134,10 +150,13 @@ class Repo:
                 self.default = next(iter(now.values()))["baseRepository"]["defaultBranchRef"]["name"]
                 self.heads = {url: pr["headRefName"] for url, pr in now.items()}
                 self.furnish()
-                failed = len(self.prs) > 1 and self.together(now)
-                for url in self.prs:
-                    if url not in self.ends:
-                        self.alone(url, failed)
+                try:
+                    failed = len(self.prs) > 1 and self.together(now)
+                    for url in self.prs:
+                        if url not in self.ends:
+                            self.alone(url, failed)
+                except Paused as e:
+                    self.leave(e.args)
         except ship.Fail as e:
             for url in self.prs:
                 self.ends.setdefault(url, str(e))
@@ -175,6 +194,21 @@ class Repo:
         """One PR is through: it has landed, or stays behind because of `why`."""
         self.ends[url] = why
         self.say(f"{names.ref(url)} did not land ({why}): {url}" if why else f"landed {names.ref(url)}: {url}")
+
+    def leave(self, landing):
+        """Says of each PR that is not through how it stands, now that everything is paused. `landing`: what `Paused`
+        holds. GitHub goes on with a merge that it was asked for, whatever becomes of pr-flow."""
+        def ending(pr):
+            if pr["state"] == "MERGED" and pr["baseRefName"] == self.default:
+                return ""
+            asked = pr["state"] == "OPEN" and (pr["isInMergeQueue"] or pr["autoMergeRequest"])
+            return "GitHub was asked to merge it already, so it may still land" if asked else HELD
+
+        left = [url for url in self.prs if url not in self.ends]
+        now = self.look_until([*dict.fromkeys([*landing[:1], *left])],
+                              lambda pr: pr["url"] not in landing[:1] or ending(pr) != HELD)
+        for url in left:
+            self.end(url, ending(now[landing[0] if url in landing else url]))
 
     # GitHub and pr-flow
 
@@ -217,13 +251,22 @@ class Repo:
 
     def pr_flow(self, url, *more):
         """How `pr-flow watch` ends: its verdict, or None and why it refused."""
+        go_on()
         with subprocess.Popen(["pr-flow", "watch", url, "--timeout", str(LONGEST), *more], cwd=self.folder,
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               encoding="utf-8", errors="replace") as flow:
             RUNNING.add(flow)
-            out, err = flow.communicate()
+            while True:
+                try:
+                    out, err = flow.communicate(timeout=GLANCE)
+                    break
+                except subprocess.TimeoutExpired:
+                    if pauses.everything():
+                        flow.terminate()
             RUNNING.discard(flow)
         if flow.returncode < 0 or flow.returncode > 128:
+            if pauses.everything():
+                raise Paused(*(word for word in (url, *more) if "--merge" in more and names.PULL.match(word)))
             raise SystemExit("pr-flow was stopped, so nothing more happens: the same command goes on from here")
         verdict = re.search(r"^pr-flow: watch (\S+)[^\n]*\n*\Z", out, re.M)
         if verdict and verdict[1] == "timeout":
@@ -278,6 +321,7 @@ class Repo:
 
     def alone(self, url, failed):
         """Lands one. `failed`: it did not land joined with others, and what is red together may be red after them."""
+        go_on()
         one = self.prs[url]
         if below := [lower for lower in one["after"] if self.ends[lower]]:
             return self.end(url, f"it lands only after {self.refs(below)}, which did not land")
@@ -322,6 +366,7 @@ class Repo:
 
     def together(self, now):
         """Lands several joined, checked once. Returns whether that failed."""
+        go_on()
         found = self.earlier() or self.join(now)
         if not found:
             return False
@@ -483,5 +528,8 @@ def land(number):
             for through in [*pool.map(lambda name: Repo(name, repos[name], ends, number, mine).run(), repos)]:
                 ends |= through
         left = [one for one in left if one["url"] not in ends]
-    say_owed([one for one in lands if not ends[one["url"]]])
+    if said := pauses.everything():
+        print(f"{said}. What has landed stays, and after that the same command goes on from here")
+    else:
+        say_owed([one for one in lands if not ends[one["url"]]])
     return not any(ends.values())

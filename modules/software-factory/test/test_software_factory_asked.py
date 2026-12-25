@@ -264,3 +264,14 @@ def test_a_set_that_is_paused_whole_is_not_at_work(desk):
     assert desk.asked.going(NOW)
     desk.board.pauses(**{"EX-2": (DAY, "")})
     assert not desk.asked.going(NOW)
+
+
+def test_while_everything_is_paused_no_set_starts_and_none_is_at_work(desk):
+    desk.board.items(EX_1=picked(), EX_2=picked())
+    desk.board.set("notes", "EX-1")
+    desk.run("more", "EX-2")
+    desk.board.store.save(desk.board.store.PAUSES(), {"all": {"set": NOW}})
+    assert not desk.asked.going(NOW)
+    assert "nothing starts or lands now" in desk.run("more", "--said", "go")[1]
+    desk.board.pauses()
+    assert desk.asked.going(NOW) and desk.run("more", "--said", "go")[1] == ""
