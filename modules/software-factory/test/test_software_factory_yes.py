@@ -614,6 +614,16 @@ def test_a_draft_that_was_not_finished_on_the_list_is_no_part_of_a_range(desk):
     assert lands(desk.say("1", "2")) == ["hello#1", "hello#2"]
 
 
+def test_what_the_settings_leave_alone_is_no_part_of_a_range_from_above(desk):
+    """To land one, the user names it: the heading of those says so."""
+    desk.put("merge", desk.pr(1))
+    desk.put("left", desk.pr(2))
+    desk.put("left", desk.pr(3))
+    assert lands(desk.say("1-3")) == ["hello#1"]
+    assert "hello#2, hello#3  one that your settings leave alone, which your range took along" in desk.text
+    assert lands(desk.say("1", "2-3")) == ["hello#1", "hello#2", "hello#3"]
+
+
 # --- an approval that says more than yes ---
 
 def test_what_an_approval_says_only_since_the_list_is_asked_about(desk):
