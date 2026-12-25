@@ -48,6 +48,9 @@ class FakeShim:
                 pass
 
             def _send(self, code: int, obj: dict) -> None:
+                if self.command == "POST":
+                    with shim.lock:  # before the answer is out, or the client's next request counts on top of this one
+                        shim.in_flight -= 1
                 raw = json.dumps(obj).encode()
                 self.send_response(code)
                 self.send_header("Content-Type", "application/json")
@@ -70,31 +73,27 @@ class FakeShim:
                     shim.requests.append(body)
                     shim.in_flight += 1
                     shim.max_in_flight = max(shim.max_in_flight, shim.in_flight)
-                try:
-                    state = json.dumps(body["state"]) if not isinstance(body["state"], str) else body["state"]
-                    if "slow" in state:
-                        time.sleep(0.2)
-                    if shim.srun and any("threshold" in q for q in body["questions"].values()):
-                        return self._send(422, {"error": {"code": "question_failed", "message": "takes no threshold"}})
-                    if shim.srun and "data:image/" in state:
-                        return self._send(413, {"error": {"code": "request_too_large", "message": "out of memory"}})
-                    if "reject" in state and shim.srun:
-                        return self._send(422, {"error": {"code": "question_failed", "message": "malformed question"}})
-                    if "reject" in state:
-                        return self._send(422, {"detail": "malformed question"})
-                    if "upstream" in state:
-                        return self._send(502, {"detail": "vLLM failed"})
-                    if "noanswers" in state:
-                        return self._send(200, {"error": "proxy said no"})
-                    tokens = 32074 if "huge" in state else 200
-                    answers = {qid: _answer(q, state) for qid, q in body["questions"].items()}
-                    if "partial" in state:
-                        answers.pop(next(iter(answers)))
-                    self._send(200, {"model": "fake", "answers": answers, "probability_source": "native",
-                                     "usage": {"input_tokens": tokens, "output_tokens": 0, "latency_ms": 1.0}})
-                finally:
-                    with shim.lock:
-                        shim.in_flight -= 1
+                state = json.dumps(body["state"]) if not isinstance(body["state"], str) else body["state"]
+                if "slow" in state:
+                    time.sleep(0.2)
+                if shim.srun and any("threshold" in q for q in body["questions"].values()):
+                    return self._send(422, {"error": {"code": "question_failed", "message": "takes no threshold"}})
+                if shim.srun and "data:image/" in state:
+                    return self._send(413, {"error": {"code": "request_too_large", "message": "out of memory"}})
+                if "reject" in state and shim.srun:
+                    return self._send(422, {"error": {"code": "question_failed", "message": "malformed question"}})
+                if "reject" in state:
+                    return self._send(422, {"detail": "malformed question"})
+                if "upstream" in state:
+                    return self._send(502, {"detail": "vLLM failed"})
+                if "noanswers" in state:
+                    return self._send(200, {"error": "proxy said no"})
+                tokens = 32074 if "huge" in state else 200
+                answers = {qid: _answer(q, state) for qid, q in body["questions"].items()}
+                if "partial" in state:
+                    answers.pop(next(iter(answers)))
+                self._send(200, {"model": "fake", "answers": answers, "probability_source": "native",
+                                 "usage": {"input_tokens": tokens, "output_tokens": 0, "latency_ms": 1.0}})
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
