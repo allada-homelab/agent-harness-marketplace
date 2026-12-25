@@ -50,11 +50,11 @@ def resolve_dest(cli_dest: str | None) -> Path:
     return root / DEFAULT_DEST_NAME
 
 
-def resolve_work(cli_work: str | None, run: str) -> Path:
+def resolve_work(cli_work: str | None, dest: Path, run: str) -> Path:
     """--work > <index root>/work/<run>; the index root is the transcript cache."""
     if cli_work:
         return Path(cli_work).expanduser()
-    return resolve_dest(None).parent / DEFAULT_WORK_NAME / run
+    return dest / DEFAULT_WORK_NAME / run
 
 
 def connect(dest_root: Path) -> sqlite3.Connection:
@@ -247,9 +247,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.term and args.ids:
         ap.error("--term and --ids are mutually exclusive")
     args.include_user = not args.no_user
-    args.work = resolve_work(args.work, args.run)
+    dest = resolve_dest(args.dest)
+    args.work = resolve_work(args.work, dest, args.run)
 
-    conn = connect(resolve_dest(args.dest))
+    conn = connect(dest)
     if args.term:  # --ids alone never touches the full-text index
         require_fresh_fts(conn)
 

@@ -261,6 +261,13 @@ def test_excerpt_writes_files_and_manifest(index, tmp_path):
     assert "Always check" not in text  # standing instruction was excluded
 
 
+def test_excerpts_go_beside_the_index_they_come_from(index, monkeypatch, tmp_path):
+    monkeypatch.setenv("AGENT_TRANSCRIPT_DIR", str(tmp_path / "other" / "cache"))
+    ex.main(["--ids", "10", "--dest", str(index), "--run", "r1"])
+    assert (index / "work" / "r1" / "excerpts" / "10.txt").exists()
+    assert not (tmp_path / "other").exists()
+
+
 def test_excerpt_opens_with_the_first_request_of_a_compacted_session(index, tmp_path):
     conn = ti.open_db(index)
     conn.execute("UPDATE messages SET on_main_path = 0 WHERE session_id = 10 AND ord < 2")
