@@ -147,9 +147,11 @@ def test_the_command_of_a_claim_survives_the_shell(tools):
 
 # The dual review
 
-def patch(path, *lines, at=1):
-    return "\n".join([f"diff --git a/{path} b/{path}", f"--- a/{path}", f"+++ b/{path}", f"@@ -{at} +{at} @@",
-                      f" context {at}", *lines, ""])
+def patch(path, *lines, at=1, base="1111111", now="2222222", mode=""):
+    """`base` and `now` are the hashes of the file before the diff and after it: another `base` when a rebase or a merge
+    brought in what the base did to it."""
+    return "\n".join([f"diff --git a/{path} b/{path}{mode}", f"index {base}..{now} 100644", f"--- a/{path}",
+                      f"+++ b/{path}", f"@@ -{at} +{at} @@", f" context {at}", *lines, ""])
 
 
 def finding(name, **more):
@@ -183,7 +185,8 @@ def test_the_newest_finished_review_is_the_one_that_counts(tools, pr, world, rev
     reviewed("20261224-110000", sha="two", finished=False)
     reviewed("20261224-120000", sha="three", repo="notes")
     reviewed("20261224-130000.old", sha="four")   # put aside by hand
-    world.answers(patch("a.py", "+x = 1", at=90), "pr diff")   # a rebase moved it
+    # A rebase moved it, and GitHub writes longer hashes.
+    world.answers(patch("a.py", "+x = 1", at=90, base="33333334444", now="55555556666"), "pr diff")
     assert tools.review_of(pr()) == {"sha": "one", "open": [], "clean": True, "changed": [], "fits": True}
     assert [(run["sha"], run["finished"]) for run in tools.runs(pr())] == [("one", True), ("two", False)]
     assert tools.runs(pr())[0]["folder"] == first
@@ -197,6 +200,27 @@ def test_code_that_changed_since_is_named_and_docs_and_tests_are_not(tools, pr, 
     assert tools.unreviewed(pr()) == ["b.py", "q.sql"]
     its = tools.review_of(pr())
     assert (its["changed"], its["fits"], its["clean"]) == (["b.py", "q.sql"], False, True)
+
+
+def test_a_push_that_moves_a_reviewed_line_changed_the_file(tools, pr, world, reviewed):
+    reviewed("20261224-100000", patch("a.py", "+check(user)", at=5) + patch("b.py", "+x = 1"))
+    world.answers(patch("a.py", "+check(user)", at=50, base="11111119999", now="5555555") + patch("b.py", "+x = 1"),
+                  "pr diff")
+    assert tools.unreviewed(pr()) == ["a.py"]
+
+
+REBASED = {"base": "3333333", "now": "4444444"}
+
+
+@pytest.mark.parametrize("read, now", [
+    (patch("a.py", "+a = 1\fb = 1"), patch("a.py", "+a = 1\fb = 2", **REBASED)),   # a form feed ends no line
+    (patch("a.py", "+x"), patch("a.py", "+x", mode="\nold mode 100644\nnew mode 100755", **REBASED)),
+    (patch("a.py", "Binary files differ"), patch("a.py", "Binary files differ", **REBASED)),   # its hash shows it
+])
+def test_code_that_changed_in_a_rebase_is_named(tools, pr, world, reviewed, read, now):
+    reviewed("20261224-100000", read)
+    world.answers(now, "pr diff")
+    assert tools.unreviewed(pr()) == ["a.py"]
 
 
 def test_code_that_a_new_name_takes_out_of_use_is_named(tools, pr, world, reviewed):

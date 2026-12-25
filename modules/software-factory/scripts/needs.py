@@ -3,6 +3,7 @@ so that they can answer by number. That is the sidebar's `ready`, `focus` and `l
 teammate's pull request (PR) whose drafted review is theirs to send.
 
 - Every item and PR stands there with what it is in words, also one that an ask only mentions.
+- Its numbers answer to `software-factory yes`, as those of `software-factory list` do: at the commit that stood there.
 - A PR of the user's that waits for them, or that is no draft any more, has a line `proof:`, the checks of
   `software-factory evidence`. When GitHub does not answer for one, that line says so and the list goes on.
 - A line `FIX FIRST:`, on standard error, is what the main session has to put right before the list counts. It is never
@@ -18,8 +19,12 @@ from datetime import datetime
 import evidence
 import items
 import live
+import my_prs
 import names
 import pauses
+import rows
+import sets
+import settings
 import ship
 import sidebar
 import store
@@ -105,6 +110,21 @@ def fix_first(view, asks, lines, now):
                    "and name no pull request")
 
 
+def keep(asks, mine, now):
+    """Saves which PR stands at which number, and at which commit, for `software-factory yes`. With none to merge there
+    is nothing that a yes could land, so GitHub is not asked."""
+    numbers = {mine[r["key"]]["url"]: n for n, r in enumerate(asks, 1) if r["key"] in mine}
+    found = []
+    if any(pr["step"] == "merge" for pr in mine.values() if pr["url"] in numbers):
+        its = settings.load()
+        try:
+            found = rows.build(my_prs.search(its), its, sets.sessions(), now, old=True)
+        except ship.Fail:   # the line `proof:` says so, and `yes` refuses the numbers
+            pass
+    rows.save([rows.Row(numbers[pr["url"]], row.section, [pr])
+               for row in found for pr in row.prs if pr["url"] in numbers])
+
+
 def main(argv):
     p = argparse.ArgumentParser(prog="software-factory needs", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -129,9 +149,10 @@ def main(argv):
         print(f"FIX FIRST: {what}", file=sys.stderr)
     asks = [r for r in asks if r["key"] not in OURS]
     asks += [to_send(r) for r in view.get("reviews", ()) if r.get("drafted") or r.get("approvable")]
-    for heading, rows in others(view, merged_today(merged, repos, now)) if everything else ():
-        if rows:
-            show(heading, rows)
+    keep(asks, mine, now)
+    for heading, those in others(view, merged_today(merged, repos, now)) if everything else ():
+        if those:
+            show(heading, those)
             print()
     if asks:
         show("Needs you now", asks, numbered=True)

@@ -40,8 +40,9 @@ class Words(NamedTuple):
 
 
 def off(step, repo, setup):
-    """Whether the user leaves a step out in this repo. It counts as done there."""
-    return step in setup.off(repo)
+    """Whether the user leaves a step out in this repo. It counts as done there. So does `ask`, where the fact of that
+    name says that nobody is asked for a review."""
+    return step in setup.off(repo) or step == "ask" and facts.of(repo, setup)["ask"] == "off"
 
 
 def of(step, repo, setup, key=None, url=None):
@@ -163,7 +164,9 @@ def about_item(step, repo, key, ticket, trackers):
         lines.append("Its tracker calls it done or dropped." if ticket == {} else "No read of a tracker has listed it.")
     lines += [f"`closes`, the line of a pull request that finishes it: "
               f"{part.toml['read'].get('closes', 'Closes {key}').replace('{key}', key)}" for part in trackers]
-    if step != "read":
+    if ticket is None and not trackers:
+        lines.append("When it is an ask without an item, its brief holds all there is to read.")
+    elif step != "read":
         lines.append(f"Read all of it before you act on it: software-factory words read --repo {repo} --item {key}")
     return block(f"{key} {ticket['title']}" if ticket else key, *lines)
 
@@ -184,7 +187,7 @@ def without_asking(step, repo, setup, wrong):
 def about_repo(repo, branch, its, words, setup):
     """What the words for a step go by: each fact that they name in backticks, and the settings of their parts."""
     named = {name for found in words for name in re.findall(r"`(\w+)`", found.text)}
-    left_out = setup.off(repo)
+    left_out = [step for step in table.STEPS if off(step, repo, setup)]
     return block(repo, f"Default branch: {branch}",
                  *([f"Steps that are off here and count as done: {', '.join(left_out)}"] if left_out else []),
                  *(table.line(name, its[name]) if its[name] else f"{name}: not set" for name in facts.FIELDS

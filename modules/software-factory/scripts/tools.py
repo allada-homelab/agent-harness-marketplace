@@ -152,25 +152,39 @@ def runs(pr):
 
 
 def findings(folder):
-    """What the reviewers of a run found: dicts with `id`, `severity`, `file`, `line`, `title`."""
+    """What the reviewers of a run found, then the blockers of the review before it that nobody reported again: dicts with
+    `id`, `severity`, `file`, `line`, `title`."""
     files = [folder / "round1" / f"{side}.json" for side in ("claude", "codex", "agy", "sonnet")]
-    return [finding for file in files if file.exists() for finding in _json(file)["findings"]]
+    pairs = folder / "pairs.json"
+    carried = _json(pairs).get("carried", []) if pairs.exists() else []
+    return [*(finding for file in files if file.exists() for finding in _json(file)["findings"]),
+            *({"severity": "blocking", **finding} for finding in carried)]
 
 
 def read_by(run):
-    """The code that a review read, as `code` gives it."""
-    return code((run["folder"] / "diff.patch").read_text(encoding="utf-8", errors="replace"))
+    """The diff that a review read."""
+    return (run["folder"] / "diff.patch").read_text(encoding="utf-8", errors="replace")
 
 
 def code(patch):
     """{path: its lines, without line numbers and hashes} for each file of a diff that runs before it or after it."""
-    files, lines = {}, []
-    for line in patch.splitlines():
+    return {path: lines for path, (_, lines) in _files(patch).items()}
+
+
+def _files(patch):
+    """{path: ([its hash before, and after], what `code` gives for it)}. GitHub writes more characters of a hash than git
+    does, so it is cut to 7. A diff shows no line of a binary, so its hash stands for them."""
+    files, hashes, lines = {}, [], []
+    for line in patch.split("\n"):   # splitlines() would end a line at a form feed too
         if line.startswith("diff --git "):
-            paths, lines = line.split(" b/"), []
+            paths, hashes, lines = line.split(" b/"), [], []
             if not all(map(ship.NOT_RUN.search, paths)):
-                files[paths[-1]] = lines
-        elif not line.startswith(("@@", "index ", "similarity index ")):
+                files[paths[-1]] = hashes, lines
+        elif line.startswith("index "):
+            hashes += [name[:7] for name in line.split()[1].split("..")]
+        elif line.startswith("Binary files "):
+            lines.append(f"+{hashes[1]}")
+        elif line and not line.startswith(("@@", "similarity index ")):
             lines.append(line)
     return files
 
@@ -181,32 +195,37 @@ def _newest(pr):
 
 def _still_open(folder):
     raised = {f["id"]: f for f in findings(folder)}
-    decisions, pairs = folder / "decisions.json", folder / "pairs.json"
+    decisions = folder / "decisions.json"
     if not decisions.exists():
         return list(raised.values())   # nothing says what became of them
-    if pairs.exists():   # the last review's findings that nobody reported again
-        raised.update((f["id"], f) for f in _json(pairs).get("carried", []))
     return [raised.get(name, {"id": name}) for name, said in _json(decisions).items()
             if isinstance(said, dict) and said.get("as") in STAYS_OPEN]
 
 
 def _changed(pr, run):
-    """Only added and removed lines count, so a rebase or a merge of the base is no change."""
     if run["sha"] == pr["headRefOid"]:
         return []
-    was = _edits(read_by(run))
+    was = _files(read_by(run))
     try:
-        now = _edits(code(ship.run("pr", "diff", pr["url"])))
+        now = _files(ship.run("pr", "diff", pr["url"]))
     except ship.Fail as e:
         if "HTTP 406" not in str(e):
             raise
         return sorted(was)   # GitHub shows no diff this large: nobody can say what stayed the same
-    return sorted(path for path in was | now if was.get(path) != now.get(path))
+    return sorted(path for path in was | now if path not in was or path not in now or not _same(was[path], now[path]))
 
 
-def _edits(files):
-    """Their added and removed lines, and the two with the file's name, which are the same each time."""
-    return {path: [line for line in lines if line[:1] in ("+", "-")] for path, lines in files.items()}
+def _same(was, now):
+    """Whether two diffs change a file in the same way. When the base changed it in between, a rebase or a merge brought
+    that in, so only the added and removed lines count, and the mode. Else the file itself has to be the same."""
+    (hashes, lines), (now_hashes, now_lines) = was, now
+    if hashes[:1] == now_hashes[:1] and hashes != now_hashes:
+        return False
+    return _edits(lines) == _edits(now_lines)
+
+
+def _edits(lines):
+    return [line for line in lines if line.startswith(("+", "-", "new mode ", "new file mode "))]
 
 
 def _json(file):
