@@ -257,6 +257,11 @@ STARTER = re.compile(rf"if|while|until|then|do|else|elif|!|\{{|\.|eval|exec|comm
 VALUED = re.compile(r"uv --(?:with|with-requirements|project|directory|from|python|extra|group|env-file)|\w*sh -\w*o|xargs -[ILPdns]|env -u"
                     r"|python[\d.]* -[WX]|g?timeout -[ks]|nice -n|sudo -u|direnv exec")
 STARTS_NOTHING = re.compile(r"\w*sh -n|node (?:--check|-[cep])|python[\d.]* -[cm]|\S+ -|command -[vV]")
+# What cannot make a call fail that ran something before it: it prints or ends a loop, or it passes on what it reads. A filter with
+# more words than it takes reads a file, which can be missing.
+PRINTS = {"echo", "printf", "true", ":", "wait", "sleep", "exit", "for", "done", "fi", "esac", "}"}
+FILTERS = {"head": 0, "tail": 0, "cat": 0, "sort": 0, "uniq": 0, "wc": 0, "cut": 1, "sed": 1, "awk": 1, "tr": 2, "tee": 9}
+SEARCHES = {"grep", "egrep", "ugrep", "rg"}   # these end with 1 when nothing matches
 # What a shell command is made of, outside double quotes and inside them.
 OUTSIDE = re.compile(r"""(?P<space>(?:\\\n|[^\S\n])+|\#[^\n]*)|(?<!<)<<-?[ ]*(?P<quote>["']?)\\?(?P<until>[A-Za-z_][\w.-]*)(?P=quote)"""
                      r"""|(?P<sign>[;&|()`"\n])|(?P<text>(?:\\.|'[^']*'|[<>]&|&>|<<<|(?!<<-?[ ]*["'\\A-Za-z_])[^\s;&|()`"'\\])+)""", re.S)
@@ -278,7 +283,8 @@ def spelled_out(command):
 
 
 def programs(command):
-    """The programs that a shell command starts, each as a list with its arguments. Quoted text and what goes into a file are none."""
+    """The programs that a shell command starts, each as a list with its arguments. Quoted text and what goes into a file are none.
+    Of code that is written in the command only the interpreter is named."""
     words, open_, quoted = [], False, False   # of the command being read; whether its last word goes on; inside double quotes
     outer, documents, at = [], [], 0          # what goes on after a `)`; here-documents that begin on the next line
 
@@ -343,6 +349,7 @@ def started(words):
             yield from programs(" ".join(words[n + 1:n + 2]))
             return
         elif by and STARTS_NOTHING.fullmatch(f"{by} {word}"):   # a check, code, a module, or a question where it is
+            yield [by]
             return
         elif STARTER.fullmatch(word):
             by = word.rsplit("/", 1)[-1]
@@ -358,18 +365,54 @@ def scripts_of(names):
 
 
 def ran(command, scripts, commands):
-    """[(plugin, skill or None, what it ran)]: what a shell command starts of the plugins with these scripts and {command: plugin}."""
+    """[(plugin, skill or None, what it ran, its place in `programs`)]: what a shell command starts of the plugins with these scripts
+    and {command: plugin}."""
     found, inside = [], ""
-    for words in [*programs(command), *([path] for path in IMPORTED.findall(command))]:
+    for n, words in enumerate([*programs(command), *([path] for path in IMPORTED.findall(command))]):
         if words[0] == "cd":
             inside = os.path.join(inside, *words[1:2])
         # A script beside the skill is run by its bare name, so `cd <the skill's folder>` tells whose it is.
         path = os.path.normpath(os.path.join(inside, words[0])) if re.search(r"/|\.\w+$", words[0]) and not words[0].startswith("~") else words[0]
         if m := scripts.fullmatch(path):
-            found.append((m["a"] or m["b"], m["skill"], " ".join([path, *words[1:]])))
+            found.append((m["a"] or m["b"], m["skill"], " ".join([path, *words[1:]]), n))
         elif words[0] in commands:
-            found.append((commands[words[0]], None, " ".join(words)))
+            found.append((commands[words[0]], None, " ".join(words), n))
     return found
+
+
+WRONG = r"(?i)error|fail|refus|denied|blocked|cannot|invalid|no such|needs |must |missing|usage:"   # how a line about a failure sounds
+
+
+def harmless(words, code):
+    """Whether this program cannot be the one that made a call end with this exit code."""
+    name, rest, given = words[0].rsplit("/", 1)[-1], iter(words[1:]), 0
+    for word in rest:
+        if to := re.fullmatch(r"(?:\d*|&)[<>]{1,2}(.*)", word):
+            to[1] or next(rest, None)
+        else:
+            given += not re.fullmatch(r"[-+].*|\d+", word)
+    return name in PRINTS or given <= FILTERS.get(name, -1) or name in SEARCHES and code != 1 and given <= 1
+
+
+def at_fault(command, places, what, name, error):
+    """Whether a failed shell command failed in what it ran of the plugin: these commands, at these places in `programs`. Only when the
+    call tells so. Nothing that can fail ran after them, their own exit code was printed, or a line of theirs says what went wrong."""
+    code, every = int(re.match(r"Exit code (\d+)", error)[1]), list(programs(command))
+    for n in places:
+        after = next((words for words in every[n + 1:] if words[0] == "echo" or not harmless(words, 0)), [])
+        if after[:1] == ["echo"] and "$?" in after[-1] and re.search(
+                "(?m)^" + re.escape(" ".join(after[1:])).replace(re.escape("$?"), r"[1-9]\d*") + "$", error):
+            return True
+    own = "|".join(re.escape(w.split()[0].rsplit("/", 1)[-1]) for w in what)
+    if any(re.search(WRONG, x) for x in re.findall(rf"(?m)^(?:.*/)?(?:{own})(?: [\w-]+)*: .*", error)) or re.search(
+            rf"(?m)^ *File \"[^\"]*/(?:{re.escape(name)}/|(?:{own})\")", error):   # a crash in its files
+        return True
+    if code == 141:   # `head` had read enough
+        return False
+    if every and every[-1][0] == "exit" and (kept := re.fullmatch(r"\$\{?(\w+)\}?", " ".join(every[-1][1:]))):   # `demo; rc=$?; ...; exit $rc`
+        if at := [m.start() for m in re.finditer(rf"\b{kept[1]}=\"?\$(?:\?|\{{(?:PIPESTATUS|pipestatus)\b)", command)]:
+            every = every[:len(list(programs(command[:at[-1]])))]
+    return max((n for n, words in enumerate(every) if not harmless(words, code)), default=-1) in places
 
 
 def begins(command, name):
@@ -588,8 +631,8 @@ def scan(job):
                 seen["tuning"] |= "tuneup" in command and begins(command, name)
                 if ours(skill):
                     what = [skill]
-                elif mine := [what for _, of, what in ran(command, installed_at, theirs) if not part or of == part]:
-                    what = mine   # one call can run several
+                elif mine := [x for x in ran(command, installed_at, theirs) if not part or x[1] == part]:
+                    what = [x[2] for x in mine]   # one call can run several
                 elif block.get("name", "").startswith(f"mcp__plugin_{name}_"):
                     what = [block["name"]]
                 else:
@@ -598,13 +641,18 @@ def scan(job):
                     continue
                 named = versioned.search(what[0].split()[0])   # one that is run by its path can be another version than the session's
                 calls[block["id"]] = {"when": when, "what": what, "version": named[1] if named else version, "error": None,
-                                      "shell": bool(command)}
+                                      "shell": command, "places": [x[3] for x in mine] if command else []}
                 used = True
             elif block.get("type") == "tool_result" and block.get("is_error"):
                 error, ident = text_of(block.get("content")) or "error", block.get("tool_use_id")
-                if ident in calls:   # what a shell command itself did wrong begins with its exit code
-                    ran_it = error.startswith("Exit code") if calls[ident]["shell"] else not STOPPED.match(error)
-                    calls[ident]["error" if ran_it else "stopped"] = error
+                if c := calls.get(ident):   # what a shell command itself did wrong begins with its exit code
+                    code = re.match(r"Exit code (\d+)", error)
+                    if not (code if c["shell"] else not STOPPED.match(error)):
+                        c["stopped"] = error
+                    elif c["shell"] and not at_fault(c["shell"], c["places"], c["what"], name, error):
+                        c["beside"] = error
+                    else:
+                        c["error"] = error
                 if (m := HOOK_ERROR.match(error)) and spoke(error[m.end():]):
                     hooks[ident] = {"when": when, "version": version, "did": f"{m[1]} blocked", "text": error[m.end():],
                                     "ms": None, "next": came_next(lines, n, ident)}
@@ -631,7 +679,7 @@ def reason(error, commands):
     lines = [x.strip() for x in error.splitlines() if x.strip()]
     code = lines.pop(0) + ": " if lines and lines[0].startswith("Exit code") else ""
     own = [x for x in lines if x.startswith(tuple(f"{c}:" for c in commands))]
-    bad = [x for x in lines if re.search(r"(?i)error|fail|refus|denied|blocked|not |cannot|invalid|usage:", x)]
+    bad = [x for x in lines if re.search(rf"{WRONG}|not ", x)]
     return code + alike((own or bad or lines[-1:] or [""])[0])[:140]
 
 
@@ -712,11 +760,11 @@ def evidence(target, since, excluded, projects, instead=None):
     if calls:
         print("\nuses: " + ", ".join(f"{what} {n}" for what, n in Counter(short(what) for _, _, c in calls for what in c["what"]).most_common(20))
               + "   (one call that runs several counts for each)")
-    failed, stopped, acted, then = defaultdict(list), defaultdict(list), defaultdict(list), defaultdict(list)
+    failed, beside, stopped, acted, then = (defaultdict(list) for _ in range(5))
     for _, place, c in calls:
-        if error := c["error"] or c.get("stopped"):
+        if error := c["error"] or c.get("beside") or c.get("stopped"):
             what = list(dict.fromkeys(map(short, c["what"])))
-            (failed if c["error"] else stopped)[f"{' + '.join(what)}: {reason(error, [w.split()[0].rsplit('/', 1)[-1] for w in what])}"].append((c["when"], place))
+            (failed if c["error"] else beside if c.get("beside") else stopped)[f"{' + '.join(what)}: {reason(error, [w.split()[0].rsplit('/', 1)[-1] for w in what])}"].append((c["when"], place))
     for _, place, h in hooks:
         what = f"{h['did']}: {alike(h['text'])[:140]}"
         acted[what].append((h["when"], place))
@@ -725,6 +773,10 @@ def evidence(target, since, excluded, projects, instead=None):
     if failed:
         print("\nfailures (a non-zero exit can be a normal answer), with the newest one:")
         groups(failed, 25)
+    if beside:
+        print("\nfailed calls that ran something else after it, and nothing in them says that the plugin failed, so not counted as failures "
+              f"({sum(map(len, beside.values()))}):")
+        groups(beside, 10)
     if stopped:
         print(f"\nstopped by a hook, a permission, the user or the end of the task, so counted as uses and not as failures ({sum(map(len, stopped.values()))}):")
         groups(stopped, 10)
@@ -993,7 +1045,7 @@ def used_by(job):
                     found |= {str(given.get("skill") or ""), str(given.get("subagent_type") or "")}
                     if m := re.match(r"mcp__plugin_(.+?)_", block.get("name", "")):
                         found.add(m[1])
-                    for plugin, skill, _ in ran(spelled_out(str(given.get("command") or "")), scripts, commands):
+                    for plugin, skill, *_ in ran(spelled_out(str(given.get("command") or "")), scripts, commands):
                         found.add(f"{plugin}:{skill}" if skill else plugin)
     return path, {use for f in found for use in (f, f.partition(":")[0]) if use.partition(":")[0] in names}
 

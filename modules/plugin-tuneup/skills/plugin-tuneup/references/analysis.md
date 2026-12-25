@@ -60,8 +60,9 @@ which tool the agent used after a block, and what the user typed: naming the
 plugin, and next after a turn that used it. That second list holds most
 corrections, and a run without a single failure can still have one. A first run
 looks at 30 days; for something used seldom, go back further with
-`--since <date>`. It is a list of leads. A non-zero exit can be the right
-answer, and a hook that blocks often can be doing its job; the question is what
+`--since <date>`. It is a list of leads. Calls that failed in something else
+they ran, or were stopped before they ran, have lists of their own and are no
+failures of the plugin. A non-zero exit can be the right answer, and a hook that blocks often can be doing its job; the question is what
 the agent or the user had to do next. A plugin that is only a hook has no uses,
 only hook actions.
 

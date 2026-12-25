@@ -168,6 +168,30 @@ def test_evidence_does_not_take_a_call_that_never_ran_for_a_failure(machine):
     assert "(5)" in stopped and "demo go: PreToolUse:Bash hook error: [command hook N]: other-guard: no sleep here" in stopped, out
 
 
+@pytest.mark.parametrize(("command", "said", "own"), [
+    ("demo go", "Exit code 1\n", True),
+    ("cd /x && demo go 2>&1 | tail -3 2>/dev/null", "Exit code 2\nthe part is locked", True),
+    ("for p in a b; do echo $p; demo go $p | cut -d, -f1 | head -n 4; done", "Exit code 2\nno part b", True),
+    ("demo go | grep -v hint | tail -4", "Exit code 2\nthe part is locked", True),            # grep ends with 1 when nothing matches
+    ("demo go > log 2>&1; rc=$?; tail -5 log; echo rc=$rc; exit $rc", "Exit code 2\nrc=2", True),
+    ("demo go > log 2>&1; echo rc=$?; tail -1 log; ls /x", "Exit code 1\nrc=2\nls: /x: No such file or directory", True),
+    ("demo go; ls /x", "Exit code 1\ndemo: refusing to go\nls: /x: No such file or directory", True),
+    ("demo go; ls /x", 'Exit code 1\nTraceback (most recent call last):\n  File "/a/demo/1.1.0/x.py", line 2, in go\nls: /x: No such file or directory', True),
+    ("demo go; ls /x", "Exit code 1\ndemo: went, next one in 60s\nls: /x: No such file or directory", False),
+    ("demo go > log 2>&1; echo rc=$?; ls /x", "Exit code 1\nrc=0\nls: /x: No such file or directory", False),
+    ("demo go; gh pr checks 1 | awk '{print $1}'", "Exit code 8\npending", False),
+    ("demo go | grep part", "Exit code 1\n", False),
+    ("demo go; tail -5 /x", "Exit code 1\ntail: /x: No such file or directory", False),
+    ("demo go; python3 - <<'E'\nimport x\nE", 'Exit code 1\n  File "<stdin>", line 1, in <module>', False),
+    ("demo list | head -3", "Exit code 141\na\nb\nc", False),                                  # head had enough
+])
+def test_evidence_counts_a_failure_only_when_the_call_tells_that_it_is_the_plugins(machine, command, said, own):
+    machine.session("s", call("1", ago(days=1), command=command), result("1", ago(days=1), said))
+    out = machine("evidence", "demo")
+    assert f"  1.1.0?: 1, {int(own)}, 0, 1" in out and ("failures (a non-zero" in out) == own, out
+    assert ("not counted as failures (1):\n  1x in 1 session(s) demo" in out) != own, out
+
+
 def test_evidence_takes_the_version_a_session_names(machine):
     machine.session("s", call("1", ago(days=1), command=f"python3 {machine.cache}/demo/1.0.0/bin/demo go"))
     assert "  1.0.0: 1, 0, 0, 1" in machine("evidence", "demo")
