@@ -164,7 +164,9 @@ def about_item(step, repo, key, ticket, trackers):
         lines.append("Its tracker calls it done or dropped." if ticket == {} else "No read of a tracker has listed it.")
     lines += [f"`closes`, the line of a pull request that finishes it: "
               f"{part.toml['read'].get('closes', 'Closes {key}').replace('{key}', key)}" for part in trackers]
-    if step != "read":
+    if ticket is None and not trackers:
+        lines.append("When it is an ask without an item, its brief holds all there is to read.")
+    elif step != "read":
         lines.append(f"Read all of it before you act on it: software-factory words read --repo {repo} --item {key}")
     return block(f"{key} {ticket['title']}" if ticket else key, *lines)
 

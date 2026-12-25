@@ -192,8 +192,17 @@ def test_an_item_that_no_read_has_listed_gets_the_words_of_the_part_that_writes_
                                                 "`closes`, the line of a pull request that finishes it: Fixes EX-99"]
     assert "ask the tracker" in one and "open the file" not in one
     assert "open the file" in other and "ask the tracker" not in other and "Closes DOC018" in other
-    nobody = f.show("read", "--item", "tidy-up")
-    assert not {"ask the tracker", "open the file"} & set(nobody.splitlines()) and "`closes`" not in nobody
+
+
+def test_an_ask_without_an_item_has_nothing_to_read(f):
+    """Its key, a few words with dashes, is one that no tracker writes."""
+    f.github()
+    f.part("tickets", TRACKER, build="see the tracker")
+    said = f.show("build", "--item", "dark-mode")
+    assert under(said, "dark-mode").splitlines() == [
+        "No read of a tracker has listed it.",
+        "When it is an ask without an item, its brief holds all there is to read."]
+    assert "see the tracker" not in said
 
 
 def test_an_item_that_is_over(f):
