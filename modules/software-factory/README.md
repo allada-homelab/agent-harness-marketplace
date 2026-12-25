@@ -166,6 +166,7 @@ can't start and why, and what a merge would deploy. Then one question with two a
 
 It goes on while you are away, and in the morning you hear what landed, what failed and what waits for you. One that asks you
 something, deploys, was written by somebody you don't work with, or that somebody commented on waits for you all the same. So
+does one in a repo that you were not shown before your yes, unless your settings say what a merge there deploys. And so
 does each change to hooks, workflows, or the settings of permissions and agents: it could widen what happens without you.
 "Pause EX-3" and "end that set" stop it; what is built already stays.
 

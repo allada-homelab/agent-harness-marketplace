@@ -65,7 +65,8 @@ def desk(load, world, pr, monkeypatch, capsys):
                unread=False, claims=None):
         world.settings(user=f"version = 1\n{settings}", account='version = 1\n[on]\nparts = ["linear"]\n')
         s.store.save(s.store.ITEMS(), {**s.items.BEFORE, "written_at": s.items.iso(world.now - read), "tickets": {
-            "EX-1": picked(**{"part": "linear", "repo": "octocat/hello", **(item or {})}), "EX-9": picked(part="linear")}})
+            "EX-1": picked(**{"part": "linear", "repo": "octocat/hello", **(item or {})}),
+            "EX-9": picked(part="linear")}})
         if s.store.SETS().exists():
             s.store.SETS().unlink()
         s.asked.write({"at": NINE, "session": "", "name": "notes", "said": "build and land, good night", "land": True,
