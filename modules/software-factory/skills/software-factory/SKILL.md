@@ -161,7 +161,7 @@ targets say, up to that limit.
 - **One command:** you, such as starting a PR's checks or `software-factory packet` in a worktree that exists.
 - **An answer in a thread or to a person's comment that needs no code,** because it is fixed already or out of scope:
   you, as `check` says. A valid finding that belongs elsewhere gets its item first, and the answer links it.
-- **What they give you, and all code:** a worker for each item, a session of its own (`start`), never you.
+- **Code, and what they give you:** a worker for each item, or an agent, as `start` says; never you.
 - **A row that is the user's or others':** nobody; say what it waits on. Only a green draft that they named goes to a
   worker, to finish it, once an approach is picked.
 - **A row that names another session** is that session's: never claim or redirect its work.
