@@ -81,7 +81,7 @@ An entry without what it needs is left out, and the user is told which. An optio
 | `title`, `url` | yes | |
 | `state` | yes | `open`, `started`, `landed` (merged, holds up nobody, but the tracker still wants something), `done` or `dropped` |
 | `word` | yes | the tracker's own name for that state |
-| `by` | yes | who wrote its text: `{"name": "mona", "trusted": true}`. Trusted is somebody who may push to the repo or belongs to the team, never an app or bot that copies what others wrote. When you can't tell, `false`: it then never starts by itself |
+| `by` | yes | who wrote its text: `{"name": "mona", "trusted": true, "user": false}`. Trusted is somebody who may push to the repo or belongs to the team, never an app or bot that copies what others wrote. When you can't tell, `false`: it then never starts by itself. `user`, which may be left out: `true` when it is the user's own account, never judged by its name |
 | `repo` | | `owner/name` |
 | `mine` | | `true`, or `false` when it is somebody else's. Leave it out when it is nobody's |
 | `marks` | | any of `groomed`, `picked` and `asks` (it waits for the user's answer) |
@@ -93,7 +93,8 @@ An entry without what it needs is left out, and the user is told which. An optio
 
 **A signal** is something that somebody said to the user. It needs an `id` that never changes, a `kind`, and `prs` or a `key`. The
 kind is `words` (somebody answered) or `asked` (the user's own request for a review is there). It may have `by`, `text`, `url`,
-`at` in seconds, and `about`.
+`at` in seconds, and `about`. The words of the user's own account count as the user's answer, so set `user` in `by` where you
+can.
 
 **A review** is a pull request that somebody asked the user to look at: `pr`, its address. It may have `at` and `about`.
 

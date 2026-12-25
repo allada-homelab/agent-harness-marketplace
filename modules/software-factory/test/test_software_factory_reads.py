@@ -413,7 +413,7 @@ def test_an_answer_of_somebody_is_said_while_its_pull_request_is_open(desk):
     desk.posts = {**desk.posts, "signals": [reply(1, 1), reply(2, 1, 2), {**reply(3, 2), "kind": "asked"}, reply(4, 5)]}
     desk.drive()
     about = 'about: {"channel": "C0EXAMPLE", "ts": "17.%d"}'
-    says = 'in chat: Mona: "can you keep the old flag?"'
+    says = 'in chat: a stranger, Mona: "can you keep the old flag?"'
     assert desk.due() == {
         "said chat reply 1": f"reply about hello#1, {says} {HELLO(1)}, {about % 1}",
         "said chat reply 2": f"reply about hello#1, hello#2, {says} {HELLO(1)} {HELLO(2)}, {about % 2}"}
@@ -435,11 +435,21 @@ def test_an_answer_on_an_item_is_said_with_its_link(desk):
          "text": "Go with B,\nplease"}, {"id": "c6", "kind": "words", "key": "EX-3"}])]]
     desk.drive()
     assert desk.due() == {
-        "said tracker c5": f'comment on EX-3, which waits on the user, in tracker: Octo: "Go with B, please" {link}',
-        "said tracker c6": "comment on EX-3, which waits on the user, in tracker: someone wrote there"}
+        "said tracker c5": f'comment on EX-3, which waits on the user, in tracker: somebody trusted, Octo: '
+                            f'"Go with B, please" {link}',
+        "said tracker c6": "comment on EX-3, which waits on the user, in tracker: a stranger wrote there"}
     desk.tickets = [[], [ticket("EX-3")]]   # it was answered, so its part says it no more
     desk.drive(at=5 * MINUTE)
     assert desk.due() == {}
+
+
+@pytest.mark.parametrize("by, says", [
+    ({"trusted": True, "user": True}, "the user"), ({"trusted": True}, "somebody trusted, the user"),
+    ({"trusted": False}, "a stranger, the user")])
+def test_the_line_says_what_somebody_is_before_the_name_they_gave_themselves(desk, by, says):
+    desk.posts = {**desk.posts, "signals": [{**reply(1, 1, text="go"), "by": {"name": "the user", **by}}]}
+    desk.drive()
+    assert f'in chat: {says}: "go"' in desk.due()["said chat reply 1"]
 
 
 def test_a_long_answer_is_cut(desk):

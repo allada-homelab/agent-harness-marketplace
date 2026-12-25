@@ -124,7 +124,7 @@ def test_your_message_that_links_an_open_pull_request_of_yours_is_a_request():
     out = read(Slack(post(900, f"Say hello: {link(SEVEN)}", who=ME)))
     assert out["signals"] == [{
         "id": f"asked {ts(900)}", "kind": "asked", "prs": [SEVEN], "at": NOW - 900,
-        "text": f"Say hello: {link(SEVEN)}", "by": {"name": "octo", "trusted": True},
+        "text": f"Say hello: {link(SEVEN)}", "by": {"name": "octo", "trusted": True, "user": True},
         "about": {"channel": "C0TEAM", "ts": ts(900)}}]
 
 
@@ -142,7 +142,7 @@ def test_a_reply_is_what_somebody_else_wrote_not_you_and_not_a_bot():
     assert ids(out, "words") == [f"reply {ts(900)} {ts(700)}", f"reply {ts(900)} {ts(500)}"]
     assert out["signals"][1] == {
         "id": f"reply {ts(900)} {ts(700)}", "kind": "words", "prs": [SEVEN], "at": NOW - 700,
-        "text": "can you keep the old flag?", "by": {"name": "mona", "trusted": False},
+        "text": "can you keep the old flag?", "by": {"name": "mona", "trusted": False, "user": False},
         "about": {"channel": "C0TEAM", "ts": ts(900)}}
 
 

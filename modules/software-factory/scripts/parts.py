@@ -185,7 +185,7 @@ def person(v):
     """Whether somebody is trusted is never guessed."""
     if not isinstance(v, dict) or text(v.get("name")) is None or yes_or_no(v.get("trusted")) is None:
         return None
-    return {"name": text(v["name"]), "trusted": v["trusted"]}
+    return {"name": text(v["name"]), "trusted": v["trusted"], **({"user": True} if v.get("user") is True else {})}
 
 
 def group(v):

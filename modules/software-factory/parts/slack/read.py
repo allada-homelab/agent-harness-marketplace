@@ -134,7 +134,8 @@ def finished(ask):
 
     def signal(kind, name, m, prs, ts):
         return {"id": name, "kind": kind, "prs": prs, "text": " ".join(m.text.split())[:160], "at": int(float(m.ts)),
-                "by": {"name": m.name, "trusted": m.mail == me},   # Slack can't say who else may push to a repo
+                # Slack can't say who else may push to a repo.
+                "by": {"name": m.name, "trusted": m.mail == me, "user": m.mail == me},
                 "about": {"channel": place, "ts": ts}}
 
     for ts, prs in asked(ask).items():

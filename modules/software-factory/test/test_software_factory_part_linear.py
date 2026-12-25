@@ -183,7 +183,8 @@ def test_an_item_with_all_there_is_to_say():
                   priority="High", dueDate="2026-12-31", creator=MONA, pullRequests=[{"id": "x", "url": pr}])
     assert one(Linear(full)) == {
         "key": "EX-12", "title": "Title of EX-12", "url": "https://linear.example/EX-12", "state": "started",
-        "word": "In Review", "by": {"name": "mona", "trusted": True}, "repo": "octocat/hello", "mine": True,
+        "word": "In Review", "by": {"name": "mona", "trusted": True, "user": False}, "repo": "octocat/hello",
+        "mine": True,
         "marks": ["groomed", "picked"], "needs": [{"key": "EX-9", "state": "started"}], "prs": [pr], "priority": 2,
         "due": "2026-12-31", "group": {"name": "Cycle 42", "ends": "2026-12-28", "when": "now"}}
 
@@ -231,7 +232,7 @@ def test_whose_a_ticket_is():
       for role in ("owner", "admin", "user", "guest", "app")),
     ({"name": "hubot", "role": None}, "hubot", False), (None, "someone", False)])
 def test_who_is_trusted(who, name, trusted):
-    by = {"name": name, "trusted": trusted}
+    by = {"name": name, "trusted": trusted, "user": False}
     linear = Linear(ticket("EX-12", labels=[ASKS], creator=who, comments=[comment("c1", 0, author=who)]))
     out = read(linear)
     assert out["items"][0]["by"] == out["signals"][0]["by"] == by
@@ -239,7 +240,7 @@ def test_who_is_trusted(who, name, trusted):
 
 def test_a_ticket_from_outside_the_workspace_carries_the_name_of_who_wrote_it():
     got = one(Linear(ticket("EX-12", creator=None, externalUserCreator={"id": "x", "name": "lisa"})))
-    assert got["by"] == {"name": "lisa", "trusted": False}
+    assert got["by"] == {"name": "lisa", "trusted": False, "user": False}
 
 
 @pytest.mark.parametrize("key, cycle, when", [
@@ -261,8 +262,17 @@ def test_a_new_comment_on_a_ticket_that_asks_is_told():
         comment("old", 3 * DAY, replies=[comment("reply", MINUTE, "Yes,\n\ndo  " + "that " * 40, MONA)]),
         comment("ours", MINUTE, "**Factory brief** EX-12"), comment("status", MINUTE, "**Factory status**\n5 finish")]))
     assert said(linear, keep={"read": NOW - DAY}) == {"reply": {
-        "id": "reply", "kind": "words", "key": "EX-12", "by": {"name": "mona", "trusted": True}, "at": NOW - MINUTE,
-        "url": "https://linear.example/#reply", "text": ("Yes, do " + "that " * 40)[:160]}}
+        "id": "reply", "kind": "words", "key": "EX-12", "by": {"name": "mona", "trusted": True, "user": False},
+        "at": NOW - MINUTE, "url": "https://linear.example/#reply", "text": ("Yes, do " + "that " * 40)[:160]}}
+
+
+def test_the_user_is_known_by_their_account_not_by_their_name():
+    guest = {"id": "id-guest", "name": OCTO["name"], "role": "guest"}
+    talk = said(Linear(ticket("EX-12", labels=[ASKS], comments=[
+        comment("own", MINUTE), comment("brief", MINUTE, "**Factory brief** EX-12", guest)])))
+    assert {i: s["by"] for i, s in talk.items()} == {
+        "own": {"name": "octo", "trusted": True, "user": True},
+        "brief": {"name": "octo", "trusted": False, "user": False}}
 
 
 def test_comments_are_read_only_where_a_ticket_asks():

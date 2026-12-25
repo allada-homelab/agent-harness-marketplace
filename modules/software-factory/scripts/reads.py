@@ -201,7 +201,7 @@ def due(now, awake):
         its = one.get("prs", ())
         if one["kind"] != "words" or not counts(one["part"]) or its and prs.isdisjoint(its):
             continue   # `asked` is the user's own request
-        who = one.get("by", {}).get("name", "someone")
+        who = whose(one.get("by"))
         words = f'{who}: "{one["text"][:160]}"' if "text" in one else f"{who} wrote there"
         where = (f"reply about {', '.join(names.ref(url, repos) for url in its)}" if its else
                  f"comment on {one['key']}, which waits on the user")
@@ -209,6 +209,13 @@ def due(now, awake):
         about = f", about: {json.dumps(one['about'])}" if "about" in one else ""
         out[f"said {i}"] = f"{where}, in {one['part']}: {words} {links}{about}".rstrip()
     return out
+
+
+def whose(by):
+    """Whose words they are. What somebody is stands before their name, because anybody can take the user's."""
+    if not by:
+        return "a stranger"
+    return "the user" if by.get("user") else f"{'somebody trusted' if by['trusted'] else 'a stranger'}, {by['name']}"
 
 
 def reader():

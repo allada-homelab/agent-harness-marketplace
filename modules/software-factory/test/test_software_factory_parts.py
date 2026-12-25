@@ -211,11 +211,15 @@ def test_signals_and_reviews(desk):
     answer = desk.step({"whole": True, "signals": [
         {"id": "a", "kind": "words", "prs": [PULL], "text": "can you\nwait?", "at": 17.5, "about": about},
         {"id": "b", "kind": "asked", "key": "EX-1", "by": {"name": "Mona"}},
+        {"id": "e", "kind": "words", "key": "EX-1", "by": {"name": "Octo", "trusted": True, "user": True}},
+        {"id": "f", "kind": "words", "key": "EX-1", "by": {"name": "Eve", "trusted": False, "user": "yes"}},
         {"id": "c", "kind": "words"}, {"id": "d", "kind": "approved", "prs": [PULL]}],
         "reviews": [{"pr": PULL, "about": about, "at": 17}, {"pr": "hello#7"}]}, toml=toml)
     assert answer["signals"] == [
         {"id": "a", "kind": "words", "prs": [PULL], "text": "can you wait?", "at": 17.5, "about": about},
-        {"id": "b", "kind": "asked", "key": "EX-1"}]
+        {"id": "b", "kind": "asked", "key": "EX-1"},
+        {"id": "e", "kind": "words", "key": "EX-1", "by": {"name": "Octo", "trusted": True, "user": True}},
+        {"id": "f", "kind": "words", "key": "EX-1", "by": {"name": "Eve", "trusted": False}}]
     assert answer["reviews"] == [{"pr": PULL, "about": about, "at": 17}]
     assert answer["left_out"] == {"c": "it names neither `prs` nor a `key`", "d": 'its `kind` is "approved"',
                                   "hello#7": 'its `pr` is "hello#7"'}
