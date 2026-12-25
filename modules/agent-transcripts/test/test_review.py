@@ -1085,6 +1085,24 @@ def test_read_shows_the_first_line_of_a_long_grep_result(index, tmp_path, capsys
     assert "Grep pattern=port → [2] ok 1k: a.py:3: port = 1\n" in read(tmp_path, capsys, "r1c")
 
 
+def test_read_hints_at_the_output_itself_when_claude_cut_it(index, tmp_path, capsys):
+    """The harness's own marks around a long output are not its first or last line."""
+    def cut(first, last):
+        whole = f"{first}\n" + "line\n" * 2000 + last
+        return ("<persisted-output>\nOutput too large (10KB). Full output saved to: /t/x.txt\n\n"
+                f"Preview (first 2KB):\n{whole[:2000]}\n...\n</persisted-output>\n\n"
+                f"<{tr.FULL_OUTPUT}>\n{whole}\n</{tr.FULL_OUTPUT}>")
+
+    s = index.session("r1d")
+    index.call(s, "Bash", '{"command": "pytest"}', result=cut("start", "5 passed in 1.2s"))
+    index.call(s, "Grep", '{"pattern": "port"}', result=cut("a.py:3: port = 1", "z.py:9: port"))
+    index.close()
+
+    out = read(tmp_path, capsys, "r1d")
+    assert "→ [2] ok 12k: 5 passed in 1.2s\n" in out
+    assert "→ [4] ok 12k: a.py:3: port = 1\n" in out
+
+
 def test_read_shows_the_start_of_a_failed_result(index, tmp_path, capsys):
     s = index.session("r2")
     call = index.call(s, "Bash", '{"command": "x"}', is_error=1,
