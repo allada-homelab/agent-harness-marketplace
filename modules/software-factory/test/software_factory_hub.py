@@ -119,7 +119,7 @@ class Hub:
 
     def open(self, number, head, base="main", **over):
         pr = {"head": head, "base": base, "state": "OPEN", "title": f"Work {number}", "body": "", "draft": False,
-              "author": "octocat", "fork": False, "decision": None, "merged": None, **over}
+              "author": "octocat", "fork": False, "decision": None, "merged": None, "was": [], **over}
         self.st["prs"][str(number)] = pr
         self.sync()
         return self.url(number)
@@ -186,6 +186,10 @@ class Hub:
 
     # What gh is asked
 
+    def aim(self, pr, base):
+        pr["was"].append(pr["base"])
+        pr["base"] = base
+
     def land(self, number, method):
         """GitHub's own merge of a PR into its base."""
         pr = self.st["prs"][number]
@@ -201,7 +205,7 @@ class Hub:
         if self.st["tidy"]:
             for other in self.st["prs"].values():
                 if other["base"] == pr["head"]:
-                    other["base"] = pr["base"]
+                    self.aim(other, pr["base"])
             self.git("update-ref", "-d", f"refs/heads/{pr['head']}")
 
     def rest(self, method, path, given):
@@ -256,7 +260,7 @@ class Hub:
             self.write("update", m[1])
             return {"message": "Updating pull request branch."}
         if (m := re.fullmatch(r"pulls/(\d+)", path)) and method == "PATCH":
-            self.st["prs"][m[1]]["base"] = given["base"]
+            self.aim(self.st["prs"][m[1]], given["base"])
             self.write("aim", m[1])
             return {}
         raise AssertionError(f"the stand-in does not know {method} {path}")
@@ -287,6 +291,15 @@ def graphql(root, given):
                     data[key]["mergeStateStatus"] = "UNKNOWN"
                     hub.st["unknown"] -= 1
         return {"data": data}
+    if "BASE_REF_CHANGED_EVENT" in query:   # pr-flow's: the branches it targeted before
+        with Hub(root, f"{given['o']}/{given['r']}") as hub:
+            events = [{"was": base} for base in hub.st["prs"][given["n"]]["was"]]
+        return {"data": {"repository": {"pullRequest": {"timelineItems": {"nodes": events}}}}}
+    if "HEAD_REF_FORCE_PUSHED_EVENT" in query:   # pr-flow's: what a branch held. Here nobody force-pushes
+        with Hub(root, f"{given['o']}/{given['r']}") as hub:
+            prs = [{**hub.node(n), "timelineItems": {"nodes": []}}
+                   for n, pr in hub.st["prs"].items() if pr["head"] == given["b"]]
+        return {"data": {"repository": {"pullRequests": {"nodes": prs}}}}
     if "pullRequests(headRefName:" in query:   # land.py's EARLIER
         with Hub(root, f"{given['owner']}/{given['name']}") as hub:
             tip, main, ref = hub.tip(given["branch"]), hub.tip(given["default"]), None
@@ -344,10 +357,12 @@ def program(root, args):
     if args[:2] == ["run", "view"]:
         return ""
     if args[:2] == ["pr", "list"]:
-        if "-R" not in args:
-            return ""   # what pr-flow asks to word its hint about a conflict
-        with Hub(root, option(args, "-R")) as hub:
-            return [hub.node(n) for n, pr in hub.st["prs"].items() if pr["state"] == "OPEN"]
+        here = ["git", "config", "--get", "remote.origin.url"]   # without -R, gh goes by the folder it runs in
+        repo = option(args, "-R") or subprocess.run(here, check=True, capture_output=True, text=True).stdout.strip()
+        with Hub(root, repo.removeprefix("https://github.com/").removesuffix(".git")) as hub:
+            found = [hub.node(n) for n, pr in hub.st["prs"].items() if pr["state"] == option(args, "--state").upper()
+                     and pr["base"] == (option(args, "--base") or pr["base"])]
+        return "\n".join(pr["url"] for pr in found) if "--jq" in args else found
     name, number = re.fullmatch(r"https://github\.com/([^/]+/[^/]+)/pull/(\d+)", args[2]).groups()
     with Hub(root, name) as hub:
         pr, verb = hub.st["prs"][number], args[1]

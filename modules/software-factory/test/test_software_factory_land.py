@@ -144,7 +144,7 @@ def test_the_commit_that_the_update_made_is_the_one_that_lands(github):
     github.pr(7, {"a.py": "mine\n", "c.py": "c\n"})
     hub.commit("main", {"c.py": "c\n"})
     fine, said = github.land(github.agree(7))
-    assert not fine and "something else changed since the approved" in said[-1]
+    assert not fine and "which is not just the approved" in said[-1]
     assert github.state().log == ["update 7"] and "evil.py" not in github.state().files
 
 
