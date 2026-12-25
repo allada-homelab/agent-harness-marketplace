@@ -84,7 +84,7 @@ NODE = {   # what GitHub's GraphQL gives for a pull request that is green and ne
     "author": {"login": "octocat"},
     "baseRepository": {"nameWithOwner": "octocat/hello", "defaultBranchRef": {"name": "main"}, "marker": None},
     "labels": {"nodes": []}, "reviews": {"nodes": []}, "comments": {"nodes": []},
-    "reviewThreads": {"pageInfo": {"hasNextPage": False}, "nodes": []}, "timelineItems": {"nodes": []},
+    "reviewThreads": {"pageInfo": {"hasNextPage": False}, "nodes": []},
     "files": {"totalCount": 1, "nodes": [{"path": "hello.py", "additions": 12, "deletions": 3}]},
     "commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"pageInfo": {"hasNextPage": False}, "nodes": [
         {"__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS",
@@ -116,7 +116,7 @@ def pr(node):
         raw = {k: v for k, v in over.items() if k in NODE and k not in ("labels", "reviews", "comments")}
         p = node(number, repo, **raw)
         p.update(repo=repo, ref=f"{repo.split('/')[1]}#{number}", default="main", marker=None, labels=set(), paths=["hello.py"],
-                 added=12, deleted=3, big=False, shas=[p["headRefOid"]], first_author="Octo Cat", last_author="Octo Cat",
+                 big=False, shas=[p["headRefOid"]], first_author="Octo Cat", last_author="Octo Cat",
                  pushed="2026-12-24T10:00:00Z", session=None, onto=None, reviews=[], comments=[])
         p.update({k: v for k, v in over.items() if k not in raw})
         return p

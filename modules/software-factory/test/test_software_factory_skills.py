@@ -69,6 +69,12 @@ def test_loading_it_runs_nothing(skill):
     assert "!`" not in text and "```!" not in text
 
 
+def test_the_settings_skill_names_no_setting_itself(load):
+    """A name written there would outlive the setting, and Claude would write it into the user's file."""
+    names = {re.findall(r"\w+", s.name)[-1] for s in load("table").SETTINGS} - {"version", "name"}
+    assert not names & {word for span in code(SKILLS["settings"].read_text()) for word in re.findall(r"\w+", span)}
+
+
 @each_doc
 def test_every_command_it_names_is_one_cli_takes(doc, commands, capsys):
     lines = [c for c in code(DOCS[doc].read_text()) if c.startswith("software-factory ")]

@@ -1,14 +1,10 @@
 """The command line: `list`, `yes`, `settings`, `check`, and `nudge` for the session-start hook."""
 import argparse
-import os
-import shutil
 import sys
 import time
 
 import settings
 import ship
-
-GONE = "`gh` is not installed: see https://cli.github.com, then run `gh auth login`"
 
 
 def show(a):
@@ -21,7 +17,7 @@ def show(a):
     prs = my_prs.search(mine, a.group)
     found = rows.build(prs, mine, sets.sessions(), now, a.old)
     print(rows.text(found, mine, now))
-    print(f"\nlist {rows.save(found, a.group, now)} saved")
+    rows.save(found)
 
 
 def yes(a):
@@ -65,8 +61,6 @@ def main():
     sub.add_parser("check", help="what is missing or wrong in the set-up").set_defaults(run=check)
     sub.add_parser("nudge").set_defaults(run=nudge)
     a = p.parse_args()
-    if a.cmd in ("list", "yes") and not shutil.which(os.environ.get("SOFTWARE_FACTORY_GH", "gh")):
-        sys.exit(f"software-factory: {GONE}")
     try:
         sys.exit(a.run(a))
     except ship.Fail as e:

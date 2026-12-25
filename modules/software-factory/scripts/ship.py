@@ -19,6 +19,7 @@ REPLIED = ("Fixed in", "Done in", "Not acting:")
 # gh's bucket for each state (its pkg/cmd/pr/checks/aggregate.go); any other state, such as QUEUED, is pending.
 BUCKETS = {"SUCCESS": "pass", "SKIPPED": "skipping", "NEUTRAL": "skipping", "ERROR": "fail", "FAILURE": "fail",
            "TIMED_OUT": "fail", "ACTION_REQUIRED": "fail", "CANCELLED": "cancel"}
+GONE = "`gh` is not installed: see https://cli.github.com, then run `gh auth login`"
 RUN_ID = re.compile(r"/actions/runs/(\d+)")
 THREADS = """query($owner:String!,$name:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$name){
 pullRequest(number:$number){reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor}
@@ -43,8 +44,7 @@ def run(*args):
     except subprocess.TimeoutExpired:
         raise Fail("GitHub did not answer within a minute: try again") from None
     except OSError as e:
-        raise Fail(f"`{gh}` does not start ({e.strerror}): install it from https://cli.github.com, "
-                   "then run `gh auth login`") from e
+        raise Fail(GONE) from e
     if p.returncode:
         said = " ".join((p.stderr or p.stdout).split())[:300]
         advice = next(do for words, do in ADVICE if re.search(words, said))

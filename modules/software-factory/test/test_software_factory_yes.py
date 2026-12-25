@@ -51,7 +51,7 @@ def desk(load, world, monkeypatch, pr):
         saved = []
         for p in prs:
             d.github[p["url"]] = p
-            entry = {"url": p["url"], "ref": p["ref"], "sha": p["headRefOid"], "title": p["title"], "deploys": [], "base": p["baseRefName"],
+            entry = {"url": p["url"], "ref": p["ref"], "sha": p["headRefOid"], "deploys": [], "base": p["baseRefName"],
                      "brings": [], "draft": p["isDraft"], "at_work": "", "no_review": False, "ok": section == "merge"}
             saved.append({**entry, **over})
         d.rows.append({"n": len(d.rows) + 1, "section": section, "prs": saved})
@@ -64,8 +64,7 @@ def desk(load, world, monkeypatch, pr):
 
     def say(*what, but=(), deploy=(), said="merge them", session="here"):
         (d.state / "lists").mkdir(parents=True, exist_ok=True)
-        shown = {"list": 12, "at": world.now - 60, "session": session, "group": None, "rows": d.rows}
-        (d.state / "lists/12.json").write_text(json.dumps(shown))
+        (d.state / f"lists/{session}.json").write_text(json.dumps(d.rows))
         yes = load("yes")
         answer = yes.read(list(what), list(but), list(deploy), said, world.now)
         d.text = yes.text(answer)
@@ -677,8 +676,8 @@ def test_every_yes_is_noted(desk):
     desk.say("1-3", deploy=["3"], said='merge 1-3,\nand "deploy" 3')
     desk.say("hello#8", said="and 8")
     assert desk.noted() == [
-        {"at": 1798127000, "session": "here", "list": 12, "said": 'merge 1-3,\nand "deploy" 3',
+        {"at": 1798127000, "session": "here", "said": 'merge 1-3,\nand "deploy" 3',
          "lands": [{"url": url(7), "sha": first["headRefOid"]}, {"url": url(3, NOTES), "sha": third["headRefOid"]}],
          "deploys": [url(3, NOTES)], "asked": [url(8)]},
-        {"at": 1798127000, "session": "here", "list": 12, "said": "and 8",
+        {"at": 1798127000, "session": "here", "said": "and 8",
          "lands": [], "deploys": [], "asked": [url(8)]}]

@@ -38,11 +38,6 @@ def switched_off(repo, mine):
     return grouped and not settings.fits(repo, mine.patterns())
 
 
-def waiting(mine, now):
-    """How many pull requests wait only for the user's yes, as the list counts them."""
-    return rows.waiting(rows.build(my_prs.search(mine), mine, sets.sessions(), now))
-
-
 def main():
     event, now = json.load(sys.stdin), time.time()
     state = settings.state()
@@ -52,7 +47,8 @@ def main():
     mine = settings.load()
     if switched_off(repo_of(event["cwd"]), mine):
         return
-    n = waiting(mine, now)   # when this fails, the day's line is still to come
+    # When this fails, the day's line is still to come.
+    n = rows.waiting(rows.build(my_prs.search(mine), mine, sets.sessions(), now))
     state.mkdir(parents=True, exist_ok=True)
     for earlier in state.glob("nudged-*"):
         if earlier != today:

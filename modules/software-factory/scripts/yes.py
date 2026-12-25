@@ -104,7 +104,7 @@ def missing(pr, its):
     if pr["isDraft"] and action.who == "you":
         # Naming a draft takes it out of draft, so what counts is what it lacks after that.
         action = my_prs.next_action({**pr, "isDraft": False}, its)
-    return "" if action.step.startswith("merge") else action.action
+    return "" if action.step == "merge" else action.action
 
 
 def from_the_default_branch(title, pr):
@@ -266,12 +266,11 @@ def read(words, but, deploy, said, now):
     """What lands, what is asked first and what can't land. Raises ship.Fail when the answer or GitHub can't be read."""
     if not said.strip():
         raise ship.Fail("--said takes the user's own words: without them there is no yes")
-    session = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
-    shown = rows.shown(session)
-    if not shown:
+    shown = rows.shown()
+    if shown is None:
         raise ship.Fail("No list was shown in this session. Run: software-factory list")
     listed = {pr["url"]: {**pr, "row": row["n"], "section": row["section"]}
-              for row in shown["rows"] for pr in row["prs"]}
+              for row in shown for pr in row["prs"]}
     one_by_one, out = chosen([word for word in words if word != "green"], listed), chosen(but, listed)
     green = chosen(["green"] if "green" in words else [], listed)
     agreed = chosen(deploy, listed)
@@ -295,7 +294,7 @@ def read(words, but, deploy, said, now):
                      tuple(name[other] for other in check.lands[:place] if other in check.needs[url]),
                      sets.at_work(known[url], others, sessions, now))
              for place, url in enumerate(check.lands)]
-    note({"at": now, "session": session, "list": shown["list"], "said": said,
+    note({"at": now, "session": os.environ.get("CLAUDE_CODE_SESSION_ID", ""), "said": said,
           "lands": [{"url": landing.url, "sha": landing.sha} for landing in lands],
           "deploys": [url for url in check.lands if url in agreed],
           "asked": [url for url in wanted if url in check.asks]})

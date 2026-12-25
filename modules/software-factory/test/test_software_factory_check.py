@@ -42,7 +42,7 @@ def computer(load, world):
         for name, holds in {"settings": {"load": lambda: mine, "folder": lambda: world.config,
                                          "FILES": ("user.toml", "account.toml")},
                             "facts": {"mistakes": lambda settings: here.wrong_facts},
-                            "ship": {"Fail": Fail}, "my_prs": {"search": search}}.items():
+                            "ship": {"Fail": Fail, "GONE": load("ship").GONE}, "my_prs": {"search": search}}.items():
             stand_in = ModuleType(name)
             vars(stand_in).update(holds)
             patch.setitem(sys.modules, name, stand_in)

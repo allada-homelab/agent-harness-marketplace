@@ -25,7 +25,7 @@ class Settings:
     hide: tuple[str, ...]
     tables: tuple[tuple[str, dict], ...]   # (file, its [repo.*] tables), weakest first: patterns before exact names
     mistakes: tuple[Mistake, ...]          # without those inside the [repo.*] tables: facts.mistakes finds them
-    lines: tuple = ()                      # (file, heading, word, value) of the other lines that count, for table.text
+    lines: tuple[tuple, ...]               # (file, heading, word, value) of the other lines that count, for table.text
 
     def patterns(self, group=None):
         """The repos of a group, or of all groups that are on. () means every repo."""

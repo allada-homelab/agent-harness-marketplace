@@ -5,7 +5,6 @@ import platform
 import shutil
 import subprocess
 
-import cli
 import facts
 import my_prs
 import settings
@@ -33,7 +32,7 @@ def sign_in(names):
     """Your login, and for each owner what GitHub shows you of it and what it said against it. Raises ship.Fail."""
     gh = os.environ.get("SOFTWARE_FACTORY_GH", "gh")
     if not shutil.which(gh):
-        raise ship.Fail(cli.GONE)
+        raise ship.Fail(ship.GONE)
     asks = " ".join(f"owner{i}:repositoryOwner(login:{json.dumps(name)}){{{OWNER}}}" for i, name in enumerate(names))
     # The exit code is not read: gh also ends with 1 when GitHub refuses one owner and answers the rest.
     _, out, complaint = run(gh, "api", "graphql", "-f", f"query=query{{viewer{{login}} {asks}}}")
