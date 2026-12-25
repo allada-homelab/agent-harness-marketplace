@@ -141,9 +141,13 @@ def runs(pr):
 
 
 def findings(folder):
-    """What the reviewers of a run found: dicts with `id`, `severity`, `file`, `line`, `title`."""
+    """What the reviewers of a run found, then the blockers of the review before it that nobody reported again: dicts with
+    `id`, `severity`, `file`, `line`, `title`."""
     files = [folder / "round1" / f"{side}.json" for side in ("claude", "codex", "agy", "sonnet")]
-    return [finding for file in files if file.exists() for finding in _json(file)["findings"]]
+    pairs = folder / "pairs.json"
+    carried = _json(pairs).get("carried", []) if pairs.exists() else []
+    return [*(finding for file in files if file.exists() for finding in _json(file)["findings"]),
+            *({"severity": "blocking", **finding} for finding in carried)]
 
 
 def read_by(run):
@@ -170,11 +174,9 @@ def _newest(pr):
 
 def _still_open(folder):
     raised = {f["id"]: f for f in findings(folder)}
-    decisions, pairs = folder / "decisions.json", folder / "pairs.json"
+    decisions = folder / "decisions.json"
     if not decisions.exists():
         return list(raised.values())   # nothing says what became of them
-    if pairs.exists():   # the last review's findings that nobody reported again
-        raised.update((f["id"], f) for f in _json(pairs).get("carried", []))
     return [raised.get(name, {"id": name}) for name, said in _json(decisions).items()
             if isinstance(said, dict) and said.get("as") in STAYS_OPEN]
 

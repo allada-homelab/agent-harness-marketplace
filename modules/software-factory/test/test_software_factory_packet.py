@@ -400,6 +400,14 @@ def test_fixed_by_a_commit_of_another_branch(draft):
     assert f"CC-1: {elsewhere} is no commit of this branch" in refused(draft, "review")
 
 
+def test_a_blocker_of_the_review_before_that_nobody_reported_again(draft):
+    old = {"id": "OLD-1", "file": "a.py", "line": 3, "title": "anyone can delete", "claim": "no check"}
+    (draft.folder / "pairs.json").write_text(json.dumps({"same": [], "carried": [old]}))
+    assert "review: OLD-1: no answer that can be read" in refused(draft, "review")
+    draft.answers.write_text(draft.answers.read_text() + "OLD-1 | declined | only the owner gets here\n")
+    assert "- OLD-1 (blocking) a.py:3 anyone can delete: only the owner gets here\n" in draft.run()[1]
+
+
 def test_fixed_by_what_the_base_brought_in(draft):
     merged = merge_the_base(draft)
     for sha in (merged, draft.git("rev-parse", "origin/main")):

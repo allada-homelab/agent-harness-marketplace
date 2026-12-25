@@ -10,8 +10,9 @@ With the draft open, make each of these true. Each needs an answer in your last 
 - [ ] **Everything it found, each red check and each open review thread is fixed in one pass,** or declined with the
   proof. A check that `person_checks` or `not_ci` above names is the user's: name it in your last message.
 - [ ] **`.local-dev/ship/dispositions.md` answers each finding of that review.** First line: `run: <folder of the run>`,
-  since every run counts its findings from 1. Then a line for each finding (`CC-1`, `CX-2`, …): `<id> | fixed <sha>` or
-  `<id> | declined | <reason>`. The commit named is newer than the reviewed one; after a rebase, write the new ones in.
+  since every run counts its findings from 1. Then a line for each finding (`CC-1`, `CX-2`, …, and `OLD-1` for one
+  carried over from the review before it): `<id> | fixed <sha>` or `<id> | declined | <reason>`. The commit named is
+  newer than the reviewed one; after a rebase, write the new ones in.
   One that the two reviewers took back still gets its line: `declined | withdrawn in reconciliation`.
 - [ ] **Each review thread has its answer,** and so does each comment or review text that a person wrote on the PR. It
   starts with `Fixed in <sha>` or `Not acting: <reason, with the commit or PR it points to>`; a person gets it as a
