@@ -4,7 +4,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from test_software_factory_sidebar import DAY, NOW, Board, item, lease, picked
+from test_software_factory_sidebar import DAY, FINISHED, NOW, Board, item, lease, picked, pr
 
 URL = "https://github.com/octocat/hello/issues/1"
 ON = 'version = 1\n[on]\nparts = ["my-list"]\n'
@@ -84,6 +84,27 @@ def test_what_cannot_start_stands_apart_with_the_reason_and_so_does_what_waits_f
         "EX-4 (t): waits for EX-1, which can't start",
         "EX-5 (t): waits for EX-99, which is not in this set",
         "EX-6 (t): it is assigned to someone else"]
+
+
+def test_one_that_waits_for_another_is_not_promised_when_it_could_not_start_after_it(desk):
+    after_1 = {"blocked_by": ["EX-1"]}
+    desk.board.items(EX_1=picked(), EX_2=picked(trusted=False, **after_1), EX_3=picked(**after_1),
+                     EX_4=picked(state="started", status="Partly done", **after_1), EX_5=picked(blocked_by=["EX-4"]))
+    desk.board.user("## Focus order\n\n- EX-3 later [hold]\n")
+    lines, _ = desk.run("notes", *(f"EX-{n}" for n in range(1, 6)))
+    assert lines[0] == "## notes: 5 items, 1 of them can be built"
+    assert after(lines, "Can't start:") == [
+        "EX-2 (t): someone outside your team wrote it",
+        "EX-3 (t): it is on hold",
+        'EX-4 (t): partly done, and nobody here is on it: name its pull request, or say "go on with EX-4"',
+        "EX-5 (t): waits for EX-4, which can't start"]
+
+
+def test_one_whose_pull_request_waits_for_another_needs_no_start(desk):
+    desk.board.items(EX_1=picked(), EX_2=picked(blocked_by=["EX-1"], state="started", status="Doing"))
+    desk.board.prs(hello_7=pr(7, "EX-2", say=FINISHED))
+    desk.board.set("notes", "EX-1", "EX-2")
+    assert table(desk.run()[0])[1][2] == "waits: doing · blocked by EX-1 (todo)"
 
 
 def test_the_order_that_their_own_list_gives_holds_too(desk):

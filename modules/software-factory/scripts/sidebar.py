@@ -939,12 +939,15 @@ def current(now, state=None, also=(), missed=None):
     places = {"you": [*ready, *focus, *later, *yours], "at work": [*agents, *stalled, *waiting], "waits": upcoming}
 
     def held_up(key, said):
-        """(how it stands, what keeps a worker from it) for an item that waits for nothing else. `said`: by its row."""
+        """(how it stands, what keeps a worker from it) for an item that no worker may start, not even once nothing
+        blocks it any more. `said`: by its row."""
         rec = tickets.get(key)
         if not rec or reads.get(rec["part"], {}).get("error"):
             return "waits", "its tracker could not be read"
         if unread_of(rec):
             return "you", "mend your settings first"
+        if rec["state"] == "started":
+            said += f', and nobody here is on it: name its pull request, or say "go on with {key}"'
         return "you", said if mine.lists(rec["repo"]) else "its repo is in no group that is on"
 
     def stands(key):
@@ -954,8 +957,11 @@ def current(now, state=None, also=(), missed=None):
         rec, spot = known.get(key), pr_of.get(key, key)
         how, r = next(((how, r) for how, rows in places.items() for r in rows if spot in r["key"].split()),
                       ("you", row(what="on none of your lists")))
-        if how == "waits" and not r.get("blocked") and not any(may_start(r, kind) for kind in WORKER_STAGES):
-            how, r["what"] = held_up(key, r["what"])
+        own = {**r, "tags": tags(tickets.get(key), place([key]))}   # without what blocks it
+        if how == "waits" and (spot == key or not r.get("blocked")) and not any(
+                may_start(own, kind) for kind in WORKER_STAGES):
+            how, said = held_up(key, r["what"])
+            r = row(what=said)
         if rec is not None and (not rec or rec["done"]):
             how, r = "done", row()
         elif key in active or any(key in pr["tickets"] and name in active for name, pr in prs.items()):
