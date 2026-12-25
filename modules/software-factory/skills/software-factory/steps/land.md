@@ -29,6 +29,9 @@ not listed. For each PR on it:
    refuses when something has changed.
 3. Tell them once, with the link and by which of their words. While they are away that waits for the morning.
 
+One of a set that a landing took out of draft, and that is red after that, needs a new packet once it is mended:
+`software-factory packet` in its worktree, then this again.
+
 What it does not list, though a rule or set seems to cover it, waits for them or for what it says there of the finished
 ones of a set. A PR pushed to in the last quarter of an hour is not listed yet; the watcher says when it is.
 

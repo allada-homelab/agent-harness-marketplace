@@ -218,6 +218,14 @@ def test_a_mark_says_what_to_know_before_the_yes(to_know, pr, mark, of_the_pr):
     assert to_know(pr(**of_the_pr)) == [mark]
 
 
+def test_why_the_main_session_left_it_to_the_user_is_said_until_its_next_commit(to_know, pr, load, world):
+    one, store = pr(), load("store")
+    world.state.mkdir(exist_ok=True)
+    store.save(store.LEFT(), {one["url"]: {"sha": one["headRefOid"], "why": "it deletes a file"}})
+    assert to_know(one) == ["first read why it did not land by itself: it deletes a file"]
+    assert to_know({**one, "headRefOid": "f" * 40}) == [""]
+
+
 def test_what_is_to_do_after_the_merge_is_shown_as_it_is_written(to_know, pr):
     assert to_know(pr(body="Then: make seed <!-- ; make clean --> | tee log")) == [
         "after its merge: `make seed <!-- ; make clean --> \\| tee log`"]

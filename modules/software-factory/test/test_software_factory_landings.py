@@ -65,7 +65,7 @@ def desk(load, world, pr, monkeypatch, capsys):
                unread=False, claims=None):
         world.settings(user=f"version = 1\n{settings}", account='version = 1\n[on]\nparts = ["linear"]\n')
         s.store.save(s.store.ITEMS(), {**s.items.BEFORE, "written_at": s.items.iso(world.now - read), "tickets": {
-            "EX-1": picked(part="linear", **(item or {})), "EX-9": picked(part="linear")}})
+            "EX-1": picked(**{"part": "linear", "repo": "octocat/hello", **(item or {})}), "EX-9": picked(part="linear")}})
         if s.store.SETS().exists():
             s.store.SETS().unlink()
         s.asked.write({"at": NINE, "session": "", "name": "notes", "said": "build and land, good night", "land": True,
@@ -102,6 +102,23 @@ def desk(load, world, pr, monkeypatch, capsys):
 
 def test_the_finished_draft_of_a_set_lands_by_the_words_that_started_it(desk):
     assert desk.lands() == LANDS
+
+
+@pytest.mark.parametrize("item, settings, lands", [
+    ({"repo": "octocat/notes"}, "", {}),
+    ({"repo": ""}, "", {}),
+    ({"repo": "octocat/notes"}, '[repo."octocat/hello"]\ndeploys = {}\n', LANDS),   # nothing does there
+    ({"repo": "Octocat/hello"}, "", LANDS)], ids=["not known", "none is named", "known", "its own"])
+def test_in_another_repo_than_its_item_names_it_has_to_be_known_what_a_merge_deploys(desk, item, settings, lands):
+    """The user was asked that about the repos that the set was shown with."""
+    assert desk.lands(item=item, settings=settings) == lands
+
+
+def test_an_item_that_only_was_not_read_is_not_called_over(desk):
+    """One part of several gives no answer any more."""
+    desk.set_up()
+    desk.store.save(desk.store.READS(), {"parts": {"linear": {"read": desk.now - 3 * HOUR}}})
+    assert desk.held() == "its item was not read for two hours"
 
 
 def test_the_newest_of_the_default_branch_may_have_come_in_since(desk):
@@ -348,7 +365,7 @@ def test_the_command_shows_the_words_the_change_and_how_to_land_it(desk):
 def test_its_note_is_one_that_land_takes_and_names_the_commit_that_was_handed_back(desk, load):
     desk.set_up(pr_=later("Merge branch 'main' into feat/7"))
     desk.run()
-    assert load("land").agreed(1) == [{"url": URL, "sha": f"{7:040x}", "after": [], "holds": []}]
+    assert load("land").agreed(1) == [{"url": URL, "sha": f"{7:040x}", "after": [], "holds": [], "alone": True}]
     note = json.loads(desk.yes.notes().read_text())
     assert (note["said"], note["alone"], note["deploys"]) == ("build and land, good night", True, [])
 

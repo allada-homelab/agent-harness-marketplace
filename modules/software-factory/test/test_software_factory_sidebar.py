@@ -285,6 +285,12 @@ def test_ready_takes_a_step_before_the_merge_and_shows_what_an_approval_says(boa
     assert where(out, "hello#9") == ["waiting"]
 
 
+def test_a_finished_draft_says_what_to_read_before_the_yes(board):
+    board.prs(hello_7=pr(7, "", DRAFT, approval="why it did not land by itself: it deletes a file"))
+    assert [row["what"] for row in board()["focus"]] == [
+        "read it and approve · first read why it did not land by itself: it deletes a file"]
+
+
 def test_asks_come_from_waiting_on_you_oldest_first(busy):
     out = busy()
     assert [row["key"] or row["what"] for row in out["focus"]] == ["hello#5", "Run the backup.", "EX-9"]

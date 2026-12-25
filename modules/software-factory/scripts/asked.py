@@ -209,7 +209,8 @@ def preview(name, asked_for, now):
         *(f'{key}: the set "{other["name"]}", which is only to build, has it too'
           for key in keys for other in others if key in other["items"])])
     if unknown:
-        lines += [f"No repo is named on {', '.join(unknown)}, so what its merge deploys shows once it is built.", ""]
+        lines += [f"No repo is named on {', '.join(unknown)}: once it is built, it waits for their yes unless it is known "
+                  "what a merge there deploys.", ""]
     lines += listed("No worker can start here yet:", [f"{repo} ({', '.join(its_keys)}): {stop}"
                                                       for repo, its_keys in repos.items() if (stop := place(repo))])
     lines += [

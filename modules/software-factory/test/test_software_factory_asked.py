@@ -144,7 +144,8 @@ def test_what_a_landing_deploys_is_said_before(desk):
     desk.board.items(EX_1=picked(repo="octocat/notes"), EX_2=picked(repo="octocat/hello"), EX_3=picked())
     lines, _ = desk.run("notes", "EX-1", "EX-2", "EX-3")
     assert after(lines, "A merge there deploys") == ["octocat/notes: the public notes (a change in `site/`)"]
-    assert "No repo is named on EX-3, so what its merge deploys shows once it is built." in lines
+    assert ("No repo is named on EX-3: once it is built, it waits for their yes unless it is known what a merge there "
+            "deploys.") in lines
     assert ("Not known whether a merge deploys anything: octocat/hello. If one of them does, say so before your yes."
             in lines)
 

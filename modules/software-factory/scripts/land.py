@@ -92,9 +92,10 @@ reread, read, change = patient(my_prs.reread_alone), patient(ship.read), patient
 
 
 def agreed(number):
-    """The PRs that the yes with this number lands, as `yes` noted them."""
+    """The PRs that the yes with this number lands, as `yes` noted them. `alone`: that no yes named it (alone.py)."""
     lines = yes.notes().read_text().splitlines() if yes.notes().exists() else []
-    lands = json.loads(lines[number - 1])["lands"] if 0 < number <= len(lines) else []
+    note = json.loads(lines[number - 1]) if 0 < number <= len(lines) else {"lands": []}
+    lands = [{**one, "alone": True} for one in note["lands"]] if note.get("alone") else note["lands"]
     if not lands or "after" not in lands[0]:   # version 0.1.0 noted no order, and gave its notes no number
         raise ship.Fail(f"there is no yes {number} that lands something: `software-factory yes` prints the number")
     return lands
@@ -278,8 +279,11 @@ class Repo:
         return self.written(pr) or yes.missing(pr, self.its) if pr and pr["state"] != "MERGED" else ""
 
     def written(self, pr):
-        """What its text asks for since the yes, or "". Of the one that joins them the yes knew nothing."""
-        return yes.written(pr, self.prs.get(pr["url"], {}))
+        """What its text asks for since the yes, or "". Of the one that joins them the yes knew nothing. What lands
+        without a yes waits for all that somebody wrote on it, also while its checks ran."""
+        one = self.prs.get(pr["url"], {})
+        said = ship.spoken(pr, self.its, yes.last_named(pr["url"])) if one.get("alone") else ()
+        return yes.written(pr, one) or (f"first read {'; '.join(said)}" if said else "")
 
     def unmet(self, url):
         """What it lacks once its checks are through, in the words of the list, or "". pr-flow knows only what GitHub

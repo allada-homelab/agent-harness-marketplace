@@ -307,13 +307,19 @@ def test_work_that_has_no_ticket(draft):
 # the draft and its newest commit
 
 @pytest.mark.parametrize("over, said", [
-    ({"isDraft": False}, "is out of draft already: only an open draft needs this"),
-    ({"state": "MERGED"}, "is merged: only an open draft needs this"),
+    ({"state": "MERGED"}, "is merged: only an open one needs this"),
     ({"mergeable": "CONFLICTING"}, "it conflicts with main. Fix: bring the newest main in"),
 ])
 def test_what_is_no_open_draft(draft, over, said):
     draft.pr.update(over)
     assert said in refused(draft, "draft-pr")
+
+
+def test_one_that_its_landing_took_out_of_draft_can_be_finished_again(draft, load):
+    draft.pr.update(isDraft=False, reviewThreads={"pageInfo": {"hasNextPage": False}, "nodes": []})
+    code, out = draft.run()
+    assert code == 0 and "| draft-pr | open, and out of draft |" in out
+    assert load("store").load(load("store").PACKETS()) == {URL: draft.fix}
 
 
 def test_a_commit_that_is_not_pushed(draft):

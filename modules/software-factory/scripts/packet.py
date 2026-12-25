@@ -105,13 +105,13 @@ def ticket(pr):
 
 
 def draft_pr(pr):
-    if pr["state"] != "OPEN" or not pr["isDraft"]:
-        now = "out of draft already" if pr["state"] == "OPEN" else pr["state"].lower()
-        raise ship.Fail(f"{pr['url']} is {now}: only an open draft needs this")
+    """One of a set may be out of draft: `land` did that, and then a check that starts only there was red."""
+    if pr["state"] != "OPEN":
+        raise ship.Fail(f"{pr['url']} is {pr['state'].lower()}: only an open one needs this")
     if pr["mergeable"] == "CONFLICTING":   # GitHub starts no checks on it either
         raise ship.Fail(f"it conflicts with {pr['baseRefName']}. Fix: bring the newest {pr['baseRefName']} in, as the "
                         "step `build` says")
-    return "an open draft"
+    return "an open draft" if pr["isDraft"] else "open, and out of draft"
 
 
 def pushed(pr, head):
@@ -284,7 +284,7 @@ def main(argv):
         gate("threads", threads, pr, its)
         gate("bots", bots, pr, its)
         # What the user's list says beside all that, such as that no check has started yet: the two never disagree.
-        if not failed and (left := my_prs.next_action(pr, its)).step != "draft":
+        if not failed and (left := my_prs.next_action(pr, its)).step not in ("draft", "merge"):
             failed["draft-pr"] = f"it is not finished: {left.action}"
     if failed:
         print("\n".join(f"FAIL {name}: {said}" for name, said in failed.items()))

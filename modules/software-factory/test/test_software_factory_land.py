@@ -309,6 +309,24 @@ def test_what_somebody_wrote_below_it_since_the_yes_holds_it_back(github, number
     assert github.state().states[7] == "OPEN"
 
 
+@pytest.mark.parametrize("wrote, seen", [
+    ([("octocat", "Wait, I want to look first.")], 'what you wrote: "Wait, I want to look first."'),
+    ([("mona", "Not before Monday."), ("octocat", "Not acting: out of scope. @mona")], '@mona: "Not before Monday."')],
+    ids=["by the user", "by a person whom an agent answered"])
+def test_what_lands_without_a_yes_waits_for_what_was_written_while_its_checks_ran(github, load, wrote, seen):
+    """`alone.still` has asked for it only before the checks ran again."""
+    github.repo()
+    github.pr(7, {"c.py": "c\n"}, comments=[
+        {**SAID, "author": {"__typename": "User", "login": login}, "body": body, "createdAt": f"2030-01-01T00:00:0{n}Z"}
+        for n, (login, body) in enumerate(wrote)])
+    github.agree(7)
+    number = load("yes").note({"at": github.world.now, "said": "green ones may merge", "lands": github.lands,
+                               "deploys": [], "asked": [], "alone": True})
+    fine, said = github.land(number)
+    assert not fine and f"Not landed: hello#7 (first read {seen})" in said[-1]
+    assert github.state().states[7] == "OPEN"
+
+
 # A question written into its text
 
 LATE = "Says hello.\n\nAsks: and drop the old table?\n"

@@ -75,6 +75,8 @@ by side, and several of one repo joined and checked once where that works. Land 
   command of a later answer can start meanwhile: in the same repo it waits for its turn.
 - **It was stopped, or you can't tell whether it still runs:** run the same line again. It goes on where it was, and lands
   nothing twice.
+- **They take one back,** such as "not 3 after all": stop it at once, then give `software-factory yes` what is left, with these
+  words. The same line would still land it.
 - The last line about each repo says what landed, and what did not and why. The command ends without an error only when all of it
   has landed.
 - "On the one that joins them": somebody wrote on the pull request that joins several, or closed it, and that is about all of

@@ -14,3 +14,15 @@ Noted 2026-12-25.
 - **Worth doing when** others misread an item because its status was wrong for a day or more.
 - **Where:** `behind` in `modules/software-factory/scripts/board.py`. The core knows no status "in review", because its
   name differs from tracker to tracker and some have none: each part would have to say which status means it.
+
+## Show in the list what an agent answered to a person
+
+Noted 2026-12-25.
+
+- **What:** a mark such as `first read @mona: "not before Monday"` in `software-factory list`, on a pull request where a
+  person objected and an agent answered "Not acting".
+- **Today:** what a rule or a set would land waits for the user because of it, and the sidebar says so. The list does
+  not, so "land the green ones" can take that pull request without the user having seen the objection.
+- **Worth doing when** one lands that the user would have held back, or when the list is read more than the sidebar.
+- **Where:** `build` in `modules/software-factory/scripts/rows.py`, with `ship.spoken`. It asks GitHub for the threads
+  of each pull request, so measure it with a long list.

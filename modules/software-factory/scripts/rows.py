@@ -18,6 +18,7 @@ import parts
 import pauses
 import sets
 import ship
+import store
 import tools
 from lines import asked, before, code, runs_first
 from settings import fits, state
@@ -113,6 +114,12 @@ def look(pr, prs, settings, at_work, aside):
     return {**pr, "marks": marks(pr)}
 
 
+def left_with(pr, left):
+    """Why the main session did not land this commit, though the user's words cover it (alone.py), if it noted that."""
+    one = left.get(pr["url"], {})
+    return [f"why it did not land by itself: {one['why']}"] if one.get("sha") == pr["headRefOid"] else []
+
+
 def in_order(shared):
     """Rows (lists of PRs): those without marks first, then by repo and number, each after those that land before it."""
     def place(prs):
@@ -133,8 +140,8 @@ def build(prs, settings, open_sessions, now, old=False, owed=()):
     """The rows of `prs`, numbered through all sections. `old`: also those not pushed for a week. `owed`: the merged
     ones with a step to do (owed.py), a row for each step."""
     rows, found = Rows(), {section: [] for section in SECTIONS}
-    busy, aside = sets.busy(prs, open_sessions, now), pauses.set_aside(prs, now)
-    shown = [pr for pr in prs if not sets.hidden(pr, settings)]
+    busy, aside, left = sets.busy(prs, open_sessions, now), pauses.set_aside(prs, now), store.load(store.LEFT())
+    shown = [{**pr, "approval": [*pr["approval"], *left_with(pr, left)]} for pr in prs if not sets.hidden(pr, settings)]
     rows.hidden = len(prs) - len(shown)
     with ThreadPoolExecutor() as pool:   # GitHub is asked for the diff of each one that was reviewed
         looked = pool.map(lambda pr: look(pr, prs, settings, busy[pr["url"]], aside.get(pr["url"], ())), shown)

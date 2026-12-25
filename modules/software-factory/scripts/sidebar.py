@@ -213,15 +213,19 @@ def part_of_user(pr):
     """The user's part of a PR's next action, "" when it is not their turn."""
     if pr["who"] != "you":
         return ""
-    return "read it and approve" if pr["step"] == "draft" else pr["action"]
+    return joined("read it and approve" if pr["step"] == "draft" else pr["action"], first_read(pr))
+
+
+def first_read(pr):
+    """What the user has to read before their yes, "" without any."""
+    return f"first read {pr['approval']}" if pr["approval"] else ""
 
 
 def shippable(pr):
     """What stands in `ready`, "" for a PR that needs more than the user's last step."""
     if pr["who"] != "you" or pr["step"] not in SHIP:
         return ""
-    return joined(pr["action"] + (", then it is green" if pr["step"] == "person_checks" else ""),
-                  pr["approval"] and f"first read {pr['approval']}")
+    return joined(pr["action"] + (", then it is green" if pr["step"] == "person_checks" else ""), first_read(pr))
 
 
 def points(key, what, scale):

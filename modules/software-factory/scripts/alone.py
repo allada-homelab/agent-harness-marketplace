@@ -158,7 +158,8 @@ def landings(prs, mine, now):
         seen = rows.look(pr, prs, mine, busy[url], aside.get(url, ()))
         packet = store.load(store.PACKETS()).get(url, "")
         ways = [(Landing(f'They started the set "{one["name"]}" with', one["said"], packet),
-                 against("land", seen, mine, about, of_a_set=True) or unfinished(pr, packet, its, one["at"], now, team))
+                 against("land", seen, mine, about, of_a_set=True) or unfinished(pr, packet, its, one["at"], now, team)
+                 or unasked(pr, its, known, mine))
                 for one in theirs if one["land"] and set(one["items"]).issuperset(its)]
         if said := rule_for("land", seen, mine):
             ways.append((Landing("Their rule", said, pr["headRefOid"]), against("land", seen, mine, about)))
@@ -173,9 +174,7 @@ def landings(prs, mine, now):
             check = yes.Check([url], set(), {}, {url: {**seen, "sha": landing.sha}}, every, mine)
             why = "; ".join(check.asks.get(url, ())) or check.cannot.get(url, "")
         if not why:
-            read = ship.spoken(pr, about, yes.last_named(url))
-            if left.get(url, {}).get("sha") == pr["headRefOid"]:
-                read.append(f"why it did not land by itself: {left[url]['why']}")
+            read = [*ship.spoken(pr, about, yes.last_named(url)), *rows.left_with(pr, left)]
             why = f"first read {'; '.join(read)}" if read else ""
         if why:
             held[url] = Held(why, "; ".join(read), bool(theirs) and seen["section"] in ("merge", "drafts"))
@@ -191,11 +190,22 @@ def unfinished(pr, packet, its, began, now, team):
     if not (state := items.load(now)):
         return "your items were not read for two hours"
     records = [state["tickets"].get(key) for key in its]
+    if any(items.known()[key] and not record for key, record in zip(its, records)):   # one part of several is silent
+        return "its item was not read for two hours"
     if not all(record and (record["landed"] or not record["done"]) for record in records):   # one of its others landed
         return "its item is over"
     if not packet or not any(one["key"] in its for one in team()):
         return "no worker has handed it back as finished"
     return ""
+
+
+def unasked(pr, its, known, mine):
+    """Why the user was not asked, before their yes to the set, whether a merge of this one deploys, or "": the set
+    was shown with the repos that its items name, and with no other."""
+    shown = {(known[key].get("repo") or "").lower() for key in its}
+    if pr["repo"].lower() in shown or pr["marker"] is not None or "deploys" in facts.held(pr["repo"], mine)[0]:
+        return ""
+    return f"it is not known whether a merge in {pr['repo']} deploys anything, and the set was not shown with that repo"
 
 
 def waits(pr, its, known, theirs, team):
