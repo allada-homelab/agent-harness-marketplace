@@ -29,7 +29,6 @@ import workers
 import yes
 
 SECTION = {"land": "merge", "repair": "fix"}   # where the list has the pull requests that a rule can be about
-ASKS = re.compile(r"^\W*Asks:", re.M | re.I)   # a line of a pull request's text that the user has to answer first
 # The factory's own settings, parts and words, by the names it gives them: they may be those of another computer.
 SETTINGS = re.compile(r"(^|/)(user|account|repos|part)\.toml$|(^|/)software-factory/(words|parts)/"
                       r"|^\.agents/deploys-on-merge$")
@@ -63,7 +62,7 @@ def may(do, what, mine, its, asked_for=""):
         return ""
     # A mark is what the user should know before their yes, so it needs one. Only pr-flow, which merges, can tell a repo
     # that has no checks from checks that did not start.
-    if do == "land" and (set(what["marks"]) - {"no checks"} or ASKS.search(what["body"]) or guarded(what["paths"])):
+    if do == "land" and (set(what["marks"]) - {"no checks"} or guarded(what["paths"])):
         return ""
     return asked_for or next((rule.said for rule in mine.alone if rule.do == do and settings.fits(repo, rule.repos)
                               and (do != "land" or within(rule, what["paths"]))), "")
@@ -161,7 +160,8 @@ def main(argv):
     for pr in prs:
         if one := found.get(pr["url"]):
             number = yes.note({"at": now, "session": os.environ.get("CLAUDE_CODE_SESSION_ID", ""), "said": one.said,
-                               "lands": [{"url": pr["url"], "sha": one.sha, "after": []}], "deploys": [], "asked": [],
+                               "lands": [{"url": pr["url"], "sha": one.sha, "after": [], "holds": pr["holds"]}],
+                               "deploys": [], "asked": [],
                                "alone": True})
             lines += ["", f"{pr['ref']} {pr['title']}: {pr['url']}", f'  {one.by}: "{one.said}"',
                       f"  See the change: gh pr diff {pr['url']}", f"  software-factory land {number}"]

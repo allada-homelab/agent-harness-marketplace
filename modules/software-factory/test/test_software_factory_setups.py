@@ -28,8 +28,6 @@ def end(out="", err="", rc=0):
 
 if hub["fails"] and hub["fails"].pop("when") in asked:
     end(**hub["fails"])
-if args[:2] == ["repo", "view"]:
-    end({"mergeCommitAllowed": True})
 if args[:2] != ["api", "graphql"]:
     end(err="the fake gh does not know: " + asked, rc=97)
 
@@ -322,8 +320,10 @@ def test_company_list_marks_a_deploy_by_its_folder_and_what_an_approval_asks(wor
 
 
 def test_company_list_takes_a_few_questions_not_one_for_each_pr(world, company):
+    listed(world)   # the first one on a computer also looks four weeks back for what is owed after a merge
+    first = len(world.asked())
     listed(world)
-    assert len(world.asked()) < 5
+    assert len(world.asked()) - first < 6
 
 
 def test_company_groups_keep_work_and_home_apart(world, company):

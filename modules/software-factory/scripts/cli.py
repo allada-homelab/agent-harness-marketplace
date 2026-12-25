@@ -2,8 +2,9 @@
 import argparse
 import signal
 import sys
-from importlib import import_module
 import time
+from concurrent.futures import ThreadPoolExecutor
+from importlib import import_module
 
 import settings
 import ship
@@ -22,6 +23,7 @@ OWN = {
     "alone": ("alone", (), "which of your pull requests may land now without asking you, and by which words"),
     "evidence": ("evidence", (), "which reviews and tests a pull request has had"),
     "live": ("live", (), "which of your merged changes do not run yet"),
+    "done": ("owed", (), "tick off a step after a merge, once it is done"),
     "items": ("items", (), "note what happened to an item before its tracker is read again"),
     "pause": ("pauses", (), "put items and pull requests aside until a date"),
     "reviews": ("review_queue", (), "the pull requests of others that wait for your review"),
@@ -33,20 +35,27 @@ OWN = {
 
 def show(a):
     import my_prs
+    import owed
     import rows
     import sets
     mine, now = settings.load(), time.time()
     if a.group and a.group not in mine.groups:
         raise ship.Fail(f"no group is called {a.group!r}; there is {', '.join(mine.groups) or 'none'}")
-    prs = my_prs.search(mine, a.group)
-    found = rows.build(prs, mine, sets.sessions(), now, a.old)
-    print(rows.text(found, mine, now))
+    with ThreadPoolExecutor() as pool:
+        merged = pool.submit(owed.read, now, mine.patterns(a.group))
+        prs = my_prs.search(mine, a.group)
+    try:
+        after, lost = merged.result(), ""
+    except ship.Fail as e:
+        after, lost = [], f"\n\nWhat is still to do after a merge could not be read: {e}"
+    found = rows.build(prs, mine, sets.sessions(), now, a.old, after)
+    print(rows.text(found, mine, now) + lost)
     rows.save(found)
 
 
 def yes(a):
     import yes as answer
-    print(answer.text(answer.read(a.what, a.but, a.deploy, a.said, time.time())))
+    print(answer.text(answer.read(a.what, a.but, a.deploy, a.said, time.time(), a.answered, a.then)))
 
 
 def land(a):
@@ -88,6 +97,10 @@ def main():
     c.add_argument("--but", nargs="+", action="extend", default=[], metavar="WHAT")
     c.add_argument("--deploy", nargs="+", action="extend", default=[], metavar="WHAT",
                    help="those whose deploy the user agreed to")
+    c.add_argument("--answered", nargs="+", action="extend", default=[], metavar="WHAT",
+                   help="those whose question in the list the user has answered")
+    c.add_argument("--then", nargs="+", action="extend", default=[], metavar="WHAT",
+                   help="those whose step after the merge the user agreed to")
     c.add_argument("--said", required=True, help="the user's own words")
     c.set_defaults(run=yes)
     c = sub.add_parser("land", help="land what a yes covers; after a stop, the same command goes on")

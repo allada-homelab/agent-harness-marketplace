@@ -36,9 +36,9 @@ RED = {"commits": check(conclusion="FAILURE")}
 
 @pytest.fixture
 def desk(load, world, monkeypatch, pr):
-    """`put(section, pr, …)`: one more row on the list, as those PRs are now. `push(pr, …)`: commits that came after it.
-    `say("1-3", deploy=["2"])`: the answer, whose text is `d.text`. The repos take merge
-    commits, unless the test has `gh` say something else first."""
+    """`put(section, pr, …)`: one more row on the list, as those PRs are now. `push(pr, …)`: commits that came after it,
+    `rewrite(pr, text)`: a new text of the PR. `say("1-3", deploy=["2"])`: the answer, whose text is `d.text`. The repos
+    take merge commits until `no_merge_commits()`."""
     d = SimpleNamespace(pr=pr, state=world.state, settings=world.settings, github={}, rows=[], reads=[],
                         refused=load("ship").Fail)
 
@@ -54,7 +54,7 @@ def desk(load, world, monkeypatch, pr):
             d.github[p["url"]] = p
             entry = {"url": p["url"], "ref": p["ref"], "sha": p["headRefOid"], "deploys": [], "base": p["baseRefName"],
                      "brings": [], "draft": p["isDraft"], "approval": p["approval"], "at_work": "", "no_review": False,
-                     "ok": section == "merge"}
+                     "asks": p["asks"], "holds": p["holds"], "then": p["then"], "ok": section == "merge"}
             saved.append({**entry, **over})
         d.rows.append({"n": len(d.rows) + 1, "section": section, "prs": saved})
         return prs[0]
@@ -64,16 +64,22 @@ def desk(load, world, monkeypatch, pr):
         p["shas"] += [c["commit"]["oid"] for c in commits]
         p["headRefOid"] = p["shas"][-1]
 
-    def say(*what, but=(), deploy=(), said="merge them", session="here"):
+    def rewrite(p, body):
+        p.update(body=body, **load("lines").read(body, p["repo"]))
+
+    def say(*what, but=(), deploy=(), said="merge them", session="here", **more):
         (d.state / "lists").mkdir(parents=True, exist_ok=True)
         (d.state / f"lists/{session}.json").write_text(json.dumps(d.rows))
-        world.answers({"mergeCommitAllowed": True}, "repo view", "--json mergeCommitAllowed")
         yes = load("yes")
-        answer = yes.read(list(what), list(but), list(deploy), said, world.now)
+        answer = yes.read(list(what), list(but), list(deploy), said, world.now, **more)
         d.text = yes.text(answer)
         return answer
 
-    d.put, d.push, d.say, d.gh = put, push, say, world.answers
+    def no_merge_commits():
+        for p in d.github.values():
+            p["baseRepository"]["mergeCommitAllowed"] = False
+
+    d.put, d.push, d.rewrite, d.say, d.no_merge_commits = put, push, rewrite, say, no_merge_commits
     d.noted = lambda: [json.loads(line) for line in (d.state / "yes.jsonl").read_text().splitlines()]
     return d
 
@@ -306,7 +312,7 @@ def test_a_merge_of_the_default_branch_is_no_change_and_the_note_still_names_the
     seen = p["headRefOid"]
     desk.push(p, commit("b1" * 20, title))
     assert lands(desk.say("1")) == ["hello#7"]
-    assert desk.noted()[-1]["lands"] == [{"url": url(7), "sha": seen, "after": []}]
+    assert desk.noted()[-1]["lands"] == [{"url": url(7), "sha": seen, "after": [], "holds": [], "then": []}]
 
 
 @pytest.mark.parametrize("title", [
@@ -384,6 +390,204 @@ def test_all_that_is_asked_about_one_is_asked_at_once(desk):
     assert "hello#7  changed since" in desk.text and "hello#7  its merge deploys" in desk.text
 
 
+# --- a question in its text ---
+
+FRENCH = "Asks: in French too?"
+
+
+def asking(desk):
+    """hello#7, whose text asks something, in row 1, and hello#8 in row 2."""
+    return desk.put("you", desk.pr(7, body=FRENCH)), desk.put("merge", desk.pr(8))
+
+
+@pytest.mark.parametrize("what", [["1", "2"], ["1-2"], ["hello#7", "green"]])
+def test_a_question_comes_back_however_the_pull_request_was_named(desk, what):
+    asking(desk)
+    assert lands(desk.say(*what)) == ["hello#8"]
+    assert 'Asks you first:\n  hello#7  asks you: "in French too?"\n' in desk.text
+
+
+def test_the_green_ones_leave_out_one_that_asks_and_say_so(desk):
+    asking(desk)
+    assert lands(desk.say("green")) == ["hello#8"]
+    assert 'Left out of "the green ones": hello#7 (asks you: "in French too?")' in desk.text
+
+
+def test_it_lands_once_they_have_answered(desk):
+    asking(desk)
+    assert lands(desk.say("1-2", answered=["1"])) == ["hello#7", "hello#8"]
+    assert desk.text.startswith("Understood: land hello#7, hello#8; answered hello#7. ")
+    assert [one["holds"] for one in desk.noted()[-1]["lands"]] == [[FRENCH], []]
+
+
+@pytest.mark.parametrize("late", [f"{FRENCH}\nAsks: and drop the old table?", "Asks: and drop the old table?"])
+def test_an_answer_covers_only_questions_that_the_list_showed(desk, late):
+    seven, eight = asking(desk)
+    desk.rewrite(seven, late)
+    desk.rewrite(eight, "Asks: and drop the old table?")
+    assert lands(desk.say("1-2", answered=["1-2"])) == []
+    assert ('hello#7, hello#8  its text says since you saw it: "Asks: and drop the old table?" '
+            "(to land it as it is now, name it on a new list)") in desk.text
+
+
+def test_a_question_that_was_ticked_off_since_the_list_is_none(desk):
+    desk.rewrite(asking(desk)[0], f"- [x] {FRENCH}")
+    assert lands(desk.say("1-2")) == ["hello#7", "hello#8"]
+
+
+def test_an_answer_for_one_that_is_not_to_land_is_a_misread_answer(desk):
+    asking(desk)
+    with pytest.raises(desk.refused, match="hello#7 is named for its question, but not to land"):
+        desk.say("2", answered=["1"])
+
+
+def test_an_answer_covers_nothing_but_the_question(desk):
+    asking(desk)
+    desk.settings(DEPLOYS)
+    assert lands(desk.say("1", answered=["1"])) == []
+    assert "hello#7  its merge deploys: the public blog" in desk.text
+
+
+def test_a_question_in_a_draft_is_asked_when_the_draft_is_named(desk):
+    desk.put("drafts", desk.pr(7, isDraft=True, body=FRENCH))
+    assert lands(desk.say("1")) == []
+    assert lands(desk.say("1", answered=["1"])) == ["hello#7"]
+
+
+# --- a step after its merge ---
+
+SEED = "Then: make seed"
+
+
+@pytest.mark.parametrize("what, then, agreed, told", [
+    (["1-3"], [], [], "still to do"), (["green"], ["1"], ["make seed"], "they agreed to it"),
+    (["1-3"], ["1-3"], ["make seed"], "they agreed to it")])
+def test_a_step_after_the_merge_stops_nothing_and_is_agreed_to_by_name(desk, what, then, agreed, told):
+    desk.rewrite(desk.pr(7), "")
+    desk.put("merge", desk.pr(7, body=SEED))
+    desk.put("merge", desk.pr(8))
+    desk.put("merge", desk.pr(3, NOTES))
+    assert lands(desk.say(*what, then=then)) == ["hello#7", "hello#8", "notes#3"]
+    assert f"    (hello#7: after its merge `make seed`, {told})\n" in desk.text
+    assert [one["then"] for one in desk.noted()[-1]["lands"]] == [agreed, [], []]
+
+
+def test_an_answer_covers_the_steps_of_all_that_it_names_in_a_stack(desk):
+    lower = desk.put("merge", desk.pr(7, body=SEED))
+    desk.put("merge", desk.pr(8, baseRefName=lower["headRefName"], onto="hello#7", body="Then: tell mona"))
+    assert lands(desk.say("1-2", then=["1"])) == ["hello#7", "hello#8"]
+    assert [one["then"] for one in desk.noted()[-1]["lands"]] == [["make seed"], []]
+
+
+def test_a_step_that_was_written_or_changed_after_the_list_is_not_agreed_to(desk):
+    seven = desk.put("merge", desk.pr(7, body=SEED))
+    desk.rewrite(seven, "Then: make seed && make clean")
+    assert lands(desk.say("1", then=["1"])) == ["hello#7"]
+    assert "(hello#7: after its merge `make seed && make clean`, still to do)" in desk.text
+    assert desk.noted()[-1]["lands"][0]["then"] == []
+
+
+def test_a_step_of_one_that_is_not_to_land_is_a_misread_answer(desk):
+    three(desk)
+    with pytest.raises(desk.refused, match="hello#8 is named for its step after the merge, but not to land"):
+        desk.say("1", then=["2"])
+
+
+@pytest.mark.parametrize("what", ["2", "hello#4"])
+def test_what_is_still_to_do_after_a_merge_does_not_land(desk, what):
+    desk.put("merge", desk.pr(7))
+    desk.rows.append({"n": 2, "section": "owed", "prs": [{"url": url(4), "ref": "hello#4", "step": "make seed"}]})
+    with pytest.raises(desk.refused, match="hello#4 is merged already. Once its step is done: software-factory done 2"):
+        desk.say(what)
+
+
+# --- one that its text puts after another ---
+
+def after(desk, upper, *lower):
+    """The text of `upper` says that it lands after these."""
+    body = "\n".join(f"After: {p['url']}" for p in lower)
+    desk.rewrite(upper, body)
+    upper["after"] = [{"url": p["url"], "ref": p["ref"], "live": False} for p in lower if p["state"] == "OPEN"]
+    for row in desk.rows:
+        for shown in row["prs"]:
+            if shown["url"] == upper["url"]:
+                shown["holds"] = upper["holds"]
+
+
+@pytest.mark.parametrize("what", [["1-3"], ["green"], ["1", "3"]])
+def test_one_lands_after_the_one_its_text_names_also_of_another_repo(desk, what):
+    upper, _, lower = three(desk)
+    after(desk, upper, lower)
+    answer = desk.say(*what)
+    assert answer.lands[-1][:4] == (url(7), "hello#7", HELLO, upper["headRefOid"])
+    assert answer.lands[-1].after == (url(3, NOTES),)
+    assert "hello#7 once notes#3 has landed" in desk.text
+
+
+def test_one_that_lands_after_another_is_no_part_of_an_answer_without_that_one(desk):
+    upper, _, lower = three(desk)
+    after(desk, upper, lower)
+    assert lands(desk.say("1-2")) == ["hello#8"]
+    assert "Asks you first:\n  hello#7  it can land only after notes#3: name both\n" in desk.text
+
+
+def test_one_that_lands_after_a_pull_request_that_is_not_on_the_list_links_it(desk):
+    after(desk, three(desk)[0], desk.pr(9, "mona/app"))
+    assert lands(desk.say("1-3")) == ["hello#8", "notes#3"]
+    assert f"hello#7  it can land only after app#9, which is not on this list: {url(9, 'mona/app')}\n" in desk.text
+
+
+def test_one_does_not_land_when_the_one_before_it_can_not(desk):
+    upper, _, lower = three(desk)
+    after(desk, upper, lower)
+    lower.update(RED)
+    assert lands(desk.say("1-3")) == ["hello#8"]
+    assert "hello#7  it can land only after notes#3, which can't land now" in desk.text
+
+
+def test_two_that_wait_for_each_other_are_asked_about(desk):
+    first, _, third = three(desk)
+    after(desk, first, third)
+    after(desk, third, first)
+    assert lands(desk.say("1-3")) == ["hello#8"]
+    assert "hello#7  it can land only after notes#3, which waits for it in turn: mend one of the texts" in desk.text
+    assert "notes#3  it can land only after hello#7, which asks you something first" in desk.text
+
+
+def test_one_that_has_to_run_first_cannot_land_with_the_same_yes(desk):
+    upper, _, lower = three(desk)
+    after(desk, upper, lower)
+    upper["after"][0]["live"] = True
+    assert lands(desk.say("1-3", answered=["1"])) == ["hello#8", "notes#3"]
+    assert "Can't land now:\n  hello#7  lands once notes#3 runs" in desk.text
+
+
+def test_a_line_after_that_came_since_the_list_is_asked_about(desk):
+    upper, _, lower = three(desk)
+    after(desk, upper, lower)
+    desk.rows[0]["prs"][0]["holds"] = []
+    assert lands(desk.say("1-3")) == ["hello#8", "notes#3"]
+    assert f'hello#7  its text says since you saw it: "After: {url(3, NOTES)}"' in desk.text
+
+
+def test_an_answer_does_not_cover_a_line_that_became_a_question_since_the_list(desk):
+    """When the list was shown, hello#3 was open. It was closed since."""
+    seven, _ = asking(desk)
+    seven["asks"] = [*seven["asks"], "After: #3 (hello#3: closed, not merged)"]
+    assert lands(desk.say("1", answered=["1"])) == []
+    assert ('hello#7  asks you: "After: #3 (hello#3: closed, not merged)" (to land it as it is now, '
+            "name it on a new list)") in desk.text
+
+
+def test_those_that_land_after_one_of_another_repo_are_not_joined_with_the_others(desk):
+    upper, _, lower = three(desk)
+    desk.put("merge", desk.pr(9))
+    after(desk, upper, lower)
+    desk.say("1-4")
+    assert ("  octocat/hello: hello#8 and hello#9 joined, checked once, then hello#7 once notes#3 has landed\n"
+            in desk.text)
+
+
 # --- pull requests that come along ---
 
 def built_on(desk, upper, lower):
@@ -420,16 +624,17 @@ def test_the_ones_brought_along_go_first_and_the_upper_one_waits_for_them(desk):
     built_on(desk, upper, lower)
     desk.put("merge", upper, brings=["hello#7"])
     desk.put("merge", lower)
-    desk.gh({"mergeCommitAllowed": False}, "repo view octocat/hello")
+    desk.no_merge_commits()
     assert lands(desk.say("2-3")) == ["hello#7", "hello#8"]
     assert "\n  octocat/hello: hello#7, then hello#8 once hello#7 has landed\n" in desk.text
-    assert desk.noted()[-1]["lands"] == [{"url": url(7), "sha": lower["headRefOid"], "after": []},
-                                         {"url": url(8), "sha": upper["headRefOid"], "after": [url(7)]}]
+    assert desk.noted()[-1]["lands"] == [
+        {"url": url(7), "sha": lower["headRefOid"], "after": [], "holds": [], "then": []},
+        {"url": url(8), "sha": upper["headRefOid"], "after": [url(7)], "holds": [], "then": []}]
 
 
 def test_each_of_a_chain_waits_for_all_below_it(desk):
     chain(desk)
-    desk.gh({"mergeCommitAllowed": False}, "repo view octocat/hello")
+    desk.no_merge_commits()
     assert [land.after for land in desk.say("1-3").lands] == [(), (url(1),), (url(1), url(2))]
     assert "then hello#3 once hello#1 and hello#2 have landed\n" in desk.text
 
@@ -447,7 +652,15 @@ def test_nothing_lands_that_would_bring_along_one_that_cannot_land(desk):
     chain(desk)[0].update(RED)
     assert lands(desk.say("1-3")) == []
     assert "hello#1  red: test" in desk.text
-    assert "hello#2, hello#3  it brings or builds on hello#1, which can't land now" in desk.text
+    assert "hello#2, hello#3  it can land only after hello#1, which can't land now" in desk.text
+
+
+def test_what_builds_on_one_with_a_question_waits_for_the_answer(desk):
+    desk.rewrite(chain(desk)[1], FRENCH)
+    desk.rows[1]["prs"][0].update(asks=["in French too?"], holds=[FRENCH])
+    assert lands(desk.say("1-3")) == ["hello#1"]
+    assert "hello#3  it can land only after hello#2, which asks you something first" in desk.text
+    assert lands(desk.say("1-3", answered=["2"])) == ["hello#1", "hello#2", "hello#3"]
 
 
 def test_nothing_lands_that_would_bring_along_one_that_is_asked_about(desk):
@@ -455,7 +668,7 @@ def test_nothing_lands_that_would_bring_along_one_that_is_asked_about(desk):
     desk.push(prs[0], commit("b1" * 20))
     assert lands(desk.say("1-3")) == []
     assert "Asks you first:\n  hello#1  changed since" in desk.text
-    assert "hello#2, hello#3  it brings or builds on hello#1, which asks you something first" in desk.text
+    assert "hello#2, hello#3  it can land only after hello#1, which asks you something first" in desk.text
     assert "Can't land" not in desk.text
 
 
@@ -532,7 +745,7 @@ def stacked(desk):
 
 def test_a_stacked_one_lands_after_the_one_below_it(desk):
     stacked(desk)
-    desk.gh({"mergeCommitAllowed": False}, "repo view octocat/hello")
+    desk.no_merge_commits()
     assert lands(desk.say("1-2")) == ["hello#7", "hello#8"]
     assert "  octocat/hello: hello#7, then hello#8 once hello#7 has landed\n" in desk.text
 
@@ -546,7 +759,7 @@ def test_a_stacked_one_alone_is_asked_about(desk):
 def test_a_stacked_one_does_not_land_in_the_branch_of_one_that_cannot_land(desk):
     stacked(desk)[1].update(RED)
     assert lands(desk.say("1-2")) == []
-    assert "hello#8  it brings or builds on hello#7, which can't land now" in desk.text
+    assert "hello#8  it can land only after hello#7, which can't land now" in desk.text
 
 
 def test_one_that_aims_at_any_other_branch_is_asked_about(desk):
@@ -750,19 +963,12 @@ def test_several_of_a_repo_are_joined_unless_each_needs_more_than_a_check(desk, 
     first.update(change.get("pr", {}))
     if "title" in change.get("pr", {}):
         desk.push(first, commit("b1" * 20, "Merge branch 'main' into feat/7"))
-    desk.gh({"mergeCommitAllowed": change.get("methods", True)}, "repo view octocat/hello")
+    if "methods" in change:
+        desk.no_merge_commits()
     desk.settings(change.get("settings", "version = 1\n"))
     assert lands(desk.say("1-2")) == ["hello#7", "hello#8"]
     assert ("hello#7 and hello#8 joined, checked once" in desk.text) == (not change)
     assert change == {} or "octocat/hello: hello#7, then hello#8\n" in desk.text
-
-
-def test_without_word_of_what_the_repo_allows_nothing_is_noted(desk):
-    three(desk)
-    desk.gh("", "repo view", err="HTTP 502", rc=1)
-    with pytest.raises(desk.refused, match="GitHub could not be read"):
-        desk.say("1-2")
-    assert not (desk.state / "yes.jsonl").exists()
 
 
 def test_every_yes_is_noted(desk):
@@ -773,8 +979,8 @@ def test_every_yes_is_noted(desk):
     desk.say("hello#8", said="and 8")
     assert desk.noted() == [
         {"at": 1798127000, "session": "here", "said": 'merge 1-3,\nand "deploy" 3',
-         "lands": [{"url": url(7), "sha": first["headRefOid"], "after": []},
-                   {"url": url(3, NOTES), "sha": third["headRefOid"], "after": []}],
+         "lands": [{"url": url(7), "sha": first["headRefOid"], "after": [], "holds": [], "then": []},
+                   {"url": url(3, NOTES), "sha": third["headRefOid"], "after": [], "holds": [], "then": []}],
          "deploys": [url(3, NOTES)], "asked": [url(8)]},
         {"at": 1798127000, "session": "here", "said": "and 8",
          "lands": [], "deploys": [], "asked": [url(8)]}]

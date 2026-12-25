@@ -103,6 +103,7 @@ class Night:
             monkeypatch.setenv(name, str(value))
         time.tzset()
         monkeypatch.setattr(time, "time", lambda: float(self.clock.read_text()))
+        self.really_sleep = time.sleep
         monkeypatch.setattr(time, "sleep", self.sleep)
         monkeypatch.setattr(self.store, "save", self.save)
         monkeypatch.setattr(self.watch, "POLL", 15 * MINUTE)   # or the test takes a minute more
@@ -136,6 +137,8 @@ class Night:
 
     def sleep(self, seconds):
         """The watcher waits. Meanwhile builders finish, and the plugin's timer has the tracker read."""
+        if seconds < 1:   # Python waits so for a program to end, in several threads at once
+            return self.really_sleep(seconds)
         self.clock.write_text(str(time.time() + seconds))
         builders = json.loads((self.bin / "builders.json").read_text())
         for one in builders:

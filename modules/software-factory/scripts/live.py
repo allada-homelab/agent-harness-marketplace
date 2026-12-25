@@ -249,33 +249,55 @@ def words(pr):
     return f"{pr['say']}{undo}"
 
 
+def standing(urls):
+    """{url: (the PR as GitHub has it, why it has not landed, or "")}, whoever wrote it and whenever it was merged."""
+    stands = {}
+    for url, pr in {**dict.fromkeys(urls), **my_prs.ask_each(urls, FIELDS)}.items():
+        if not pr:
+            stands[url] = None, "GitHub does not show it"
+            continue
+        commit, default = commit_of(pr), pr["baseRepository"]["defaultBranchRef"]["name"]
+        if pr["state"] == "OPEN":
+            why = "open, not merged"
+        elif commit and on_default(repo_of(url), [commit]):
+            why = ""
+        elif pr["state"] == "CLOSED":
+            why = "closed, not merged"
+        else:
+            why = (f"merged into the branch {pr['baseRefName']}, not into {default}: look at that branch's pull "
+                   "request")
+        stands[url] = pr, why
+    return stands
+
+
+def runs(prs, mine, now):
+    """{url: its state and say} for these of `standing` that have landed, asked now."""
+    old, said, asked = store.load(store.LIVE()), {}, {}
+    for pr in prs:
+        repo = repo_of(pr["url"])
+        if part := facts.of(repo, mine)["live"]:
+            # Without a walk through weeks of history, the commit that GitHub names has to do for one not followed.
+            asked.setdefault(part, []).append(old.get("prs", {}).get(pr["url"]) or record(pr, commit_of(pr)))
+        else:
+            why = f"merged; {repo} has no live check, so nobody can say whether it runs"
+            said[pr["url"]] = {"state": "unknown", "say": why}
+    for part, its in asked.items():
+        said |= ask(part, its, old.get("parts", {}).get(part, {}).get("keep", {}), mine, now)[0]
+    return said
+
+
 def named(texts, mine, now):
-    """A line for each of these PRs, whoever wrote it and whenever it was merged."""
-    old = store.load(store.LIVE())
-    known = old.get("prs", {})
+    """A line for each of these PRs."""
+    known = store.load(store.LIVE()).get("prs", {})
     repos = listed(known)
     links = {names.ref(url, repos): url for url in known}
     urls = list(dict.fromkeys(links.get(text) or evidence.link(text) for text in texts))
-    found, said, asked = my_prs.ask_for(urls, FIELDS), {}, {}
-    for url, pr in found.items():
-        if not pr:
-            raise ship.Fail(f"GitHub does not show {url}: is the number right, and may you see that repo?")
-        repo, commit, default = repo_of(url), commit_of(pr), pr["baseRepository"]["defaultBranchRef"]["name"]
-        if pr["state"] == "OPEN":
-            said[url] = "open, not merged"
-        elif not commit or not on_default(repo, [commit]):
-            said[url] = "closed, not merged" if pr["state"] == "CLOSED" else (
-                f"merged into the branch {pr['baseRefName']}, not into {default}: look at that branch's pull "
-                "request")
-        elif not (part := facts.of(repo, mine)["live"]):
-            said[url] = f"merged; {repo} has no live check, so nobody can say whether it runs"
-        else:
-            # Without a walk through weeks of history, the commit that GitHub names has to do for one not followed.
-            asked.setdefault(part, []).append(known.get(url) or record(pr, commit))
-    for part, prs in asked.items():
-        answers, _ = ask(part, prs, old.get("parts", {}).get(part, {}).get("keep", {}), mine, now)
-        said |= {pr["url"]: words({**pr, **answers[pr["url"]]}) for pr in prs}
-    return [f"{names.ref(url, {*repos, *map(repo_of, urls)})} {found[url]['title']}: {said[url]}" for url in urls]
+    stands = standing(urls)
+    if unknown := [url for url, (pr, _) in stands.items() if not pr]:
+        raise ship.Fail(f"GitHub does not show {unknown[0]}: is the number right, and may you see that repo?")
+    said = runs([pr for pr, why in stands.values() if not why], mine, now)
+    return [f"{names.ref(url, {*repos, *map(repo_of, urls)})} {pr['title']}: {why or words({**pr, **said[url]})}"
+            for url, (pr, why) in stands.items()]
 
 
 def main(argv):

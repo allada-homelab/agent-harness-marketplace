@@ -182,7 +182,7 @@ def test_the_command_shows_the_words_the_change_and_how_to_land_it(desk):
 def test_its_note_is_one_that_land_takes_and_names_the_commit_that_was_handed_back(desk, load):
     desk.set_up(pr_=later("Merge branch 'main' into feat/7"))
     desk.run()
-    assert load("land").agreed(1) == [{"url": URL, "sha": f"{7:040x}", "after": []}]
+    assert load("land").agreed(1) == [{"url": URL, "sha": f"{7:040x}", "after": [], "holds": []}]
     note = json.loads(desk.yes.notes().read_text())
     assert (note["said"], note["alone"], note["deploys"]) == ("build and land, good night", True, [])
 
@@ -234,7 +234,7 @@ def test_land_may_go_on_after_the_merge(desk, monkeypatch):
 
 def test_a_yes_of_the_user_is_not_asked_again(desk):
     desk.set_up(one={"land": False})
-    desk.yes.note({"said": "land hello#7", "lands": [{"url": URL, "sha": f"{7:040x}", "after": []}]})
+    desk.yes.note({"said": "land hello#7", "lands": [{"url": URL, "sha": f"{7:040x}", "after": [], "holds": []}]})
     desk.alone.still(1)
 
 
@@ -245,3 +245,20 @@ def test_the_command_land_asks_first(desk, monkeypatch):
     monkeypatch.setattr("sys.argv", ["software-factory", "land", "1"])
     with pytest.raises(SystemExit, match="may not land without asking any more"):
         desk.cli.main()
+
+
+@pytest.mark.parametrize("over", [
+    {"body": "Fixes EX-1", "after": [{"url": URL[:-1] + "3", "ref": "hello#3", "live": False}]},
+    {"body": "Fixes EX-1", "after": [{"url": URL[:-1] + "3", "ref": "hello#3", "live": True}]},
+    {"body": "Fixes EX-1\n\nThen: make seed"},
+], ids=str)
+def test_what_its_text_still_waits_for_keeps_it_from_landing(desk, over):
+    assert desk.lands(pr=over) == {}
+
+
+def test_the_note_names_the_lines_that_were_met_by_then(desk):
+    """`After:` one that has landed holds nothing back, but `land` goes on only when it was known at the yes."""
+    desk.set_up(pr_={"body": "Fixes EX-1\n\nAfter: hello#3", "after": []})
+    desk.run()
+    [land] = json.loads(desk.yes.notes().read_text(encoding="utf-8").splitlines()[-1])["lands"]
+    assert desk.yes.written(desk.open[0], land) == ""

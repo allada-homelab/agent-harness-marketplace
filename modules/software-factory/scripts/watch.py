@@ -72,6 +72,7 @@ import ship
 import sidebar
 import store
 import workers
+from lines import before
 
 POLL = 300
 AWAY = 2 * POLL
@@ -120,8 +121,7 @@ def snapshot(prev, judge):
     for pr in prs:
         if sets.hidden(pr, setup):
             continue
-        if pr["onto"]:
-            below[pr["url"]] = pr["onto"]
+        below[pr["url"]] = before(pr)
         its, was = facts.of(pr["repo"], setup, pr["marker"]), prev.get(pr["url"])
         act = my_prs.next_action(pr, its)
         # Without the links to review threads at its end: they change with every reply.
@@ -136,12 +136,12 @@ def snapshot(prev, judge):
             "title": pr["title"], "url": pr["url"], **turn, "draft": pr["isDraft"], "decision": pr["reviewDecision"],
             "approved": my_prs.approved(pr, its), "approval": "; ".join(pr["approval"]),
             "tickets": names.tied(pr, known), "could_tie": names.could_tie(pr, patterns), "branch": pr["headRefName"]}
-    # A stacked one is merged after the one below it, so it waits when that one does.
+    # One that lands after another waits when that one does.
     at = {pr["ref"]: pr["url"] for pr in prs}
-    while stuck := [url for url, onto in below.items() if rows[url]["step"] == "merge"
-                    and rows.get(at[onto], {}).get("step") != "merge"]:
-        for url in stuck:
-            rows[url].update(who="others", action=f"ready, but it lands after {below[url]}", step="")
+    while stuck := [(url, late) for url, first in below.items() if rows[url]["step"] == "merge"
+                    and (late := [ref for ref in first if rows.get(at.get(ref), {}).get("step") != "merge"])]:
+        for url, late in stuck:
+            rows[url].update(who="others", action=f"ready, but it lands after {' and '.join(late)}", step="")
     try:
         may = alone.landings(prs, setup, now) if judge else {}
     except Exception as e:   # what was so stays so: `software-factory alone` and `land` ask again themselves

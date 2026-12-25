@@ -48,6 +48,8 @@ if "after:$after" in query:
 if "resource(" in query:
     prs = {p["url"]: p for p in hub["prs"]}
     asked = re.findall(r'(p\\d+):resource\\(url:"([^"]+)"', query)
+    if any("/secret/" in url for _, url in asked):
+        sys.exit("gh: Resource protected by organization SAML enforcement")
     answer(["prs"], {"data": {alias: prs.get(url) for alias, url in asked}})
 if 'object(expression:"HEAD")' in query:
     looks = re.findall(r'(c\\w+):history\\(first:100,since:"(.*?)",until:"(.*?)"\\)', query)
@@ -565,6 +567,18 @@ def test_named_ones_whoever_wrote_them_and_whenever_they_were_merged(factory, hu
         "hello#4 PR 4: open, not merged", "hello#5 PR 5: closed, not merged",
         "notes#6 PR 6: merged; octocat/notes has no live check, so nobody can say whether it runs",
         "hello#7 PR 7: nothing to deploy"])
+
+
+def test_others_can_ask_how_one_stands_and_whether_it_runs(factory, hub, load):
+    """For a line `After:` in the text of another one."""
+    hub.land(1)
+    hub.pr(4, None, hub.main, state="OPEN")
+    factory.says({1: ("waiting", "not live (server)")})
+    hub.serve()
+    live, mine = load("live"), load("settings").load()
+    standing = live.standing([url(1), url(4), url(5), url(6, "octocat/secret")])
+    assert [why for _, why in standing.values()] == ["", "open, not merged", *["GitHub does not show it"] * 2]
+    assert live.runs([standing[url(1)][0]], mine, hub.now) == {url(1): {"state": "waiting", "say": "not live (server)"}}
 
 
 def test_a_name_that_leads_to_no_pull_request_is_refused(factory, hub):

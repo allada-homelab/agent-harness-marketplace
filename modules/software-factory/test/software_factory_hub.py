@@ -189,6 +189,7 @@ class Hub:
             "reviewDecision": pr["decision"], "additions": 1, "deletions": 0, "author": {"login": pr["author"]},
             "labels": {"nodes": []}, "reviews": {"nodes": []}, "comments": {"nodes": pr["comments"]},
             "baseRepository": {"nameWithOwner": self.name, "viewerPermission": "ADMIN", "marker": None,
+                               "mergeCommitAllowed": "merge" in self.st["methods"],
                                "defaultBranchRef": {"name": self.st["default"]}},
             "reviewThreads": {"pageInfo": {"hasNextPage": False}, "nodes": pr["threads"]},
             "files": {"totalCount": len(changed),
@@ -285,6 +286,10 @@ class Hub:
             self.write("update", m[1])
             return {"message": "Updating pull request branch."}
         if (m := re.fullmatch(r"pulls/(\d+)", path)) and method == "PATCH":
+            if "body" in given:
+                self.st["prs"][m[1]]["body"] = given["body"]
+                self.write("text", m[1])
+                return {}
             self.aim(self.st["prs"][m[1]], given["base"])
             self.write("aim", m[1])
             return {}
@@ -297,22 +302,20 @@ def option(args, name):
 
 def graphql(root, given):
     query = given["query"]
-    if "search(" in query:   # my_prs.find: the open PRs of some repos
-        nodes, reading = [], "statusCheckRollup" in query
+    if "search(" in query:   # my_prs.look_for: the open or the merged PRs of some repos
+        nodes = []
         every = [str(f.relative_to(root))[:-5] for f in Path(root).glob("*/*.json")]
         for name in re.findall(r"repo:(\S+)", given["q"]) or every:
             with Hub(root, name) as hub:
-                nodes += [hub.node(n, reading) for n, pr in hub.st["prs"].items()
-                          if pr["state"] == "OPEN" and pr["author"] == "octocat"]
-        for node in nodes if not reading else ():
-            del node["commits"]   # or a search beside this one would say what the checks were a moment ago
+                nodes += [hub.node(n) for n, pr in hub.st["prs"].items()
+                          if f"is:{pr['state'].lower()}" in given["q"] and pr["author"] == "octocat"]
         return [{"data": {"search": {"nodes": nodes}}}]
     if "resource(url:" in query:   # my_prs.ask_for
         data = {}
         for key, name, number in re.findall(r'(p\d+):resource\(url:"https://github\.com/([^"]+)/pull/(\d+)"', query):
             with Hub(root, name) as hub:
                 last = 20 if "commits(last:20)" in query else 1
-                data[key] = hub.node(number, last=last) if number in hub.st["prs"] else None
+                data[key] = hub.node(number, "statusCheckRollup" in query, last) if number in hub.st["prs"] else None
                 if data[key] and hub.st["unknown"] > 0 and "mergeStateStatus" in query:
                     data[key]["mergeStateStatus"] = "UNKNOWN"
                     hub.st["unknown"] -= 1

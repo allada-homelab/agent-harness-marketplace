@@ -116,13 +116,43 @@ def test_a_stacked_merge_waits_when_the_one_below_it_does(build, to_know, pr):
     stack = pr(7, _action=RED), pr(8, onto="hello#7", baseRefName="feat/7"), pr(9, onto="hello#8", baseRefName="feat/8")
     assert [(row.section, row.prs[0]["ref"]) for row in build(*stack)] == [
         ("fix", "hello#7"), ("waits", "hello#8"), ("waits", "hello#9")]
-    assert to_know(*stack)[1:] == ["ready, but not the one below it · lands after hello#7",
-                                   "ready, but not the one below it · lands after hello#8"]
+    assert to_know(*stack)[1:] == ["ready, but not the one before it · lands after hello#7",
+                                   "ready, but not the one before it · lands after hello#8"]
 
 
 def test_a_stacked_merge_stands_after_the_one_below_it_inside_a_shared_row(build, pr):
     found = build(pr(5, session="s", onto="hello#6"), pr(6, session="s", _at_work="busy"))
     assert refs(found) == [["hello#6", "hello#5"]]
+
+
+@pytest.fixture
+def after(pr):
+    """after("hello#3"): hello#2, whose text says that it lands after this one."""
+    return lambda ref, **over: pr(2, after=[{"url": "", "ref": ref, "live": False}], **over)
+
+
+def test_one_that_lands_after_another_stands_after_it(build, to_know, pr, after):
+    prs = pr(1), after("notes#3"), pr(3, "octocat/notes")
+    assert refs(build(*prs)) == [["hello#1"], ["notes#3"], ["hello#2"]]
+    assert to_know(*prs) == ["", "", "lands after notes#3"]
+
+
+@pytest.mark.parametrize("other", [{"_action": RED}, {"_action": DRAFT}, {"_left": True}, {"_hidden": True}])
+def test_one_that_lands_after_another_waits_when_that_one_is_not_ready(build, to_know, pr, after, other):
+    [row] = [row for row in build(after("hello#3"), pr(3, **other)) if row.prs[0]["ref"] == "hello#2"]
+    assert (row.section, row.prs[0]["say"]) == ("waits", ["ready, but not the one before it"])
+
+
+def test_two_that_wait_for_each_other_are_both_listed(build, pr, after):
+    third = pr(3, after=[{"url": "", "ref": "hello#2", "live": False}])
+    assert refs(build(after("hello#3"), third)) == [["hello#2"], ["hello#3"]]
+
+
+@pytest.mark.parametrize("action, said", [
+    (Action("others", "lands once notes#3 runs"), "lands once notes#3 runs"),
+    (RED, "red: test · lands once notes#3 runs")])
+def test_one_that_has_to_run_first_is_named_once_wherever_the_pr_stands(to_know, pr, action, said):
+    assert to_know(pr(_action=action, after=[{"url": "", "ref": "notes#3", "live": True}])) == [said]
 
 
 def test_two_prs_that_bring_each_other_are_both_listed(build, pr):
@@ -183,6 +213,18 @@ def test_a_shared_row_says_once_what_all_its_prs_say(to_know, pr, settings):
 ])
 def test_a_mark_says_what_to_know_before_the_yes(to_know, pr, mark, of_the_pr):
     assert to_know(pr(**of_the_pr)) == [mark]
+
+
+def test_what_is_to_do_after_the_merge_is_shown_as_it_is_written(to_know, pr):
+    assert to_know(pr(body="Then: make seed <!-- ; make clean --> | tee log")) == [
+        "after its merge: `make seed <!-- ; make clean --> \\| tee log`"]
+
+
+@pytest.mark.parametrize("action, said", [
+    (Action("you", 'asks you: "in French too?"'), 'asks you: "in French too?"'),
+    (RED, 'red: test · asks you: "in French too?"')])
+def test_a_question_of_its_text_is_said_once_wherever_the_pr_stands(to_know, pr, action, said):
+    assert to_know(pr(body="Asks: in French too?", _action=action)) == [said]
 
 
 def test_a_pr_with_nothing_to_know_has_no_mark(to_know, pr):
@@ -269,6 +311,24 @@ Mistakes in your settings:
 1 PR without a push for a week: say "show the old ones\""""
 
 
+def owed(number, *steps, repo="octocat/hello"):
+    """A merged pull request as owed.py gives it."""
+    return {"url": f"https://github.com/{repo}/pull/{number}", "title": "Say hello", "additions": 12, "deletions": 3,
+            "then": list(steps)}
+
+
+def test_what_is_still_to_do_after_a_merge_comes_last_one_row_for_each_step(text, pr):
+    merged = [owed(4, "make seed", "tell mona"), owed(7, "make seed", repo="mona/hello")]
+    said = text(pr(7), pr(8, _left=True), owed=merged)
+    assert said.startswith("2 open PRs · 1 waits only for your yes · read 15:43\n")
+    assert said.partition("## Still to do after a merge: 3\n\n")[2] == """\
+| # | PR | What it is | Size | To know |
+|---|---|---|---|---|
+| 3 | [octocat/hello#4](https://github.com/octocat/hello/pull/4) | Say hello | +12 -3 | `make seed` |
+| 4 | [octocat/hello#4](https://github.com/octocat/hello/pull/4) | Say hello | +12 -3 | `tell mona` |
+| 5 | [mona/hello#7](https://github.com/mona/hello/pull/7) | Say hello | +12 -3 | `make seed` |"""
+
+
 def test_a_long_title_is_cut_at_70_characters(text, pr):
     assert f"| {'a' * 69}… |" in text(pr(title="a" * 71)) and f"| {'a' * 70} |" in text(pr(title="a" * 70))
 
@@ -285,11 +345,19 @@ def test_a_list_without_prs_says_so(text):
 
 def test_the_saved_list_holds_what_yes_needs(rows, build, pr, world, settings):
     settings.facts["octocat/hello"] = {"deploys": {"": "the public blog"}}
-    rows.save(build(pr(8, _brings=["hello#7"], isDraft=True, _action=DRAFT)))
+    rows.save(build(pr(8, _brings=["hello#7"], isDraft=True, _action=DRAFT,
+                       body="Asks: in French too?\nThen: make seed")))
     assert rows.shown() == [{"n": 1, "section": "drafts", "prs": [
         {"url": "https://github.com/octocat/hello/pull/8", "ref": "hello#8", "sha": f"{8:040x}", "base": "main",
          "deploys": ["the public blog"], "brings": ["hello#7"], "draft": True, "approval": [], "at_work": "",
-         "no_review": False, "ok": False}]}]
+         "no_review": False, "asks": ["in French too?"], "holds": ["Asks: in French too?"],
+         "then": ["make seed"], "ok": False}]}]
+
+
+def test_the_saved_list_holds_what_done_needs(rows, build):
+    rows.save(build(owed=[owed(4, "make seed")]))
+    assert rows.shown() == [{"n": 1, "section": "owed", "prs": [
+        {"url": "https://github.com/octocat/hello/pull/4", "ref": "hello#4", "step": "make seed"}]}]
 
 
 def test_a_merge_with_nothing_against_it_is_ok(saved, pr):

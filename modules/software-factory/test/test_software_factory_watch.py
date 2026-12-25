@@ -171,6 +171,13 @@ def desk(load, world, pr, monkeypatch, capsys):
 
 # --- the first look, and one with nothing new
 
+def test_one_that_its_text_puts_after_another_waits_when_that_one_does(desk):
+    named = [{"url": f"{HELLO}/7", "ref": "hello#7", "live": False}]
+    desk.open = [desk.pr(7, **RUNS), {**desk.pr(8), "after": named}]
+    desk.look()
+    assert desk.store.load(desk.store.WATCH())["hello#8"]["action"] == "ready, but it lands after hello#7"
+
+
 def test_the_first_look_is_what_the_next_ones_compare_with(desk):
     assert desk.look() == [], "with nothing to compare with it says nothing and waits on"
     assert desk.look("--once") == LOOK

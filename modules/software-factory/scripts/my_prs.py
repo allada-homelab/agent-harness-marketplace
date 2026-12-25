@@ -8,10 +8,11 @@ from datetime import datetime
 from typing import NamedTuple
 from urllib.parse import quote
 
+import lines
 import names
 import ship
 import tools
-from settings import fits, scope
+from settings import fits, load, scope
 
 SEARCH = """query($q:String!,$endCursor:String){search(query:$q,type:ISSUE,first:100,after:$endCursor){
 pageInfo{hasNextPage endCursor} nodes{... on PullRequest{FIELDS}}}}"""
@@ -20,7 +21,7 @@ pageInfo{hasNextPage endCursor} nodes{... on PullRequest{FIELDS}}}}"""
 PARTS = (
     """url number title state isDraft body createdAt headRefName baseRefName headRefOid isCrossRepository
     additions deletions mergeable mergeStateStatus reviewDecision labels(first:100){nodes{name}}
-    baseRepository{nameWithOwner viewerPermission defaultBranchRef{name}
+    baseRepository{nameWithOwner viewerPermission mergeCommitAllowed defaultBranchRef{name}
     marker:object(expression:"HEAD:.agents/deploys-on-merge"){... on Blob{text}}}""",
     """url commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} nodes{__typename
     ... on StatusContext{context state description}
@@ -41,14 +42,17 @@ UNSURE = "GitHub is still working out whether it can be merged"
 
 # Reading them
 
+def look_for(what, fields):
+    """{url: these fields of that PR} of those that the GitHub search `what` finds."""
+    pages = ship.read("api", "graphql", "--paginate", "--slurp", "-f", f"query={SEARCH.replace('FIELDS', fields)}",
+                      "-f", f"q=is:pr {what}")
+    return {pr["url"]: pr for page in pages for pr in page["data"]["search"]["nodes"]}
+
+
 def find(where):
     """Your open PRs that the GitHub search `where` finds."""
-    def ask(fields):
-        pages = ship.read("api", "graphql", "--paginate", "--slurp", "-f", f"query={SEARCH.replace('FIELDS', fields)}",
-                          "-f", f"q=is:pr is:open author:@me archived:false {where}")
-        return {pr["url"]: pr for page in pages for pr in page["data"]["search"]["nodes"]}
     with ThreadPoolExecutor() as pool:
-        first, *others = pool.map(ask, PARTS)
+        first, *others = pool.map(lambda fields: look_for(f"is:open author:@me archived:false {where}", fields), PARTS)
     # A PR that only some of them saw was opened or closed in between.
     urls = [url for url in first if all(url in part for part in others)]
     return [{key: value for part in (first, *others) for key, value in part[url].items()} for url in urls]
@@ -62,6 +66,18 @@ def ask_for(urls, fields):
     return {url: data[f"p{i}"] for i, url in enumerate(urls)}
 
 
+def ask_each(urls, fields):
+    """The same, without those that GitHub gives no answer for: one that the user may not see fails the question about
+    all of them."""
+    try:
+        return ask_for(urls, fields)
+    except ship.Fail:
+        if len(urls) == 1:
+            return {}
+    with ThreadPoolExecutor() as pool:
+        return {url: pr for one in pool.map(lambda url: ask_each([url], fields), urls) for url, pr in one.items()}
+
+
 def author_of(node):
     return (node["commit"]["author"] or {}).get("name") or ""
 
@@ -73,6 +89,7 @@ def add_plain_keys(pr):
     pr["marker"] = None if base["marker"] is None else base["marker"].get("text") or ""
     pr["labels"] = {label["name"] for label in pr["labels"]["nodes"]}
     pr["session"] = (SESSION.findall(pr["body"]) or [None])[-1]
+    pr |= lines.read(pr["body"], pr["repo"])
     pr["reviews"], pr["comments"] = pr["reviews"]["nodes"], pr["comments"]["nodes"]
     for said in (*pr["reviews"], *pr["comments"]):
         said["author"] = said["author"] or GHOST
@@ -130,13 +147,40 @@ def finish(prs):
     return sorted(prs, key=lambda pr: pr["createdAt"])
 
 
+def settle(prs):
+    """The same PRs. `after` keeps only what each still waits for: one that is open or, with `live`, that does not run
+    yet. What no program can tell becomes a question."""
+    import live   # it reads PRs with this file
+    after, repos = [one for pr in prs for one in pr["after"]], {pr["repo"] for pr in prs}
+    stands = live.standing(list(dict.fromkeys(one["url"] for one in after))) if after else {}
+    landed = [stands[one["url"]][0] for one in after if one["live"] and not stands[one["url"]][1]]
+    try:
+        runs = live.runs(landed, load(), time.time()) if landed else {}
+    except ship.Fail:   # a live check that does not answer
+        runs = {}
+    for pr in prs:
+        named, pr["after"] = pr["after"], []
+        for one in named:
+            its, why = stands[one["url"]]
+            url = its["url"] if its else one["url"]   # as GitHub writes it
+            ref = names.ref(url, repos)
+            how = runs.get(url, {}).get("state", "unknown") if one["live"] and not why else ""
+            if its and its["state"] == "OPEN" or how in live.OWED:
+                pr["after"].append({"url": url, "ref": ref, "live": one["live"]})
+            elif why:
+                pr["asks"].append(f"{one['line']} ({ref}: {why})")
+            elif how == "unknown":
+                pr["asks"].append(f"{one['line']} (nothing says whether {ref} runs)")
+    return prs
+
+
 def search(settings, group=None):
     """Your open PRs in the repos of a group, or of all groups that are on, oldest first. Raises ship.Fail."""
     patterns = settings.patterns(group)
     found = find(scope(patterns))
     # The search still finds a PR some seconds after its merge.
-    return finish([pr for pr in found if pr["state"] == "OPEN"
-                   and (not patterns or fits(pr["baseRepository"]["nameWithOwner"], patterns))])
+    return settle(finish([pr for pr in found if pr["state"] == "OPEN"
+                          and (not patterns or fits(pr["baseRepository"]["nameWithOwner"], patterns))]))
 
 
 def reread(urls):
@@ -146,7 +190,14 @@ def reread(urls):
     found = find(" ".join(f"repo:{repo}" for repo in dict.fromkeys("/".join(url.split("/")[3:5]) for url in urls)))
     if gone := [url for url in urls if url not in {pr["url"] for pr in found}]:
         found += filter(None, ask_for(gone, " ".join(PARTS)).values())
-    return {pr["url"]: pr for pr in finish(found) if pr["url"] in urls}
+    return {pr["url"]: pr for pr in settle(finish(found)) if pr["url"] in urls}
+
+
+def reread_alone(urls):
+    """The same without the other PRs of those repos, so without a true `onto`. Of the 5,000 points that GitHub gives an
+    hour, `reread` takes 59, because a search counts as if it found a hundred PRs. This takes 6 for ten."""
+    # Nor with `after`: whoever asks this keeps the order himself.
+    return {pr["url"]: {**pr, "after": []} for pr in finish([*filter(None, ask_for(urls, " ".join(PARTS)).values())])}
 
 
 # The next action
@@ -217,6 +268,8 @@ def next_action(pr, facts):
                              "look at its page")
     if pr["isDraft"]:
         return Action("you", "a finished draft", "draft")
+    if pr["asks"]:
+        return Action("you", lines.asked(pr["asks"]))
     if pr["reviewDecision"] == "CHANGES_REQUESTED":
         # What they wrote is answered, or a line above had said so. GitHub waits for their next review.
         if people := ship.against(pr):
@@ -245,6 +298,8 @@ def next_action(pr, facts):
         return Action("agent", f"finish and close {some_threads(done)}")
     if last:
         return Action("others", f"waits for an answer in {some_threads([c['url'] for c in last])}")
+    if first := lines.runs_first(pr):
+        return Action("others", first)
     first = facts["before_merge"]
     if (first and any(c["name"].startswith(first["when"]) for c in checks)
             and not any(c["name"] == first["unless"] and c["bucket"] == "pass" for c in checks)):
