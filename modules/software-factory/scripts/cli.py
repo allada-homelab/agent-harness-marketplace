@@ -1,5 +1,6 @@
 """The command line: `list`, `yes`, `land`, `settings`, `check`, and `nudge` for the session-start hook."""
 import argparse
+import signal
 import sys
 import time
 
@@ -27,6 +28,9 @@ def yes(a):
 
 def land(a):
     import land as lander
+    for end in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(end) != signal.SIG_IGN:   # as `nohup` sets it
+            signal.signal(end, lander.stop)
     return 0 if lander.land(a.number) else 1
 
 

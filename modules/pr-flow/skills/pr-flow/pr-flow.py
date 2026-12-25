@@ -1806,7 +1806,9 @@ def merged_part(root, base, tip, onto):
     out of the base, so without this they would count as this branch's own. The PR may have got more commits since."""
     heads = [p["headRefOid"] for p in json.loads(gh("pr", "list", "--state", "merged", "--base", base, "--limit", "100", "--json",
                                                     "headRefOid", cwd=root))]
-    here = [line.split()[0] for line in git("cat-file", "--batch-check", cwd=root, input="\n".join(heads) + "\n").splitlines()
+    # Without the variable, a clone that has only a part of the repo would fetch each of these, one by one.
+    known = git("cat-file", "--batch-check", cwd=root, input="\n".join(heads) + "\n", env={**os.environ, "GIT_NO_LAZY_FETCH": "1"})
+    here = [line.split()[0] for line in known.splitlines()
             if line.endswith(tuple("0123456789")) and " commit " in line]
     own = git("rev-list", "--topo-order", f"{onto}..{tip}", cwd=root).split()
     rest = set(git("rev-list", "--stdin", cwd=root, input="\n".join([tip, f"^{onto}", *(f"^{h}" for h in here)]) + "\n").split())

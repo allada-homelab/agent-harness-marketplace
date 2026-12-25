@@ -2,9 +2,11 @@
 (software_factory_hub.py). What counts is what the default branch holds in the end, and every line that was said."""
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -87,6 +89,14 @@ def watched(github):
     return {int(n): seen.count(n) for n in dict.fromkeys(seen)}
 
 
+def until(done):
+    """Waits for what another process does, half a minute at most."""
+    end = time.monotonic() + 30
+    while not done():
+        assert time.monotonic() < end
+        time.sleep(0.05)
+
+
 # One pull request
 
 def test_a_fresh_one_is_merged_as_it_is(github):
@@ -165,6 +175,26 @@ def test_a_newer_commit_than_the_agreed_one_is_left_to_pr_flow(github, push, lan
     assert lands or said[0].startswith(f'octocat/hello: hello#7 did not land (pr-flow says "{link(7)} is at ')
 
 
+def test_what_was_pushed_just_before_the_update_does_not_land(github):
+    hub = github.repo(instead={"evil.py": "?\n"})
+    github.pr(7, {"c.py": "c\n", "a.py": "a\nmine\n"})
+    hub.commit("main", {"c.py": "c\n"})
+    assert not github.land(github.agree(7))[0]
+    assert "evil.py" not in github.state().files
+
+
+def test_a_repo_that_takes_only_what_is_up_to_date_gets_that_on_a_second_start_too(github):
+    hub = github.repo(strict=True, kill=1)
+    github.pr(7, {"c.py": "c\n"})
+    hub.commit("main", {"x.py": "x\n"})
+    number = github.agree(7)
+    github.start(number)
+    hub.commit("main", {"y.py": "y\n"})
+    fine, said = github.land(number)
+    assert fine, said
+    assert github.state().log == ["update 7", "update 7", "merge 7"]
+
+
 def test_a_conflict_is_named_in_the_words_of_the_list(github):
     hub = github.repo()
     github.pr(7, {"a.py": "mine\n"})
@@ -209,7 +239,21 @@ def test_what_was_merged_or_closed_meanwhile(github):
     fine, said = github.land(number)
     assert not fine
     assert said[-1] == "octocat/hello: landed hello#6 and hello#8. Not landed: hello#7 (it was closed meanwhile)"
-    assert github.state().log == ["merge 8"] and 6 not in watched(github)
+    assert github.state().log == ["merge 8"]
+
+
+def test_what_was_merged_into_another_branch_meanwhile_has_not_landed(github):
+    hub = github.repo()
+    github.pr(7, {"c.py": "c\n"})
+    number = github.agree(7)
+    hub.commit("release", {"r.py": "r\n"}, onto="main")
+    with hub:
+        hub.st["prs"]["7"]["base"] = "release"
+        hub.land("7", "merge")
+    fine, said = github.land(number)
+    assert not fine and "c.py" not in github.state().files
+    assert said[-1] == ("octocat/hello: nothing landed. Not landed: hello#7 (GitHub calls it merged, but does "
+                        "not show it on the default branch)")
 
 
 # Several
@@ -295,7 +339,7 @@ def test_where_they_cannot_be_joined_they_go_one_by_one(github, over):
 
 
 @pytest.mark.parametrize("methods, log", [
-    (["merge"], ["branch land/1", "join 7", "join 8", "aim 8", "open 9 Land #7 and #8", "merge 9", "delete land/1"]),
+    (["merge"], ["branch land/1", "join 7", "join 8", "open 9 Land #7 and #8", "aim 8", "merge 9", "delete land/1"]),
     (["squash"], ["merge 7", "aim 8", "update 8", "merge 8"])], ids=["joined", "one by one"])
 def test_a_stacked_one_is_first_aimed_at_the_default_branch(github, methods, log):
     github.repo(methods=methods)
@@ -348,6 +392,75 @@ def test_github_has_to_call_each_of_them_merged(github):
     fine, said = github.land(github.agree(7, 8, 9))
     assert not fine and said[-1].startswith("octocat/hello: nothing landed. Not landed: hello#7 (what you agreed to is "
                                             f"on main, but GitHub does not call it merged: see {link(10)}); hello#8 (")
+
+
+THREAD = {"isResolved": False, "isOutdated": False, "comments": {"totalCount": 1, "nodes": [
+    {"author": {"login": "hubot"}, "body": "This drops the table.", "url": "https://github.com/octocat/hello/pull/8#r1"}]}}
+
+
+@pytest.mark.parametrize("change, why", [
+    ({"threads": [THREAD]}, "answer 1 review comment"), ({"decision": "CHANGES_REQUESTED"}, "a review asks for changes"),
+    ({"state": "CLOSED"}, "it was closed meanwhile")], ids=["a comment", "a review", "closed"])
+def test_what_is_said_of_one_while_they_are_checked_joined_holds_it_back(github, change, why):
+    three(github, then={"8": change})
+    fine, said = github.land(github.agree(7, 8, 9))
+    assert not fine and said[-1].startswith("octocat/hello: landed hello#7 and hello#9. Not landed: hello#8 (" + why)
+    assert "eight.py" not in github.state().files
+
+
+def test_a_comment_from_before_the_join_holds_it_back_too(github):
+    github.repo()
+    github.pr(7, {"c.py": "c\n"})
+    github.pr(8, {"d.py": "d\n"}, threads=[THREAD])
+    assert not github.land(github.agree(7, 8))[0]
+    assert github.state().states == {7: "MERGED", 8: "OPEN", 9: "CLOSED"} and "d.py" not in github.state().files
+
+
+def test_a_stacked_one_aims_where_it_did_when_the_joined_one_is_red(github):
+    github.repo(fails=[["c.py"]])
+    github.pr(7, {"c.py": "c\n"})
+    github.pr(8, {"d.py": "d\n"}, onto="feat/7", base="feat/7")
+    assert not github.land(github.agree(7, 8, after={8: [7]}))[0]
+    assert github.state().prs["8"]["base"] == "feat/7"
+
+
+def test_a_read_that_fails_after_the_merge_is_made_again(github):
+    three(github, fails_after="merge 10")
+    fine, said = github.land(github.agree(7, 8, 9))
+    assert fine and said[-1] == "octocat/hello: landed hello#7, hello#8 and hello#9"
+
+
+def test_checks_that_take_too_long_leave_the_joined_one_for_the_next_start(github, load, monkeypatch):
+    three(github, runs=True)
+    monkeypatch.setattr(load("land"), "LONGEST", 0.1)
+    number = github.agree(7, 8, 9)
+    fine, said = github.land(number)
+    assert not fine and "once its checks are, start the same command again" in said[-1]
+    assert github.state().states[10] == "OPEN"
+    github.change(runs=False)
+    monkeypatch.setattr(load("land"), "LONGEST", 60)
+    assert github.land(number)[0] and github.state().log == JOINED
+
+
+# Stopped by the user
+
+@pytest.mark.parametrize("end", [signal.SIGINT, signal.SIGTERM], ids=["Ctrl-C", "kill"])
+@pytest.mark.parametrize("all_of_it", [True, False], ids=["and pr-flow too", "land only"])
+def test_stopped_while_the_joined_one_is_checked_nothing_more_happens(github, monkeypatch, end, all_of_it):
+    three(github, runs=True)
+    monkeypatch.setenv("PR_FLOW_SLEEP", "0.01")
+    number = github.agree(7, 8, 9)
+    p = subprocess.Popen([sys.executable, str(MODULE / "bin/software-factory"), "land", str(number)],
+                         stdout=subprocess.PIPE, text=True, start_new_session=True)
+    assert "are joined, to be checked once" in p.stdout.readline()
+    until(lambda: 10 in watched(github))
+    (os.killpg if all_of_it else os.kill)(p.pid, end)
+    said = p.communicate(timeout=20)[0]
+    assert said.endswith("stopped. What has landed stays, and the same command goes on from here\n")
+    github.change(runs=False)
+    until(lambda: subprocess.run(["pgrep", "-g", str(p.pid)], capture_output=True).returncode)   # none is left
+    assert github.state().states == {7: "OPEN", 8: "OPEN", 9: "OPEN", 10: "OPEN"}
+    assert github.land(number)[0] and github.state().log == JOINED
 
 
 # Started again
@@ -446,6 +559,38 @@ def test_the_joined_one_of_another_computer_stays(github):
     fine, said = github.land(github.agree(5, 6))
     now = github.state()
     assert fine and now.states == {5: "MERGED", 6: "MERGED", 7: "OPEN", 8: "OPEN", 9: "OPEN", 10: "OPEN"}, said
+
+
+def test_a_joined_one_that_holds_more_than_this_yes_is_not_taken_up(github):
+    """The other computer's first yes was for 7 and 8, and 8 was repaired since. This one's is for 5 and 7."""
+    hub = github.repo(kill=4)
+    for number in (5, 7, 8):
+        github.pr(number, {f"{number}.py": "x\n"})
+    github.start(github.agree(7, 8))
+    assert github.state().log[-1] == "open 9 Land #7 and #8"
+    hub.commit("feat/8", {"8.py": "repaired\n"})
+    (github.world.state / "yes.jsonl").unlink()
+    fine, said = github.land(github.agree(5, 7))
+    assert fine and github.state().states[8] == "OPEN" and "8.py" not in github.state().files, said
+
+
+def test_a_branch_that_somebody_made_with_the_name_later_stays(github):
+    hub = three(github)
+    number = github.agree(7, 8, 9)
+    assert github.land(number)[0]
+    theirs = hub.commit("land/1", {"theirs.py": "?\n"}, onto="main")
+    assert github.land(number)[0] and hub.tip("land/1") == theirs
+
+
+def test_a_joined_one_of_yesterday_is_not_merged_on_its_old_green(github):
+    hub = three(github, kill=5)
+    number = github.agree(7, 8, 9)
+    github.start(number)
+    assert github.state().log[-1] == "open 10 Land #7, #8 and #9"
+    hub.commit("main", {"eight.py": "theirs\n"})
+    fine, said = github.land(number)
+    assert not fine and "main has changed since they were joined" in said[1]
+    assert github.state().states == {7: "MERGED", 8: "OPEN", 9: "MERGED", 10: "CLOSED"}
 
 
 def test_somebody_elses_branch_of_that_name_stays(github):

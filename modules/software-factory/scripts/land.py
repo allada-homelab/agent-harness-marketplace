@@ -6,6 +6,7 @@ green is old, and goes on with the others when one stays behind. It remembers no
 were joined before, is read from GitHub, so a start that was cut off is made good by starting it again."""
 import fcntl
 import json
+import os
 import re
 import subprocess
 import tempfile
@@ -24,9 +25,11 @@ import yes
 
 LOOKS, PAUSE = 30, 2   # how often, and how many seconds apart, GitHub is asked for what it does a moment later
 MOST_FILES = 300       # GitHub's compare lists no more
+LONGEST = 6 * 3600     # seconds that pr-flow waits for the checks: GitHub ends a job after six hours
+RUNNING = set()        # the pr-flow of each repo, for `stop`
 MARK = "Joined by software-factory land"
 LOOK = """url state headRefOid headRefName baseRefName mergeStateStatus reviewDecision
-baseRepository{defaultBranchRef{name}} commits(last:1){nodes{commit{parents(first:1){nodes{oid}}}}}"""
+baseRepository{defaultBranchRef{name}} commits(last:20){nodes{commit{oid parents(first:2){nodes{oid}}}}}"""
 EARLIER = """query($owner:String!,$name:String!,$branch:String!,$ref:String!,$default:String!){
 repository(owner:$owner,name:$name){
 ref(qualifiedName:$ref){target{... on Commit{message}} compare(headRef:$default){behindBy}}
@@ -35,7 +38,7 @@ pullRequests(headRefName:$branch,last:20){nodes{url state body viewerDidAuthor i
 WHY = {"green": "no check has reported on it, and nothing says whether one still will: look at it on GitHub",
        "other-base": "it aims at another branch than the default one",
        "brings-others": "it would also land another open pull request, one that your yes does not cover",
-       "not-landed": "GitHub calls it merged, but the default branch does not have it"}
+       "not-landed": "GitHub calls it merged, but does not show it on the default branch"}
 NOT_YET = ("has not run yet", "still running")   # how my_prs.next_action begins what only takes time
 CONFIG = """[remote "origin"]
 	url = https://github.com/{repo}.git
@@ -64,6 +67,27 @@ def paths(compared):
 
 def number_of(url):
     return url.rpartition("/")[2]
+
+
+def merges_on(pr, commit):
+    """How many merges lie on top of `commit` up to the PR's newest one, or None when something else does."""
+    below = {}
+    for node in pr["commits"]["nodes"]:
+        first, *others = [parent["oid"] for parent in node["commit"]["parents"]["nodes"]] or [None]
+        if others:
+            below[node["commit"]["oid"]] = first
+    at, count = pr["headRefOid"], 0
+    while at != commit and at in below:
+        at, count = below[at], count + 1
+    return count if at == commit else None
+
+
+def stop(number, _):
+    """For Ctrl-C, or whoever ends this command: nothing more happens. pr-flow goes first, or it would still merge."""
+    for flow in RUNNING.copy():
+        flow.terminate()
+    print("stopped. What has landed stays, and the same command goes on from here", flush=True)
+    os._exit(128 + number)   # `exit` would wait for the other repos
 
 
 class Repo:
@@ -138,13 +162,20 @@ class Repo:
         return now
 
     def look_until(self, urls, done):
-        """What GitHub says of them once `done` holds for each, or after a minute."""
-        for _ in range(LOOKS):
-            now = self.look(urls)
-            if all(done(pr) for pr in now.values()):
-                break
+        """What GitHub says of them once `done` holds for each, or after a minute. A read may fail in between."""
+        for left in reversed(range(LOOKS)):
+            try:
+                now = self.look(urls)
+                if not left or all(done(pr) for pr in now.values()):
+                    return now
+            except ship.Fail:
+                if not left:
+                    raise
             time.sleep(PAUSE)
-        return now
+
+    def tip(self, branch):
+        """The newest commit of a branch."""
+        return ship.read("api", f"repos/{self.name}/git/ref/heads/{branch}")["object"]["sha"]
 
     def compare(self, old, new):
         """What `new` has that `old` lacks; its files are those that changed since the two last had a common commit."""
@@ -166,10 +197,18 @@ class Repo:
 
     def pr_flow(self, url, *more):
         """How `pr-flow watch` ends: its verdict, or None and why it refused."""
-        p = subprocess.run(["pr-flow", "watch", url, *more], cwd=self.folder, stdin=subprocess.DEVNULL,
-                           capture_output=True, encoding="utf-8", errors="replace")
-        verdict = re.search(r"^pr-flow: watch (\S+)[^\n]*\n*\Z", p.stdout, re.M)
-        return verdict and verdict[1], p.stderr.rpartition("pr-flow: ")[2].partition("\n")[0]
+        with subprocess.Popen(["pr-flow", "watch", url, "--timeout", str(LONGEST), *more], cwd=self.folder,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              encoding="utf-8", errors="replace") as flow:
+            RUNNING.add(flow)
+            out, err = flow.communicate()
+            RUNNING.discard(flow)
+        if flow.returncode < 0 or flow.returncode > 128:
+            raise SystemExit("pr-flow was stopped, so nothing more happens: the same command goes on from here")
+        verdict = re.search(r"^pr-flow: watch (\S+)[^\n]*\n*\Z", out, re.M)
+        if verdict and verdict[1] == "timeout":
+            raise ship.Fail(f"GitHub is not through with {url} yet: once its checks are, start the same command again")
+        return verdict and verdict[1], err.rpartition("pr-flow: ")[2].partition("\n")[0]
 
     def lacks(self, url):
         """What stands between this PR and its merge now, in the words of the list, or ""."""
@@ -177,11 +216,7 @@ class Repo:
         return yes.missing(pr, self.its) if pr and pr["state"] != "MERGED" else ""
 
     def unmet(self, url):
-        """What it lacks by the user's own settings once its checks are through, or "". pr-flow knows only what GitHub
-        demands."""
-        own = [self.its[name] for name in ("must_run", "person_checks", "not_ci", "before_merge")]
-        if not any(own) and self.its["approved_by"] == "github":
-            return ""
+        """What it lacks once its checks are through, also by the user's own settings, or ""."""
         for _ in range(LOOKS // 2):   # for a quarter of an hour
             verdict, _ = self.pr_flow(url)
             lacks = self.lacks(url)
@@ -192,7 +227,9 @@ class Repo:
 
     def merge(self, url, commit, *more):
         """Has pr-flow land this commit. Returns "" when it has landed, else why not."""
-        if unmet := self.unmet(url):
+        own = [self.its[name] for name in ("must_run", "person_checks", "not_ci", "before_merge")]
+        # pr-flow knows only what GitHub demands, not the user's own settings.
+        if (any(own) or self.its["approved_by"] != "github") and (unmet := self.unmet(url)):
             return unmet
         verdict, refusal = self.pr_flow(url, "--merge", "--head", commit, *more)
         if verdict == "merged":
@@ -220,9 +257,9 @@ class Repo:
             pr = self.look_until([url], lambda pr: pr["state"] != "OPEN" or pr["mergeStateStatus"] != "UNKNOWN")[url]
             commit = one["sha"]
             # With another commit than the agreed one, pr-flow finds out whether only the default branch came in.
-            if pr["state"] == "OPEN" and pr["headRefOid"] == commit and self.old(pr, failed):
-                commit = self.refresh(url)
-            why = "" if pr["state"] == "MERGED" else self.merge(url, commit)
+            if pr["state"] == "OPEN" and merges_on(pr, commit) is not None and self.old(pr, failed):
+                commit = self.refresh(url, pr["headRefOid"])
+            why = self.merge(url, commit)   # also when it reads "merged": that may have been into another branch
         except ship.Fail as e:
             why = self.lacks(url) or str(e)
         self.end(url, why)
@@ -238,17 +275,17 @@ class Repo:
         its = self.compare(self.default, pr["headRefOid"])
         return MOST_FILES in (len(there["files"]), len(its["files"])) or bool(paths(there) & paths(its))
 
-    def refresh(self, url):
-        """Has GitHub merge the default branch into it. Returns the commit to land."""
-        commit = self.prs[url]["sha"]
+    def refresh(self, url, newest):
+        """Has GitHub merge the default branch into it, on top of its `newest` commit. Returns the commit to land."""
         ship.run("api", "-X", "PUT", f"repos/{self.name}/pulls/{number_of(url)}/update-branch",
-                 "-f", f"expected_head_sha={commit}")
-        pr = self.look_until([url], lambda pr: pr["headRefOid"] != commit)[url]
-        if pr["headRefOid"] == commit:
+                 "-f", f"expected_head_sha={newest}")
+        pr = self.look_until([url], lambda pr: pr["headRefOid"] != newest)[url]
+        if pr["headRefOid"] == newest:
             raise ship.Fail(f"GitHub did not bring it up to date with {self.default}: try again in a minute")
         self.say(f"{self.ref(url)} is brought up to date with {self.default}, its checks run again: {url}")
-        below = pr["commits"]["nodes"][0]["commit"]["parents"]["nodes"][0]["oid"]
-        return pr["headRefOid"] if below == commit else commit   # somebody may have pushed right after
+        commit = self.prs[url]["sha"]
+        # Somebody may have pushed just before or after: with the agreed commit, pr-flow looks at what came on top.
+        return pr["headRefOid"] if merges_on(pr, commit) == 1 else commit
 
     # Joined
 
@@ -259,18 +296,42 @@ class Repo:
             return False
         joined, commit, urls = found
         self.say(f"{self.refs(urls)} are joined, to be checked once: {joined}")
-        why = self.merge(joined, commit, *(word for url in urls for word in ("--with", url)))
-        failed = bool(why) and self.look([joined])[joined]["state"] != "MERGED"
+        why = self.merge_joined(joined, commit, urls)
+        failed = bool(why) and self.look_until([joined], lambda pr: True)[joined]["state"] != "MERGED"
         if failed:
             ship.run("pr", "close", joined)
             self.say(f"joined they did not land ({why}). Closed, and now one by one: {joined}")
         else:
-            now = self.look_until(urls, lambda pr: pr["state"] == "MERGED")
+            try:
+                now = self.look_until(urls, lambda pr: pr["state"] == "MERGED")
+            except ship.Fail:
+                now = {}   # GitHub can't be read just now, but pr-flow saw them on the default branch
             for url in urls:
-                self.end(url, "" if now[url]["state"] == "MERGED" else
+                self.end(url, "" if not now or now[url]["state"] == "MERGED" else
                          f"what you agreed to is on {self.default}, but GitHub does not call it merged: see {joined}")
-        self.drop()
+        self.drop(commit)
         return failed
+
+    def merge_joined(self, joined, commit, urls):
+        """As `merge`, for the PR that joins these. pr-flow looks at that one only, so what somebody wrote on one of
+        these, or did with it, is looked at here, and once more when the checks are through."""
+        pr = self.look([joined])[joined]
+        if pr["state"] == "OPEN":
+            if self.old(pr, False):   # joined by an earlier start
+                return f"{self.default} has changed since they were joined"
+            if against := self.against(urls):
+                return against
+            if why := self.unmet(joined) or self.against(urls):
+                return why
+            for url, pr in self.look(urls).items():
+                self.aim(url, pr)     # else GitHub would not call it merged
+        return self.merge(joined, commit, *(word for url in urls for word in ("--with", url)))
+
+    def against(self, urls):
+        """What somebody has against one of these since the yes, or ""."""
+        self.look(urls)   # raises when GitHub does not show one any more
+        now = my_prs.reread(urls)
+        return next((f"{self.ref(url)}: {why}" for url in urls if (why := yes.against(now[url], self.its))), "")
 
     def earlier(self):
         """What `join` gave to a start of this command before this one, or None."""
@@ -280,11 +341,12 @@ class Repo:
                           "-f", f"default={self.default}")["data"]["repository"]
         prs = there["pullRequests"]["nodes"]
         for pr in reversed(prs):
-            urls = [url for url, one in self.prs.items() if f"{url} at {one['sha']}" in pr["body"]]
+            its = dict(re.findall(r"^- (\S+) at ([0-9a-f]{40})\s*$", pr["body"], re.M))
             commit = re.search(rf"{MARK} at ([0-9a-f]{{40}})", pr["body"])
-            # A stranger's fork may have a branch of this name, and any text.
-            if urls and commit and pr["viewerDidAuthor"] and not pr["isCrossRepository"]:
-                return pr["url"], commit[1], urls
+            # A stranger's fork may have a branch of this name, and any text. Another computer counts its own yeses.
+            if (its and commit and pr["viewerDidAuthor"] and not pr["isCrossRepository"]
+                    and its.items() <= {url: one["sha"] for url, one in self.prs.items()}.items()):
+                return pr["url"], commit[1], [url for url in self.prs if url in its]
         left = there["ref"]   # by a start that was cut off before it opened the pull request
         if (left and not any(pr["state"] == "OPEN" for pr in prs)
                 and (not left["compare"]["behindBy"] or MARK in left["target"]["message"])):
@@ -298,7 +360,7 @@ class Repo:
             return None
         made = False
         try:
-            commit = ship.read("api", f"repos/{self.name}/git/ref/heads/{self.default}")["object"]["sha"]
+            commit = self.tip(self.default)
             ship.run("api", f"repos/{self.name}/git/refs", "-f", f"ref=refs/heads/{self.branch}", "-f", f"sha={commit}")
             made = True
             if found := self.fill(prs, now, commit):
@@ -329,8 +391,6 @@ class Repo:
             urls.append(url)
         if len(urls) < 2:
             return None
-        for url in urls:
-            self.aim(url, now[url])   # else GitHub would not call it merged
         title = f"Land {yes.words_for([*map(self.short, urls)])}"
         body = ["These pull requests are joined here, checked once, and land together:", "",
                 *(f"- {url} at {self.prs[url]['sha']}" for url in urls), "", f"{MARK} at {commit}"]
@@ -338,10 +398,12 @@ class Repo:
                        "-f", f"base={self.default}", "-f", "body=" + "\n".join(body))
         return pr["html_url"], commit, urls
 
-    def drop(self):
-        """Deletes the joined branch. GitHub may have done it after the merge."""
+    def drop(self, commit=""):
+        """Deletes the joined branch, with a `commit` only while it is there: since then somebody may have made one of
+        this name. GitHub may have deleted it after the merge."""
         try:
-            ship.run("api", "-X", "DELETE", f"repos/{self.name}/git/refs/heads/{self.branch}")
+            if not commit or self.tip(self.branch) == commit:
+                ship.run("api", "-X", "DELETE", f"repos/{self.name}/git/refs/heads/{self.branch}")
         except ship.Fail as e:
             if not re.search("HTTP (404|422)", str(e)):
                 self.say(f"the branch {self.branch} could not be deleted: {e}")
