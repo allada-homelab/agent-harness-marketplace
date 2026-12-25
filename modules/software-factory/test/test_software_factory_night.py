@@ -37,7 +37,7 @@ ITEMS = {
     "EX-7": {"repo": NOTES},                                  # a merge there deploys
     "EX-8": {"by": {"name": "hubot", "trusted": False}},      # a stranger wrote it
     "EX-9": {},
-    "EX-10": {},
+    "EX-10": {"files": {".github/workflows/nightly.yml": "on: schedule\n"}},   # it changes what GitHub runs by itself
 }
 SETTINGS = """version = 1
 clones = ["{}/*"]
@@ -279,17 +279,18 @@ def test_ten_items_a_crash_and_a_new_session(night):
     night.session_begins("another one")
     morning = night.until_morning()
 
-    assert night.landed() == [40, 1, 9, 10, 2, 3]
+    assert night.landed() == [40, 1, 9, 2, 3]
     assert night.landed(NOTES) == []
     assert night.started == ["EX-1", "EX-4", "EX-6", "EX-7", "EX-9", "EX-10", "EX-2", "EX-3"] and night.most == 5
-    assert morning[:2] == ["morning", "set notes: 5 of 10 done · 1 at work · 1 waits · on you: EX-6, EX-7, EX-8"]
+    assert morning[:2] == ["morning", "set notes: 4 of 10 done · 1 at work · 1 waits · on you: EX-6, EX-7, EX-8, EX-10"]
     assert {key[1:].partition("]")[0]: how for key, _, how in table(night.run("set"))} == {
-        "EX-1": "done", "EX-2": "done", "EX-3": "done", "EX-9": "done", "EX-10": "done",
+        "EX-1": "done", "EX-2": "done", "EX-3": "done", "EX-9": "done",
         "EX-4": "at work: red: test",
         "EX-5": "waits: blocked by EX-4 (todo)",
         "EX-6": "you: read it and approve",
         "EX-7": "you: read it and approve",
-        "EX-8": "you: say go: someone outside your team wrote it"}
+        "EX-8": "you: say go: someone outside your team wrote it",
+        "EX-10": "you: read it and approve"}
 
 
 def test_a_usage_limit_in_the_night(night, world):

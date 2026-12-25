@@ -137,7 +137,8 @@ can't start and why, and what a merge would deploy. Then one question with two a
 | "build and land" | The same, and one that is finished, green and reviewed as its repo asks also lands by itself |
 
 It goes on while you are away, and in the morning you hear what landed, what failed and what waits for you. One that asks you
-something, deploys, was written by somebody you don't work with, or that somebody commented on waits for you all the same.
+something, deploys, was written by somebody you don't work with, or that somebody commented on waits for you all the same. So
+does each change to hooks, workflows, or the settings of permissions and agents: it could widen what happens without you.
 "Pause EX-3" and "end that set" stop it; what is built already stays.
 
 Leave that Claude Code session open and the computer awake. If either stops, open a new session and say
@@ -148,8 +149,9 @@ stops, and it should go on by itself within about ten minutes after the limit is
 
 Say it once: "wiki pull requests of the hello repo may merge once they are green". That becomes a rule under `[[alone]]` in your
 settings, with your sentence in it. Before such a pull request lands, Claude reads your sentence beside the change, and the
-program checks all of it once more. It never lets through a draft, a question to you, a deploy, a missing review, or a change
-to what the factory itself goes by. `software-factory alone` shows what may land right now, and by which of your words.
+program checks all of it once more. It never lets through a draft, a question to you, a deploy, a step for after the
+merge, a missing review, or a change to what the factory itself goes by. `software-factory alone` shows what may land right now,
+and by which of your words.
 
 A rule holds until you take it back; a set covers only what was started with it.
 

@@ -99,6 +99,8 @@ def test_the_newest_of_the_default_branch_may_have_come_in_since(desk):
     {"pushed": "2026-12-24T15:40:00Z"},                          # somebody may still be at work on it
     {"paths": None},                                             # its files could not be read
     {"paths": ["hello.py", "software-factory/user.toml"]},       # what the factory itself goes by
+    {"paths": ["hello.py", ".github/workflows/test.yml"]},       # what runs by itself
+    {"paths": ["hello.py", ".claude/settings.json"]},            # what an agent may do
     later("Say more"),
     later("Merge branch 'other' into feat/7", "hubot"),
 ], ids=str)
@@ -156,6 +158,12 @@ def test_a_rule_lands_a_green_one_that_has_nothing_to_do_with_a_set(desk):
 
 def test_a_draft_waits_whatever_a_rule_says(desk):
     assert desk.lands(settings=RULE, pr={"body": "Tidy up"}) == {}
+
+
+def test_a_change_to_a_workflow_goes_by_a_rule_for_the_whole_repo_and_never_by_a_set(desk):
+    workflow = {"paths": [".github/workflows/test.yml"], "isDraft": False}
+    assert desk.lands(pr=workflow) == {}
+    assert desk.lands(settings=RULE, pr=workflow) == BY_RULE
 
 
 @pytest.mark.parametrize("changed", [

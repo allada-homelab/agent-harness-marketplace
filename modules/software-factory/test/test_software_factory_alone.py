@@ -140,10 +140,11 @@ def test_only_means_every_changed_file(factory, paths, covered):
 
 @pytest.mark.parametrize("path", [
     "docs/hooks/say.py", "docs/.githooks/pre-push", "docs/.husky/pre-commit", "docs/hooks.json",
+    "docs/.pre-commit-config.yaml", "docs/lefthook.yml", "docs/CODEOWNERS", "docs/.mcp.json", "docs/.codex/config.toml",
     "docs/.claude/settings.json", "docs/.claude/settings.local.json", "docs/claude-settings.yaml",
-    ".github/workflows/test.yml", ".claude/approvals.yml"])
+    ".github/workflows/test.yml", ".circleci/config.yml", ".claude/approvals.yml", ".claude/agents/reviewer.md"])
 def test_what_runs_or_permits_goes_only_with_a_rule_for_the_whole_repo(factory, path):
-    rule = DOCS.replace('"README.md"', '".github/", ".claude/"')
+    rule = DOCS.replace('"README.md"', '".github/", ".circleci/", ".claude/"')
     assert factory("land", rule, paths=["docs/a.md"]) and factory("land", ALL, paths=[path])
     assert factory("land", rule, paths=[path]) == ""
 

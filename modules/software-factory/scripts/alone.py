@@ -33,8 +33,10 @@ SECTION = {"land": "merge", "repair": "fix"}   # where the list has the pull req
 SETTINGS = re.compile(r"(^|/)(user|account|repos|part)\.toml$|(^|/)software-factory/(words|parts)/"
                       r"|^\.agents/deploys-on-merge$")
 # Hooks, workflows, and what says who or what may do something.
-GUARDS = re.compile(r"(^|/)(\.?(git)?hooks|\.husky)/|(^|/)hooks\.json$|^\.github/(workflows|actions)/"
-                    r"|(^|/)[^/]*settings[^/]*\.(json|ya?ml|toml)$|^\.claude/(approvals|classifiers)")
+GUARDS = re.compile(r"(^|/)(\.?(git)?hooks|\.husky)/|(^|/)(hooks\.json|\.pre-commit-config\.ya?ml|\.?lefthook\.ya?ml)$"
+                    r"|^\.github/(workflows|actions)/|^\.circleci/|(^|/)(CODEOWNERS|\.mcp\.json)$"
+                    r"|(^|/)[^/]*settings[^/]*\.(json|ya?ml|toml)$|(^|/)\.(codex|claude/agents)/"
+                    r"|^\.claude/(approvals|classifiers)")
 
 
 class Landing(NamedTuple):
@@ -46,11 +48,12 @@ class Landing(NamedTuple):
 def may(do, what, mine, its, asked_for=""):
     """The user's own sentence that lets `do` happen without asking, or "" when it waits for their yes.
 
-    `what`: for "land" and "repair" one of the user's pull requests as `rows.look` gives it, because what the list says
-    about it counts here too; for the others anything with its `repo`. `mine` are the settings, `its` what `facts.of`
-    says of that repo. `asked_for`: for "land", their words for the set whose finished work this is; they stand in for a
-    rule, and cover a finished draft too. The caller still has to see that nothing is paused, and Claude reads the
-    sentence beside the change: it may hold an exception."""
+    `what`: for "land" and "repair" one of the user's pull requests as `rows.look` gives it, because what the list
+    says about it counts here too; for the others anything with its `repo`. `mine` are the settings, `its` what
+    `facts.of` says of that repo. `asked_for`: for "land", their words for the set whose finished work this is; they
+    stand in for a rule, and cover a finished draft too, but none of GUARDS: that could widen what happens alone
+    later. The caller still has to see that nothing is paused, and Claude reads the sentence beside the change: it
+    may hold an exception."""
     repo = what["repo"]
     # Nobody knows what a line with a mistake should have said.
     if settings.about(repo, mine.mistakes) or its["wrong"] or parts.wrong(mine):
@@ -62,7 +65,8 @@ def may(do, what, mine, its, asked_for=""):
         return ""
     # A mark is what the user should know before their yes, so it needs one. Only pr-flow, which merges, can tell a repo
     # that has no checks from checks that did not start.
-    if do == "land" and (set(what["marks"]) - {"no checks"} or guarded(what["paths"])):
+    if do == "land" and (set(what["marks"]) - {"no checks"} or guarded(what["paths"])
+                         or asked_for and any(map(GUARDS.search, what["paths"]))):
         return ""
     return asked_for or next((rule.said for rule in mine.alone if rule.do == do and settings.fits(repo, rule.repos)
                               and (do != "land" or within(rule, what["paths"]))), "")

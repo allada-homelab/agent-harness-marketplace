@@ -195,7 +195,8 @@ def preview(name, asked_for, now):
         "session stays open and the computer awake.", "", "Ask the user, as one question with two answers:",
         '- "build": each comes back as a finished draft, for them to approve',
         '- "build and land": one that is finished, green and has the review its repo asks for also lands by itself. '
-        "One that deploys, asks something, or changes what the factory goes by still waits for them",
+        "One that deploys, asks something or leaves a step for after its merge still waits for them, and so does each "
+        "change to hooks, workflows, settings of permissions or agents, and what the factory itself goes by",
         f"On their answer: software-factory set {shlex.quote(name)} --said '<their own words>', with --land for "
         '"build and land"']
     store.save(shown(), one)

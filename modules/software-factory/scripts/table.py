@@ -178,8 +178,9 @@ SETTINGS = (
         "[[alone]] do",
         "What may happen without asking you. Each [[alone]] heading with its lines is one rule, and there may be "
         "several. What no rule names waits for your yes. Whatever a rule says, so does a pull request that is a draft, "
-        "deploys, asks you something, lacks a review its repo wants, goes into another branch than the default one, "
-        "brings another one along, is still being worked on, or changes these settings.",
+        "deploys, asks you something, leaves a step for after its merge, lacks a review its repo wants, goes into "
+        "another branch than the default one, brings another one along, is still being worked on, or changes these "
+        "settings.",
         'one of "land" (merge a pull request of yours that is approved and green), "repair" (mend one of yours that '
         'you never named: a failed check, a conflict, a review thread in which only bots wrote), "ask" (repeat in the '
         'chat an approval you gave on GitHub), "file" (create a ticket for something found on the way) or '

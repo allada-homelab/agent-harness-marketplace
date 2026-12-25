@@ -132,6 +132,7 @@ def test_the_question_has_two_answers_and_nothing_has_started(desk):
     assert lines[-1] == ("On their answer: software-factory set 'my notes' --said '<their own words>', with --land for "
                          '"build and land"')
     assert [line.partition(":")[0] for line in lines[-3:-1]] == ['- "build"', '- "build and land"']
+    assert "each change to hooks, workflows, settings of permissions or agents" in lines[-2]
     assert desk.asked.live() == []
 
 
