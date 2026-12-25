@@ -2235,12 +2235,13 @@ class Events:
     """`gh event listen` on the watched PR. That it attached, an event, and the loss of the stream are each a reason to read
     the PR now, never news about the PR. While it is not attached (`on`), `watch` polls at its usual interval."""
     child, on = None, False
+    # Always the same types: GitHub keeps one subscription per PR and set for 24 hours, and an account gets 100.
+    TYPES = [f"com.github.pull_request.{kind}.v1" for kind in ("check_suite.status.changed", "head.changed", "merge_conflict", "state.changed")]
+    REVIEW = "com.github.pull_request.review.submitted.v1"
 
     def __init__(self, reviews):
-        # Always the same types: GitHub keeps one subscription per PR and set for 24 hours, and an account gets 100.
         # A review sends an event for each of its comments, so only a wait for an approval asks for them.
-        kinds = ["check_suite.status.changed", "head.changed", "merge_conflict", "state.changed"] + ["review.submitted"] * reviews
-        self.types = ",".join(f"com.github.pull_request.{kind}.v1" for kind in kinds)
+        self.types = ",".join(self.TYPES + [self.REVIEW] * reviews)
 
     def __enter__(self):
         # By default SIGTERM and SIGHUP end this process at once and leave the child running.
@@ -2291,6 +2292,15 @@ class Events:
                 warn(f"no events from GitHub, polling instead: gh event listen ended ({' '.join(said.split())[:200]})")
             if was or self.on:
                 return
+
+    def give_back(self, url, cwd):
+        """Delete the subscriptions that watches made for a PR that is over. `gh event listen` leaves its own behind however it
+        ends, and with 100 of them no new PR gets events. While a PR is open its next watch uses the same one."""
+        with contextlib.suppress(Fail, subprocess.TimeoutExpired, ValueError):   # they end by themselves after 24 hours
+            for sub in json.loads(gh("event", "subscription", "list", "--limit", "100", "--json", "id,resourceUrl,eventTypes",
+                                     cwd=cwd, timeout=15)):
+                if sub["resourceUrl"] == url and set(sub["eventTypes"]) - {self.REVIEW} == set(self.TYPES):
+                    gh("event", "subscription", "delete", sub["id"], cwd=cwd, timeout=15)
 
 
 def cmd_watch(a):
@@ -2731,7 +2741,11 @@ def watch(a, events):
                 teardown(ctx, ctx.branch, already_merged=True)
             except Fail as e:
                 warn(f"teardown after merge failed: {e}")
-    return done("watch", verdict, pr.get("url", ""))
+    code = done("watch", verdict, pr.get("url", ""))
+    if verdict in ("merged", "not-landed", "closed"):
+        sys.stdout.flush()   # a signal ends the clean-up on the spot, and what was printed must be out by then
+        events.give_back(pr.get("url"), ctx.main_root)
+    return code
 
 
 def _body_line(label):

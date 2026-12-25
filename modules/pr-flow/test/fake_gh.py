@@ -9,7 +9,7 @@ import sys
 import time
 
 argv = sys.argv[1:]
-if argv[0] == "event":
+if argv[:2] == ["event", "listen"]:
     # FAKE_GH_EVENTS: what `gh event listen` does, in order: a string to print, {"reads": n} to wait until the PR was read
     # n times, {"view": v} to make v the PR's view from now on, or an exit code. After the last step it stays until it is
     # killed. Without the variable this is a gh that cannot listen.
@@ -171,6 +171,15 @@ elif argv[0] == "api" and "/actions/runs" in argv[1]:
         print(json.dumps(runs))
 elif argv[:2] == ["pr", "edit"]:
     pass
+elif argv[:3] == ["event", "subscription", "list"]:
+    # subscriptions: the account's own, as {id: [the PR's url, *its event types]}. slow_list: a file to make at the start of a slow list.
+    if "slow_list" in replay:
+        open(replay["slow_list"], "w").close()
+        time.sleep(3)
+    print(json.dumps([{"id": i, "resourceUrl": url, "eventTypes": types} for i, (url, *types) in replay.get("subscriptions", {}).items()]))
+elif argv[:3] == ["event", "subscription", "delete"]:
+    del replay["subscriptions"][argv[3]]
+    save()
 elif argv[:2] == ["api", "graphql"] and any("mergeCommitAllowed" in a for a in argv):
     # merge_methods: what the repo allows; protection, base_rules: what the base's protection and its rulesets say.
     # merge_methods_fail: how many reads fail before one works.
