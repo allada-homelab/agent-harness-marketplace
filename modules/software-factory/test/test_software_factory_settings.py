@@ -536,6 +536,12 @@ def test_the_readers_know_what_the_table_declares_and_nothing_else(load, facts, 
     assert list(facts.FIELDS) == [name for name in DEFAULTS if name != "wrong"]
 
 
+def test_something_goes_by_each_setting_of_a_repo(facts, table):
+    scripts = Path(table.__file__).parent.glob("*.py")
+    code = "\n".join(path.read_text() for path in scripts if path.name != "table.py")
+    assert [name for name in facts.FIELDS if f'["{name}"]' not in code] == []
+
+
 @pytest.mark.parametrize("value", [
     None, True, 0, 1.5, "", " ", [], {}, [[]], [{}], {"": ""}, {"a": []}, datetime.date(2026, 12, 24)])
 def test_any_value_a_file_can_hold_gets_a_yes_or_a_no(table, value):
