@@ -180,6 +180,8 @@ def without_asking(step, repo, setup, wrong):
         return block("Without asking the user", f"Nothing: the main session needs the user's yes to {what}.")
     return block(
         "Without asking the user",
+        "Nothing yet, also where these words of the user allow it: this version merges only on their yes."
+        if step == "land" else
         f"The main session may {what}, where these words of the user allow it. Read them beside the case, because they "
         "may hold an exception.",
         *(f'- "{rule.said}"' + (f", only when nothing but {', '.join(rule.only)} changes" if rule.only else "")

@@ -181,11 +181,11 @@ SETTINGS = (
         "several. What no rule names waits for your yes. Whatever a rule says, so does a pull request that is a draft, "
         "deploys, asks you something, lacks a review its repo wants, goes into another branch than the default one, "
         "brings another one along, is still being worked on, or changes these settings.",
-        'one of "land" (merge a pull request of yours that is approved and green), "repair" (mend one of yours that '
-        'you never named: a failed check, a conflict, a review thread in which only bots wrote), "ask" (repeat in the '
-        'chat an approval you gave on GitHub), "file" (create a ticket for something found on the way) or '
-        '"review-others" (look again at a teammate\'s pull request when its author pushed after your review; only you '
-        "see the result)",
+        'one of "land" (merge a pull request of yours that is approved and green; not in use yet, so it still asks), '
+        '"repair" (mend one of yours that you never named: a failed check, a conflict, a review thread in which only '
+        'bots wrote), "ask" (repeat in the chat an approval you gave on GitHub), "file" (create a ticket for something '
+        'found on the way) or "review-others" (look again at a teammate\'s pull request when its author pushed after '
+        "your review; only you see the result)",
         None,
         '[[alone]]\ndo = "repair"\nrepos = ["octocat/*"]\nsaid = "you may fix red checks and conflicts on my PRs"',
         "Add a rule, or mend one that does not count, and what it names happens without asking you.",
@@ -506,9 +506,10 @@ def _repo(repo, settings, held, link):
     alone = [rule for rule in settings.alone if fits(repo, rule.repos)]
     for rule in alone:
         only = f", when nothing but {', '.join(rule.only)} changes" if rule.only else ""
-        yield (f"Without asking you: {rule.do}{only}, because you said {toml(rule.said)}   rule {rule.n} of "
+        lead = "Not in use yet, so it still asks you" if rule.do == "land" else "Without asking you"
+        yield (f"{lead}: {rule.do}{only}, because you said {toml(rule.said)}   rule {rule.n} of "
                f"{rule.file}{link[rule.file]}")
-    if not alone:
+    if all(rule.do == "land" for rule in alone):
         yield "Without asking you: nothing"
     for word, s in under("[repo.*]").items():
         if word in held:
