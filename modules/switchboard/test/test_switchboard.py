@@ -1565,6 +1565,15 @@ class InProcess(unittest.TestCase):
         direct = self.db.execute("SELECT body FROM posts WHERE to_session = 'sid-A'").fetchone()
         self.assertIn("which you left running", direct["body"])
 
+    def test_a_post_reaches_only_one_of_two_hooks_that_run_at_once(self):
+        for text in ("one", "two"):
+            self.sb.post(self.db, self.b, text, to="sid-A")
+        first, second = (self.db.execute("SELECT * FROM sessions WHERE id = 'sid-A'").fetchone() for _ in range(2))
+        self.assertIn("2 new post", self.sb.deliver(self.db, first))
+        self.sb.post(self.db, self.b, "three", to="sid-A")
+        self.assertEqual(self.sb.deliver(self.db, second), "", "the other hook delivered them")
+        self.assertIn("1 new post", self.sb.deliver(self.db, self.db.execute("SELECT * FROM sessions WHERE id = 'sid-A'").fetchone()), "three waits")
+
     def test_repo_root_of_checkouts_worktrees_and_removed_worktrees(self):
         root = self.sb.repo_root
         with tempfile.TemporaryDirectory() as tmp:

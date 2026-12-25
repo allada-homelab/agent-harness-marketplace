@@ -1277,8 +1277,10 @@ def hook_out(event: str, context: str) -> None:
 def deliver(db, row: sqlite3.Row) -> str:
     posts = unread(db, row)
     lines = unseen_lines(db, row)
+    if posts and not db.execute("UPDATE sessions SET feed_cursor = ? WHERE id = ? AND feed_cursor = ?",
+                                (posts[-1]["id"], row["id"], row["feed_cursor"])).rowcount:
+        posts = []  # a parallel hook of this session delivers them
     if posts:
-        db.execute("UPDATE sessions SET feed_cursor = ? WHERE id = ?", (posts[-1]["id"], row["id"]))
         posts = concerned(db, row, posts)
     if posts:
         direct = [p for p in posts if p["to_session"] == row["id"]]
@@ -1551,8 +1553,10 @@ def cmd_hook(event: str) -> None:
         # Inside a turn this hook already continued, replies alone wait for the next prompt, so two
         # sessions acknowledging each other's replies can't keep each other running.
         if direct and not (data.get("stop_hook_active") and all(p["reply_to"] for p in direct)):
-            reason = deliver(db, row) + "\nAct on these before you stop; reply only where an answer is needed."
-            print(json.dumps({"decision": "block", "reason": reason}))
+            delivered = deliver(db, row)
+            if delivered:
+                reason = delivered + "\nAct on these before you stop; reply only where an answer is needed."
+                print(json.dumps({"decision": "block", "reason": reason}))
         return
     extra = []
     before = db.execute("SELECT coalesce(max(id), 0) FROM activity").fetchone()[0]
