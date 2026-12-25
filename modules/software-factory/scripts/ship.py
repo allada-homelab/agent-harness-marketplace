@@ -16,6 +16,7 @@ NOT_COUNTED = re.compile(rf"{TESTS}|{PROSE}|\.lock$"
 NOT_RUN = re.compile(rf"{TESTS}|{PROSE}|(^|/)conftest\.py$|(^|/)(__snapshots__|fixtures)/")
 # An agent writes from your account, so the reply's wording, not its author, says that something is answered.
 REPLIED = ("Fixed in", "Done in", "Not acting:")
+GHOST = {"__typename": "User", "login": "ghost"}   # GitHub's name for an account that is gone
 # gh's bucket for each state (its pkg/cmd/pr/checks/aggregate.go); any other state, such as QUEUED, is pending.
 BUCKETS = {"SUCCESS": "pass", "SKIPPED": "skipping", "NEUTRAL": "skipping", "ERROR": "fail", "FAILURE": "fail",
            "TIMED_OUT": "fail", "ACTION_REQUIRED": "fail", "STARTUP_FAILURE": "fail", "CANCELLED": "cancel"}
@@ -253,7 +254,7 @@ def spoken(pr, facts, since):
         said += [(c, c["createdAt"]) for t in review_threads(pr, "first:100") for c in t["comments"]["nodes"]]
     found = []
     for one, at in sorted(said, key=lambda each: each[1]):
-        text, by = one["body"].strip(), one["author"] or {"__typename": "User", "login": "ghost"}
+        text, by = one["body"].strip(), one["author"] or GHOST
         login, own = by["login"], by["login"] == pr["author"]["login"]
         if (not text or by["__typename"] == "Bot" or login in facts["no_reply"]
                 or any(login == bot["by"] and text.startswith(bot.get("starts", "")) for bot in bots)

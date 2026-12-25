@@ -38,7 +38,6 @@ PARTS = (
     comments(last:1){nodes{author{login} body url}}}}""",
 )
 SESSION = re.compile(r"https://claude\.ai/code/(session_\w+)")
-GHOST = {"__typename": "User", "login": "ghost"}   # GitHub's name for an account that is gone
 CONFLICT = "conflicts with"
 UNSURE = "GitHub is still working out whether it can be merged"
 RUNS, NOT_RUN, PUSHED = "still running", "has not run yet", "pushed just now"
@@ -97,7 +96,7 @@ def add_plain_keys(pr):
     pr |= lines.read(pr["body"], pr["repo"])
     pr["reviews"], pr["comments"] = pr["reviews"]["nodes"], pr["comments"]["nodes"]
     for said in (pr, *pr["reviews"], *pr["comments"]):
-        said["author"] = said["author"] or GHOST
+        said["author"] = said["author"] or ship.GHOST
     pr["approval"] = ship.approval_notes(pr)
 
     pr["paths"], pr["big"] = None, True
@@ -270,10 +269,11 @@ def next_action(pr, facts):
     if state == "UNSTABLE" and all(c["bucket"] in ("pass", "skipping") for c in ship.rollup_checks(pr)):
         return Action("you", "a workflow that GitHub leaves out of the checks has not passed, it may wait for an approval: "
                              "look at its page")
+    asks = lines.asked(pr["asks"]) if pr["asks"] else ""
     if pr["isDraft"]:
-        return Action("you", "a finished draft", "draft")
-    if pr["asks"]:
-        return Action("you", lines.asked(pr["asks"]))
+        return Action("you", f"a finished draft; {asks}" if asks else "a finished draft", "draft")
+    if asks:
+        return Action("you", asks)
     if pr["reviewDecision"] == "CHANGES_REQUESTED":
         # What they wrote is answered, or a line above had said so. GitHub waits for their next review.
         if people := ship.against(pr):

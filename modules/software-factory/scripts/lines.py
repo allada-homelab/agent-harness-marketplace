@@ -94,6 +94,16 @@ def before(pr):
     return [ref for ref in (pr["onto"], *(one["ref"] for one in pr["after"] if not one["live"])) if ref]
 
 
+def held_up(ready):
+    """{name: those it waits for} of the PRs among `ready`, {name: what `before` says of it}, that can't land yet all
+    the same: one that lands after another waits when that one does."""
+    found = {}
+    while more := {ref: late for ref, first in ready.items() if ref not in found
+                   and (late := [other for other in first if other not in ready or other in found])}:
+        found |= more
+    return found
+
+
 def runs_first(pr):
     """What the row says of those that have to run before it lands, or ""."""
     refs = [one["ref"] for one in pr["after"] if one["live"]]

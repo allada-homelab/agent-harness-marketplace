@@ -483,7 +483,7 @@ def test_a_look_that_missed_one_repeats_no_start(missing):
 
 def test_a_set_does_not_end_in_the_look_that_missed_one(missing):
     """Its item is done, but this pull request of it is still to land."""
-    missing.asked.write({"at": NOW, "name": "notes", "said": "go on", "land": True, "items": ["EX-12"], "about": {}})
+    missing.asked.write({"at": NOW, "name": "notes", "said": "go on", "land": True, "items": {"EX-12": {}}})
     missing.gone = {f"{HELLO}/8": missing.pr(8, body="Fixes EX-12")}
     missing.items.done("EX-12")
     assert missing.look("--once") == ["nothing new (1 open PRs)"] and missing.asked.live()
@@ -595,7 +595,8 @@ def test_a_paused_one_that_merged_is_told(desk):
 
 def test_while_everything_is_paused_only_what_ended_and_the_users_timers_are_told(desk):
     desk.look()
-    desk.store.save(desk.store.PAUSES(), {"all": {"set": NOW}, "EX-9": {"until": NOW - MIN, "note": ""}})
+    desk.store.save(desk.store.PAUSE_ALL(), {"set": NOW})
+    desk.store.save(desk.store.PAUSES(), {"EX-9": {"until": NOW - MIN, "note": ""}})
     desk.user("## Timers\n\n- 2026-12-24T09:00Z call the dentist\n")
     desk.says.update(start={"build": [{"key": "EX-1", "title": "Say more"}]}, workers={"w": "worker EX-2 returned"},
                      live={"x": "live: hello#6 a fix"}, reads={"said a": "reply from hubot"})
@@ -609,10 +610,10 @@ def test_what_waited_for_the_end_of_that_pause_is_told_then_and_what_nobody_did_
     desk.look()
     desk.says.update(start={"build": [{"key": "EX-1", "title": "Say more"}]}, workers={"w": "worker EX-2 returned"})
     assert desk.look() == ["start build: EX-1 Say more", "worker EX-2 returned"]
-    desk.store.save(desk.store.PAUSES(), {"all": {"set": NOW}})
+    desk.store.save(desk.store.PAUSE_ALL(), {"set": NOW})
     desk.open[0] = desk.pr(7, **RED)
     assert desk.look() == []
-    desk.paused()
+    desk.store.PAUSE_ALL().unlink()
     assert desk.look() == [f"hello#7 Say hello: agent: answer 1 review comment -> agent: red: test {HELLO}/7",
                            "start build: EX-1 Say more", "worker EX-2 returned"]
 
@@ -820,7 +821,7 @@ def test_at_night_only_what_cannot_wait_wakes(night):
 def busy(night):
     """The same night, in which a set of EX-1 and EX-2 goes on. hello#8 is EX-1's."""
     night.listed(EX_1={"title": "Say hello", "done": False}, EX_2={"title": "Say more", "done": False})
-    night.asked.write({"at": NOW, "name": "notes", "land": True, "items": ["EX-1", "EX-2"]})
+    night.asked.write({"at": NOW, "name": "notes", "land": True, "items": {"EX-1": {}, "EX-2": {}}})
     night.open[1] = night.pr(8, body="Part of EX-1", **DRAFT)
     night.look()
     night.awake.clear()
@@ -843,6 +844,11 @@ def test_while_a_set_goes_on_the_night_is_looked_after_like_the_day(busy):
     assert busy.look(wait=15 * MIN) == [] and len(busy.awake) == 3, "it looks every five minutes"
     assert len({*busy.awake}) == 1, "the trackers are read all the time, so nobody slept"
     assert busy.refreshed == [], "reviews and deploys can wait"
+
+
+def test_one_look_ends_also_at_night_while_a_set_goes_on(busy):
+    """The main session looks once after each merge, before it starts the watcher again."""
+    assert busy.look("--once") == ["nothing new (2 open PRs)"]
 
 
 def test_at_night_the_items_of_a_set_start_and_what_stalls_of_it_is_said(busy):
@@ -878,11 +884,11 @@ def test_nothing_else_wakes_for_a_set(busy):
 
 
 def test_the_morning_waits_for_the_end_of_a_pause_of_everything(busy):
-    busy.store.save(busy.store.PAUSES(), {"all": {"set": busy.now}})
+    busy.store.save(busy.store.PAUSE_ALL(), {"set": busy.now})
     busy.says["reads"] = {"said a": "reply from hubot"}
     busy.now = at("2026-12-18T08:05")
     assert busy.look() == []
-    busy.paused()
+    busy.store.PAUSE_ALL().unlink()
     assert busy.look()[0] == "morning"
 
 

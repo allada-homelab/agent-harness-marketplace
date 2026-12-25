@@ -61,8 +61,7 @@ def of(step, repo, setup, key=None, url=None):
 
     branch, marker, pull = on_github(repo, url)
     its, tickets = facts.of(repo, setup, marker), items.known()
-    # hello#12 is the item octocat/hello#12, and EX-41b is hello#EX-41b
-    key = key and (names.short(tickets).get(key) or next(iter(names.find(key, tickets)), key))
+    key = key and next(iter(names.meant(key, tickets)), key)
     trackers = trackers_of(key, tickets.get(key), setup)
     theirs = parts_of(repo, its, trackers or (trackers_of(None, None, setup) if step in TRACKED else ()), setup)
     groups = [name for name, repos in setup.groups.items() if fits(repo, repos)]

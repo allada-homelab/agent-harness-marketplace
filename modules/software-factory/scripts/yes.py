@@ -16,6 +16,7 @@ import rows
 import sets
 import settings
 import ship
+import store
 from lines import asked, code
 
 NUMBERS = re.compile(r"(\d+)(?:-(\d+))?")
@@ -431,9 +432,14 @@ def notes():
 
 def last_named(url):
     """When the user last named this PR in a yes, whether it could land then or not; 0 when they never did."""
-    lines = notes().read_text(encoding="utf-8").splitlines() if notes().exists() else []
-    return max((yes["at"] for yes in map(json.loads, lines) if not yes.get("alone")
+    return max((yes["at"] for yes in map(json.loads, store.lines(notes())) if not yes.get("alone")
                 and url in (*(one["url"] for one in yes["lands"]), *yes["asked"])), default=0)
+
+
+def numbered(number):
+    """The note with this number, or {}."""
+    lines = store.lines(notes())
+    return json.loads(lines[number - 1]) if 0 < number <= len(lines) else {}
 
 
 def note(yes):

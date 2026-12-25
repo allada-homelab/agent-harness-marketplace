@@ -116,7 +116,7 @@ They name the work once. From then on you keep it moving and wake yourself; they
    each hand-back. Act on the lines it ends with; the watcher says them once more. No such tool: this session is older
    than the plugin, so ask for a restart.
 2. **The inbox,** which wakes you when another session writes to you:
-   `while switchboard inbox --wait 30m; [ $? = 3 ]; do :; done`. Start it again when it ends.
+   `while kill -0 $PPID && switchboard inbox --wait 30m; [ $? = 3 ]; do :; done`. Start it again when it ends.
 
 With your first watcher, run `software-factory workers`: every worker on it is yours to follow now, whoever started it.
 Make the `notify_when_idle` call of `start` for each one that is working.

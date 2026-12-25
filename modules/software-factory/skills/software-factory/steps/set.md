@@ -12,7 +12,8 @@ For "do these eight tonight", "build the whole list", or several items that shou
 3. Show what it prints, as it is: the rounds, the longest chain, what can't start and why, what a merge deploys, and
    what will wait for their yes whatever they answer. Put right first what you can, such as an item that says no repo.
    One that somebody has begun goes on when they say "go on with EX-3": `start` it by itself, since the set won't.
-4. Ask its one question with the two answers, "build" and "build and land". A bare "yes" does not say which: ask.
+4. Ask its one question with the two answers, "build" and "build and land", and wait. What they said before they saw
+   this is no answer, also not "build these tonight and land what is good". A bare "yes" does not say which: ask.
 5. On their answer run the command that it names, with their own words behind `--said`, and `--land` only for "build and
    land". Then `start` each item that it names.
 

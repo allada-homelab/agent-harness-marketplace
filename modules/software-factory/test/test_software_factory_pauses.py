@@ -94,7 +94,7 @@ NOT_THIS = "A landing that runs already goes on; `software-factory pause all` st
 
 def test_a_set_is_paused_and_cleared_by_its_name_which_means_what_is_left_of_it(desk, load):
     desk.store.save(desk.store.ITEMS(), {**desk.store.load(desk.store.ITEMS()), "done": ["EX-3"]})
-    load("asked").write({"at": 0, "name": "the notes", "land": False, "items": ["EX-1", "EX-2", "EX-3"]})
+    load("asked").write({"at": 0, "name": "the notes", "land": False, "items": {"EX-1": {}, "EX-2": {}, "EX-3": {}}})
     desk.run("the notes", "--days", "2")
     assert list(desk.saved()) == ["EX-1", "EX-2"]
     desk.run("the notes", "--clear")
@@ -193,13 +193,13 @@ def test_the_other_pauses_come_and_go_beside_it(desk):
     desk.run("EX-1", "--clear")
     desk.pauses.end(["https://github.com/octocat/hello/pull/7"])
     desk.run("EX-2", "--days", "7")
-    assert list(desk.saved()) == ["all", "EX-2"]
+    assert desk.pauses.everything() and list(desk.saved()) == ["EX-2"]
     desk.run("all", "--end")
-    assert list(desk.saved()) == ["EX-2"]
+    assert not desk.pauses.everything() and list(desk.saved()) == ["EX-2"]
 
 
 def test_said_again_it_holds_since_the_first_time(desk):
-    desk.store.save(desk.store.PAUSES(), {"all": {"set": desk.now - DAY}})
+    desk.store.save(desk.store.PAUSE_ALL(), {"set": desk.now - DAY})
     assert desk.run("all")[0][0].startswith("Everything is paused since 12-23 15:43")
 
 

@@ -358,7 +358,7 @@ def test_a_tie_at_the_cut_is_asked(factory):
 
 
 def test_what_is_in_a_set_is_not_proposed(factory, load):
-    load("asked").write({"at": 0, "name": "notes", "land": False, "items": ["EX-21"]})
+    load("asked").write({"at": 0, "name": "notes", "land": False, "items": {"EX-21": {}}})
     assert factory.read(MINE + POOL, FOUR[:2])[0]["pool"] == ["EX-22", "EX-23", "EX-26"]
 
 

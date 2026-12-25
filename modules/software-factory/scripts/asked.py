@@ -8,9 +8,9 @@ or "build and land". `software-factory set`:
 
 sets.jsonl only grows, so that no write is lost. The newest line of a name says how that set stands:
 
-  {"at", "session", "name", "said", "land", "items", "about"}   the user started it. `about`: {item: its title and
-                                                                url}, for once the item is over and on no list
-  {"at", "name", "over"}                                        it has ended, and how
+  {"at", "session", "name", "said", "land", "items"}   the user started it. `items`: {item: its title and url}, for
+                                                       once the item is over and on no list
+  {"at", "name", "over"}                               it has ended, and how
 
 Whether an item may start, sidebar.py says, by the same rules as for the user's own order; whether a pull request may
 land without another question, alone.py does. An item never joins a set later: that is a new ask."""
@@ -38,8 +38,7 @@ import words
 
 def every():
     """{name: the newest line about that set}."""
-    lines = store.SETS().read_text(encoding="utf-8").splitlines() if store.SETS().exists() else []
-    return {line["name"]: line for line in map(json.loads, lines)}
+    return {line["name"]: line for line in map(json.loads, store.lines(store.SETS()))}
 
 
 def live():
@@ -88,7 +87,7 @@ def news(now):
 
 def row(one, its, age):
     """The one row of a set on the board. `its`: each of its items as `stands` in sidebar.py gives it."""
-    its = [item if item["title"] else {**item, **one["about"].get(item["key"], {})} for item in its]
+    its = [item if item["title"] else {**item, **one["items"][item["key"]]} for item in its]
     many = Counter(item["how"] for item in its)
     said = [f"{many['done']} of {len(its)} done"]
     said += [f"{many[how]} {how}" for how in ("at work", "stopped", "waits", "paused") if many[how]]
@@ -128,9 +127,8 @@ def free(name):
 def named(asked_for):
     """The items that these words name."""
     known, found = items.known(), []
-    short = names.short(known)
     for word in asked_for:
-        its = [short[word]] if word in short else [key for key in names.find(word, known) if key in known]
+        its = [key for key in names.meant(word, known) if key in known]
         if not its:
             raise ship.Fail(f"{word!r} is no open item on your lists: it is done, or no part lists it, or two are "
                             "called so (then name its repo, as in hello#EX-12). Name a pull request by itself")
@@ -166,24 +164,24 @@ def preview(name, asked_for, now):
         raise ship.Fail("all of these are done")
     if not items.load(now):
         raise ship.Fail("your items were not read for two hours: call software_factory_refresh, then run this again")
-    one = {"name": name, "items": keys,
-           "about": {key: {"title": known[key]["title"], "url": known[key]["url"] or ""} for key in keys}}
+    one = {"name": name,
+           "items": {key: {"title": known[key]["title"], "url": known[key]["url"] or ""} for key in keys}}
     trial = {**one, "at": now, "said": "", "land": False}
     its = next(row for row in sidebar.current(now, also=[trial])["sets"] if row["key"] == name)["items"]
     turn, by_key = in_rounds(its), {item["key"]: item for item in its}
+    rounds = max(turn.values(), default=0)
 
-    lines = [f"## {name}: {len(keys)} items, {len(turn)} of them can be built", "",
-             "| Round | Item | What it is | Starts with |", "|---|---|---|---|"]
+    table = []
     for key in sorted(turn, key=turn.get):
         item = by_key[key]
         first = "a study, then it asks you to pick" if items.tags(known[key]) == ["not groomed"] else "its build"
         first = f"is at work: {item['what']}" if item["how"] == "at work" else first
-        cells = [f"{turn[key]}", f"[{key}]({item['url']})" if item["url"] else key, rows.cell(item["title"]),
-                 rows.cell(f"{first}, after {', '.join(item['by'])}" if item["by"] else first)]
-        lines.append(f"| {' | '.join(cells)} |")
-    lines.append("")
-    if len(longest := chain(turn, its) if turn else []) > 1:
-        lines += [f"The longest chain, one after the other: {', '.join(longest)}", ""]
+        table.append((f"{turn[key]}", f"[{key}]({item['url']})" if item["url"] else key, rows.cell(item["title"]),
+                      rows.cell(f"{first}, after {', '.join(item['by'])}" if item["by"] else first)))
+    lines = [f"## {name}: {len(keys)} items, {len(turn)} of them can be built", "",
+             rows.table(("Round", "Item", "What it is", "Starts with"), table), ""]
+    if rounds > 1:
+        lines += [f"The longest chain, one after the other: {', '.join(chain(turn, its))}", ""]
     if over:
         lines += [f"Left out, because it is done: {', '.join(over)}", ""]
     lines += listed("Can't start:", [f"{key} ({by_key[key]['title']}): {why_not(by_key[key], turn, by_key)}"
@@ -199,7 +197,7 @@ def preview(name, asked_for, now):
         f"{repo}: " + " and ".join(f"{what} (a change in `{folder}`)" if folder else what
                                    for folder, what in its_folders.items())
         for repo, its_folders in deploys.items() if its_folders])
-    if silent := [repo for repo in repos if markers[repo] is None and "deploys" not in facts.held(repo, mine)[0]]:
+    if silent := [repo for repo in repos if not facts.says_deploys(repo, mine, markers[repo])]:
         lines += [f"Not known whether a merge deploys anything: {', '.join(silent)}. If one of them does, say so "
                   "before your yes.", ""]
     prs, others = store.load(store.WATCH()), [other for other in live() if not other["land"]]
@@ -218,7 +216,7 @@ def preview(name, asked_for, now):
         "session stays open and the computer awake.", "", "Ask the user, as one question with two answers:",
         '- "build": each comes back as a finished draft, for them to approve' + (
             ". One of a later round starts only when those before it have landed, so by itself it gets no further than "
-            "round 1" if max(turn.values(), default=1) > 1 else ""),
+            "round 1" if rounds > 1 else ""),
         '- "build and land": one that is finished, green and has the review its repo asks for also lands by itself. '
         "One that deploys, asks something or leaves a step for after its merge still waits for them, and so does each "
         "change to hooks, workflows, settings of permissions or agents, and what the factory itself goes by",
@@ -255,12 +253,11 @@ def start(name, said, land, now):
         raise ship.Fail(f'this session was not shown a set "{name}": run software-factory set {shlex.quote(name)} with '
                         "its items first, and show the user what it prints")
     one = {"at": now, "session": os.environ.get("CLAUDE_CODE_SESSION_ID", ""), "name": name, "said": said, "land": land,
-           "items": seen["items"], "about": seen["about"]}
+           "items": seen["items"]}
     write(one)
     shown().unlink()   # one yes starts it once
-    many = len(one["items"])
-    return [f'Understood: {answer(one)} the {many} item{"s" if many > 1 else ""} of "{name}".   Your words: '
-            f'"{" ".join(said.split())}"',
+    return [f'Understood: {answer(one)} the {rows.count(len(one["items"]), "item", "items")} of "{name}".   '
+            f'Your words: "{" ".join(said.split())}"',
             *(f"start {kind}: {r['key']} {r['title']}" for kind, its in sidebar.current(now)["start"].items()
               for r in its if r.get("set") == name)]
 
@@ -275,17 +272,15 @@ def end(name, now):
 
 def ended(now):
     """[(the line with which a set began, the one with which it ended)] for the last week, the newest first."""
-    lines = store.SETS().read_text(encoding="utf-8").splitlines() if store.SETS().exists() else []
-    began = {line["name"]: line for line in map(json.loads, lines) if "items" in line}
+    began = {line["name"]: line for line in map(json.loads, store.lines(store.SETS())) if "items" in line}
     over = sorted((one for one in every().values() if "over" in one), key=lambda one: one["at"], reverse=True)
     return [(began[one["name"]], one) for one in over if now - one["at"] < rows.WEEK]
 
 
 def block(heading, said, its):
     """How a set stands. `its`: (item, its title, its link, how it stands) for each."""
-    return ["", f"## {heading}", "", said, "", "| Item | What it is | Now |", "|---|---|---|",
-            *(f"| {f'[{key}]({url})' if url else key} | {rows.cell(title)} | {rows.cell(how)} |"
-              for key, title, url, how in its)]
+    return ["", f"## {heading}", "", said, "", rows.table(("Item", "What it is", "Now"), (
+        (f"[{key}]({url})" if url else key, rows.cell(title), rows.cell(how)) for key, title, url, how in its))]
 
 
 def progress(now):
@@ -299,12 +294,11 @@ def progress(now):
             for item in one["items"]])
     lines = lines[1:] or ["No set goes on."]
     for one, end in ended(now):
-        about = {key: one["about"].get(key, {"title": "", "url": ""}) for key in one["items"]}
         when = f"{datetime.fromtimestamp(end['at']):%m-%d %H:%M}"
         lines += block(f"{one['name']}: {end['over'] or 'ended by the user'}, {when}",
                        f'{answer(one)}: "{one["said"]}"',
                        [(key, its["title"], its["url"], "done" if is_over(key, known, {}) else "not done")
-                        for key, its in about.items()])
+                        for key, its in one["items"].items()])
     return lines
 
 

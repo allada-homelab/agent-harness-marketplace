@@ -76,10 +76,7 @@ def closed(mine, now):
     """{url: the PR} for the user's PRs of the last days, merged or not, in the repos with a live check."""
     if not (where := checks(mine)):
         return {}
-    pages = ship.read("api", "graphql", "--paginate", "--slurp", "-f",
-                      f"query={my_prs.SEARCH.replace('FIELDS', FIELDS)}", "-f",
-                      f"q=is:pr is:closed author:@me closed:>={iso(now - WINDOW)[:10]} {settings.scope(where)}")
-    found = {pr["url"]: pr for page in pages for pr in page["data"]["search"]["nodes"]}
+    found = my_prs.look_for(f"is:closed author:@me closed:>={iso(now - WINDOW)[:10]} {settings.scope(where)}", FIELDS)
     return {url: pr for url, pr in found.items() if check_of(repo_of(url), mine)}
 
 

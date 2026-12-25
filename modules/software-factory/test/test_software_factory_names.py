@@ -82,6 +82,10 @@ def test_an_item_of_a_file_has_the_short_name_that_its_file_writes(names):
     assert names.short(known) == {"EX-41b": "hello#EX-41b", "dark-mode": "hello#dark-mode"}
 
 
+def test_a_name_that_is_a_whole_key_means_that_item_and_not_one_of_a_file(names):
+    assert names.meant("EX-12", tickets("EX-12", "hello#EX-12")) == ["EX-12"]
+
+
 def test_a_pull_request_in_text_gets_the_name_it_has_on_the_list(names):
     text = "octocat/hello#7 https://github.com/octocat/hello/pull/7"
     assert names.find(text, {}) == ["hello#7"]

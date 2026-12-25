@@ -131,7 +131,7 @@ def claims(now, known, repos):
     for resource, claim in tools.claims(now).items():
         kind, _, name = resource.partition(":")
         if kind != "task":
-            name = next(iter(names.find(name, known, repos)), name)
+            name = names.shown(name, known, repos)
         stage = re.search(r"factory: (\d)", claim["purpose"])
         doing_now, _, title = claim["purpose"].removeprefix("factory:").partition(" · ")
         found[name] = {**claim, "kind": kind, "stage": int(stage[1]) if stage else None, "doing": doing_now.strip(),
@@ -213,7 +213,8 @@ def part_of_user(pr):
     """The user's part of a PR's next action, "" when it is not their turn."""
     if pr["who"] != "you":
         return ""
-    return joined("read it and approve" if pr["step"] == "draft" else pr["action"], first_read(pr))
+    own = pr["action"].replace("a finished draft", "read it and approve") if pr["step"] == "draft" else pr["action"]
+    return joined(own, first_read(pr))
 
 
 def first_read(pr):
@@ -268,7 +269,7 @@ def focus_order(text, known, repos=()):
     """The lines of "Focus order", in the user's order: `- <items or PRs> <a few words>`, then any of TAGS; `- low: …`
     is low priority. A date that the words already have ("test day Thu 12-17") is cut from the title: the row shows it
     once. A line with a mistake is held (`wrong` says why), so that nothing starts on what it was meant to say."""
-    found, short = [], names.short(known)
+    found = []
     for line in section(text, "Focus order"):
         words = line.removeprefix("low:").strip()
         tags, wrong = {}, []
@@ -285,20 +286,19 @@ def focus_order(text, known, repos=()):
             title = re.sub(rf"\s*(?:\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+)?\b{due[5:]}\b", "", title)
         after = tags.get("after", "")
         found.append({"refs": refs, "title": title.strip(), "due": due, "planned": tags.get("planned", ""),
-                      "after": short.get(after) or next(iter(names.find(after, known, repos)), after),
+                      "after": next(iter(names.meant(after, known, repos)), after),
                       "hold": "hold" in tags or bool(wrong), "you": "you" in tags, "low": line.startswith("low:"),
                       "wrong": f'"{line}": {"; ".join(wrong)}' if wrong else ""})
     return found
 
 
-def with_sets(order, sets, known):
-    """The Focus order, and below it a line for each item of these sets that has none there. What the user put last is
-    not last any more once they started it with a set."""
-    of_sets = dict.fromkeys(key for one in sets for key in one["items"])
+def with_sets(order, set_of, known):
+    """The Focus order, and below it a line for each item of a set (`set_of`: {item: its set}) that has none there. What
+    the user put last is not last any more once they started it with a set."""
     there = {ref for one in order for ref in one["refs"]}
-    return [*({**one, "low": one["low"] and of_sets.keys().isdisjoint(one["refs"])} for one in order),
+    return [*({**one, "low": one["low"] and set_of.keys().isdisjoint(one["refs"])} for one in order),
             *({"refs": [key], "title": known[key]["title"], "due": "", "planned": "", "after": "", "hold": False,
-               "you": False, "low": False, "wrong": ""} for key in of_sets
+               "you": False, "low": False, "wrong": ""} for key in set_of
               if not items.finished(known.get(key)) and key not in there)]
 
 
@@ -537,7 +537,7 @@ def current(now, state=None, also=(), missed=None):
     sets = [*asked.live(), *also]
     set_of = {key: one["name"] for one in sets for key in one["items"]}
     own = [one for one in focus_order(text, known, repos) if not is_over(one)]
-    order = with_sets(own, sets, known)   # from len(own) on they have no line of their own in `next`
+    order = with_sets(own, set_of, known)   # from len(own) on they have no line of their own in `next`
     ready, asks, stalled, agents, waiting = [], [], [], [], []   # asks: (rank, order index or None, row)
     holds_up = {name for key, pr in prs.items() if is_finished(pr) for name in (key, *pr["tickets"])}
     folds = {"low": [], "paused": []}
@@ -989,7 +989,7 @@ def current(now, state=None, also=(), missed=None):
         """An item of a set: `how` it stands, `what` its row says, and `by` which open ones it waits. It is `done`,
         `paused`, `at work` (also while its pull request waits for others), `stopped` by a usage limit, `waits` for a
         free place or for what has to land first, or waits on `you`: only the user gets it on."""
-        rec, spot = known.get(key), pr_of.get(key, key)
+        rec, spot = known.get(key) or {}, pr_of.get(key, key)
         how, r = next(((how, r) for how, rows in places.items() for r in rows if spot in r["key"].split()),
                       ("you", row(what="on none of your lists")))
         own = {**r, "tags": tags(tickets.get(key), place([key]))}   # without what blocks it
@@ -1003,7 +1003,7 @@ def current(now, state=None, also=(), missed=None):
             how, r = "paused", row()
         elif how == "at work" and (at_limit := limited.get(key) or limited.get(spot)):
             how, r = "stopped", row(what=at_limit)
-        return {"key": key, "title": (rec or {}).get("title", ""), "url": (rec or {}).get("url") or "", "how": how,
+        return {"key": key, "title": rec.get("title", ""), "url": rec.get("url") or "", "how": how,
                 "what": joined(r["what"], r.get("blocked", "")), "by": blockers(key, {key, spot})}
 
     # Those of a set that have no line in the order show in the row of their set, but for one that is still to close.

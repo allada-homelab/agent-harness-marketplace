@@ -71,12 +71,24 @@ def find(text, tickets, among=()):
     return list(dict.fromkeys(name for _, _, name in mentions(text, tickets, among)))
 
 
+def shown(name, tickets, among=()):
+    """What an item or PR that is kept under its whole name is called here."""
+    return next(iter(find(name, tickets, among)), name)
+
+
 def short(tickets):
     """{name: key} of the items with their repo in front, such as `hello#EX-12`: the name as its file writes it. Without
-    a number alone, which could be in any repo, and without what two keys end in."""
+    a number alone, which could be in any repo, and without what two keys end in or what is a whole key itself."""
     names = {key: key.partition("#")[2] for key in tickets}
     many = Counter(names.values())
-    return {name: key for key, name in names.items() if name and not name.isdigit() and many[name] == 1}
+    return {name: key for key, name in names.items() if name and not name.isdigit() and many[name] == 1
+            and name not in tickets}
+
+
+def meant(word, tickets, among=()):
+    """`find` for a word that somebody typed: EX-41b is the item hello#EX-41b too (`short`)."""
+    its = short(tickets).get(word)
+    return [its] if its else find(word, tickets, among)
 
 
 def candidates(text, patterns):

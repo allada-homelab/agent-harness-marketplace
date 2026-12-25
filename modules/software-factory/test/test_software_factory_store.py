@@ -16,8 +16,8 @@ def test_each_file_is_looked_for_where_the_state_folder_is_now(store, world, mon
 
 
 def test_no_two_names_share_a_file(store):
-    places = (store.USER, store.ITEMS, store.READS, store.REVIEWS, store.PAUSES, store.WATCH, store.REPORTED,
-              store.LOCK, store.LIVE, store.READ, store.LAST_PROMPT)
+    places = (store.USER, store.ITEMS, store.READS, store.REVIEWS, store.PAUSES, store.PAUSE_ALL, store.WATCH,
+              store.REPORTED, store.LOCK, store.LIVE, store.READ, store.LAST_PROMPT)
     assert len({place() for place in places}) == len(places)
 
 

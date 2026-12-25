@@ -54,7 +54,8 @@ def desk(load, world, pr, monkeypatch, capsys):
     world.state.mkdir()
     d = SimpleNamespace(now=world.now, open=[], world=world, turn=s.workers.turn, **vars(s))
     monkeypatch.setattr(s.my_prs, "search", lambda settings: d.open)
-    monkeypatch.setattr(s.my_prs, "reread", lambda urls: {one["url"]: one for one in d.open if one["url"] in urls})
+    monkeypatch.setattr(s.my_prs, "ask_for", lambda urls, _: {**dict.fromkeys(urls), **{
+        one["url"]: one for one in d.open if one["url"] in urls}})
     monkeypatch.setattr(s.workers, "workers", lambda: d.workers)
     monkeypatch.setattr(s.tools, "claims", lambda now: d.claims)
     monkeypatch.setattr(s.ship, "review_threads", lambda pr, comments: pr["reviewThreads"]["nodes"])
@@ -70,7 +71,7 @@ def desk(load, world, pr, monkeypatch, capsys):
         if s.store.SETS().exists():
             s.store.SETS().unlink()
         s.asked.write({"at": NINE, "session": "", "name": "notes", "said": "build and land, good night", "land": True,
-                       "items": ["EX-1", "EX-2"], **(one or {})})
+                       "items": {"EX-1": {}, "EX-2": {}}, **(one or {})})
         s.store.save(s.store.PACKETS(), {URL: packet} if packet else {})
         its = {"key": "EX-1", "id": "w1", "state": "done", "status": "idle", "at": "m", "error": "", "resets": 0}
         d.workers, d.claims = [] if worker is False else [{**its, **(worker or {})}], claims or {}
@@ -162,7 +163,7 @@ def test_a_pull_request_that_is_not_just_what_they_agreed_to_waits(desk, over):
     {"item": {"done": True}},
     {"read": 3 * HOUR},                                          # what it asks by now, nobody knows
     {"one": {"land": False}},
-    {"one": {"items": ["EX-2"]}},
+    {"one": {"items": {"EX-2": {}}}},
     {"packet": None},                                            # nobody has handed it back as finished
     {"packet": "c" * 40},
     {"worker": False},
@@ -180,7 +181,7 @@ def test_what_does_not_come_out_of_the_set_as_agreed_waits(desk, changed):
 
 # ---- what somebody wrote on it
 
-BY_A_RULE = {"settings": RULE, "one": {"items": ["EX-2"]}}
+BY_A_RULE = {"settings": RULE, "one": {"items": {"EX-2": {}}}}
 
 
 @pytest.mark.parametrize("way", [{}, BY_A_RULE], ids=["by a set", "by a rule"])
@@ -268,7 +269,7 @@ def test_a_worker_with_the_name_of_the_pull_request_or_of_its_branch_is_its_own_
 
 
 def test_it_waits_for_the_workers_of_both_its_items(desk):
-    assert desk.lands(pr={"body": "Fixes EX-1\n\nFixes EX-9"}, one={"items": ["EX-1", "EX-9"]}) == LANDS
+    assert desk.lands(pr={"body": "Fixes EX-1\n\nFixes EX-9"}, one={"items": {"EX-1": {}, "EX-9": {}}}) == LANDS
     desk.workers.append({**desk.workers[0], "key": "EX-9", "status": "busy"})
     assert desk.again() == {}
     desk.workers[1]["status"] = "idle"
@@ -348,7 +349,7 @@ def test_a_change_to_a_workflow_goes_by_a_rule_for_the_whole_repo_and_never_by_a
     {"one": {"land": False}},   # they said "build", so it comes back to them
 ], ids=str)
 def test_a_rule_does_not_land_the_work_of_an_item_that_waits_for_them(desk, changed):
-    assert desk.lands(settings=RULE, pr={"isDraft": False}, one={"items": ["EX-2"]}) == BY_RULE
+    assert desk.lands(settings=RULE, pr={"isDraft": False}, one={"items": {"EX-2": {}}}) == BY_RULE
     assert desk.lands(settings=RULE, pr={"isDraft": False}, **changed) == {}
 
 
@@ -372,9 +373,15 @@ def test_its_note_is_one_that_land_takes_and_names_the_commit_that_was_handed_ba
 
 
 def test_with_nothing_to_land_it_says_so_and_writes_no_note(desk):
-    desk.set_up(one={"items": ["EX-2"]})
+    desk.set_up(one={"items": {"EX-2": {}}})
     assert desk.run() == ["Nothing may land now without asking."]
     assert not desk.yes.notes().exists()
+
+
+def test_the_code_of_one_that_no_words_cover_is_not_asked_for(desk, monkeypatch):
+    """The watcher looks every five minutes, at all of them."""
+    monkeypatch.setattr(desk.tools, "unreviewed", lambda pr: pytest.fail("GitHub was asked"))
+    assert desk.lands(one={"items": ["EX-2"]}, settings='[repo."octocat/hello"]\nreview = "each"\n') == {}
 
 
 @pytest.mark.parametrize("changed, why", [
@@ -396,7 +403,7 @@ def test_it_does_not_say_so_of_one_that_is_still_being_built(desk):
 def test_while_everything_is_paused_nothing_may_land_whoever_says_so(desk):
     desk.set_up(settings=RULE)
     desk.run()
-    desk.store.save(desk.store.PAUSES(), {"all": {"set": desk.now}})
+    desk.store.save(desk.store.PAUSE_ALL(), {"set": desk.now})
     assert [line.partition(" since ")[0] for line in desk.run()] == ["Everything is paused"]
     with pytest.raises(desk.ship.Fail, match="may not land"):
         desk.alone.still(1)
@@ -460,7 +467,7 @@ def test_a_yes_of_the_user_is_not_asked_again(desk):
 def test_the_command_land_starts_nothing_while_everything_is_paused(desk, load, monkeypatch):
     desk.set_up()
     desk.run()
-    load("store").save(load("store").PAUSES(), {"all": {"set": desk.now}})
+    load("store").save(load("store").PAUSE_ALL(), {"set": desk.now})
     monkeypatch.setattr("sys.argv", ["software-factory", "land", "1"])
     monkeypatch.setattr(load("land"), "land", lambda number: pytest.fail("it began to land"))
     with pytest.raises(SystemExit, match="nothing starts or lands now"):

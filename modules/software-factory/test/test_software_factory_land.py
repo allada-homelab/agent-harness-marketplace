@@ -832,7 +832,7 @@ STAYS = "What has landed stays, and after that the same command goes on from her
 def paused(load, github):
     """`paused()`, or `paused(False)` for the end of it."""
     store = load("store")
-    return lambda on=True: store.save(store.PAUSES(), {"all": {"set": github.world.now}} if on else {})
+    return lambda on=True: store.save(store.PAUSE_ALL(), {"set": github.world.now} if on else {})
 
 
 @pytest.fixture

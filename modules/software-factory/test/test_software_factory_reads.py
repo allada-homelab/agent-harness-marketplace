@@ -259,7 +259,7 @@ def test_known_is_what_the_user_wrote_what_a_pull_request_names_and_what_was_lis
 
 
 def test_the_items_of_a_set_are_asked_about_though_no_list_of_the_user_has_them(desk, load):
-    load("asked").write({"at": 0, "name": "notes", "land": False, "items": ["EX-30", "EX-31"]})
+    load("asked").write({"at": 0, "name": "notes", "land": False, "items": {"EX-30": {}, "EX-31": {}}})
     desk.drive()
     assert {"EX-30", "EX-31"} <= set(desk.told("tracker")[0]["known"])
 
@@ -578,7 +578,7 @@ def test_while_a_set_goes_on_it_reads_at_night_too(desk, load, monkeypatch, caps
     desk.store.LAST_PROMPT().touch()
     os.utime(desk.store.LAST_PROMPT(), (time.time() - 4 * HOUR,) * 2)
     desk.clock.now = time.time()
-    load("asked").write({"at": 0, "name": "notes", "land": False, "items": ["EX-1"]})
+    load("asked").write({"at": 0, "name": "notes", "land": False, "items": {"EX-1": {}}})
     assert "calls" in run(desk, monkeypatch, capsys, "sess-a")
     assert "calls" not in run(desk, monkeypatch, capsys, "sess-b")
 

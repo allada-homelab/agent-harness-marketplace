@@ -696,7 +696,7 @@ def test_one_that_can_not_be_stopped_is_named(desk, stop_all):
 
 def test_while_everything_is_paused_nobody_starts_and_nobody_goes_on(desk, load):
     desk.rows(desk.row())
-    load("store").save(load("store").PAUSES(), {"all": {"set": 0}})
+    load("store").save(load("store").PAUSE_ALL(), {"set": 0})
     told = [desk.run("start", "EX-13", "Sing", desk.brief), desk.run("tell", "EX-12", desk.brief)]
     assert [(code, said[:27]) for code, said in told] == [(1, "nothing starts or lands now")] * 2
     assert desk.ran("--bg") is None and desk.ran("--resume") is None

@@ -80,7 +80,7 @@ import ship
 import sidebar
 import store
 import workers
-from lines import before, code
+from lines import before, code, held_up
 from owed import steps
 
 POLL = 300
@@ -125,11 +125,10 @@ def snapshot(prev, judge):
     of them may land without asking. Raises ship.Fail."""
     setup, known, now = settings.load(), items.known(), round(time.time())
     patterns = [part.toml["read"]["key"] for part in parts.active(setup) if "key" in part.toml.get("read", {})]
-    rows, below, prs = {}, {}, my_prs.search(setup)
+    rows, ready, prs = {}, {}, my_prs.search(setup)
     for pr in prs:
         if sets.hidden(pr, setup):
             continue
-        below[pr["url"]] = before(pr)
         its, was = facts.of(pr["repo"], setup, pr["marker"]), prev.get(pr["url"])
         act = my_prs.next_action(pr, its)
         # Without the links to review threads at its end: they change with every reply.
@@ -144,12 +143,10 @@ def snapshot(prev, judge):
             "title": pr["title"], "url": pr["url"], **turn, "draft": pr["isDraft"], "decision": pr["reviewDecision"],
             "approved": my_prs.approved(pr, its), "approval": "; ".join(pr["approval"]),
             "tickets": names.tied(pr, known), "could_tie": names.could_tie(pr, patterns), "branch": pr["headRefName"]}
-    # One that lands after another waits when that one does.
-    at = {pr["ref"]: pr["url"] for pr in prs}
-    while stuck := [(url, late) for url, first in below.items() if rows[url]["step"] == "merge"
-                    and (late := [ref for ref in first if rows.get(at.get(ref), {}).get("step") != "merge"])]:
-        for url, late in stuck:
-            rows[url].update(who="others", action=f"ready, but it lands after {' and '.join(late)}", step="")
+        if turn["step"] == "merge":
+            ready[pr["ref"]] = pr
+    for ref, late in held_up({ref: before(pr) for ref, pr in ready.items()}).items():
+        rows[ready[ref]["url"]].update(who="others", action=f"ready, but it lands after {' and '.join(late)}", step="")
     try:
         may, held = alone.landings(prs, setup, now) if judge else ({}, {})
     except Exception as e:   # what was so stays so: `software-factory alone` and `land` ask again themselves
@@ -251,11 +248,9 @@ def asks(now):
     return items.asks(state, now) if state else None
 
 
-def owed(now, missed):
+def owed(now):
     """Each step of an agent that nobody is on, and each worker to start now. The id of one that can't wait for the
-    morning while a set goes on begins with `night`. None when the look `missed` a PR: its item looks free then."""
-    if missed:
-        return None
+    morning while a set goes on begins with `night`."""
     view = sidebar.current(now, missed=False)
     found = [(row, f"stalled {row['key']} {row['what']}",
               f"stalled: {row['key']} {row['title']}: {row['what']} {row['url']}".rstrip()) for row in view["stalled"]]
@@ -275,10 +270,11 @@ def how_far(now):
 
 def found(now, awake, missed):
     """({id: line} of every source, the names of those that could not answer). An id starts with the name of its source.
-    One with an empty line holds, but there is nothing to say."""
+    One with an empty line holds, but there is nothing to say. An item whose PR the look `missed` looks free or over."""
     out, silent = {}, set()
     for name, source in {"reads": lambda: reads.due(now, awake), "asks": lambda: asks(now),
-                         "owed": lambda: owed(now, missed), "sets": lambda: None if missed else asked.news(now),
+                         "owed": lambda: None if missed else owed(now),
+                         "sets": lambda: None if missed else asked.news(now),
                          "live": live.due, "approvals": review_queue.approvals,
                          "rereviews": review_queue.rereviews, "workers": workers.due}.items():
         try:
@@ -364,7 +360,8 @@ def main(argv):
         "Waits until something of yours may need a step, prints one line for each such thing, and ends. A session runs "
         "it in the background and wakes when it ends."))
     p.add_argument("--once", action="store_true", help="look only once, and say so when there is "
-                                                       "nothing new; in quiet mode it waits all the same")
+                                                       "nothing new; in quiet mode it waits all the same, unless a set "
+                                                       "goes on")
     once = p.parse_args(argv).once
     parent = os.getppid()
     signal.signal(signal.SIGUSR1, replaced)
@@ -470,7 +467,7 @@ def watch(argv, once, parent, same):
                        and of_sets.isdisjoint(after[url]["tickets"])}
         fired |= set(due)
         told += [*(line for url, line in pending.items() if url not in untold), *(holds[i] for i in due)]
-        if once and not hushing and not told:
+        if once and (not hushing or at_work) and not told:
             told = [f"nothing new ({len(after)} open PRs)"]
         if new is not None:   # what the next look compares with, also after a move that woke nobody
             old = {url: row for url, new_row in after.items()

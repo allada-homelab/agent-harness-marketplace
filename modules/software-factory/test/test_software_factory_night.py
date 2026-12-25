@@ -307,7 +307,7 @@ def test_ten_items_a_crash_and_a_new_session(night):
         "EX-1": "done", "EX-2": "done", "EX-3": "done", "EX-9": "done",
         "EX-4": "at work: red: test",
         "EX-5": "waits: blocked by EX-4 (todo)",
-        "EX-6": "you: read it and approve",
+        "EX-6": 'you: read it and approve; asks you: "in French too?"',
         "EX-7": "you: read it and approve",
         "EX-8": "you: say go: someone outside your team wrote it",
         "EX-10": "you: read it and approve"}
