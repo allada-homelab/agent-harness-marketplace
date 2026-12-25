@@ -5,6 +5,7 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 
@@ -17,18 +18,35 @@ each_doc = pytest.mark.parametrize("doc", DOCS)
 FENCE = re.compile(r"^ *```.*?\n(.*?)^ *```", re.M | re.S)
 
 
-@pytest.fixture
-def commands(load, monkeypatch):
-    """{name: its parser} of cli.py, caught where cli.py would read the command line."""
-    caught = []
+class Command(NamedTuple):
+    parser: argparse.ArgumentParser
+    first: tuple = ()   # what cli.py puts before the arguments
 
-    def catch(parser):
-        caught.append(parser)
-        raise SystemExit
-    with monkeypatch.context() as m, pytest.raises(SystemExit):
-        m.setattr(argparse.ArgumentParser, "parse_args", catch)
-        load("cli").main()
-    return next(a.choices for a in caught[0]._actions if a.choices)
+    def options(self):
+        below = [c for a in self.parser._actions if isinstance(a.choices, dict) for c in a.choices.values()]
+        return {option for p in (self.parser, *below) for option in re.findall(r"--[a-z-]+", p.format_help())}
+
+
+@pytest.fixture
+def commands(load, monkeypatch, tmp_path):
+    """{name: Command}, each parser caught where its file would read the command line."""
+    def parser_of(main, *args):
+        caught = []
+
+        def catch(parser, *_):
+            caught.append(parser)
+            raise SystemExit
+        with monkeypatch.context() as m, pytest.raises(SystemExit):
+            m.setattr(argparse.ArgumentParser, "parse_args", catch)
+            main(*args)
+        return caught[0]
+    monkeypatch.setattr(sys, "argv", ["software-factory"])
+    monkeypatch.chdir(tmp_path)
+    Path("x").touch()   # what `<file>` stands for
+    cli = load("cli")
+    found = next(a.choices for a in parser_of(cli.main)._actions if a.choices)
+    return {**{name: Command(parser) for name, parser in found.items()},
+            **{name: Command(parser_of(load(file).main, []), first) for name, (file, first, _) in cli.OWN.items()}}
 
 
 def code(text):
@@ -39,13 +57,13 @@ def code(text):
 
 
 def refused(line, commands, capsys):
-    """Why cli.py would not take this line, or None. `<…>` stands for one word, `[…]` for what may be left out."""
+    """Why the program would not take this line, or None. `<…>` stands for one word, `[…]` for what may be left out."""
     name, *rest = shlex.split(re.sub(r"[\[\]]", "", re.sub(r"<[^>]*>", "x", line)))[1:]
     if name not in commands:
         return "no such command"
     if rest:   # a name alone, as in "what `software-factory yes` prints", only has to be there
         try:
-            commands[name].parse_args(rest)
+            commands[name].parser.parse_args([*commands[name].first, *rest])
         except SystemExit as e:
             return capsys.readouterr().err if e.code else None
 
@@ -69,6 +87,12 @@ def test_loading_it_runs_nothing(skill):
     assert "!`" not in text and "```!" not in text
 
 
+def test_the_settings_skill_names_no_setting_itself(load):
+    """A name written there would outlive the setting, and Claude would write it into the user's file."""
+    names = {re.findall(r"\w+", s.name)[-1] for s in load("table").SETTINGS} - {"version", "name"}
+    assert not names & {word for span in code(SKILLS["settings"].read_text()) for word in re.findall(r"\w+", span)}
+
+
 @each_doc
 def test_every_command_it_names_is_one_cli_takes(doc, commands, capsys):
     lines = [c for c in code(DOCS[doc].read_text()) if c.startswith("software-factory ")]
@@ -78,7 +102,7 @@ def test_every_command_it_names_is_one_cli_takes(doc, commands, capsys):
 
 @each_doc
 def test_every_option_it_names_by_itself_exists(doc, commands):
-    known = {option for c in commands.values() for option in re.findall(r"--[a-z-]+", c.format_help())}
+    known = set().union(*(c.options() for c in commands.values()))
     named = {c.split()[0] for c in code(DOCS[doc].read_text()) if c.startswith("--")}
     assert named <= known
 

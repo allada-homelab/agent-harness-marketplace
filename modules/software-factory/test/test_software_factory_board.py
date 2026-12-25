@@ -12,7 +12,7 @@ import pytest
 DAY = 24 * 3600
 NOW_IS = {"name": "Sprint 55", "ends": "2026-12-31", "when": "now"}
 THEN = {"name": "Sprint 56", "ends": "2027-01-14", "when": "next"}
-GREEN = "green, no review required: merge"
+GREEN = "could merge now"
 
 
 def link(number, repo="octocat/hello"):

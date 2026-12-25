@@ -117,6 +117,11 @@ def unreviewed(pr):
     return _changed(pr, last) if last else None
 
 
+def no_review(pr, facts):
+    """Whether the PR's repo asks for a review that its present code has not had."""
+    return ship.asks_review(pr, facts) and unreviewed(pr) != []
+
+
 def runs(pr):
     """Each review of the PR, oldest first: its `folder`, the `sha` it read, whether it is `finished`, and its `peer`,
     the second reviewer, "" when it does not say."""

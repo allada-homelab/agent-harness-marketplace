@@ -829,7 +829,7 @@ def current(now, state=None):
     taken = {name for name, claim in held.items() if claim["alive"]} | {line["key"] for line in later}
 
     def may_start(r, kind):
-        """Whether a worker takes this row by itself (contract.md, section 2). The row of an item that has a PR has the
+        """Whether a worker takes this row by itself. The row of an item that has a PR has the
         PR's key."""
         rec = tickets.get(r["key"])
         return bool(rec and r.get("tags") == START_TAGS[kind] and rec["state"] == "open" and rec["trusted"]

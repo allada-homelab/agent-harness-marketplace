@@ -1,11 +1,10 @@
 """What GitHub says about one pull request (PR): its checks, what people wrote and nobody answered, its approvals, and
-whether a review has read its present code. `facts` is what `facts.of` gives for its repo. This file needs no other of
+whether its repo asks for a review of it. `facts` is what `facts.of` gives for its repo. This file needs no other of
 ours, so that each of them can raise `Fail`."""
 import json
 import os
 import re
 import subprocess
-from pathlib import Path
 
 TESTS = r"(^|/)(tests?|__tests__)/|(^|/)test_[^/]*$|_test\.[^/]*$|\.(spec|test|stories)\.[^/]*$"
 PROSE = r"(^|/)\.wiki/|\.md$"
@@ -18,7 +17,10 @@ NOT_RUN = re.compile(rf"{TESTS}|{PROSE}|(^|/)conftest\.py$|(^|/)(__snapshots__|f
 REPLIED = ("Fixed in", "Done in", "Not acting:")
 # gh's bucket for each state (its pkg/cmd/pr/checks/aggregate.go); any other state, such as QUEUED, is pending.
 BUCKETS = {"SUCCESS": "pass", "SKIPPED": "skipping", "NEUTRAL": "skipping", "ERROR": "fail", "FAILURE": "fail",
-           "TIMED_OUT": "fail", "ACTION_REQUIRED": "fail", "CANCELLED": "cancel"}
+           "TIMED_OUT": "fail", "ACTION_REQUIRED": "fail", "STARTUP_FAILURE": "fail", "CANCELLED": "cancel"}
+GONE = "`gh` is not installed: see https://cli.github.com, then run `gh auth login`"
+GH = (2, 50)   # the first gh with every option used here
+TOO_OLD = f"your `gh` is too old, {GH[0]}.{GH[1]} or newer is needed: see https://cli.github.com"
 RUN_ID = re.compile(r"/actions/runs/(\d+)")
 THREADS = """query($owner:String!,$name:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$name){
 pullRequest(number:$number){reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor}
@@ -43,10 +45,11 @@ def run(*args):
     except subprocess.TimeoutExpired:
         raise Fail("GitHub did not answer within a minute: try again") from None
     except OSError as e:
-        raise Fail(f"`{gh}` does not start ({e.strerror}): install it from https://cli.github.com, "
-                   "then run `gh auth login`") from e
+        raise Fail(GONE) from e
     if p.returncode:
         said = " ".join((p.stderr or p.stdout).split())[:300]
+        if "unknown flag" in said:
+            raise Fail(TOO_OLD)
         advice = next(do for words, do in ADVICE if re.search(words, said))
         raise Fail(f'GitHub could not be read, gh says "{said}": {advice}')
     return p.stdout
@@ -93,10 +96,16 @@ def listed_checks(pr):
     return read("pr", "checks", pr["url"], "--json", "name,state,bucket,description,link,workflow")
 
 
+def every_check(pr):
+    """The checks on the PR's last commit, those that were cancelled and repeated too."""
+    return pr.get("listed") or rollup_checks(pr)
+
+
 def newest_runs(pr):
-    """{workflow name: (id, status) of its newest run on the PR's last commit}."""
+    """{workflow name: (id, how it ended) of its newest run on the PR's last commit}."""
     runs = read("api", f"repos/{pr['repo']}/actions/runs?head_sha={pr['headRefOid']}&per_page=100")["workflow_runs"]
-    return {r["name"]: (r["id"], r["status"]) for r in sorted(runs, key=lambda r: r["id"])}
+    return {r["name"]: (r["id"], BUCKETS.get((r["conclusion"] or "").upper(), "pending"))
+            for r in sorted(runs, key=lambda r: r["id"])}
 
 
 def aside(facts, name):
@@ -106,15 +115,20 @@ def aside(facts, name):
 
 def checks(pr, facts):
     """The checks on the last commit, and those that keep CI from green: failed, pending, missing (of `must_run`)."""
-    found = [dict(c) for c in pr.get("listed") or rollup_checks(pr)]
+    found = [dict(c) for c in every_check(pr)]
     # A newer run of the workflow (a label or an edited text starts one) cancels the one before it. Its checks may not
-    # be listed yet, so the cancelled one is pending until that run ends, then nothing.
+    # be listed yet, so the cancelled one is pending until that run ends, then nothing. When that run was cancelled too
+    # or has no such check, nobody ran it.
     cancelled = [c for c in found if c["bucket"] == "cancel"]
     newest = newest_runs(pr) if cancelled else {}
+    ran = {(c["name"], c["workflow"]) for c in found if c["bucket"] != "cancel"}
     for c in cancelled:
-        run_id, status = newest.get(c["workflow"], (0, ""))
+        run_id, end = newest.get(c["workflow"], (0, ""))
         if (m := RUN_ID.search(c["link"])) and run_id > int(m[1]):
-            c["bucket"] = "replaced" if status == "completed" else "pending"
+            if end == "pending":
+                c["bucket"] = "pending"
+            elif end != "cancel" and (c["name"], c["workflow"]) in ran:
+                c["bucket"] = "replaced"
     found = [c for c in found if c["bucket"] != "replaced"]
     gated = [c for c in found if c["name"] not in facts["person_checks"] and c["name"] != facts["owed_by"]]
     failed = list(dict.fromkeys(
@@ -138,11 +152,15 @@ def review_threads(pr):
     return [node for page in pages for node in page["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"]]
 
 
+def open_threads(threads):
+    return [t for t in threads if not t["isResolved"] and not t["isOutdated"]]
+
+
 def unanswered(threads, author):
     """URLs of the open, current review threads whose last comment is neither a reply nor the PR author's (`author`, a
     login): after either, the reviewer owes the next word. A thread GitHub marks outdated is answered by the code that
     moved past it."""
-    last = [t["comments"]["nodes"][0] for t in threads if not t["isResolved"] and not t["isOutdated"]]
+    last = [t["comments"]["nodes"][0] for t in open_threads(threads)]
     return [c["url"] for c in last
             if not c["body"].startswith(REPLIED) and (c.get("author") or {}).get("login") != author]
 
@@ -160,13 +178,20 @@ def approvals(pr):
             if r["state"] == "APPROVED"}
 
 
+def against(pr):
+    """People whose last verdict on the PR is a request for changes."""
+    verdicts = {r["author"]["login"]: r for r in sorted(pr["reviews"], key=lambda r: r["submittedAt"] or "")
+                if r["state"] in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED") and r["author"]["__typename"] != "Bot"}
+    return [f"@{login}" for login, r in verdicts.items() if r["state"] == "CHANGES_REQUESTED"]
+
+
 def approval_notes(pr):
-    """What people wrote in their last approval, as `@login: "<text>"`: an approval owes no reply, so an ask inside one
-    shows nowhere else. Leaves out a bare "lgtm" and one already replied to."""
-    notes = {login: r["body"] for login, r in approvals(pr).items()
+    """What people wrote in their last approval, each as `@login: "<text>"`: an approval owes no reply, so an ask inside
+    one shows nowhere else. Leaves out a bare "lgtm" and one already replied to."""
+    notes = {login: " ".join(r["body"].split()).replace("|", "/") for login, r in approvals(pr).items()
              if r["author"]["__typename"] != "Bot" and not replied(pr, login, r["submittedAt"])}
-    return "; ".join(f'@{login}: "{" ".join(body.split())[:120].replace("|", "/")}"' for login, body in notes.items()
-                     if re.search(r"\w", re.sub("lgtm", "", body, flags=re.I)))
+    return [f'@{login}: "{text if len(text) <= 120 else f"{text[:119]}…"}"' for login, text in notes.items()
+            if re.search(r"\w", re.sub("lgtm", "", text, flags=re.I))]
 
 
 def unanswered_top_level(pr, facts):
@@ -187,59 +212,7 @@ def unanswered_top_level(pr, facts):
     return list(dict.fromkeys(owed))
 
 
-# Your own review of the code, by the skill dual-agent-pr-review
-
-def reviews(pr):
-    """(folder, the commit it read) of each finished review of the PR, oldest first."""
-    runs = Path(os.environ.get("DUAL_REVIEW_RUNS") or Path.home() / ".claude/dual-review/runs")
-    found = []
-    for about in runs.glob(f"*-pr{pr['number']}-*/pr.json"):
-        said = json.loads(about.read_text())
-        # final.md is written last.
-        if said["url"] == pr["url"] and (about.parent / "final.md").exists():
-            found.append((about.parent, said["headRefOid"]))
-    return sorted(found, key=lambda run: run[0].name[-15:])   # a folder's name ends in its start, YYYYmmdd-HHMMSS
-
-
-def code_changes(patch):
-    """{path: its added and removed lines} for each file of a diff that changes what runs."""
-    files, path, inside = {}, "", False
-    for line in patch.splitlines():
-        if line.startswith("diff --git "):
-            path, inside = line.rpartition(" b/")[2], False
-            files[path] = []
-        elif line.startswith("@@"):
-            inside = True
-        elif inside and line[:1] in ("+", "-"):
-            files[path].append(line)
-    return {path: lines for path, lines in files.items() if not NOT_RUN.search(path)}
-
-
-def unreviewed(pr):
-    """The files whose code differs from what the PR's newest finished review read, or None when none read it. Only
-    added and removed lines count, so a rebase or a merge of the base is no change."""
-    done = reviews(pr)
-    if not done:
-        return None
-    folder, commit = done[-1]
-    if commit == pr["headRefOid"]:
-        return []
-    was = code_changes((folder / "diff.patch").read_text(encoding="utf-8", errors="replace"))
-    try:
-        now = code_changes(run("pr", "diff", pr["url"]))
-    except Fail as e:
-        if "HTTP 406" not in str(e):
-            raise
-        return sorted(was)   # GitHub shows no diff this large: nobody can say what stayed the same
-    return sorted(path for path in was | now if was.get(path) != now.get(path))
-
-
 def asks_review(pr, facts):
     """Whether the PR's repo asks for a review of a change like this one."""
     code = pr["paths"] is None or any(not NOT_RUN.search(path) for path in pr["paths"])
     return code and (facts["review"] == "each" or facts["review"] == "big" and pr["big"])
-
-
-def no_review(pr, facts):
-    """Whether the PR's repo asks for a review that its present code has not had."""
-    return asks_review(pr, facts) and unreviewed(pr) != []

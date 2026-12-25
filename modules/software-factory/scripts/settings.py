@@ -16,6 +16,7 @@ FILES = ("user.toml", "account.toml")   # a line of the second wins over the sam
 class Mistake(NamedTuple):
     text: str
     repos: tuple[str, ...] | None   # the names or patterns it is about; None: everything
+    lands: bool = False             # whether the user's own yes counts all the same: their words change no fact
 
 
 class Rule(NamedTuple):
@@ -36,8 +37,8 @@ class Settings:
     hide: tuple[str, ...]
     tables: tuple[tuple[str, dict], ...]   # (file, its [repo.*] tables), weakest first: patterns before exact names
     mistakes: tuple[Mistake, ...]          # without those inside the [repo.*] tables: facts.mistakes finds them
-    lines: tuple = ()                      # (file, heading, word, value) of the other lines that count, for table.text
-    clones: tuple[str, ...] = ()           # "/home/mona/code/*", "/home/mona/dotfiles"
+    lines: tuple[tuple, ...]               # (file, heading, word, value) of the other lines that count, for table.text
+    clones: tuple[str, ...] = ()           # "/Users/mona/code/*", "/Users/mona/dotfiles"
     parts: tuple[str, ...] = ()            # the names of those that are on, also of one that is not there
     part: dict[str, dict] = field(default_factory=dict)                # {name of a part: its own settings}
     steps: dict[str, tuple[str, ...]] = field(default_factory=dict)    # {group: the steps that are left out}
@@ -119,10 +120,10 @@ def load():
             holds[heading][word] = tuple(value) if isinstance(value, list) else value
     groups, on, steps = holds["[groups]"], holds["[on]"], holds["[steps]"]
     parts = tuple(dict.fromkeys(on["parts"]))
-    tables, words = [*_of_parts(parts, wrong), *tables], _words(named, wrong)
+    tables, (words, unread) = [*_of_parts(parts, wrong), *tables], _words(named)
     return Settings(groups=groups, on=tuple(g for g in on["groups"] or groups if g in groups), leave=on["leave"],
                     hide=on["hide"], tables=tuple(tables),
-                    mistakes=(*(Mistake(said, None) for said in wrong), *not_rules), lines=tuple(lines),
+                    mistakes=(*(Mistake(said, None) for said in wrong), *not_rules, *unread), lines=tuple(lines),
                     clones=tuple(map(os.path.expanduser, holds[""].get("clones", ()))), parts=parts, part=part,
                     steps={group: tuple(value["off"]) for group, value in steps.items()}, alone=tuple(alone),
                     words=words)
@@ -211,9 +212,9 @@ def _of_parts(parts, wrong):
         yield file, _repos(file, sections["[repo]"], wrong)
 
 
-def _words(groups, wrong):
-    """{(group or "all", step): file} of the user's own words. What no step would ever read goes to `wrong`."""
-    found, top, known = {}, folder() / "words", ("all", *groups)
+def _words(groups):
+    """({(group or "all", step): file} of the user's own words, a Mistake for each file that no step would ever read)."""
+    found, wrong, top, known = {}, [], folder() / "words", ("all", *groups)
     for path in sorted([top, *top.glob("*"), *top.glob("*/*")]):
         name = path.relative_to(folder())
         if path.is_symlink() and not path.exists():
@@ -229,4 +230,4 @@ def _words(groups, wrong):
                          f"{', '.join(table.STEPS)}")
         elif path.parent.name in known:
             found[path.parent.name, path.stem] = path
-    return found
+    return found, [Mistake(said, None, lands=True) for said in wrong]

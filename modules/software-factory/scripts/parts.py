@@ -74,7 +74,7 @@ def active(settings):
 
 def wrong(settings):
     """A Mistake for each thing that keeps a part from running, and for each repo that leans on a part that is off."""
-    out = [Mistake(fault, None) for _, faults in _on(settings) for fault in faults]
+    out = [Mistake(fault, None, lands=True) for _, faults in _on(settings) for fault in faults]
     for file, tables in settings.tables:
         for repo, facts in tables.items():
             out += [Mistake(f"{file}, [repo.{table.toml(repo)}]: `{table.line(word, facts[word])}` does nothing, "

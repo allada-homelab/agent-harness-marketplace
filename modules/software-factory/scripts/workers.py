@@ -229,7 +229,7 @@ def main(argv):
             c.add_argument("title")
         if name in ("start", "tell"):
             c.add_argument("file", type=text)
-    a = p.parse_args(argv)
+    a = p.parse_args(argv or ["ls"])
     if a.cmd == "start":
         print(f"worker {a.key} started: claude attach {start(a.key, a.title, a.file)}")
         print(NOTICE % (NAME + a.key))

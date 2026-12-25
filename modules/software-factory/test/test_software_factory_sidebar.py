@@ -95,6 +95,7 @@ class Board:
     def items(self, read=0, done=(), suggested=(), prompt=None, **records):
         """`EX_7=item()` is the item EX-7. Its reader answered `read` seconds ago."""
         self.store.save(self.store.ITEMS(), {
+            "pool": list(suggested), "unclear": [],
             "written_at": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(NOW - read)),
             "tickets": {name.replace("_", "-"): record for name, record in records.items()},
             "done": list(done), "suggested": list(suggested), "groom_prompt": prompt})

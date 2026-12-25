@@ -1,7 +1,7 @@
 """rows.py: which section a PR stands in, what its row says, the text the user reads, and the saved list `yes` answers.
 
 The neighbours are stand-ins. A test says what they answer for a PR through keys of that PR that start with `_`."""
-import json
+import os
 import sys
 import time
 from collections import namedtuple
@@ -9,9 +9,9 @@ from types import SimpleNamespace
 
 import pytest
 
-Action = namedtuple("Action", "who action step note", defaults=("", ""))
-Mistake = namedtuple("Mistake", "text repos")
-MERGE = Action("you", "approved and green: merge", "merge")
+Action = namedtuple("Action", "who action step", defaults=("",))
+Mistake = namedtuple("Mistake", "text repos lands", defaults=[False])
+MERGE = Action("you", "could merge now", "merge")
 DRAFT = Action("you", "a finished draft", "draft")
 RED = Action("agent", "red: test")
 RUNNING = Action("others", "still running: test")
@@ -20,7 +20,7 @@ LONG_AGO = "2026-12-10T10:00:00Z"
 
 @pytest.fixture
 def settings():
-    return SimpleNamespace(mistakes=(), facts={}, wrong_facts=[])
+    return SimpleNamespace(mistakes=(), facts={}, wrong_facts=[], wrong_parts=[])
 
 
 @pytest.fixture
@@ -31,7 +31,8 @@ def rows(load, world, settings, monkeypatch):
     neighbours = {
         "my_prs": SimpleNamespace(next_action=lambda pr, facts: pr.get("_action", MERGE)),
         "facts": SimpleNamespace(of=facts_of, mistakes=lambda mine: mine.wrong_facts),
-        "ship": SimpleNamespace(no_review=lambda pr, facts: pr.get("_no_review", False)),
+        "tools": SimpleNamespace(no_review=lambda pr, facts: pr.get("_no_review", False)),
+        "parts": SimpleNamespace(wrong=lambda mine: mine.wrong_parts),
         "sets": SimpleNamespace(brings=lambda pr, prs: pr.get("_brings", []),
                                 at_work=lambda pr, prs, open_sessions, now: pr.get("_at_work", ""),
                                 left_alone=lambda pr, mine: pr.get("_left", False),
@@ -60,8 +61,8 @@ def text(rows, settings, world, build, monkeypatch):
 def saved(rows, build, world):
     """The PRs of a list as `yes` reads them, by name."""
     def read(*prs):
-        rows.save(build(*prs), None, world.now)
-        return {p["ref"]: p for r in rows.shown("here")["rows"] for p in r["prs"]}
+        rows.save(build(*prs))
+        return {p["ref"]: p for r in rows.shown() for p in r["prs"]}
     return read
 
 
@@ -79,9 +80,8 @@ def refs(found):
 
 @pytest.mark.parametrize("section, of_the_pr", [
     ("merge", {"_action": MERGE}),
-    ("merge", {"_action": Action("you", "green, no review required: merge", "merge_no_review")}),
     ("drafts", {"_action": DRAFT, "isDraft": True}),
-    ("you", {"_action": Action("you", "approved and green: apply, then merge", "before_merge")}),
+    ("you", {"_action": Action("you", "approved and green: apply, then merge")}),
     ("you", {"_action": Action("you", "read the failed plan: plan/app"), "isDraft": True}),
     ("fix", {"_action": RED}),
     ("waits", {"_action": RUNNING}),
@@ -179,7 +179,7 @@ def test_a_shared_row_says_once_what_all_its_prs_say(to_know, pr, settings):
     ("no checks", {"commits": {"nodes": [{"commit": {"statusCheckRollup": None}}]}}),
     ("no review", {"_no_review": True}),
     ('session "blue" is on it', {"_at_work": 'session "blue" is on it'}),
-    ('first read @mona: "rename it"', {"_action": MERGE._replace(note='first read @mona: "rename it"')}),
+    ('first read @mona: "rename it"', {"approval": ['@mona: "rename it"']}),
 ])
 def test_a_mark_says_what_to_know_before_the_yes(to_know, pr, mark, of_the_pr):
     assert to_know(pr(**of_the_pr)) == [mark]
@@ -216,10 +216,14 @@ def test_a_left_alone_row_says_how_far_its_pr_is(to_know, pr, say, action):
     assert to_know(pr(_left=True, _action=action, isDraft=action is DRAFT)) == [say]
 
 
-def test_what_an_approval_said_stands_there_once(to_know, pr):
-    said = 'first read @mona: "rename it"'
-    action = Action("you", f"approved and green: apply, then merge; {said}", "before_merge", said)
-    assert to_know(pr(_action=action)) == [f"approved and green: apply, then merge · {said}"]
+def test_what_an_approval_said_stands_there_before_the_pr_is_ready(to_know, pr):
+    assert to_know(pr(_action=RUNNING, approval=['@mona: "not before noon"', '@hubot: "nice"'])) == [
+        'still running: test · first read @mona: "not before noon"; @hubot: "nice"']
+
+
+@pytest.mark.parametrize("action", [RED, RUNNING])
+def test_a_draft_that_is_not_finished_is_called_one(to_know, pr, action):
+    assert to_know(pr(_action=action, isDraft=True)) == [f"{action.action} · a draft"]
 
 
 # The text
@@ -230,7 +234,7 @@ def test_the_list_as_the_user_reads_it(text, pr, settings):
     settings.facts["octocat/blog"] = {"deploys": {"": "the public blog"}}
     assert text(
         pr(7), pr(8, title="Yes | no", _brings=["hello#7"], _at_work="opened 1 minute ago"),
-        pr(4, "octocat/blog", title="A post about tests", added=140, deleted=0),
+        pr(4, "octocat/blog", title="A post about tests", additions=140, deletions=0),
         pr(5, "octocat/notes", session="s", _action=RED), pr(6, session="s", title="Say more", _action=RUNNING),
         pr(9, session="s", title="Say less", _action=RED, _at_work="opened 1 minute ago"),
         pr(2, _action=RED, pushed=LONG_AGO),
@@ -281,13 +285,11 @@ def test_a_list_without_prs_says_so(text):
 
 def test_the_saved_list_holds_what_yes_needs(rows, build, pr, world, settings):
     settings.facts["octocat/hello"] = {"deploys": {"": "the public blog"}}
-    number = rows.save(build(pr(8, _brings=["hello#7"], isDraft=True, _action=DRAFT)), "personal", world.now)
-    assert json.loads((world.state / f"lists/{number}.json").read_text()) == {
-        "list": 1, "at": world.now, "session": "here", "group": "personal", "rows": [
-            {"n": 1, "section": "drafts", "prs": [
-                {"url": "https://github.com/octocat/hello/pull/8", "ref": "hello#8", "sha": f"{8:040x}",
-                 "base": "main", "title": "Say hello", "deploys": ["the public blog"], "brings": ["hello#7"], "draft": True,
-                 "at_work": "", "no_review": False, "ok": False}]}]}
+    rows.save(build(pr(8, _brings=["hello#7"], isDraft=True, _action=DRAFT)))
+    assert rows.shown() == [{"n": 1, "section": "drafts", "prs": [
+        {"url": "https://github.com/octocat/hello/pull/8", "ref": "hello#8", "sha": f"{8:040x}", "base": "main",
+         "deploys": ["the public blog"], "brings": ["hello#7"], "draft": True, "approval": [], "at_work": "",
+         "no_review": False, "ok": False}]}]
 
 
 def test_a_merge_with_nothing_against_it_is_ok(saved, pr):
@@ -324,25 +326,27 @@ def test_a_mistake_in_the_settings_takes_out_the_repos_it_is_about(saved, pr, se
     assert saved(pr())["hello#7"]["ok"] is ok
 
 
+def test_a_mistake_in_your_own_words_or_a_part_is_named_and_holds_up_no_merge(saved, text, pr, settings):
+    settings.mistakes = (Mistake("words/all/chekc.md is read at no step", None, lands=True),)
+    settings.wrong_parts = [Mistake("parts/slack/part.toml is not there", None, lands=True)]
+    assert saved(pr())["hello#7"]["ok"]
+    assert text(pr()).startswith("Mistakes in your settings:\n- words/all/chekc.md is read at no step\n"
+                                 "- parts/slack/part.toml is not there\n\n")
+
+
 def test_a_session_gets_its_own_last_list(rows, build, pr, world, monkeypatch):
-    for session, number in (("here", 1), ("here", 2), ("there", 3)):
+    seen = {}
+    for session, number in (("here", 1), ("here", 2), ("there", 3), ("elsewhere", None), ("here", None)):
         monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", session)
-        rows.save(build(pr(number)), None, world.now)
-    assert (rows.shown("here")["list"], rows.shown("there")["list"], rows.shown("elsewhere")) == (2, 3, None)
+        if number:
+            rows.save(build(pr(number)))
+        seen[session] = rows.shown() and rows.shown()[0]["prs"][0]["ref"]
+    assert seen == {"here": "hello#2", "there": "hello#3", "elsewhere": None}
 
 
-def test_no_list_was_ever_shown(rows):
-    assert rows.shown("here") is None
-
-
-def test_the_newest_50_lists_are_kept(rows, world):
-    numbers = [rows.save([], None, world.now) for _ in range(52)]
-    assert numbers == list(range(1, 53))
-    assert sorted(int(p.stem) for p in (world.state / "lists").iterdir()) == list(range(3, 53))
-
-
-def test_a_number_another_session_took_meanwhile_is_not_overwritten(rows, world, monkeypatch):
-    rows.save([], None, world.now)
-    monkeypatch.setattr(rows, "numbers", lambda: [])
-    assert rows.save([], "personal", world.now) == 2
-    assert json.loads((world.state / "lists/1.json").read_text())["group"] is None
+def test_the_newest_50_lists_are_kept(rows, world, monkeypatch):
+    for number in range(52):
+        monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", str(number))
+        rows.save([])
+        os.utime(rows.place(), (number, number))
+    assert {int(p.stem) for p in (world.state / "lists").iterdir()} == set(range(2, 52))

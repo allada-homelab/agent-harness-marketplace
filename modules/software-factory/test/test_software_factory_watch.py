@@ -200,6 +200,18 @@ def test_a_row_has_what_the_sidebar_and_the_readers_need(desk):
     assert (desk.row("hello#8")["step"], desk.row("hello#8")["approved"]) == ("draft", False)
 
 
+def test_a_stacked_one_waits_for_the_one_below_it(desk):
+    """hello#9 stands on #8, and that on #7, which still runs."""
+    desk.open = [desk.pr(7, **RUNS), desk.pr(8, onto="hello#7"), desk.pr(9, onto="hello#8")]
+    desk.look()
+    assert [(row["who"], row["step"], row["action"]) for row in (desk.row("hello#8"), desk.row("hello#9"))] == [
+        ("others", "", "ready, but it lands after hello#7"), ("others", "", "ready, but it lands after hello#8")]
+    desk.open[0] = desk.pr(7)
+    desk.look()
+    assert {name: desk.row(name)["step"] for name in ("hello#7", "hello#8", "hello#9")} == dict.fromkeys(
+        ("hello#7", "hello#8", "hello#9"), "merge")
+
+
 def test_the_links_to_the_threads_are_left_out(desk):
     """They change with every reply, and it is still the same step."""
     desk.look()

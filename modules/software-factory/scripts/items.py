@@ -1,4 +1,4 @@
-"""The user's items, as the readers of their parts list them (contract.md, section 2), and what follows from them: what
+"""The user's items, as the readers of their parts list them (parts/README.md), and what follows from them: what
 to propose for "next up", and when to ask the user to groom.
 
 `write` saves in items.json what a round of reads gave:
@@ -45,7 +45,8 @@ PROMPT_EVERY = 20 * 3600  # at most one such question per working day
 PROMPT_SHOWN = 24 * 3600  # how long its row stays unless dismissed
 OVER = ("landed", "done", "dropped")   # the states of an item that holds up nobody
 # What there is before the first read.
-BEFORE = {"tickets": {}, "groomed": [], "done": [], "lull_since": None, "groom_prompt": None}
+BEFORE = {"tickets": {}, "pool": [], "suggested": [], "unclear": [], "groomed": [], "done": [], "lull_since": None,
+          "groom_prompt": None}
 
 
 def iso(t):
@@ -68,7 +69,9 @@ def load(now):
         return None
     parts = store.load(store.READS()).get("parts", {})
     old = {name for name, part in parts.items() if now - (part.get("read") or 0) > STALE}
-    return {**state, "tickets": {key: t for key, t in state["tickets"].items() if t["part"] not in old}}
+    tickets = {key: t for key, t in state["tickets"].items() if t["part"] not in old}
+    return {**state, "tickets": tickets,
+            **{name: [key for key in state[name] if key in tickets] for name in ("pool", "suggested", "unclear")}}
 
 
 def known(state=None):

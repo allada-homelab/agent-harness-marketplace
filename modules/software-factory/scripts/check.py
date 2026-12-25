@@ -2,10 +2,11 @@
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
+from pathlib import Path
 
-import cli
 import facts
 import my_prs
 import parts
@@ -23,6 +24,8 @@ def run(*cmd):
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
     except subprocess.TimeoutExpired:
         return 1, "", f"{cmd[0]} timed out after 60 seconds"
+    except OSError as e:
+        return 1, "", f"{cmd[0]} does not start: {e.strerror}"
     return p.returncode, p.stdout, " ".join(p.stderr.split())
 
 
@@ -34,7 +37,10 @@ def sign_in(names):
     """Your login, and for each owner what GitHub shows you of it and what it said against it. Raises ship.Fail."""
     gh = os.environ.get("SOFTWARE_FACTORY_GH", "gh")
     if not shutil.which(gh):
-        raise ship.Fail(cli.GONE)
+        raise ship.Fail(ship.GONE)
+    version = re.search(r"(\d+)\.(\d+)", run(gh, "--version")[1])
+    if version and tuple(map(int, version.groups())) < ship.GH:
+        raise ship.Fail(ship.TOO_OLD)
     asks = " ".join(f"owner{i}:repositoryOwner(login:{json.dumps(name)}){{{OWNER}}}" for i, name in enumerate(names))
     # The exit code is not read: gh also ends with 1 when GitHub refuses one owner and answers the rest.
     _, out, complaint = run(gh, "api", "graphql", "-f", f"query=query{{viewer{{login}} {asks}}}")
@@ -51,8 +57,12 @@ def sign_in(names):
 def pr_flow():
     if not shutil.which("pr-flow"):
         return False, f"pr-flow is not installed: {LANDING}"
-    code, _, complaint = run("pr-flow", "--help")
-    return (True, "pr-flow is there") if code == 0 else (False, f'pr-flow does not run, "{complaint}": {LANDING}')
+    code, options, complaint = run("pr-flow", "watch", "--help")
+    if code:
+        return False, f'pr-flow does not run, "{complaint}": {LANDING}'
+    if "--into" not in options:
+        return False, "pr-flow is too old, 0.7.0 or newer is needed: update that plugin"
+    return True, "pr-flow is there"
 
 
 def files(mine):
@@ -67,6 +77,20 @@ def files(mine):
     for mistake in (*mine.mistakes, *facts.mistakes(mine), *parts.wrong(mine)):
         found.append((False, f"{mistake.text}. `/software-factory:settings` helps to mend it"))
     return found
+
+
+def rule():
+    """Whether the user's yes is enough for Claude Code too. Both are fine, so this line is never a `!`."""
+    file = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "settings.json"
+    try:
+        allowed = any(re.fullmatch(r"Bash\(software-factory( land)?[ :]?\*\)", line)
+                      for line in json.loads(file.read_text())["permissions"]["allow"])
+    except (OSError, ValueError, KeyError, TypeError):
+        allowed = False
+    if allowed:
+        return True, f"Claude Code lands what you said yes to without a question of its own: {file} allows it"
+    return True, ("Claude Code asks you, or judges by itself, before it lands what you said yes to. If your yes is to "
+                  f'be enough, add "Bash(software-factory land *)" to permissions.allow in {file}')
 
 
 def count(mine, where, group=None):
@@ -109,5 +133,5 @@ def report():
         gh, yours = (True, f"gh is signed in to GitHub as {login}"), groups(mine, login, seen)
     except ship.Fail as e:
         gh, yours = (False, str(e)), []
-    found = [(True, f"Python {platform.python_version()}"), gh, pr_flow(), *files(mine), *yours]
+    found = [(True, f"Python {platform.python_version()}"), gh, pr_flow(), rule(), *files(mine), *yours]
     return "\n".join(("ok  " if fine else "!   ") + said for fine, said in found), all(fine for fine, _ in found)

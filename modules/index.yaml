@@ -608,7 +608,7 @@ modules:
     command: true
     summary: Tunes up an installed plugin or skill, again and again.
 - name: pr-flow
-  version: 0.6.0
+  version: 0.7.0
   kinds:
   - skills
   - dsh-plugin
@@ -730,7 +730,7 @@ modules:
     command, or a polling loop without a limit) and name the better way to wait.
   skills: []
 - name: software-factory
-  version: 0.1.0
+  version: 0.2.0
   kinds:
   - skills
   - dsh-plugin
@@ -757,8 +757,15 @@ modules:
     command: true
     summary: Adds, changes, removes, explains and undoes any setting of the software factory from a plain
       sentence, such as "stop showing the bot's PRs", "merging the blog repo deploys it", "at work nothing
-      merges without the ownership label", "what have I set for hello?", "undo that" or "set this up for
-      me".
+      merges without the ownership label", "docs may merge without asking me", "what have I set for hello?",
+      "undo that" or "set this up for me".
+  - name: software-factory
+    path: modules/software-factory/skills/software-factory/SKILL.md
+    harness:
+    - claude
+    tags: []
+    command: true
+    summary: Keeps the user's tickets moving until each one needs them.
 - name: ste-writing
   version: 0.1.1
   kinds:

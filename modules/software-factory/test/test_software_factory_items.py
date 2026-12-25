@@ -210,6 +210,16 @@ def test_tags_go_by_a_fresh_read_only_names_by_any(factory, world):
     assert sorted(factory.items.known()) == ["DOC-1", "EX-1", "EX-2"]
 
 
+def test_an_item_of_a_part_that_was_not_read_for_long_is_not_proposed(factory, world):
+    late = world.now + 2 * HOUR + 1
+    factory.write({"linear": {"items": [item("EX-21", pri=1)], "whole": True},
+                   "ticket-files": {"items": [item("DOC-1", pri=2)], "whole": True}}, at=late)
+    factory.store.save(factory.store.READS(), {"parts": {"linear": {"read": world.now}, "ticket-files": {"read": late}}})
+    state = factory.items.load(late)
+    assert (state["pool"], state["suggested"]) == (["DOC-1"], ["DOC-1"])
+    assert "EX-21" not in " ".join(factory.items.asks(state, late))
+
+
 def test_before_the_first_read_there_is_nothing(factory, world):
     assert factory.items.read() is None and factory.items.load(world.now) is None and factory.items.known() == {}
 

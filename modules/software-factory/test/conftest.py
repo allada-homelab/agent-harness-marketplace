@@ -82,14 +82,15 @@ NODE = {   # what GitHub's GraphQL gives for a pull request that is green and ne
     "headRefName": "feat/hello", "baseRefName": "main", "headRefOid": "a7" * 20, "body": "", "createdAt": "2026-12-24T10:00:00Z",
     "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "reviewDecision": None, "additions": 12, "deletions": 3,
     "author": {"login": "octocat"},
-    "baseRepository": {"nameWithOwner": "octocat/hello", "defaultBranchRef": {"name": "main"}, "marker": None},
+    "baseRepository": {"nameWithOwner": "octocat/hello", "viewerPermission": "ADMIN", "defaultBranchRef": {"name": "main"},
+                       "marker": None},
     "labels": {"nodes": []}, "reviews": {"nodes": []}, "comments": {"nodes": []},
-    "reviewThreads": {"pageInfo": {"hasNextPage": False}, "nodes": []}, "timelineItems": {"nodes": []},
+    "reviewThreads": {"pageInfo": {"hasNextPage": False}, "nodes": []},
     "files": {"totalCount": 1, "nodes": [{"path": "hello.py", "additions": 12, "deletions": 3}]},
     "commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"pageInfo": {"hasNextPage": False}, "nodes": [
         {"__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS",
          "startedAt": "2026-12-24T10:01:00Z", "detailsUrl": "", "checkSuite": {"workflowRun": None}}]}}}}]},
-    "history": {"nodes": [{"commit": {"oid": "a7" * 20, "committedDate": "2026-12-24T10:00:00Z", "messageHeadline": "Say hello",
+    "history": {"totalCount": 1, "nodes": [{"commit": {"oid": "a7" * 20, "committedDate": "2026-12-24T10:00:00Z", "messageHeadline": "Say hello",
                                       "author": {"name": "Octo Cat"}, "parents": {"totalCount": 1}}}]},
     "first": {"nodes": [{"commit": {"author": {"name": "Octo Cat"}}}]},
 }
@@ -116,8 +117,8 @@ def pr(node):
         raw = {k: v for k, v in over.items() if k in NODE and k not in ("labels", "reviews", "comments")}
         p = node(number, repo, **raw)
         p.update(repo=repo, ref=f"{repo.split('/')[1]}#{number}", default="main", marker=None, labels=set(), paths=["hello.py"],
-                 added=12, deleted=3, big=False, shas=[p["headRefOid"]], first_author="Octo Cat", last_author="Octo Cat",
-                 pushed="2026-12-24T10:00:00Z", session=None, onto=None, reviews=[], comments=[])
+                 big=False, shas=[p["headRefOid"]], first_author="Octo Cat", last_author="Octo Cat",
+                 pushed="2026-12-24T10:00:00Z", session=None, onto=None, reviews=[], comments=[], approval=[])
         p.update({k: v for k, v in over.items() if k not in raw})
         return p
     return make

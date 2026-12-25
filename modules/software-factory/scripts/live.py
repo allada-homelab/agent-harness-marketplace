@@ -1,6 +1,6 @@
 """Whether the user's merged pull requests (PRs) run yet. Merged is not live: a deploy may start hours later, or fail.
 
-Only a live check knows what runs: the program of the part that `live` names for a repo (contract.md, section 4). It
+Only a live check knows what runs: the program of the part that `live` names for a repo (parts/README.md). It
 gives each PR a state: `waiting`, `failed` (so did the last deploy that carried it), `live`, `none` (nothing to deploy)
 or `unknown` (it deploys, but the check can't see all of it run).
 

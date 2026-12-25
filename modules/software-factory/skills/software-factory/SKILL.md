@@ -125,14 +125,15 @@ Make the `notify_when_idle` call of `start` for each one that is working.
 |---|---|
 | a changed PR | find its stage above and take its next step now |
 | `worker <key> returned`, an idle notice, an agent that finished | [a hand-back](#who-does-the-work) |
-| `worker <key> stopped` or `failed` | the computer or the session ended: `software-factory tell` it to go on |
+| `worker <key> stopped` or `failed` | the computer, the session or a usage limit ended it: `software-factory tell` it to go on |
 | `worker <key> waits` | a dialog that only the user can answer: an ask with its `claude attach <id>`; never answer it another way |
 | `workers failing:` | run `software-factory workers` and tell the user what it says |
 | `timer due:` | a line of their Timers: act on it. A pause that ended: ask them to resume, extend or clear it |
 | `reads failing:` | a tracker or chat was not read for 30 minutes: tell them, with the error |
+| `left out, because` | a part gave an item or a message in a form that can't be used: tell them which, once |
 | an approval, a reply or a push that the chat or GitHub shows | `ask`, or `review-others` when the PR is not theirs |
 | a comment on an item that waits on the user | from them it is the answer: `read` the thread and act on it. From anyone else, give it to them with the ask |
-| a deploy: live, failed or went back | `live` |
+| a deploy: live, failed, went back, or waits no longer | `live` |
 | `Suggest`, `Unclear`, `Groom prompt` | an offer: a line in your reply. A suggested item joins the Focus order only on their yes; with candidates, ask which is next, never guess |
 | `start build:`, `start groom:` | a free place under their targets: `start` a builder, or a groom as `pick` says, within the limit of tasks |
 | `stalled:` | a step of yours that nobody has been on for 15 minutes. Allowed above: claim it and `start` a worker. Else it is the user's ask |
@@ -243,7 +244,8 @@ which folds them into one row. Until then take no step on them; after it, ask wh
 For no arguments, or a question about all their work: refresh, run `software-factory board` and show it as it is. Then
 say what they can name: an item whose turn is yours, one not started, a green draft to finish, a PR without an item.
 When they say which item a PR belongs to, put the line that ties them into its text, as `open` says. To plan the next
-round (a cycle, a sprint), first read the projects its items belong to: their dates, and what waits in their backlog.
+round (a cycle, a sprint), run `software-factory words read --repo <owner/repo>` first, then read the projects its items
+belong to: their dates, and what waits in their backlog.
 
 "Refresh the software-factory board", which the sidebar can put into the prompt, means now: in one message refresh,
 start a new watcher (it replaces the old one) and run `software-factory reviews refresh`. Act on what they print, or say

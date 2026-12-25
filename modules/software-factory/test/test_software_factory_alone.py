@@ -100,10 +100,8 @@ def test_what_you_leave_alone_waits(factory):
 
 
 def test_an_approval_that_says_more_than_yes_waits_for_you_to_read_it(factory):
-    said = {"author": {"__typename": "User", "login": "mona"}, "state": "APPROVED", "body": "Fine, but rename it first",
-            "submittedAt": "2026-12-24T11:00:00Z", "commit": {"oid": f"{7:040x}"}}
     assert factory("land", ALL, reviewDecision="APPROVED")
-    assert factory("land", ALL, reviewDecision="APPROVED", reviews=[said]) == ""
+    assert factory("land", ALL, reviewDecision="APPROVED", approval=['@mona: "Fine, but rename it first"']) == ""
 
 
 @pytest.mark.parametrize("path", [

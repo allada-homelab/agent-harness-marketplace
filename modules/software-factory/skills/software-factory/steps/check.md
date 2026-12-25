@@ -42,7 +42,7 @@ way, never through a question dialog.
 1. The state: pushed (with its commit), question, or blocked; and the step it stopped at.
 2. The PR's link, and the worktree's folder.
 3. Each command you ran, with its exit code.
-4. Each line above that begins with a box: done, or skipped and why.
+4. Each numbered line above: done, or skipped and why.
 5. The question, if there is one.
 6. What was not done, and where a text you followed said something else than another one.
 7. Gaps: each thing that goes wrong for a user in code outside this change, or `none`. For each: what somebody does and

@@ -3,7 +3,7 @@
   software-factory reviews refresh            look at each of them again; the watcher does it each time it looks
   software-factory reviews announced <url>    the user's approval of this one was said where people had asked for it
 
-The parts say which PRs somebody asked about (`reviews`, contract.md, section 2), and reads.py hands them to `ingest`.
+The parts say which PRs somebody asked about (`reviews`, parts/README.md), and reads.py hands them to `ingest`.
 Everything else comes from GitHub, which this only reads. A PR is not on the list when it is merged or closed, is the
 user's own, or is claimed: a person who is not its author has reviewed it or commented on it. Bots claim nothing, nor do
 the accounts under `no_reply`. Where the step `review-others` is off, there is no list.

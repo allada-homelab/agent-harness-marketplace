@@ -126,7 +126,8 @@ def draft(load, world, node, monkeypatch, capsys):
         pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["nodes"] = checks
         world.answers({"url": URL, "comments": it.comments}, "pr view")
         world.answers(git("diff", "origin/main...HEAD") + "\n", "pr diff")
-        world.answers({"workflow_runs": [{"id": n, "name": "ci", "status": state} for n, state in it.newest]},
+        world.answers({"workflow_runs": [{"id": n, "name": "ci", "status": state,
+                                            "conclusion": "success" if state == "completed" else None} for n, state in it.newest]},
                       "actions/runs?head_sha=")
         world.answers([{"data": {"search": {"pageInfo": {"hasNextPage": False}, "nodes": [pr]}}}], "search(")
         capsys.readouterr()
