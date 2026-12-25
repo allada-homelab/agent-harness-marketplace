@@ -14,7 +14,7 @@ NOW = 1798127000   # as in conftest.py
 MIN, HOUR, DAY = 60, 3600, 86400
 PARTS = ("ready", "focus", "yours", "stalled", "agents", "waiting", "next")
 TABLES = """CREATE TABLE sessions (id TEXT PRIMARY KEY, name TEXT, pid INTEGER, last_seen REAL, ended_at REAL,
-branch TEXT, doing TEXT);
+branch TEXT, doing TEXT, repo TEXT);
 CREATE TABLE leases (resource TEXT PRIMARY KEY, holder TEXT, holder_name TEXT, purpose TEXT, since REAL,
 expires REAL);"""
 
@@ -54,8 +54,8 @@ def lease(name, purpose, holder="live", since=10 * MIN, left=10 * MIN):
 class Board:
     """The files of one board. Each method writes one of them; calling it gives what the sidebar prints."""
 
-    def __init__(self, load, world, monkeypatch):
-        self.world, self.sidebar, self.store = world, load("sidebar"), load("store")
+    def __init__(self, load, world, clone, monkeypatch):
+        self.world, self.sidebar, self.store, self.hello = world, load("sidebar"), load("store"), clone("octocat/hello")
         world.state.mkdir()
         monkeypatch.setenv("SWITCHBOARD_HOME", str(world.tmp))
         self.settings()
@@ -71,13 +71,15 @@ class Board:
                 f'contract = 1\nabout = "invented"\n[read]\nrun = ["true"]\ngives = {gives}\nkey = "EX-[0-9]+"\n')
 
     def people(self, claims=(), sessions=()):
+        """A session is in a clone of octocat/hello, unless its row ends with another folder."""
         file = self.world.tmp / "switchboard.db"
         file.unlink(missing_ok=True)
         with closing(sqlite3.connect(file)) as db:
             db.executescript(TABLES)
             here = [("live", "hello-1", os.getpid(), NOW, None, "main", ""),
                     ("gone", "hello-2", None, NOW, NOW - MIN, "feat/2", "")]
-            db.executemany("INSERT INTO sessions VALUES (?,?,?,?,?,?,?)", [*here, *sessions])
+            db.executemany("INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?)",
+                           [(*one, self.hello)[:8] for one in (*here, *sessions)])
             db.executemany("INSERT INTO leases VALUES (?,?,?,?,?,?)", claims)
             db.commit()
 
@@ -110,10 +112,10 @@ class Board:
 
 
 @pytest.fixture
-def board(load, world, monkeypatch):
+def board(load, world, clone, monkeypatch):
     monkeypatch.setenv("TZ", "UTC")
     time.tzset()
-    yield Board(load, world, monkeypatch)
+    yield Board(load, world, clone, monkeypatch)
     monkeypatch.undo()
     time.tzset()
 
@@ -1224,6 +1226,47 @@ def test_an_item_whose_ask_waits_on_its_line_does_not_start(places):
     assert keys(out["start"]["groom"]) == ["EX-15", "EX-3"]
 
 
+@pytest.mark.parametrize("line, said", [
+    ("## Waiting on you\n\n- EX-1 EX-11: one change or two?", "your turn: one change or two?"),
+    ("## Waiting on others\n\n- EX-1 EX-11: mona picks the limit", "waiting on mona picks the limit")])
+def test_no_item_that_a_waiting_line_is_about_starts(places, line, said):
+    places.people()
+    places.user(f"{TARGETS}\n{line}\n")
+    out = places()
+    assert get(out["next"], "EX-11")["what"] == said and out["start"]["build"] == []
+
+
+def test_an_item_after_a_name_that_no_tracker_knows_waits_too(places):
+    places.people()
+    places.user(f"{TARGETS}\n## Waiting on you\n\n- EX-77 + EX-1 EX-78 EX-11: which limit?\n")
+    out = places()
+    assert of(out["focus"][0], "key", "what") == ("EX-1 EX-11", "EX-77 EX-78: which limit?")
+    assert out["start"]["build"] == []
+
+
+def test_no_item_of_an_ask_past_the_third_starts(places):
+    places.people()
+    places.user("Target build agents: 3\n\n## Focus order\n\n- EX-3 a\n- EX-13 b\n- EX-15 c\n- EX-1 d\n- EX-11 e\n\n"
+                "## Waiting on you\n\n- EX-3: a\n- EX-13: b\n- EX-15: c\n- EX-1 EX-11: which limit?\n")
+    out = places()
+    assert keys(out["later"]) == ["EX-1 EX-11"] and out["start"]["build"] == []
+    assert get(out["next"], "EX-11")["what"] == "your turn: which limit?"
+
+
+def test_the_items_of_one_line_of_the_order_start_together_or_not_at_all(places):
+    places.people([lease("ticket:EX-16", "factory: 2 pick")])
+    places.user("Target build agents: 3\n\n## Focus order\n\n- EX-11 EX-16 pair\n")
+    out = places()
+    assert get(out["next"], "EX-11")["what"] == "waiting on your pick" and out["start"]["build"] == []
+
+
+def test_an_item_whose_pr_is_paused_gets_no_second_worker(places):
+    places.prs(hello_7=pr(7, "EX-11", RED, HOUR))
+    places.pauses(**{"hello#7": (DAY, "")})
+    out = places()
+    assert get(out["next"], "EX-11")["what"] == "hello#7 is paused" and out["start"]["build"] == []
+
+
 def test_an_item_that_has_a_pr_does_not_start(places):
     places.people()
     drafts = {f"hello_{n}": pr(n, f"EX-{n}", DRAFT) for n in (1, 11, 12)}
@@ -1334,6 +1377,21 @@ def test_what_a_session_says_puts_it_on_the_item_or_pr_it_names(wide):
     assert not any(name in json.dumps(out) for name in ("hello-qt", "hello-en", "EX-62 watch"))
 
 
+@pytest.mark.parametrize("say, part", [(MERGE, "ready"), (DRAFT, "focus"), (REVIEW, "agents")])
+def test_what_waits_for_the_user_stays_theirs_while_a_session_has_the_branch_open(board, say, part):
+    """The terminal may be idle for days."""
+    board.prs(hello_7=pr(7, "", say))
+    board.people(sessions=[("idle", "hello-3", os.getpid(), NOW - 7 * DAY, None, "feat/7", "")])
+    assert where(board(), "hello#7") == [part]
+
+
+@pytest.mark.parametrize("doing", ["", "tidying"])
+def test_a_session_in_another_repo_is_not_on_a_branch_of_that_name(board, clone, doing):
+    board.prs(hello_7=pr(7, "", REVIEW, branch="dev"))
+    board.people(sessions=[("else", "notes-1", os.getpid(), NOW, None, "dev", doing, clone("octocat/notes"))])
+    assert where(board(), "hello#7") == ["waiting"]
+
+
 # ---- names and their links
 
 def test_links_lead_to_each_item_and_pr_that_a_row_names(board):
@@ -1371,6 +1429,15 @@ def test_links_lead_to_each_item_and_pr_that_a_row_names(board):
     # A repo that only the settings name gives app#12 its address.
     board.settings(more='[groups]\nmine = ["example/app", "example/lib-*"]')
     assert board()["links"]["app#12"] == "https://github.com/example/app/pull/12"
+
+
+def test_a_line_of_the_settings_that_cannot_be_read_costs_no_link(board):
+    board.items(EX_1=item())
+    board.user("## Focus order\n\n- EX-1 after app#12\n")
+    board.settings(more='[groups]\nmine = ["example/app"]\n[repo."octocat/hello"]\nreview = "huge"')
+    out = board()
+    assert keys(out["focus"]) == ["settings"]
+    assert out["links"] == {"app#12": "https://github.com/example/app/pull/12"}
 
 
 def test_two_repos_of_one_name_keep_their_owners_apart(board):

@@ -25,7 +25,6 @@ import argparse
 import json
 import re
 import time
-from concurrent.futures import ThreadPoolExecutor
 
 import facts
 import items
@@ -63,14 +62,7 @@ def merge(changes, **stamps):
 
 def read(urls):
     """{url: that PR as it is now, or None when it can't be read}."""
-    try:
-        return my_prs.ask_for(urls, FIELDS)
-    except ship.Fail:
-        if len(urls) == 1:
-            return {urls[0]: None}
-    # One that the user may not see can fail the question about all of them.
-    with ThreadPoolExecutor() as pool:
-        return {url: pr for one in pool.map(read, ([url] for url in urls)) for url, pr in one.items()}
+    return {**dict.fromkeys(urls), **my_prs.ask_each(urls, FIELDS)}
 
 
 def look(tracked, checked, now):
@@ -141,16 +133,18 @@ def ingest(reviews, now):
 
 def refresh(now):
     q = load()
-    merge(look(q["prs"], q["checked"], now), checked=now)
+    found, meanwhile = look(q["prs"], q["checked"], now), load()["prs"]
+    # An entry that somebody changed while GitHub was asked, such as by `announced`, stays as they left it.
+    merge({url: entry for url, entry in found.items() if meanwhile.get(url) == q["prs"][url]}, checked=now)
 
 
 def approvals():
-    """A line for each approval of the user that has not been said where people had asked for it."""
+    """{address: line} for each approval of the user that has not been said where people had asked for it."""
     setup = settings.load()
-    return [f"approved by the user: {name} {e['title']} ({e['author']}) {url}, open threads of theirs: "
-            f"{e['approved']['comments']}, about: {json.dumps(e['about'])}. Do the step `ask`, then run "
-            f"`software-factory reviews announced {url}`"
-            for url, name, e in _named() if "approved" in e and "ask" not in setup.off(names.PULL.match(url)[1])]
+    return {url: f"approved by the user: {name} {e['title']} ({e['author']}) {url}, open threads of theirs: "
+                 f"{e['approved']['comments']}, about: {json.dumps(e['about'])}. Do the step `ask`, then run "
+                 f"`software-factory reviews announced {url}`"
+            for url, name, e in _named() if "approved" in e and "ask" not in setup.off(names.PULL.match(url)[1])}
 
 
 def rereviews():

@@ -61,17 +61,18 @@ DRAFT = {"isDraft": True}                                             # you: a f
 @pytest.fixture
 def desk(load, world, pr, monkeypatch, capsys):
     """`look()`: the lines of one watcher, [] when it waits on; it is stopped after `wait` seconds. `open`: the user's
-    open pull requests, #7 with a thread to answer and #8 a finished draft. `gone`: what became of others. `says`: what
-    the other sources answer, an exception when they fail. `then`: {seconds of waiting: what happens then}."""
+    open pull requests, #7 with a thread to answer and #8 a finished draft. `gone`: what became of others; `refused`:
+    those about which GitHub gives no answer. `says`: what the other sources answer, an exception when they fail.
+    `then`: {seconds of waiting: what happens then}."""
     monkeypatch.setenv("TZ", "UTC")
     time.tzset()
     before = signal.getsignal(signal.SIGUSR1)
     scripts = SimpleNamespace(**{name: load(name) for name in (
         "watch", "my_prs", "store", "items", "reads", "review_queue", "live", "sidebar", "workers", "ship", "quiet")})
     s = scripts
-    d = SimpleNamespace(now=NOW, open=[pr(7, **ASKED), pr(8, **DRAFT)], gone={}, down=False, err="", then={}, waited=0,
-                        refreshed=[], awake=[], pr=pr, world=world, **vars(scripts),
-                        says={"reads": {}, "asks": {}, "live": {}, "rereviews": {}, "workers": {}, "approvals": [],
+    d = SimpleNamespace(now=NOW, open=[pr(7, **ASKED), pr(8, **DRAFT)], gone={}, refused=(), down=False, err="",
+                        then={}, waited=0, refreshed=[], awake=[], pr=pr, world=world, **vars(scripts),
+                        says={"reads": {}, "asks": {}, "live": {}, "rereviews": {}, "workers": {}, "approvals": {},
                               "stalled": [], "start": {}, "refresh": None})
 
     def answer(name):
@@ -97,7 +98,7 @@ def desk(load, world, pr, monkeypatch, capsys):
 
     def ask_for(urls, fields):
         """Only what it was asked for, as GitHub."""
-        if d.gone is None:
+        if {*urls} & {*d.refused}:
             raise s.ship.Fail("gh is not signed in")
         return {url: d.gone.get(url) and {name: value for name, value in d.gone[url].items() if name in fields}
                 for url in urls}
@@ -262,6 +263,17 @@ def test_what_needs_no_step_wakes_nobody(desk, old, new, wakes):
     assert len(desk.look()) == wakes
 
 
+@pytest.mark.parametrize("over", [RED, DRAFT])
+def test_what_comes_again_once_the_checks_have_run_is_told_again(desk, over):
+    """The fix did not help, or a finished draft was changed. That they ran wakes nobody."""
+    desk.open = [desk.pr(7, **over)]
+    desk.look()
+    desk.open = [desk.pr(7, **{**over, **RUNS})]
+    assert desk.look() == []
+    desk.open = [desk.pr(7, **over)]
+    assert len(desk.look()) == 1
+
+
 @pytest.mark.parametrize("must_run, over, begins", [
     ('["test"]', RUNS, "still running: "), ('["test"]', {"commits": checks("other")}, "has not run yet: "),
     ("[]", {"commits": checks()}, "pushed just now"),
@@ -354,7 +366,6 @@ def test_left_alone_is_only_told_when_it_is_over_and_hidden_never(desk):
     ({"state": "MERGED"}, "merged", ["EX-12"]),
     ({"state": "CLOSED"}, "closed", []),
     ({"state": "MERGED", "baseRefName": "feat/base"}, "merged into the branch feat/base, not into main", []),
-    ({"state": "OPEN"}, "is still open, but not on your list any more", []),
 ])
 def test_what_became_of_it_and_of_its_items(desk, over, says, over_items):
     """Its text may have changed since the last look. Only a merge into the default branch lands what it finishes."""
@@ -368,16 +379,54 @@ def test_what_became_of_it_and_of_its_items(desk, over, says, over_items):
     assert items["tickets"]["EX-14"]["blocked_by"] == ([] if over_items else ["EX-12"])
 
 
-@pytest.mark.parametrize("gone", [None, {}])
-def test_when_github_does_not_say_what_became_of_it(desk, gone):
-    """gh fails, or the repo is gone with it."""
+@pytest.fixture
+def missing(desk):
+    """hello#8, which finishes EX-12, is on the list no more; GitHub shows nothing of it."""
     desk.listed(EX_12={"title": "a"})
     desk.open[1] = desk.pr(8, body="Fixes EX-12")
     desk.look()
-    desk.gone = gone
     desk.open.pop()
-    assert desk.look() == [f"hello#8 is on the list of open PRs no more (EX-12): Say hello {HELLO}/8"]
-    assert desk.items.read()["done"] == []
+    return desk
+
+
+def test_one_that_github_shows_no_more_is_said_to_be_gone(missing):
+    assert missing.look() == [f"hello#8 is on the list of open PRs no more (EX-12): Say hello {HELLO}/8"]
+    assert missing.items.read()["done"] == []
+
+
+def test_when_github_gives_no_answer_the_next_look_asks_again(missing):
+    missing.refused = [f"{HELLO}/8"]
+    assert missing.look() == []
+    missing.refused, missing.gone = (), {f"{HELLO}/8": missing.pr(8, body="Fixes EX-12", state="MERGED")}
+    assert missing.look() == [f"hello#8 merged (EX-12): Say hello {HELLO}/8"]
+    assert missing.items.read()["done"] == ["EX-12"]
+
+
+def test_a_second_time_without_an_answer_it_is_said_to_be_gone(missing):
+    missing.refused = [f"{HELLO}/8"]
+    assert missing.look() == []
+    assert missing.look() == [f"hello#8 is on the list of open PRs no more (EX-12): Say hello {HELLO}/8"]
+    assert missing.look("--once") == ["nothing new (1 open PRs)"]
+
+
+def test_one_that_the_search_missed_once_is_not_told(missing):
+    missing.gone = {f"{HELLO}/8": missing.pr(8)}
+    assert missing.look("--once") == ["nothing new (1 open PRs)"]
+    missing.open.append(missing.pr(8, body="Fixes EX-12"))
+    assert missing.look("--once") == LOOK
+
+
+def test_one_that_is_open_and_off_the_list_twice_is_told_once(missing):
+    missing.gone = {f"{HELLO}/8": missing.pr(8, body="Fixes EX-12")}
+    assert missing.look("--once") == ["nothing new (1 open PRs)"]
+    assert missing.look() == [f"hello#8 is still open, but not on your list any more (EX-12): Say hello {HELLO}/8"]
+    assert missing.look("--once") == ["nothing new (1 open PRs)"]
+
+
+def test_one_without_an_answer_does_not_keep_the_others_from_being_told(missing):
+    missing.refused, missing.gone = [f"{HELLO}/8"], {f"{HELLO}/7": missing.pr(7, state="MERGED")}
+    missing.open.clear()
+    assert missing.look() == [f"hello#7 merged: Say hello {HELLO}/7"]
 
 
 def test_a_merge_frees_what_it_blocked_before_the_starts_are_read(desk, monkeypatch):
@@ -416,6 +465,17 @@ def test_a_pause_that_is_over_hushes_nothing_and_is_asked_about(desk):
     assert desk.look("--once") == LOOK
 
 
+def test_what_changed_during_a_pause_is_told_when_the_user_ends_it_early(desk):
+    """Other lines were told meanwhile, and a look that found nothing new."""
+    desk.look()
+    desk.open[0] = desk.pr(7, **RED)
+    desk.paused(hello_7=NOW + HOUR)
+    desk.says["live"] = {"x": "live: hello#6 a fix"}
+    assert [desk.look(), desk.look("--once")] == [["live: hello#6 a fix"], LOOK]
+    desk.paused()
+    assert desk.look() == [f"hello#7 Say hello: agent: answer 1 review comment -> agent: red: test {HELLO}/7"]
+
+
 def test_a_paused_one_that_merged_is_told(desk):
     desk.look()
     desk.paused(hello_8=NOW + HOUR)
@@ -433,6 +493,13 @@ def test_a_timer_is_told_once_when_its_time_has_come(desk):
     assert desk.look("--once") == LOOK
 
 
+def test_a_timer_that_passed_while_nobody_watched_is_told_however_late(desk):
+    desk.look()
+    desk.user("## Timers\n\n- 2026-12-19T09:00Z EX-12 look at the numbers\n- 2026-12-20 ring mona\n")
+    assert desk.look() == ["timer due: 2026-12-19T09:00Z EX-12 look at the numbers", "timer due: 2026-12-20 ring mona"]
+    assert desk.look("--once") == LOOK
+
+
 # --- the other sources
 
 def test_every_source_is_heard_once_and_in_this_order(desk):
@@ -444,12 +511,13 @@ def test_every_source_is_heard_once_and_in_this_order(desk):
         stalled=[{"key": "hello#7", "title": "Say hello", "what": "red: test", "url": f"{HELLO}/7"},
                  {"key": "EX-7", "title": "seven", "what": "building", "url": ""}],
         start={"build": [{"key": "EX-1", "title": "one"}], "groom": [{"key": "EX-3", "title": "three"}]},
-        live={"hello#6": "live: hello#6 a fix"}, rereviews={"x h2": "pushed since the user's review: notes#5"},
+        live={"hello#6": "live: hello#6 a fix"}, approvals={"x": "approved by the user: notes#4"},
+        rereviews={"x h2": "pushed since the user's review: notes#5"},
         workers={"EX-12 1": "worker EX-12 returned", "EX-8 1": ""})
     assert desk.look() == [
         "reply about hello#7, in slack: hubot", "Suggest: EX-4", "Unclear: EX-3, EX-5",
         f"stalled: hello#7 Say hello: red: test {HELLO}/7", "stalled: EX-7 seven: building",
-        "start build: EX-1 one", "start groom: EX-3 three", "live: hello#6 a fix",
+        "start build: EX-1 one", "start groom: EX-3 three", "live: hello#6 a fix", "approved by the user: notes#4",
         "pushed since the user's review: notes#5", "worker EX-12 returned"]
     assert desk.look("--once") == LOOK
     desk.says["rereviews"] = {"x h3": "pushed since the user's review: notes#5"}
@@ -466,15 +534,16 @@ def test_what_is_over_and_comes_again_is_told_again(desk):
         assert desk.look("--once") == LOOK
 
 
-def test_an_approval_is_told_at_every_look_until_it_was_passed_on(desk):
+def test_an_approval_is_told_once_to_each_session(desk, monkeypatch):
+    """Until it is passed on, which may wait for the user's yes."""
     desk.look()
-    desk.says["approvals"] = ["approved by the user: notes#5"]
-    assert [desk.look(), desk.look()] == [["approved by the user: notes#5"]] * 2
-    desk.says["approvals"] = []
-    assert desk.look("--once") == LOOK
+    desk.says["approvals"] = {"x": "approved by the user: notes#5"}
+    assert [desk.look(), desk.look("--once")] == [["approved by the user: notes#5"], LOOK]
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "another")
+    assert [desk.look(), desk.look("--once")] == [["approved by the user: notes#5"], LOOK]
 
 
-@pytest.mark.parametrize("name", ["reads", "asks", "stalled", "live", "rereviews"])
+@pytest.mark.parametrize("name", ["reads", "asks", "stalled", "live", "approvals", "rereviews"])
 def test_a_source_that_fails_stops_nothing_and_repeats_nothing(desk, name):
     said = {"stalled": [{"key": "hello#7", "title": "t", "what": "w", "url": ""}]}.get(name, {"x": "a line"})
     desk.says[name] = said
@@ -566,7 +635,7 @@ def night(desk):
 def test_at_night_only_what_cannot_wait_wakes(night):
     night.open[1] = night.pr(8)
     night.paused(**{"EX-9": at("2026-12-17T20:00")})
-    night.says.update(reads={"said a": "reply from hubot"}, approvals=["approved by the user: notes#5"])
+    night.says.update(reads={"said a": "reply from hubot"}, approvals={"x": "approved by the user: notes#5"})
     assert night.look(wait=900) == []
     assert (night.now, night.awake[-2:]) == (at("2026-12-17T23:15"), [at("2026-12-17T21:59"), at("2026-12-17T23:00")])
     assert night.refreshed == []
@@ -593,10 +662,34 @@ def test_at_night_only_what_cannot_wait_wakes(night):
     lines = night.look()
     assert lines[0] == "morning"
     assert [line.split(":")[0] for line in lines[1:]] == [
-        "hello#8 Say hello", "hello#9 opened (ready)", "timer due", "reply from hubot"]
+        "hello#8 Say hello", "hello#9 opened (ready)", "timer due", "reply from hubot", "approved by the user"]
     night.now = at("2026-12-18T08:20")
     assert night.look() == [], "once a day"
     assert night.awake[-1] == at("2026-12-18T08:20"), "nobody reads while it is quiet"
+
+
+def test_one_opened_at_night_wakes_once_its_checks_fail(night):
+    night.open.append(night.pr(9, **DRAFT, **RUNS))
+    assert night.look() == [], "held for the morning"
+    night.open[-1] = night.pr(9, **DRAFT, **RED)
+    assert night.look() == [f"hello#9 opened (draft): agent: red: test {HELLO}/9"]
+    assert night.look() == []
+
+
+def test_one_opened_and_merged_at_night_is_told_and_lands_its_item(night):
+    night.listed(EX_12={"title": "a"})
+    night.open.append(night.pr(9, body="Fixes EX-12"))
+    assert night.look() == [], "held for the morning"
+    night.gone = {f"{HELLO}/9": {**night.open.pop(), "state": "MERGED"}}
+    assert night.look() == [f"hello#9 merged (EX-12): Say hello {HELLO}/9"]
+    assert night.items.read()["done"] == ["EX-12"]
+
+
+def test_what_was_opened_at_night_is_not_gone_when_a_look_fails(night):
+    night.open.append(night.pr(9))
+    night.look()
+    night.down = True
+    assert night.look() == []
 
 
 def test_after_the_digest_a_prompt_brings_what_was_held_since(night):
@@ -616,12 +709,11 @@ def test_a_prompt_ends_the_quiet_wait_with_the_digest(night):
     """On a weekend, too."""
     night.now = at("2026-12-19T12:00")
     night.open[1] = night.pr(8)
-    night.says["approvals"] = ["approved by the user: notes#5"]
+    night.says["approvals"] = {"x": "approved by the user: notes#5"}
     night.then = {4 * MIN: night.typed}
     lines = night.look(wait=900)
     assert (lines[0], lines[1][:8], lines[2:]) == ("morning", "hello#8 ", ["approved by the user: notes#5"])
     assert night.now == at("2026-12-19T12:04")
-    night.says["approvals"] = []
     assert night.look() == []
 
 
@@ -782,6 +874,14 @@ def test_a_second_watcher_replaces_the_first(github, start):
                                                 "again)\n")
     assert first.returncode == 0
     assert lock.read_text() == f"{second.pid}\ntwo"
+
+
+def test_the_first_ends_at_once_also_while_github_is_slow(github, start):
+    github.gh.write_text(github.gh.read_text().replace("for a in", "import time; time.sleep(12)\nfor a in"))
+    first = start(CLAUDE_CODE_SESSION_ID="one")
+    until(github.asked)
+    start(CLAUDE_CODE_SESSION_ID="two")
+    assert first.communicate(timeout=8)[0].startswith("watch: replaced by a newer watcher")
 
 
 def test_a_watcher_whose_session_is_gone_ends(github, start):
