@@ -39,6 +39,7 @@ SETTLED = ("dropped", "refuted")
 OPEN = ("found", "confirmed", "approved", "later", "failed")
 SWEEPS = ("bugs", "features")   # a run that looks for one thing
 WINDOW = 30   # days of sessions a first run looks at
+COUNTS = "0.2.2"   # the version since which `evidence` counts as it does now: raise it when another thing counts as a use or a failure
 
 
 # Variables that the harness or the shell sets for everyone.
@@ -933,7 +934,7 @@ def begin(target, depth, since, only=None):
             print(f"  {d['target']}: {count['open']} open, {count['settled']} dropped or refuted: `plugin-tuneup status {d['target']}`")
     if last:
         print("\nLAST MEASURES. Count them the same way again:" + "".join(
-            f"\n  {k}: {m['value']}  ({m['how']})" for k, m in last["measures"].items()) if last["measures"] else "\nThe last run measured nothing.")
+            f"\n  {k}: {m['value']}  ({m['how']}){outdated(m)}" for k, m in last["measures"].items()) if last["measures"] else "\nThe last run measured nothing.")
 
 
 BUILT = "BUILT, NOT YET IN USE. Is its pull request merged and installed? Then `set` it shipped"
@@ -992,12 +993,18 @@ def set_status(target, ids, status, given):
             print(line(item))
 
 
+def outdated(measure):
+    """What to know about a measure that was taken while `evidence` counted another way, else nothing."""
+    return "" if measure.get("counts") == COUNTS else (
+        f"\n    taken before plugin-tuneup {COUNTS}: a count from `evidence` does not compare; count that time again, with `--since`")
+
+
 def measure(target, name, value, how):
     with ledger(target.key) as data:
         run = open_run(data)
         before = next((r["measures"][name] for r in reversed(data["runs"][:-1]) if name in r["measures"]), None)
-        run["measures"][name] = {"value": value, "how": how}
-    print(f"{name}: {value}" + (f", before: {before['value']}" if before else ", the first time"))
+        run["measures"][name] = {"value": value, "how": how, "counts": COUNTS}
+    print(f"{name}: {value}" + (f", before: {before['value']}{outdated(before)}" if before else ", the first time"))
     if before and before["how"] != how:
         print(f"counted another way than before, so not comparable: {before['how']}")
 

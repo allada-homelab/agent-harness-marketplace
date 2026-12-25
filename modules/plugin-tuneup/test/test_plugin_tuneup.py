@@ -568,6 +568,22 @@ def test_the_second_run_starts_from_the_first(machine):
     assert "not comparable" in machine("measure", "demo", "failures", 1, "--how", "per day")
 
 
+def test_a_measure_from_a_version_that_counted_another_way_is_marked(machine):
+    def later():   # a second run, with the measures of the first
+        machine("finish", "demo")
+        return machine("begin", "demo")
+    machine("begin", "demo")
+    machine("measure", "demo", "failures", 4, "--how", "per 100 uses")
+    assert "failures: 4  (per 100 uses)" in (out := later()) and "does not compare" not in out, out
+    machine("measure", "demo", "failures", 3, "--how", "per 100 uses")
+    path = machine.state / "demo/ledger.json"
+    data = json.loads(path.read_text())
+    del data["runs"][-1]["measures"]["failures"]["counts"]   # as 0.2.1 wrote it
+    path.write_text(json.dumps(data))
+    assert "failures: 3  (per 100 uses)\n    taken before plugin-tuneup" in (out := later()), out
+    assert "before: 3\n    taken before plugin-tuneup" in machine("measure", "demo", "failures", 1, "--how", "per 100 uses")
+
+
 def test_the_only_skill_of_a_plugin_has_the_ledger_of_the_plugin(machine):
     machine.write(machine.cache / "helper/2.0.0/skills/help/SKILL.md", "---\nname: help\ndescription: helps\n---\n\nHi.\n")
     machine("begin", "helper")
