@@ -1,0 +1,86 @@
+"""Three lines in the text of a pull request (PR) say what it still needs from its owner:
+
+  Asks: <question>          the user answers it before it lands
+  After: <PR>               it lands after that one; `After: <PR> live`: once that one runs
+  Then: <command or step>   somebody still has to do this after the merge
+
+Each is a line of its own, which may be a list item or bold. In a code block or a quote it is only text, and so is one
+that is ticked off: `- [x] Then: …`. Whoever wrote the text wrote the line, so it can hold a PR back or ask, never allow."""
+import re
+
+import names
+
+# What stands in front may be any marks but those of a quote or of code.
+LINE = re.compile(r"([^\w>`]*(?:\d+[.)][^\w>`]*)?)(Asks|After|Then|Before)[*_]*:[*_]*(.*)", re.I)
+FENCE = re.compile(r"\s*(?:(?:[-*+]|\d+[.)])\s+)*(`{3,}(?!.*`)|~{3,})")
+PR = re.compile(rf"{names.PULL.pattern}(?:[/?#][^\s,<>()\[\]]*)?|(?:([\w.-]+)/)?([\w.-]+)?#(\d+)", re.I)
+EMPTY = "see its text"
+
+
+def _found(body):
+    """(place in `parts`, match) of each such line, and `parts`: the text cut into its lines and what ends each."""
+    parts = re.split(r"(\r\n?|\n)", body)
+    outside, block, fence = [], [], ""
+    for i in range(0, len(parts), 2):
+        if fence:
+            block.append(i)
+            if re.fullmatch(rf"\s*{fence}[`~]*\s*", parts[i]):
+                block, fence = [], ""
+        elif m := FENCE.match(parts[i]):
+            fence = m[1]
+        else:
+            outside.append(i)
+    # When in doubt a line counts: a block that nobody closed hides nothing.
+    return [(i, m) for i in outside + block if (m := LINE.match(parts[i]))], parts
+
+
+def _text(m):
+    """What stands behind the word: one line, whatever is in it."""
+    text = "".join(c if c.isprintable() else " " for c in m[3]).strip()
+    return re.sub(r"^`([^`]+)`$", r"\1", text) or EMPTY
+
+
+def _prs(text, repo):
+    """The addresses of the PRs that a line `After:` in a PR of `repo` names, and the words beside them."""
+    owner, name = repo.split("/")
+    urls = [f"https://github.com/{m[1] or f'{m[3] or owner}/{m[4] or name}'}/pull/{m[2] or m[5]}"
+            for m in PR.finditer(text)]
+    return list(dict.fromkeys(urls)), set(re.findall(r"\w+", PR.sub(" ", text).lower()))
+
+
+def read(body, repo):
+    """What the text of a PR of `repo` says. `asks`: its questions. `after`: the PRs it lands after, each with its `url`,
+    the whole `line`, whether that one has to be `live`, and whether the line says `more`. `then`: its steps. `holds`: the
+    lines that hold it back, so that a new one can be told."""
+    said = [(m[2].capitalize(), _text(m)) for _, m in _found(body)[0]]
+    asks, after, holds = [], [], []
+    for word, text in said:
+        line = f"{word}: {text}"
+        prs, others = _prs(text, repo) if word == "After" else ([], set())
+        if prs:
+            after += [{"url": url, "line": line, "live": "live" in others, "more": bool(others - {"live", "and"})}
+                      for url in prs]
+        elif word == "Asks":
+            asks.append(text)
+        elif word == "After" and "Before" not in dict(said):   # with it the two compare
+            asks.append(line)   # no program can tell whether that has happened
+        else:
+            continue
+        holds.append(line)
+    return {"asks": asks, "after": after, "then": [text for word, text in said if word == "Then"], "holds": holds}
+
+
+def tick(body, step):
+    """The text with this step ticked off."""
+    found, parts = _found(body)
+    for i, m in found:
+        if m[2].lower() == "then" and _text(m) == step:
+            indent, bold = re.match(r"\s*", m[1])[0], re.search(r"[*_]*$", m[1])[0]
+            parts[i] = f"{indent}- [x] {bold}{parts[i][m.start(2):]}"
+    return "".join(parts)
+
+
+def code(step):
+    """A step as it is written: Markdown would hide a comment in it, or where a link leads."""
+    ticks = "`" * (max(map(len, re.findall("`+", step)), default=0) + 1)
+    return f"{ticks} {step} {ticks}" if ticks[1:] else f"`{step}`"

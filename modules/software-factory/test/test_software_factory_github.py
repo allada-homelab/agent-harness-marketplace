@@ -190,6 +190,32 @@ def test_a_pr_on_the_branch_of_another_one_names_it(search, node):
     assert [pr["onto"] for pr in prs] == [None, "hello#7", None]
 
 
+def test_the_lines_of_a_text_say_what_it_asks_and_what_is_owed_after_the_merge(search, node):
+    [pr] = search(node(body="Says hello.\n\nAsks: in French too?\nThen: `make seed`\n"))
+    assert (pr["asks"], pr["after"], pr["then"], pr["holds"]) == (
+        ["in French too?"], [], ["make seed"], ["Asks: in French too?"])
+
+
+def test_one_that_lands_after_others_knows_how_each_of_them_stands(search, world, node):
+    """Only those that are on the list no more are asked for."""
+    into = {"baseRefName": "main", "baseRepository": {"defaultBranchRef": {"name": "main"}}}
+    world.answers({"data": {
+        "p0": {"url": node(3)["url"], "state": "MERGED", **into}, "p1": {"url": node(4)["url"], "state": "CLOSED", **into},
+        "p2": {"url": node(5)["url"], "state": "MERGED", **into, "baseRefName": "next"}, "p3": None}}, "p0:resource")
+    ready, _ = search(node(7, body="After: #3, #4, #5, mona/app#6 and #8 live"), node(8))
+    assert [(one["ref"], one["state"], one["live"]) for one in ready["after"]] == [
+        ("hello#3", "MERGED", True), ("hello#4", "which was closed without a merge", True),
+        ("hello#5", "which went into the branch next, not into main", True),
+        ("app#6", "which GitHub does not show", True), ("hello#8", "OPEN", True)]
+    assert sum("p0:resource" in asked for asked in world.asked()) == 1
+
+
+def test_a_name_in_other_letters_is_the_same_pull_request(search, world, node):
+    seven, _ = search(node(7, body="After: Octocat/HELLO#8"), node(8))
+    assert [(one["ref"], one["url"]) for one in seven["after"]] == [("hello#8", node(8)["url"])]
+    assert not any("p0:resource" in asked for asked in world.asked())
+
+
 def test_a_fork_or_the_default_branch_is_nothing_to_stand_on(search, node):
     prs = search(node(5, headRefName="main", baseRefName="release"),
                  node(6, headRefName="next", isCrossRepository=True), node(7), node(8, baseRefName="next"))
@@ -379,6 +405,11 @@ OK = {"reviewDecision": "APPROVED"}
     (LABEL, {"isDraft": True, "labels": {"run-ci"}}, ("others", "has not run yet: build", "")),
     (LABEL, {}, ("others", "has not run yet: build", "")),
     ({}, {"isDraft": True, "mergeStateStatus": "DRAFT"}, ("you", "a finished draft", "draft")),
+    # What its text asks is yours to answer, once it is green and no draft any more.
+    ({}, {"body": "Asks: in French too?\nAsks: and Latin?"}, ("you", 'asks you: "in French too?" and "and Latin?"', "")),
+    ({}, {"body": "Asks: in French too?", **WAITS}, ("you", 'asks you: "in French too?"', "")),
+    ({}, {"body": "Asks: in French too?", "isDraft": True}, ("you", "a finished draft", "draft")),
+    ({}, {"body": "Asks: in French too?", "mergeable": "CONFLICTING"}, ("agent", "conflicts with main", "")),
     # Approvals.
     ({}, {"reviewDecision": "CHANGES_REQUESTED"}, ("agent", "a review asks for changes: make what is missing, then ask for a new look", "")),
     ({}, WAITS, ("others", "waits for a review", "")),

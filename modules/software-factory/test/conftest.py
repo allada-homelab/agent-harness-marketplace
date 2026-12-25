@@ -111,14 +111,15 @@ def node():
 
 
 @pytest.fixture
-def pr(node):
+def pr(node, load):
     """pr(8, repo="octocat/notes", session="session_01Example"): one pull request as `my_prs.search` returns it."""
     def make(number=7, repo="octocat/hello", **over):
         raw = {k: v for k, v in over.items() if k in NODE and k not in ("labels", "reviews", "comments")}
         p = node(number, repo, **raw)
         p.update(repo=repo, ref=f"{repo.split('/')[1]}#{number}", default="main", marker=None, labels=set(), paths=["hello.py"],
                  big=False, shas=[p["headRefOid"]], first_author="Octo Cat", last_author="Octo Cat",
-                 pushed="2026-12-24T10:00:00Z", session=None, onto=None, reviews=[], comments=[], approval=[])
+                 pushed="2026-12-24T10:00:00Z", session=None, onto=None, reviews=[], comments=[], approval=[],
+                 **load("lines").read(p["body"], repo))
         p.update({k: v for k, v in over.items() if k not in raw})
         return p
     return make

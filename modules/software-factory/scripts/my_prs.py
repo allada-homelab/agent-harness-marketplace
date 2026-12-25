@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import NamedTuple
 from urllib.parse import quote
 
+import lines
 import names
 import ship
 import tools
@@ -73,6 +74,7 @@ def add_plain_keys(pr):
     pr["marker"] = None if base["marker"] is None else base["marker"].get("text") or ""
     pr["labels"] = {label["name"] for label in pr["labels"]["nodes"]}
     pr["session"] = (SESSION.findall(pr["body"]) or [None])[-1]
+    pr |= lines.read(pr["body"], pr["repo"])
     pr["reviews"], pr["comments"] = pr["reviews"]["nodes"], pr["comments"]["nodes"]
     for said in (*pr["reviews"], *pr["comments"]):
         said["author"] = said["author"] or GHOST
@@ -108,6 +110,30 @@ def read_the_rest(pr):
         pr["listed"] = ship.listed_checks(pr)
 
 
+def standing(pr):
+    """How a PR stands for one that lands after it: OPEN, MERGED into the default branch, or in words what else it is."""
+    if not pr:
+        return "which GitHub does not show"
+    default = pr["baseRepository"]["defaultBranchRef"]["name"]
+    if pr["state"] == "MERGED" and pr["baseRefName"] != default:
+        return f"which went into the branch {pr['baseRefName']}, not into {default}"
+    return "which was closed without a merge" if pr["state"] == "CLOSED" else pr["state"]
+
+
+def add_after(prs):
+    """`ref` and `state` (`standing`) for each PR that a line `After:` names."""
+    after = [one for pr in prs for one in pr["after"]]
+    known = {pr["url"].lower(): pr for pr in prs}
+    if rest := list(dict.fromkeys(one["url"] for one in after if one["url"].lower() not in known)):
+        found = ask_for(rest, "url state baseRefName baseRepository{defaultBranchRef{name}}")
+        known |= {url.lower(): pr for url, pr in found.items()}
+    repos = {pr["repo"] for pr in prs}
+    for one in after:
+        pr = known[one["url"].lower()]
+        one["url"] = pr["url"] if pr else one["url"]
+        one["ref"], one["state"] = names.ref(one["url"], repos), standing(pr)
+
+
 def finish(prs):
     """The same PRs with all their plain keys, oldest first."""
     # GitHub works out whether a PR can merge only once somebody asks: the second time it knows.
@@ -127,6 +153,7 @@ def finish(prs):
                 if pr["state"] == "OPEN" and not pr.get("isCrossRepository")}
     for pr in prs:
         pr["onto"] = None if pr["baseRefName"] == pr["default"] else branches.get((pr["repo"], pr["baseRefName"]))
+    add_after(prs)
     return sorted(prs, key=lambda pr: pr["createdAt"])
 
 
@@ -175,6 +202,12 @@ def some_threads(urls):
     return f"{len(urls)} review thread{'s' if urls[1:] else ''}: {' '.join(f'[{n}]({url})' for n, url in enumerate(urls, 1))}"
 
 
+def asked(questions):
+    """What its text asks the user, as one sentence."""
+    quoted = [f'"{question}"' for question in questions]
+    return f"asks you: {' and '.join(quoted)}"
+
+
 def told(names):
     """`{what you are told: [the checks it is about]}` as one sentence."""
     return "; ".join(f"{say}: {', '.join(about)}" for say, about in names.items())
@@ -217,6 +250,8 @@ def next_action(pr, facts):
                              "look at its page")
     if pr["isDraft"]:
         return Action("you", "a finished draft", "draft")
+    if pr["asks"]:
+        return Action("you", asked(pr["asks"]))
     if pr["reviewDecision"] == "CHANGES_REQUESTED":
         # What they wrote is answered, or a line above had said so. GitHub waits for their next review.
         if people := ship.against(pr):
