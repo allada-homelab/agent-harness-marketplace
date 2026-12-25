@@ -67,12 +67,13 @@ def desk(load, world, pr, monkeypatch, capsys):
     time.tzset()
     before = signal.getsignal(signal.SIGUSR1)
     scripts = SimpleNamespace(**{name: load(name) for name in (
-        "watch", "my_prs", "store", "items", "reads", "review_queue", "live", "sidebar", "workers", "ship", "quiet")})
+        "watch", "my_prs", "store", "items", "reads", "review_queue", "live", "sidebar", "workers", "ship", "quiet",
+        "alone")})
     s = scripts
     d = SimpleNamespace(now=NOW, open=[pr(7, **ASKED), pr(8, **DRAFT)], gone={}, down=False, err="", then={}, waited=0,
                         refreshed=[], awake=[], pr=pr, world=world, **vars(scripts),
                         says={"reads": {}, "asks": {}, "live": {}, "rereviews": {}, "workers": {}, "approvals": [],
-                              "stalled": [], "start": {}, "refresh": None})
+                              "stalled": [], "start": {}, "refresh": None, "landings": {}})
 
     def answer(name):
         if isinstance(d.says[name], BaseException):
@@ -122,6 +123,7 @@ def desk(load, world, pr, monkeypatch, capsys):
             (s.review_queue, "approvals", lambda: answer("approvals")),
             (s.review_queue, "rereviews", lambda: answer("rereviews")), (s.workers, "due", lambda: answer("workers")),
             (s.sidebar, "current", lambda now: {"stalled": answer("stalled"), "start": answer("start")}),
+            (s.alone, "landings", lambda prs, mine, now: answer("landings")),
             (s.my_prs, "search", search), (s.my_prs, "ask_for", ask_for), (s.store, "save", save),
             (s.watch, "time", SimpleNamespace(time=lambda: d.now, sleep=sleep))):
         monkeypatch.setattr(module, name, stand_in)
@@ -210,6 +212,21 @@ def test_a_stacked_one_waits_for_the_one_below_it(desk):
     desk.look()
     assert {name: desk.row(name)["step"] for name in ("hello#7", "hello#8", "hello#9")} == dict.fromkeys(
         ("hello#7", "hello#8", "hello#9"), "merge")
+
+
+def test_one_that_may_land_without_asking_is_a_step_of_an_agent(desk):
+    desk.look()
+    desk.says["landings"] = {f"{HELLO}/8": "green ones of mine may merge"}
+    assert desk.look() == [f"hello#8 Say hello: you: a finished draft -> agent: may land without asking {HELLO}/8"]
+    assert (desk.row("hello#8")["who"], desk.row("hello#8")["step"]) == ("agent", "draft")
+
+
+def test_when_nobody_can_tell_whether_it_may_land_nothing_changes(desk):
+    desk.says["landings"] = {f"{HELLO}/8": "green ones of mine may merge"}
+    desk.look()
+    desk.says["landings"] = OSError("gone")
+    assert desk.look() == [] and "could not be told" in desk.err
+    assert desk.row("hello#8")["action"] == "may land without asking"
 
 
 def test_the_links_to_the_threads_are_left_out(desk):

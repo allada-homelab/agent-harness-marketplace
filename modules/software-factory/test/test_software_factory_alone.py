@@ -158,6 +158,16 @@ def test_repair_is_for_what_needs_mending_while_nobody_is_at_work(factory):
     assert factory("repair", f'[on]\nleave = ["Octo Cat"]\n{REPAIR}', **broken) == ""
 
 
+@pytest.mark.parametrize("over", [
+    {"comments": [{"author": {"__typename": "User", "login": "mona"}, "body": "Why?", "createdAt": "2026-12-24"}]},
+    {"reviewThreads": {"pageInfo": {"hasNextPage": False}, "nodes": [
+        {"isResolved": False, "isOutdated": False,
+         "comments": {"nodes": [{"author": {"login": "mona"}, "body": "Why?", "url": "u"}]}}]}},
+], ids=lambda over: next(iter(over)))
+def test_no_repair_goes_alone_where_a_person_may_have_written(factory, over):
+    assert factory("repair", REPAIR, **over) == ""
+
+
 def test_what_is_about_no_pull_request_needs_only_its_repo(factory, world):
     world.settings(user='version = 1\n[[alone]]\ndo = "file"\nrepos = ["octocat/*"]\nsaid = "file what you find"')
     mine = factory.load()

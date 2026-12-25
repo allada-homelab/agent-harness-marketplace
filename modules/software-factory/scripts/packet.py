@@ -1,7 +1,7 @@
 """The proof that a draft is finished, for the user's approval, or each thing that is still missing, with what to do
 about it. Run it in the worktree of the pull request (PR). It reads git, GitHub, the user's own reviews of the PR, and
 what the worker wrote in .local-dev/ship/: `spec.md`, what was agreed, and `dispositions.md`, its answer to each finding
-of the last review. It records nothing."""
+of the last review. It records only for which commit it had nothing to say against the PR: alone.py goes by that."""
 import argparse
 import re
 import subprocess
@@ -14,6 +14,7 @@ import names
 import parts
 import settings
 import ship
+import store
 import tools
 
 SPEC = Path(".local-dev/ship/spec.md")
@@ -227,6 +228,7 @@ def main(argv):
         print("\n".join(f"FAIL {name}: {said}" for name, said in failed.items()))
         return 1
 
+    store.save(store.PACKETS(), {**store.load(store.PACKETS()), pr["url"]: head})
     criteria, (proof, declined, fixed, unseen) = ok["spec"], ok["review"]
     ok |= {"spec": f"{len(criteria)} acceptance criteria in {SPEC}", "review": proof}
     print(f"# Packet: {pr['url']}\n\n{work()}\n\nHead: `{head}`\n\n| Gate | Proof |\n|---|---|")

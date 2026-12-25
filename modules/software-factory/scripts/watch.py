@@ -7,6 +7,8 @@ GitHub and changes nothing there.
 - it went into draft or out of it, or GitHub's review decision moved;
 - whose turn it is, or what comes next, moved: to `agent` or `you`, or to `others` when that is no running check;
 - of two waits on `others`, only the end of the running checks, green or red.
+One that may land without another question (alone.py) is an agent's turn: its action is MAY_LAND, so it is told, shown
+and called stalled like every other step of an agent.
 Of a PR that the settings leave alone, and of one that is paused or whose item is, only that it merged or closed. A PR
 that finishes an item and has merged also makes that item count as landed (items.py).
 
@@ -47,6 +49,7 @@ import sys
 import time
 from pathlib import Path
 
+import alone
 import facts
 import items
 import live
@@ -67,6 +70,7 @@ import workers
 POLL = 300
 AWAY = 2 * POLL
 PROMPT_CHECK = 30   # while quiet, a prompt of the user ends the wait within so many seconds
+MAY_LAND = "may land without asking"
 REPLACED = "watch: replaced by a newer watcher; this one ends (do not start it again)"
 # How my_prs.next_action begins when checks run or soon will. A move into one of these needs no step.
 RUNNING = ("still running: ", "has not run yet: ", "pushed just now")
@@ -101,8 +105,9 @@ def steady(row):
     return row["who"], "" if running(row) else row["action"]
 
 
-def snapshot(prev):
-    """{address: row} for every open PR of the user. `prev`: the rows of the look before. Raises ship.Fail."""
+def snapshot(prev, judge):
+    """{address: row} for every open PR of the user. `prev`: the rows of the look before. `judge`: whether to ask which
+    of them may land without asking. Raises ship.Fail."""
     setup, known, now = settings.load(), items.known(), round(time.time())
     patterns = [part.toml["read"]["key"] for part in parts.active(setup) if "key" in part.toml.get("read", {})]
     rows, below, prs = {}, {}, my_prs.search(setup)
@@ -131,6 +136,13 @@ def snapshot(prev):
                     and rows.get(at[onto], {}).get("step") != "merge"]:
         for url in stuck:
             rows[url].update(who="others", action=f"ready, but it lands after {below[url]}", step="")
+    try:
+        may = alone.landings(prs, setup, now) if judge else {}
+    except Exception as e:   # what was so stays so: `software-factory alone` and `land` ask again themselves
+        print(f"watch: what may land without asking could not be told: {e!r}", file=sys.stderr)
+        may = {url for url, row in prev.items() if row["action"] == MAY_LAND}
+    for url in rows.keys() & may:
+        rows[url].update(who="agent", action=MAY_LAND)
     for url, row in rows.items():
         was = prev.get(url)
         row["since"] = was["since"] if was and steady(was) == steady(row) else now
@@ -356,8 +368,10 @@ def watch(argv, once, parent, same):
         if command := newest():
             report([], old)   # what holds no more may be said again when it comes back
             os.execv(sys.executable, [sys.executable, str(command), "watch", *argv])
+        last, now = quiet.last_prompt(), time.time()
+        hushing = quiet.is_quiet(now, last)
         try:
-            new = prev = snapshot(prev or {})
+            new = prev = snapshot(prev or {}, not hushing)
             failures = 0
             store.save(state, by_name(new))
         except ship.Fail as e:
@@ -365,8 +379,6 @@ def watch(argv, once, parent, same):
             if once or failures == 3:
                 raise ship.Fail(f"your open pull requests could not be read: {e}") from e
             new = old
-        last, now = quiet.last_prompt(), time.time()
-        hushing = quiet.is_quiet(now, last)
         if hushing:
             marks["quiet"] = quiet.since(now, last)
         woke = hushing or now - polled > AWAY or "awake" not in marks   # in quiet mode nobody reads either

@@ -19,6 +19,7 @@ OWN = {
     "report": ("workers", ("report",), "what a worker said last"),
     "workers": ("workers", (), "every worker and its state, or `rm <key>` to end one"),
     "packet": ("packet", (), "whether a draft is finished, with the proof or what is missing"),
+    "alone": ("alone", (), "which of your pull requests may land now without asking you, and by which words"),
     "evidence": ("evidence", (), "which reviews and tests a pull request has had"),
     "live": ("live", (), "which of your merged changes do not run yet"),
     "items": ("items", (), "note what happened to an item before its tracker is read again"),
@@ -49,7 +50,9 @@ def yes(a):
 
 
 def land(a):
+    import alone
     import land as lander
+    alone.still(a.number)
     for end in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         if signal.getsignal(end) != signal.SIG_IGN:   # as `nohup` sets it
             signal.signal(end, lander.stop)

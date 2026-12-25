@@ -521,6 +521,16 @@ def test_no_answer_from_github(draft, err, said):
     assert said in refused(draft, "draft-pr")
 
 
+def test_the_commit_that_was_finished_is_kept_and_none_that_was_not(draft, load):
+    draft.run()
+    kept = load("store").load(load("store").PACKETS())
+    assert kept == {URL: draft.git("rev-parse", "HEAD")}
+    draft.commit("not pushed yet")
+    draft.head = kept[URL]
+    assert draft.run()[0] == 1
+    assert load("store").load(load("store").PACKETS()) == kept
+
+
 def test_outside_of_a_repo(load, world, monkeypatch, capsys):
     monkeypatch.chdir(world.tmp)
     assert load("packet").main([]) == 1
