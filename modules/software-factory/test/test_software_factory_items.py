@@ -184,8 +184,17 @@ def test_an_ask_that_no_tracker_holds_is_not_marked_done(factory, capsys):
 
 def test_an_ask_that_no_tracker_holds_can_be_groomed(factory, capsys):
     factory.read([item("EX-1")])
-    factory.cli(capsys, "groomed", "dark-mode")
+    assert factory.cli(capsys, "groomed", "dark-mode") == "dark-mode groomed"
     assert factory.items.read()["groomed"] == ["dark-mode"]
+
+
+def test_a_mark_for_a_key_that_nobody_lists_is_noted_and_said_to_be_one(factory, capsys):
+    """It may be new, or not the right one."""
+    factory.read([item("EX-1")])
+    assert factory.cli(capsys, "picked", "EX-2") == (
+        "EX-2 picked, but no open item on your lists is called so: is the key right?")
+    state, _ = factory.read([item("EX-1"), item("EX-2")])
+    assert factory.items.tags(state["tickets"]["EX-2"]) == ["ready"]
 
 
 def test_a_landed_item_holds_up_nobody_and_stays_until_it_is_done(factory):

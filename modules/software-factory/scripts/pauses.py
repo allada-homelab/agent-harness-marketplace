@@ -110,7 +110,7 @@ def ends(until):
 def named(words, lists, repos):
     """What pauses.json calls each item and PR that the user's words name. `lists`: {a name that they may use: that}."""
     own = {name.lower(): kept_as for name, kept_as in lists.items()}   # GitHub's links work in any capitals
-    found = {word: names.find(word, lists, repos) for word in words}
+    found = {word: names.meant(word, lists, repos) for word in words}
     for word, its in found.items():
         if not its or any(name.lower() not in own for name in its):
             raise ship.Fail(f"{word!r} is no item on your lists, and none of your open pull requests that the watcher "

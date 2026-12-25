@@ -281,7 +281,7 @@ def step(part, ask):
 
 def ask_live(part, merged, keep, now):
     """Asks a part's live check about the `merged` pull requests. Gives {"calls"}, {"error"}, or the finished answer:
-    {"live": [{"pr", "state", "say"}], "keep", "said", "left_out"}, with "error" when it could not read all of them."""
+    {"live": [{"pr", "state", "say"}], "keep", "said", "left_out"}, with "errors" when it could not read all of them."""
     return _round(part, "live", {"now": int(now), "merged": merged, "keep": keep, "answers": []})
 
 
@@ -290,15 +290,18 @@ def _round(part, what, ask):
         if what not in part.toml:
             raise ship.Fail(f"the part {part.name} has no {SPEAKS[what]}")
         said = _run(part, what, {"contract": CONTRACT, "settings": part.settings, **ask})
-        error = {"error": (text(said["error"]) or f"its {SPEAKS[what]} names an error without words")[:400]
-                 } if "error" in said else {}
-        if error and not (what == "live" and "live" in said):
-            return error
+        partly = what == "live" and "live" in said   # only then it may name several
+        errors = [said["error"]] if "error" in said else []
+        if partly and errors and isinstance(said["error"], list):
+            errors = said["error"]
+        errors = [(text(one) or f"its {SPEAKS[what]} names an error without words")[:400] for one in errors]
+        if errors and not partly:
+            return {"error": errors[0]}
         if "calls" in said:
             if not (calls := [_call(part, one) for one in _list(said, "calls", what)]):
                 raise ship.Fail(f"its {SPEAKS[what]} names no call and gives no answer either")
             return {"calls": calls}
-        return {**_finished(part, what, said), **error}
+        return {**_finished(part, what, said), **({"errors": errors} if errors else {})}
     except Exception as e:   # whatever a part gives, it stops no other
         why = str(e) if isinstance(e, ship.Fail) else f"its {SPEAKS[what]} could not be asked: {e!r}"
         return {"error": why[:400]}

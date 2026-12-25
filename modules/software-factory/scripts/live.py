@@ -13,8 +13,9 @@ for: where a branch lands later than that, its own PR stands for those that went
 
   {"parts": {"my-deploys": {
       "read", "keep",              when it last answered, and what it wants to be told again
-      "failing": {id: {            only while there is any. One is the part's name: it gives no answer at all. One is a
-        "error", "since", "at"}}}},   text of what it can't read, beside its answers. When it first and last was so
+      "failing": {id: {            only while there is any. One is the part's name: it gives no answer at all. The
+        "error", "since", "at"}}}},   others are the texts of what it can't read, beside its answers. When it first and
+                                   last was so
    "prs": {"https://github.com/octocat/hello/pull/7": {
       "title", "url", "files",     its first 100 files
       "sha", "merged",             the commit of the default branch's own line that brought it in, and when
@@ -43,7 +44,6 @@ NEWS_FOR = 4 * 24 * 3600   # a weekend's quiet mode fits in it
 FAILING = 1800             # a check that has failed for this long is said
 SETTLED = 600              # GitHub's answers can differ for a moment after a merge
 OWED = ("waiting", "failed")
-UNASKED = "its live check has not answered yet"
 FIELDS = """url title state baseRefName files(first:100){nodes{path}} mergeCommit{oid committedDate}
 commits(last:1){nodes{commit{oid committedDate}}} baseRepository{defaultBranchRef{name}}"""
 HISTORY = """query($owner:String!,$name:String!,$from:String!,$since:GitTimestamp!,$after:String){
@@ -152,14 +152,15 @@ def landed(prs, elsewhere, now):
 
 def record(pr, commit):
     return {"title": pr["title"], "url": pr["url"], "files": [file["path"] for file in pr["files"]["nodes"]],
-            "sha": commit["oid"], "merged": commit["committedDate"], "state": "waiting", "say": UNASKED}
+            "sha": commit["oid"], "merged": commit["committedDate"], "state": "waiting",
+            "say": "its live check has not answered yet"}
 
 
 # What runs
 
 def ask(part, prs, keep, mine, now):
-    """What the live check of a part says about these PRs: ({url: its state and say}, what it wants to keep, why the
-    others are not there, or "")."""
+    """What the live check of a part says about these PRs: ({url: its state and say}, what it wants to keep, [each
+    reason why some are not there])."""
     on = next((p for p in parts.active(mine) if p.name == part), None)
     if not on:
         raise ship.Fail(f"{part}: this part is off, or something is wrong with it: `software-factory check` says what")
@@ -168,14 +169,14 @@ def ask(part, prs, keep, mine, now):
     answer = parts.ask_live(on, merged, keep, now)
     if "calls" in answer:
         raise ship.Fail(f"{part}: its live check asks for a connector, and only a reader can use one")
-    error = f"{part}: {answer['error']}" if "error" in answer else ""
-    if "live" not in answer:
-        raise ship.Fail(error)
+    if "error" in answer:
+        raise ship.Fail(f"{part}: {answer['error']}")
+    errors = [f"{part}: {one}" for one in answer.get("errors", ())]
     said = {one["pr"]: {"state": one["state"], "say": one.get("say", one["state"])} for one in answer["live"]}
-    for pr in () if error else prs:
+    for pr in () if errors else prs:
         why = answer["left_out"].get(pr["url"], "it is not in the answer")
         said.setdefault(pr["url"], {"state": "unknown", "say": f"its live check does not say: {why}"})
-    return said, answer["keep"], error
+    return said, answer["keep"], errors
 
 
 def refresh(now):
@@ -191,17 +192,17 @@ def refresh(now):
         by_part.setdefault(check_of(repo_of(url), mine), []).append(pr)
     for part in dict.fromkeys(checks(mine).values()):
         its, was = by_part.get(part, []), old.get("parts", {}).get(part, {})
-        said, keep, error = {}, was.get("keep", {}), ""
+        said, keep, errors = {}, was.get("keep", {}), []
         try:
             if its:
-                said, keep, error = ask(part, its, keep, mine, now)
-            asked[part], which = {"read": now, "keep": keep}, error
+                said, keep, errors = ask(part, its, keep, mine, now)
+            asked[part], failing = {"read": now, "keep": keep}, {error: error for error in errors}
         except ship.Fail as e:
-            asked[part], which, error = was, part, str(e)
-        if error:
-            since = was.get("failing", {}).get(which, {}).get("since", now)
-            asked[part] = {**asked[part], "failing": {**asked[part].get("failing", {}), which: {
-                "error": error, "since": since, "at": now}}}
+            asked[part], failing = was, {part: str(e)}
+        if failing:
+            asked[part] = {**asked[part], "failing": {**asked[part].get("failing", {}), **{which: {
+                "error": error, "since": was.get("failing", {}).get(which, {}).get("since", now), "at": now}
+                for which, error in failing.items()}}}
         told = {}
         for pr in (pr for pr in its if pr["url"] in said):   # one that it could not read stays as it was
             word = changed(pr, said[pr["url"]])
@@ -220,7 +221,7 @@ def changed(was, now):
         return "deploy failed"
     if now["state"] == "live" != was["state"]:
         return "live"
-    if now["state"] == "unknown" and was["state"] in OWED and was["say"] != UNASKED:
+    if now["state"] == "unknown" and was["state"] in OWED:
         return "waits no longer"   # what can't be seen of it keeps it from being called live
     return "went back" if (was["state"], now["state"]) == ("live", "waiting") else ""
 
@@ -286,8 +287,8 @@ def runs(prs, mine, now):
             why = f"merged; {repo} has no live check, so nobody can say whether it runs"
             said[pr["url"]] = {"state": "unknown", "say": why}
     for part, its in asked.items():
-        answers, _, error = ask(part, its, old.get("parts", {}).get(part, {}).get("keep", {}), mine, now)
-        said |= {pr["url"]: answers.get(pr["url"], {"state": "unknown", "say": error}) for pr in its}
+        answers, _, errors = ask(part, its, old.get("parts", {}).get(part, {}).get("keep", {}), mine, now)
+        said |= {pr["url"]: answers.get(pr["url"], {"state": "unknown", "say": "; ".join(errors)}) for pr in its}
     return said
 
 

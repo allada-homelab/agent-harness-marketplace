@@ -34,7 +34,9 @@ if github["fails"]: sys.exit(github["fails"])
 def answer(it): print(json.dumps(it)); sys.exit()
 if where == "graphql" and "owner" in given:
     its = github["notes_files" if given["name"] == "notes" else "files"]
-    if isinstance(its, str): sys.exit(its)
+    if isinstance(its, list):   # gh prints the answer too, and gives no code: GraphQL refuses with HTTP 200
+        print(json.dumps({"data": {"repository": None}, "errors": [{"type": its[0], "message": its[1]}]}))
+        sys.exit("gh: " + its[1])
     files = [{"path": path, "object": {"text": text} if text else {}} for path, text in its.items()]
     answer({"data": {"repository": {"defaultBranchRef": {"name": github["branch"]},
                                     "object": {"entries": files} if files else None}}})
@@ -89,7 +91,7 @@ def cancelled(number, sha):
 @pytest.fixture
 def github(tmp_path):
     """`look(run(…), …, merged=[A])`: {number: (state, say)} of these PRs, and of those of another repo in `notes`.
-    `error(…)`: the error of such a look, or None. `slow`: how many seconds each question takes, on a clock of the
+    `error(…)`: the error of such a look, or None; beside its answers one line for each. `slow`: how many seconds each question takes, on a clock of the
     test. `keep`: what a look keeps, which the next one is told. `asked()`: what GitHub was asked since the last
     time."""
     (tmp_path / "gh").write_text(GH.replace("{python}", sys.executable))
@@ -119,8 +121,10 @@ def github(tmp_path):
         lines = log.read_text().splitlines() if log.exists() else []
         log.unlink(missing_ok=True)
         return [json.loads(line).replace("repos/octocat/hello/actions/", "") for line in lines]
-    return SimpleNamespace(look=look, error=lambda *runs, **more: says(*runs, **more).get("error"), keep=keep,
-                           asked=asked, path=tmp_path)
+    def error(*runs, **more):
+        said = says(*runs, **more)
+        return "\n".join(said["error"]) if "live" in said and "error" in said else said.get("error")
+    return SimpleNamespace(look=look, error=error, keep=keep, asked=asked, path=tmp_path)
 
 
 def states(said):
@@ -346,19 +350,24 @@ def test_the_default_branch_may_have_any_name(github):
 
 # One repo that can't be read
 
+RESTRICTED = ("Although you appear to have the correct authorization credentials, the `octocat` organization has enabled "
+              "OAuth App access restrictions, meaning that data access to third-parties is limited. For more "
+              "information on these restrictions, including how to enable this app, visit https://docs.github.com")
 WRONG = [
     pytest.param({"notes_files": {}}, "none of its workflows have a step", id="it has no such step"),
     pytest.param({"notes_files": {DEPLOY: f"on:\n  workflow_call:\n{JOBS}"}}, "nobody can be sure",
                  id="no push starts it"),
-    pytest.param({"notes_files": "gh: Could not resolve to a Repository with the name 'octocat/notes'."},
+    pytest.param({"notes_files": ["NOT_FOUND", "Could not resolve to a Repository with the name 'octocat/notes'."]},
                  "`gh auth login`", id="nobody finds it"),
-    pytest.param({"notes_files": "gh: Resource protected by organization SAML enforcement."}, "`gh auth login`",
-                 id="its organization wants a sign-in of its own"),
-    pytest.param({"notes_files": "gh: the `octocat` organization has an IP allow list enabled"}, "`gh auth login`",
-                 id="its organization lets in only some addresses"),
+    pytest.param({"notes_files": ["FORBIDDEN", "Resource protected by organization SAML enforcement."]},
+                 "`gh auth login`", id="its organization wants a sign-in of its own"),
+    pytest.param({"notes_files": ["FORBIDDEN", "Resource not accessible by personal access token"]},
+                 "`gh auth login`", id="the token may not read its files"),
     pytest.param({"no_notes_runs": "gh: Not Found (HTTP 404)"}, "`gh auth login`", id="its runs can't be seen"),
     pytest.param({"no_notes_runs": "gh: Resource not accessible by personal access token (HTTP 403)"},
-                 "`gh auth login`", id="the token may not read its runs")]
+                 "`gh auth login`", id="the token may not read its runs"),
+    pytest.param({"no_notes_runs": f"gh: {RESTRICTED} (HTTP 403)"}, "`gh auth login`",
+                 id="its organization has not let this app in")]
 
 
 @pytest.mark.parametrize("notes, told", WRONG)
@@ -385,7 +394,7 @@ def test_what_was_mended_is_no_error_any_more(github):
 
 
 def test_a_wrong_step_is_told_for_each_repo(github):
-    first, second = github.error(notes=[C], settings={"step": "Prove it"}).split("; ")
+    first, second = github.error(notes=[C], settings={"step": "Prove it"}).splitlines()
     assert first.startswith("octocat/hello: none of its workflows have a step `Prove it`")
     assert second.startswith("octocat/notes: none of its workflows have a step `Prove it`")
 

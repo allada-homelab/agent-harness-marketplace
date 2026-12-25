@@ -273,9 +273,9 @@ def test_one_that_runs_as_far_as_can_be_seen_leaves_the_list_with_a_word(factory
     hub.land(1)
     factory.says({1: ("waiting", "not live (server); the site can't be seen")})
     factory.poll()
-    hub.land(2)
+    hub.land(2)   # its deploy is over before the first look
     factory.says({n: ("unknown", "live (server); the site can't be seen") for n in (1, 2)})
-    assert factory.poll() == ["waits no longer: hello#1 PR 1 · live (server); the site can't be seen"]
+    assert factory.poll() == ["waits no longer: hello#1 PR 1, hello#2 PR 2 · live (server); the site can't be seen"]
     assert factory.waiting() == {}
     factory.later(5 * MINUTE)
     assert factory.poll() == []
@@ -424,18 +424,25 @@ def test_what_a_check_can_not_read_is_told_after_half_an_hour_and_goes_when_it_c
     assert factory.poll() == [] and factory.state()["parts"]["my-deploys"].keys() == {"read", "keep"}
 
 
-def test_another_thing_that_a_check_can_not_read_is_told_too(factory, hub):
+def test_each_thing_that_a_check_can_not_read_is_told_once_whatever_comes_and_goes_beside_it(factory, hub):
     hub.land(1)
-    factory.says({1: ("waiting", "not live")}, **PARTLY)
+    long = [f"octocat/{repo}: {'none of its workflows have such a step, ' * 8}" for repo in ("notes", "blog", "docs")]
+    lines = [" ".join(one.split()) for one in long]
+    factory.says({1: ("waiting", "not live")}, error=long[:2])
     factory.poll()
-    factory.later(HOUR)
-    factory.poll()
-    both = f"{PARTLY['error']}; octocat/blog: GitHub does not show it"
-    factory.says({}, error=both)
+    factory.later(30 * MINUTE)
+    first, second = factory.poll()
+    assert first.endswith(f"from my-deploys: {lines[0]}") and second.endswith(f"from my-deploys: {lines[1]}")
+    factory.says({}, error=long)
     assert factory.poll() == []
     factory.later(30 * MINUTE)
-    line, = factory.poll()
-    assert line.endswith(f"from my-deploys: {both}")
+    third, = factory.poll()
+    assert third.endswith(f"from my-deploys: {lines[2]}")
+    factory.says({}, error=long[1:])   # the first is mended
+    assert factory.poll() == []
+    factory.later(HOUR)
+    assert factory.poll() == []
+    assert factory.command().error == "; ".join(f"my-deploys: {one}" for one in lines[1:])
 
 
 def test_a_check_that_gives_no_answer_is_told_also_while_it_could_not_read_all_before(factory, hub):
