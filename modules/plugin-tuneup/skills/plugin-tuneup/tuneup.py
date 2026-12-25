@@ -415,18 +415,16 @@ def at_fault(command, places, what, name, error):
     return max((n for n, words in enumerate(every) if not harmless(words, code)), default=-1) in places
 
 
-def begins(command, name):
-    """Whether a shell command starts a run of this skill on the plugin. `set` and `finish` do not tell: the user's session records
-    decisions and merges with them in the middle of other work."""
+def steps(command, name):
+    """Yield "begin" and "finish" as a shell command begins and ends runs of this skill on the plugin."""
     loops = {}   # {"$p": the words of `for p in ...`}
     own = {m[1] for m in re.finditer(r"""([\w-]+)\s*(?:\(\))?\s*\{[^}]*?\b(?:plugin-tuneup|tuneup\.py)["']?\s+"?\$[@*]""", command)}   # `T() { tuneup.py "$@"; }`
     for words in programs(command):
         if words[0] == "for" and words[2:3] == ["in"]:
             loops[f"${words[1]}"] = loops[f"${{{words[1]}}}"] = words[3:]
-        elif (words[0] in own or re.search(r"(?:^|/)(?:plugin-tuneup|tuneup\.py)$", words[0])) and words[1:2] == ["begin"]:
+        elif (words[0] in own or re.search(r"(?:^|/)(?:plugin-tuneup|tuneup\.py)$", words[0])) and words[1:2] in (["begin"], ["finish"]):
             if any(re.fullmatch(rf"{re.escape(name)}(?:[@:/].*)?", w) for word in words[2:] for w in loops.get(word, [word])):
-                return True
-    return False
+                yield words[1]
 
 
 def installs(target):
@@ -558,7 +556,7 @@ def scan(job):
     data = Path(path).read_bytes()
     calls, prompts, replies, hooks, by_hand = {}, {}, {}, {}, {}
     seen = {"path": path, "calls": calls, "prompts": prompts, "replies": replies, "hooks": hooks, "by hand": by_hand,
-            "tuning": False, "scripted": False}
+            "runs": [], "scripted": False}   # runs: [[begin, finish]] of this skill on the target
     if not instead and not any(w in data for w in needles) and not (scripts and b"hook" in data):
         return seen
     def installed_by(at):
@@ -592,9 +590,17 @@ def scan(job):
             version = installed_by(loaded.pop(0))
         if (base := BASE.search(text_of((row.get("message") or {}).get("content")))) and (found := versioned.search(base[0])):
             version = found[1]
+        content = (row.get("message") or {}).get("content")
+        for block in content if b"tuneup" in line and isinstance(content, list) else []:
+            if block.get("type") == "tool_use":
+                for step in steps(spelled_out(str((block.get("input") or {}).get("command") or "")), name):
+                    going = bool(seen["runs"]) and seen["runs"][-1][1] == "~"   # later than any time
+                    if step == "begin" and not going:   # on an open run `begin` goes on with it
+                        seen["runs"].append([when, "~"])
+                    elif step == "finish" and going:   # else it closes a run that a subagent began
+                        seen["runs"][-1][1] = when
         if when < since:
             continue
-        content = (row.get("message") or {}).get("content")
         who, words = message_of(row)
         if kind == "attachment" and not who:
             hook = row.get("attachment") or {}
@@ -629,7 +635,6 @@ def scan(job):
                 given = block.get("input") or {}
                 command = spelled_out(str(given.get("command") or ""))
                 skill = str(given.get("skill") or given.get("subagent_type") or "")
-                seen["tuning"] |= "tuneup" in command and begins(command, name)
                 if ours(skill):
                     what = [skill]
                 elif mine := [x for x in ran(command, installed_at, theirs) if not part or x[1] == part]:
@@ -707,37 +712,64 @@ def groups(rows, most, notes=None):
         print(f"  {len(rows) - most} more kinds")
 
 
+def asked(path):
+    """(time, words) of the first message in a transcript: for a subagent, what it was started for."""
+    with open(path, "rb") as lines:
+        for line in lines:
+            if b'"user"' in line:
+                with contextlib.suppress(ValueError):
+                    row = json.loads(line)
+                    if row.get("type") == "user":
+                        return row.get("timestamp") or "", text_of((row.get("message") or {}).get("content"))
+    return "", ""
+
+
 TEMPORARY = re.compile(r"\./(?:-private)?-(?:tmp|var-folders)[-/]")   # the folder of a session is named after where it ran
 
 
 def evidence(target, since, excluded, projects, instead=None):
     every = transcripts(projects, since)
     same = (since, target.name, target.part, re.compile(rf"/{re.escape(target.name)}/(\d[\w.+-]*)/"), target.commands(), installs(target), hook_marks(target), instead)
-    rows, worked_on, tests, scripted = {"calls": {}, "prompts": {}, "replies": {}, "hooks": {}, "by hand": {}}, set(), set(), set()
+    rows, left_out, tests, scripted = {"calls": {}, "prompts": {}, "replies": {}, "hooks": {}, "by hand": {}}, set(), set(), set()
+    gone = set()   # the calls and messages left out
     sessions = list(dict.fromkeys(map(session_of, every)))
     with ProcessPoolExecutor() as pool:
         loaded = dict(zip(sessions, pool.map(loads, [projects / f"{s}.jsonl" for s in sessions], chunksize=8)))
-        for seen in pool.map(scan, [(str(projects / place), loaded[session_of(place)], *same) for place in every], chunksize=8):
-            place = f"./{Path(seen['path']).relative_to(projects)}"
-            session, own = session_of(place).rsplit("/", 1)[-1], Path(place).stem
-            if session in excluded:
-                worked_on.add(session)
-            elif seen["tuning"] or own in excluded:   # a session goes with all its subagents, a subagent alone: the others may have done the user's work
-                worked_on.add(own)
-                continue
-            if any(seen[kind] for kind in rows):
+        found = dict(zip(every, pool.map(scan, [(str(projects / place), loaded[session_of(place)], *same) for place in every], chunksize=8)))
+    mains = {f"{s}.jsonl" for s in sessions}   # the other files are subagents'
+    runs = {session_of(place): seen["runs"] for place, seen in found.items() if place in mains}
+
+    def in_a_run(session, when):
+        return next((run for run in runs.get(session, ()) if run[0] <= when <= run[1]), None)
+
+    # The work on the plugin is no use of it: in a session what it did from `begin` to `finish`, and a subagent when it began the run
+    # or was started in that time for this plugin. What the session and the other subagents did besides is real.
+    for place, seen in found.items():
+        whole, own, main = session_of(place), Path(place).stem, place in mains
+        session, helped = whole.rsplit("/", 1)[-1], not main and bool(seen["runs"])
+        if not main and runs.get(whole):
+            when, asked_for = asked(projects / place)
+            helped |= target.name in asked_for and bool(in_a_run(whole, when))
+        out = session if session in excluded else own if own in excluded or helped else ""
+        left_out |= {out} - {""}
+        for kind in rows:
+            for ident, what in seen[kind].items():   # a continued session repeats the end of the one before it
+                run = main and not out and in_a_run(whole, what["when"] if isinstance(what, dict) else what[0])
+                if run:
+                    left_out.add(f"{session} from {run[0][:16]}" + (f" to {run[1][:16]}" if run[1] != "~" else " on"))
+                if run or out:
+                    gone.add(ident)
+                    continue
+                rows[kind].setdefault(ident, (session, place, what))
                 (tests if TEMPORARY.match(place) else scripted if seen["scripted"] else set()).add(session)
-            for kind, found in rows.items():
-                for ident, what in seen[kind].items():   # a continued session repeats the end of the one before it
-                    found.setdefault(ident, (session, place, what))
-    calls, prompts, replies, hooks, by_hand = ([x for x in found.values() if x[0] not in worked_on | tests] for found in rows.values())
+    calls, prompts, replies, hooks, by_hand = ([x for ident, x in found.items() if ident not in gone and x[0] not in tests] for found in rows.values())
     print(f"transcripts: {projects}, {len(every)} files; a subagent counts as its session")
     used = {c[0] for c in calls}
     print(f"{target.key} since {since}: {len(calls)} uses in {len(used)} sessions, " + (
         f"hooks not counted, as they belong to the whole plugin: `evidence {target.name}`" if target.part else
         f"and its hooks acted {len(hooks)} times in {len({h[0] for h in hooks})}"))
-    if worked_on:
-        print(f"left out, as they worked on it or were excluded: {', '.join(sorted(worked_on))}")
+    if left_out:
+        print(f"left out, as they worked on it or were excluded: {', '.join(sorted(left_out))}")
     if wakes := sum(c.get("scheduled", False) for _, _, c in calls):
         print(f"started by a schedule, not by a person: {wakes} of these uses")
     if tests:

@@ -75,9 +75,10 @@ by hand there shows in no count. If the agent-transcripts plugin is installed, i
 `transcript-query` counts across sessions and its `transcript-analyze` reads a
 whole one. A session in which someone worked on this plugin is not real use:
 `evidence` leaves out what ran in a temporary folder and the runs of this skill
-on it (a session with all its subagents; a subagent that began one, alone), and
+on it (in a session the time from `begin` to `finish`; the subagents that began
+one, or were started in that time with a prompt that names the plugin), and
 names the sessions that a script started; `--exclude <session or subagent>`
-drops others.
+drops others, such as the work on the plugin after `finish`.
 
 **Count where it was not used, too.** Often the main fault is that a session did
 the job by hand. Think which shell command or tool that takes, and search for

@@ -480,6 +480,23 @@ def test_evidence_keeps_a_session_that_only_records_what_was_decided(machine):
     assert "1 uses in 1 sessions" in machine("evidence", "demo")
 
 
+def test_evidence_leaves_out_of_a_session_only_the_time_of_the_run_and_who_helped_with_it(machine):
+    go = {"command": "demo go"}
+    machine.session("s", call("1", ago(hours=9), **go), typed("demo is slow", ago(hours=9), "a"), call("2", ago(hours=8), command="plugin-tuneup begin demo"),
+                    call("2b", ago(hours=7.5), command="plugin-tuneup begin demo"), call("3", ago(hours=7), **go), typed("demo again", ago(hours=7), "b"), call("4", ago(hours=6), command="plugin-tuneup finish demo"),
+                    call("5", ago(hours=5), **go), call("6", ago(hours=4), command="plugin-tuneup finish demo"))   # of a run that a subagent began
+    for n, (hours, words) in enumerate([(9, "build it, with demo"), (7, "read the code of demo"), (7, "build something else"), (5, "build it, with demo")]):
+        machine.session(f"agent-{n}", typed(words, ago(hours=hours), f"t{n}"), call(f"a{n}", ago(hours=hours - 1), **go), ran_in="p/s/subagents")
+    out = machine("evidence", "demo")
+    assert ": 5 uses in 1 sessions" in out and "demo is slow" in out and "demo again" not in out, out   # 1, 5 and the agents 0, 2 and 3
+    assert f"excluded: agent-1, s from {ago(hours=8)[:16]} to {ago(hours=6)[:16]}\n" in out, out
+    assert ": 3 uses in 1 sessions" in machine("evidence", "demo", "--since", ago(hours=7, minutes=30)), "a run that began before that time is still one"   # 5, 2 and 3
+    machine.session("s", call("1", ago(hours=9), **go), call("2", ago(hours=8), command="plugin-tuneup begin demo"), call("3", ago(hours=2), **go))
+    assert f"s from {ago(hours=8)[:16]} on\n" in machine("evidence", "demo")
+    machine.session("a-continued", call("3", ago(hours=2), **go))   # repeats the end of the other file, without its `begin`
+    assert ": 3 uses in 1 sessions" in machine("evidence", "demo")   # 1 and the agents 0 and 2
+
+
 def test_evidence_leaves_out_a_subagent_that_ran_this_skill_and_not_the_ones_beside_it(machine):
     machine.session("s", call("1", ago(days=1), command="demo go"))
     machine.session("agent-1", call("2", ago(days=1), command="plugin-tuneup begin demo --only bugs"), call("3", ago(days=1), command="demo go"), ran_in="p/s/subagents")
@@ -488,8 +505,6 @@ def test_evidence_leaves_out_a_subagent_that_ran_this_skill_and_not_the_ones_bes
     assert "2 uses in 1 sessions" in out and "excluded: agent-1\n" in out, out
     assert "1 uses in 1 sessions" in machine("evidence", "demo", "--exclude", "agent-2")
     assert "0 uses" in machine("evidence", "demo", "--exclude", "s")
-    machine.session("s", call("1", ago(days=1), command="demo go"), call("5", ago(days=1), command="plugin-tuneup begin demo/other"))
-    assert "0 uses" in machine("evidence", "demo")
 
 
 @pytest.mark.parametrize(("command", "uses"), [
