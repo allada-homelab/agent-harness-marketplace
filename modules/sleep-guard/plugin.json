@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "sleep-guard",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Block a foreground Bash call that waits by guessing (a sleep of 10s or more before another command, or a polling loop without a limit) and name the better way to wait.",
   "author": {
     "name": "David Allada",
