@@ -577,7 +577,7 @@ def export_sources(
 #     task's output file (exported to task-outputs/) is appended to its task notification.
 # 17: a Claude session a script started, with no message a person wrote, is `scripted`.
 # 18: the title Claude gives a session is kept, and so is a mid-turn prompt whose words the
-#     user also typed at another time.
+#     user also typed at another time. A session that ends on an API error keeps its model.
 PARSER_VERSION = 18
 
 # Migrations keyed on PRAGMA user_version (SQLITE-008). MIGRATIONS[0] is the
@@ -1049,7 +1049,9 @@ def _finalize(session: Session, messages: list[Message], shapes: Counter,
     session.started_at = (own or stamps or [None])[0]
     session.ended_at = stamps[-1] if stamps else None
     models = [m.model for m in messages if m.role == "assistant" and m.model]
-    session.model = models[-1] if models else None
+    # Claude logs an API error as an assistant message of the model `<synthetic>`.
+    answered = [m for m in models if m != "<synthetic>"]
+    session.model = (answered or models or [None])[-1]
     return ParsedFile(session=session, messages=messages, shapes=shapes, events=events)
 
 

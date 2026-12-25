@@ -2256,6 +2256,20 @@ def test_claude_custom_title_wins_and_an_api_error_is_its_stop_reason(tmp_path):
     assert parsed.messages[-1].stop_reason == "api_error:rate_limit"
 
 
+def test_a_claude_session_that_ends_on_an_api_error_keeps_its_model(tmp_path):
+    def answer(uuid, parent, model):
+        rec = _claude_rec(uuid, parent, rtype="assistant", content=[{"type": "text", "text": "x"}])
+        rec["message"]["model"] = model
+        return rec
+
+    parsed = _parse_lines(tmp_path, [
+        _claude_rec("u1", None, content="go"),
+        answer("a1", "u1", "claude-opus-5-5"),
+        answer("a2", "a1", "<synthetic>") | {"isApiErrorMessage": True, "error": "rate_limit"},
+    ])
+    assert parsed.session.model == "claude-opus-5-5"
+
+
 def _parse_dsh_rows(tmp_path, rows):
     path = tmp_path / "s" / "session.jsonl.zstd"
     path.parent.mkdir(parents=True)
