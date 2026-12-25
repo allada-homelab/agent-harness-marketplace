@@ -1,0 +1,14 @@
+# For repos that a GitHub Actions workflow of their own deploys when something lands on the default branch, with a step
+# at its end that proves it: one that asks the server which commit runs, and fails when it is not the new one.
+# In your settings, with "github-actions" among the `parts`:
+#   [part.github-actions]
+#   step = "Prove the new version is running"      the step's `name`, the same in all these repos
+#   [repo."octocat/hello"]
+#   live = "github-actions"
+# A merge that such a workflow leaves out by its `paths` counts as one that deploys nothing. Leave `live` out of the
+# table of a repo that has no such step: nobody proves there that a change runs.
+contract = 1
+about    = "Whether your merged changes run, read from a step of each repo's own GitHub Actions workflow"
+
+[live]
+run = ["python3", "live.py"]

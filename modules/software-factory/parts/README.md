@@ -1,9 +1,9 @@
 # Write a part
 
 A part tells the factory about one tracker, one chat or one way of deploying. Here are `linear/`, `github-issues/`,
-`ticket-files/` (tickets that are files in a repo) and `slack/`. Yours lies in `~/.config/software-factory/parts/<name>/`;
-one there wins over one of the same name here. It runs only when your settings name it under `parts`, and
-`software-factory check` says whether it can.
+`ticket-files/` (tickets that are files in a repo), `slack/`, and `github-actions/`, a live check that reads a step of
+a repo's own workflow. Yours lies in `~/.config/software-factory/parts/<name>/`; one there wins over one of the same
+name here. It runs only when your settings name it under `parts`, and `software-factory check` says whether it can.
 
 | In the folder | Needed | What it is |
 |---|---|---|
