@@ -663,11 +663,15 @@ def note_refs(db, sid: str, text: str) -> list[str]:
     return [u for u in dict.fromkeys(PR_URL.findall(text)) if note(db, sid, "pr", u, once=True)]
 
 
-def note_place(db, sid: str, repo: str | None, branch: str | None) -> None:
-    """Note the worktree and branch (from `git_info`) a session is working in."""
+def note_place(db, sid: str, repo: str | None, branch: str | None, agent: bool = False) -> None:
+    """Note the worktree and branch (from `git_info`) a session, or with `agent` a subagent of it, is working in."""
     if repo:
         note(db, sid, "worktree", repo)
-        note(db, sid, "branch", f"{Path(repo).name}@{branch}" if branch else None)
+        note(db, sid, place_kind(agent), f"{Path(repo).name}@{branch}" if branch else None)
+
+
+def place_kind(agent: bool) -> str:
+    return "subagent branch" if agent else "branch"
 
 
 def set_doing(db, sid: str, text: str | None) -> None:
@@ -683,15 +687,15 @@ def latest(db, sid: str, kind: str) -> sqlite3.Row | None:
 def track_tool(db, row: sqlite3.Row, data: dict) -> list[tuple[str, str | None]]:
     """Update what a session is working on from one tool call; returns (feed line, checkout) to post."""
     tool, inp = data.get("tool_name") or "", data.get("tool_input") or {}
-    sid, posts = row["id"], []
+    sid, posts, agent = row["id"], [], bool(data.get("agent_id"))
     path = inp.get("file_path") or inp.get("notebook_path")
     if path and tool in ("Edit", "Write", "NotebookEdit"):  # edits into another worktree
         base_cwd = data.get("cwd") or row["cwd"] or os.getcwd()
         resolved = os.path.realpath(os.path.join(base_cwd, path))
-        where = latest(db, sid, "worktree")
-        where_real = os.path.realpath(where["value"]) if where else None
-        if not where_real or not _under(resolved, where_real):
-            note_place(db, sid, *git_info(os.path.dirname(resolved)))
+        where, place = latest(db, sid, "worktree"), latest(db, sid, place_kind(agent))
+        noted = where and place and place["value"].startswith(Path(where["value"]).name + "@")  # not only by the other one
+        if not noted or not _under(resolved, os.path.realpath(where["value"])):
+            note_place(db, sid, *git_info(os.path.dirname(resolved)), agent)
     if tool != "Bash":
         return posts
     cmd = inp.get("command") or ""
@@ -704,7 +708,7 @@ def track_tool(db, row: sqlite3.Row, data: dict) -> list[tuple[str, str | None]]
         out = ""
     if MOVES.search(cmd):
         started = re.search(r"pr-flow: start ok (\S+)", out)
-        note_place(db, sid, *git_info(started.group(1) if started else data.get("cwd")))
+        note_place(db, sid, *git_info(started.group(1) if started else data.get("cwd")), agent)
     if opens_pr(cmd):
         at = re.search(r"\bpr-flow\s+-C\s+(\S+)", cmd)
         where = latest(db, sid, "worktree")
@@ -1202,7 +1206,7 @@ def is_quiet(s: sqlite3.Row, holders: dict) -> bool:
 
 def place_of(db, s: sqlite3.Row) -> str:
     """worktree@branch a session last worked in."""
-    place = latest(db, s["id"], "branch")
+    place = latest(db, s["id"], "branch") or latest(db, s["id"], "subagent branch")
     return place["value"] if place else f"{Path(s['repo'] or s['cwd'] or '?').name}@{s['branch'] or '?'}"
 
 
@@ -1457,14 +1461,14 @@ def gate(db, row: sqlite3.Row, tool: str, tool_input: dict, cwd: str, me_id: str
 
 
 def status_nudge(db, row: sqlite3.Row) -> str:
-    """A reminder to set `doing` when the session moved to another branch after it was set, or without
+    """A reminder to set `doing` when the session moved to a branch new to it after it was set, or without
     setting it; only once the session has run a while, and at most hourly. One that stays on its first
-    branch gets none: `who` shows its last ask, PR and ticket."""
+    branch, or goes back and forth between known ones, gets none: `who` shows its last ask, PR and ticket."""
     t = now()
     if t - row["started_at"] < STATUS_NUDGE_AFTER_SECS or t - (row["nudged_at"] or 0) < STATUS_NUDGE_EVERY_SECS:
         return ""
-    branches, moved = db.execute("SELECT count(*), max(ts) FROM activity WHERE session = ? AND kind = 'branch'",
-                                 (row["id"],)).fetchone()
+    branches, moved = db.execute("SELECT count(*), max(ts) FROM (SELECT min(ts) AS ts FROM activity"
+                                 " WHERE session = ? AND kind = 'branch' GROUP BY value)", (row["id"],)).fetchone()
     set_at = latest(db, row["id"], "doing")
     if branches < 2 or (row["doing"] and set_at and moved <= set_at["ts"]):
         return ""

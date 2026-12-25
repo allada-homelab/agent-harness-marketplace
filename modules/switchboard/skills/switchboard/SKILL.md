@@ -54,8 +54,8 @@ and follow rule 1 by hand, because the lease rule is not enforced.
    status misleads more than none. `switchboard post "<update>"` at milestones others would care
    about (a shared branch pushed, the main branch broken, a PR merged, a finding another session
    needs). Your worktree, branch, tickets, prompts and opened PRs are recorded for you, and an
-   opened PR is posted; the prompt hook reminds you when you changed branch and your status is
-   unset or older.
+   opened PR is posted; the prompt hook reminds you when you moved to a branch you had not
+   worked on and your status is unset or older.
 4. **Record shared-state changes with their undo.** Any write to a shared DB or volume (a
    migration stamp, a seeded row, a flag flipped in local data):
    `switchboard ledger add "<what>" --resource <db> --rollback "<exact undo>"`. A write an adapter

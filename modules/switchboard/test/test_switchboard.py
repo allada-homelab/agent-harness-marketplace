@@ -1063,6 +1063,37 @@ class Switchboard(unittest.TestCase):
         self.assertIn("+1 quiet for over 6h", out)
         self.assertIn("AI-1: thing", self.cli("B", "who", "--all").stdout)
 
+    def test_a_status_is_outdated_only_by_a_branch_that_is_new_to_the_session(self):
+        one, two, sub = (self.repo(name, f"feat/{name}") for name in ("one", "two", "sub"))
+        def edit(repo, **payload):
+            self.hook("A", "post-tool", tool_name="Write", tool_input={"file_path": str(repo / "x.py")}, **payload)
+        def nudge():
+            with self.db() as db:
+                db.execute("UPDATE sessions SET nudged_at = NULL, started_at = started_at - 1200")
+            got = self.hook("A", "prompt", prompt="go on")
+            with self.db() as db:
+                db.execute("UPDATE activity SET ts = ts - 60")
+            return got
+        self.hook("A", "session-start")
+        edit(sub, agent_id="a1")
+        self.assertIn("sub@feat/sub", self.cli("B", "who").stdout, "a session outside git shows where its subagent works")
+        edit(one)
+        self.assertEqual(nudge(), "", "one branch of its own, one of its subagent")
+        edit(two)
+        self.cli("A", "doing", "one and two")
+        nudge()
+        for repo, who in ((one, {}), (two, {}), (self.repo("sub2", "feat/sub2"), {"agent_id": "a1"})):
+            edit(repo, **who)
+            self.assertEqual(nudge(), "", repo)
+        self.assertIn("two@feat/two", self.cli("B", "who").stdout)
+        self.assertIn("work-sid-", self.cli("B", "find", "feat/sub2").stdout, "its subagents' branches are still found")
+        three = self.repo("three", "feat/three")
+        edit(three, agent_id="a1")
+        self.assertEqual(nudge(), "")
+        edit(three)  # the session follows its subagent there
+        self.assertIn("still says 'one and two'", nudge())
+        self.assertIn("three@feat/three", self.cli("B", "who").stdout)
+
     def test_dead_or_expired_holder_is_taken_over(self):
         self.pids["C"] = dead_pid()
         for s in "ABC":
