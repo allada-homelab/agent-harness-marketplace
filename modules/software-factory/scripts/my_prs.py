@@ -194,11 +194,10 @@ def reread(urls):
 
 
 def reread_alone(urls):
-    """The same without the other PRs of those repos, so without a true `onto`, and without `after`. Of the 5,000 points
-    that GitHub gives an hour, `reread` takes 59, because a search counts as if it found a hundred PRs. This takes 6 for
-    ten."""
-    found = finish([*filter(None, ask_for(urls, " ".join(PARTS)).values())])
-    return {pr["url"]: {**pr, "after": []} for pr in found}
+    """The same without the other PRs of those repos, so without a true `onto`. Of the 5,000 points that GitHub gives an
+    hour, `reread` takes 59, because a search counts as if it found a hundred PRs. This takes 6 for ten."""
+    # Nor with `after`: whoever asks this keeps the order himself.
+    return {pr["url"]: {**pr, "after": []} for pr in finish([*filter(None, ask_for(urls, " ".join(PARTS)).values())])}
 
 
 # The next action

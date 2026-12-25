@@ -182,8 +182,8 @@ class Check:
     asked}) or `cannot` ({url: why not}). `needs`: which others of this yes land before one, `first`: those of them that
     must not land after it. Two that hold the same commits need each other, and either may go first."""
 
-    def __init__(self, wanted, agreed, answered, unsaid, listed, known, mine):
-        self.wanted, self.agreed, self.answered, self.unsaid = wanted, agreed, answered, unsaid
+    def __init__(self, wanted, agreed, unsaid, listed, known, mine, answered=()):
+        self.wanted, self.agreed, self.unsaid, self.answered = wanted, agreed, unsaid, answered
         self.listed, self.known, self.mine = listed, known, mine
         self.open = still_open(known)
         self.names = {url: pr["ref"] for prs in (known, listed) for url, pr in prs.items()}
@@ -372,7 +372,7 @@ def read(words, but, deploy, said, now, answered=(), then=()):
     wanted = [url for url in listed if url not in out and (url in one_by_one or url in green and url not in left)]
 
     unsaid = swept([word for word in words if word != "green"], listed)
-    check = Check(wanted, agreed, answered, unsaid, listed, known, mine)
+    check = Check(wanted, agreed, unsaid, listed, known, mine, answered)
     name = {url: pr["ref"] for url, pr in listed.items()}
     others, sessions = list(check.open.values()), sets.sessions() if check.lands else {}
     lands = [Landing(url, name[url], known[url]["repo"], listed[url]["sha"],
