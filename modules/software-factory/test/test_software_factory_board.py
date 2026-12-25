@@ -13,6 +13,7 @@ DAY = 24 * 3600
 NOW_IS = {"name": "Sprint 55", "ends": "2026-12-31", "when": "now"}
 THEN = {"name": "Sprint 56", "ends": "2027-01-14", "when": "next"}
 GREEN = "could merge now"
+OPENED = 1798106400   # when conftest's pull requests were opened, 2026-12-24 10:00 UTC
 
 
 def link(number, repo="octocat/hello"):
@@ -190,10 +191,15 @@ def test_an_item_that_is_over_is_no_row_any_more(board, node):
 
 
 def test_a_word_that_could_be_an_item_is_said_and_stops_nothing(board, node):
-    lines = board.draw({"EX-1": item()}, draft(node, 7, key="EX-77"), draft(node, 8, key="EX-1"))
+    lines = board.draw({"EX-1": item()}, draft(node, 7, key="EX-77"), draft(node, 8, key="EX-1"), read=OPENED - 1)
     assert cells(lines, "hello#7") and cells(lines, "EX-1")[6] == "you"
     assert ("Named there, but listed by no tracker: EX-77. If one is an item, call software_factory_refresh, then run "
             "this again.") in lines
+
+
+def test_a_word_that_the_tracker_was_asked_about_is_not_said_again(board, node):
+    lines = board.draw({"EX-1": item()}, draft(node, 7, key="NODE-26"), read=OPENED + 1)
+    assert cells(lines, "hello#7") and "listed by no tracker" not in "\n".join(lines)
 
 
 def test_without_items_it_is_the_table_of_pull_requests(board, node):

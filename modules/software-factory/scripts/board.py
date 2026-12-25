@@ -12,6 +12,7 @@ import argparse
 import re
 import time
 from collections import Counter
+from datetime import datetime
 
 import facts
 import items
@@ -40,6 +41,12 @@ def not_fresh(readers, now):
         if error or not at or now - at > items.STALE:
             when = f"are from {time.strftime('%Y-%m-%d %H:%M', time.localtime(at))}" if at else "have never been read"
             yield f"The items of `{part.name}` {when}: {error or 'call software_factory_refresh, then run this again'}"
+
+
+def not_asked(readers, pr):
+    """The `key` patterns of the parts that were not read since this PR was opened: a read asks about its words."""
+    read, opened = store.load(store.READS()).get("parts", {}), datetime.fromisoformat(pr["createdAt"]).timestamp()
+    return [part.toml["read"]["key"] for part in readers if (read.get(part.name, {}).get("read") or 0) < opened]
 
 
 def at_work(now, known, repos):
@@ -184,8 +191,8 @@ def text(now):
             lines.append([f"[{pr['ref']}]({pr['url']}) {cell(pr['title'][:60])}", ready(pr), cell(action),
                           f"{who}{on([pr])}"])
         blocks += ["## PRs without an item", table(("PR", "State", "Next", "Who"), lines)]
-        patterns = [part.toml["read"]["key"] for part in readers]
-        named = dict.fromkeys(key for pr in without for key in names.could_tie(pr, patterns) if key not in known)
+        named = dict.fromkeys(key for pr in without for key in names.could_tie(pr, not_asked(readers, pr))
+                              if key not in known)
         if named:
             blocks.append(f"Named there, but listed by no tracker: {', '.join(named)}. If one is an item, call "
                           "software_factory_refresh, then run this again.")
