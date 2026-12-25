@@ -482,7 +482,7 @@ def commit_for(run, new, decided, checked):
     # A commit that a force-push took off the PR cannot carry a review, and its line numbers fit only files that stayed the same.
     on_pr = subprocess.run([*git, "merge-base", "--is-ancestor", old, new], check=False).returncode == 0
     if hit and not on_pr:
-        return None, f"a force-push replaced the reviewed commit and changed {', '.join(hit)}: review the new one with `dual-review start`"
+        return None, f"a force-push replaced the reviewed commit and changed {', '.join(hit)}: review the new one with `dual-review start {run.pr['url']} --force`"
     if hit and new != checked:
         stop(f"The PR moved to {new[:9]} and files with findings changed: look at `git -C {run.repo} diff {old[:9]} {new[:9]} -- {' '.join(hit)}`, "
              f"correct {run.dir}/decisions.json, add \"head\": \"{new}\" to it and run finish again.")

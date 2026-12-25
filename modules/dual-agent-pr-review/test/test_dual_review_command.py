@@ -663,6 +663,22 @@ def test_after_a_force_push_that_changed_the_file_its_line_numbers_are_not_used(
     assert decided.posted is None and "Posted: nothing: a force-push replaced the reviewed commit and changed app.txt" in decided.ledger
 
 
+def test_the_review_it_names_after_a_rebase_starts(decided):
+    """`start` alone takes a mere rebase for reviewed, though the base has moved the lines of a finding."""
+    origin, lines = str(decided.root / "origin"), [str(n) for n in range(1, 41)]
+    decided.git("-C", origin, "checkout", "-q", "main")
+    decided.commit("\n".join([*lines[:20], "from the base", *lines[20:]]) + "\n")
+    decided.git("-C", origin, "checkout", "-q", "feature")
+    decided.git("-C", origin, "rebase", "-q", "main")
+    head = decided.git("-C", origin, "rev-parse", "HEAD")
+    decided.git("-C", origin, "update-ref", "refs/pull/7/head", head)
+    decided.pull(headRefOid=head)
+    decided.call("finish", decided.run)
+    assert "ALREADY REVIEWED" in decided.call("start", URL, rc=3)
+    named = re.search(r"`dual-review (start [^`]+)`", decided.ledger)[1]
+    decided.call(*named.split())
+
+
 # ── another session takes over ──
 def test_an_unfinished_run_is_found_and_taken_over(decided):
     listed = decided.call("runs", "--open")
