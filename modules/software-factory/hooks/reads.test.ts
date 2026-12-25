@@ -8,6 +8,7 @@ const MAY = { 'Example Tracker': ['ListIssues'], 'Example Chat': ['ReadChannel']
 const START = { cwd: '/', surface: 'terminal', isInteractive: true } as const
 const RUN = ['python3', '/plugin/bin/software-factory', 'reads']
 const PERIOD = 5 * 60_000
+const LIMITS = [{ kind: 'seven_day', percentUsed: 41, resetsAt: '2026-12-20T08:00:00.000Z' }]
 
 // reads.py's part: each answer in turn (the last one again after that), and what it was given. A run `takes` this long.
 const serve = (on: On, answers: unknown[], { exitCode = 0, stderr = '', takes = 0 } = {}) => {
@@ -20,6 +21,7 @@ const serve = (on: On, answers: unknown[], { exitCode = 0, stderr = '', takes = 
   on('command.register', () => ({ value: { command: 'software-factory-sidebar' } }))
   on('tool.register', () => ({ value: { tool: TOOL } }))
   on('session.id', () => ({ value: 'sess-a' }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200_000 }, rateLimits: LIMITS } }))
   on('ui.log', (_, e) => {
     logged.push(e.text)
     return { value: undefined }
@@ -62,9 +64,9 @@ test('the tool makes the calls that reads.py names until it names none, and retu
   // A call that failed is handed back with its error, beside the one that worked, and all of them each time.
   const first = [read, { ...CHANNEL, error: 'Not connected' }]
   expect(seen).toEqual([
-    { argv: [...RUN, '--now'], given: { so_far: null, made: [] } },
-    { argv: [...RUN, '--now'], given: { so_far: { round: 1 }, made: first } },
-    { argv: [...RUN, '--now'], given: { so_far: { round: 2 }, made: [...first, read] } },
+    { argv: [...RUN, '--now'], given: { so_far: null, made: [], limits: LIMITS } },
+    { argv: [...RUN, '--now'], given: { so_far: { round: 1 }, made: first, limits: LIMITS } },
+    { argv: [...RUN, '--now'], given: { so_far: { round: 2 }, made: [...first, read], limits: LIMITS } },
   ])
 })
 
@@ -101,7 +103,7 @@ test('the timer reads with no pane open and names the session, so reads.py decid
   await clock.advance(PERIOD - 1)
   expect(seen).toEqual([])
   await clock.advance(1)
-  expect(seen).toEqual([{ argv: [...RUN, 'sess-a'], given: { so_far: null, made: [] } }])
+  expect(seen).toEqual([{ argv: [...RUN, 'sess-a'], given: { so_far: null, made: [], limits: LIMITS } }])
 })
 
 test('a timer that comes round while a read goes on starts no second one', async ($, on) => {

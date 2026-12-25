@@ -24,7 +24,7 @@
 - `start`: {"build": rows, "groom": rows}, the workers to start now. Each free place (`Target <kind> agents: <n>` less
   the items claimed at that stage) takes the next row that `may_start`: first those of a set (asked.py), which the user
   started with a yes, so also in quiet mode (quiet.py) and, without a target, up to MOST; then those of the Focus
-  order, in the day only. Workers that run finish.
+  order, in the day only and not while there is `enough`. Workers that run finish.
 - `sets`: one row for each set that goes on: how many of its items are done, at work, waiting or the user's. `items` has
   them one by one, {key, title, url, how, what, by}. Of these, `next` shows only what stands in the Focus order too.
 - `next`: the rest of the Focus order, in order: what nobody holds and what waits for the user's go (`[hold]`). Due
@@ -37,7 +37,8 @@
   Focus order; a timer wins over a tag with its name and date. `age` is the time in words (`in 3h50m`, `Thu`,
   `Fri–Sun`). One that has passed is `now`, with `warn`, for PASSED_FOR, or until its last day ends.
 - `pulse`: [{text, warn}], one dim line: when the watcher last looked, the items at a worker's stage against the
-  targets, the worktrees in the user's clones, how many merged PRs do not run yet, and since when it is quiet.
+  targets, the worktrees in the user's clones, how many merged PRs do not run yet, why nothing starts by itself, and
+  since when it is quiet.
 - `reviews`: teammates' PRs that wait for the user's review, from review_queue.py's file: the oldest first, then those
   that could not be read (`warn`), then those they reviewed (`done`). One that they did not approve is back among the
   first once its author pushes. `lines` is how many lines it changes, for the pane's other order. `drafted`: the user's
@@ -86,6 +87,8 @@ DOING = {"checking": "checking worker result"}                # the words of a c
 WORKER_STAGES = {"build": 3, "groom": 1}                      # the claims that count toward the user's targets
 START_TAGS = {"build": ["ready"], "groom": ["not groomed"]}   # the rows that each kind of worker starts on
 MOST = 5                    # workers at once for what the user asked for, where they gave no target
+LIMITS = {"seven_day": (90, "the week"), "five_hour": (85, "the five hours")}   # of the user's plan: the percent used
+MANY = 12                   # finished PRs that wait for the user's yes
 SHIP = ("merge", "before_merge", "person_checks")             # my_prs.Action's steps with only the user's own left
 FOCUS = 3                   # asks in `focus` before those in the user's order move to their line in `next`
 DUE_SOON = 2                # days
@@ -422,9 +425,20 @@ def tail(one, rec, read):
     return "needs grooming" if items.tags(rec) == ["not groomed"] else READY
 
 
-def pulse(looked, text, held, clones, hushed):
+def enough(now, prs):
+    """Why no worker starts that the user did not ask for, or "": a limit of their plan (reads.py) is almost used up, or
+    MANY of these PRs wait for them."""
+    used = store.load(store.USAGE())
+    for kind, (most, name) in LIMITS.items():
+        if kind in used and used[kind]["percent"] >= most and used[kind]["resets"] > now:
+            return f"{used[kind]['percent']:.0f}% of {name} is used"
+    waiting = sum(pr["who"] == "you" and pr["step"] in ("draft", "merge") for pr in prs)
+    return f"{waiting} finished PRs wait for your yes" if waiting >= MANY else ""
+
+
+def pulse(looked, text, held, clones, hushed, full):
     """One dim line about the factory itself. `looked`: seconds since the watcher last looked, None when it never did;
-    `hushed`: since when it is quiet, or None."""
+    `hushed`: since when it is quiet, or None; `full`: what `enough` says."""
     late = looked is not None and looked > LATE_WATCHER
     yield {"text": "watcher ?" if looked is None else f"watcher {'' if late else '✓ '}{age(looked) or '<1m'} ago",
            **({"warn": True} if late else {})}
@@ -435,6 +449,8 @@ def pulse(looked, text, held, clones, hushed):
         yield {"text": f"worktrees {sum(len(glob(f'{clone}/.claude/worktrees/*/')) for clone in clones)}"}
     if count := len(live.waiting()):
         yield {"text": f"{count} merged, not live"}
+    if full and any(agent_target(text, kind) for kind in WORKER_STAGES):
+        yield {"text": f"no starts by themselves: {full}"}
     if hushed:
         yield {"text": f"quiet since {datetime.fromtimestamp(hushed):%H:%M}"}
 
@@ -864,13 +880,14 @@ def current(now, state=None, also=()):
                     and rec["mine"] is not False and r["key"] not in taken and not unread_of(rec))
 
     hushed, start = quiet.since(now, quiet.last_prompt()), {}
+    full = enough(now, [pr for name, pr in prs.items() if name not in active])
     running = {kind: live_workers(held, stage) for kind, stage in WORKER_STAGES.items()}
     for kind in WORKER_STAGES:
         target, fit = agent_target(text, kind), [r for r in upcoming if may_start(r, kind)]
         free = max(0, target - running[kind] if target else MOST - sum(running.values()))
         of_sets = [{"key": r["key"], "title": r["title"], "set": set_of[r["key"]]} for r in fit if r["key"] in set_of]
         others = [{"key": r["key"], "title": r["title"]} for r in fit if r["key"] not in set_of]
-        start[kind] = [*of_sets, *(others if target and not hushed else ())][:free]
+        start[kind] = [*of_sets, *(others if target and not hushed and not full else ())][:free]
         running[kind] += len(start[kind])
 
     for line in stalled:
@@ -901,7 +918,7 @@ def current(now, state=None, also=()):
              "ready": ready, "focus": focus, "later": later, "yours": yours, "stalled": stalled, "start": start,
              "next": [r for r in upcoming if r["key"] not in shown_there], "agents": agents, "waiting": waiting,
              "coming": times[:COMING],
-             "pulse": [*pulse(looked, text, held, mine.clones, hushed)],
+             "pulse": [*pulse(looked, text, held, mine.clones, hushed, full)],
              "folds": [{"id": name, "label": labels[name], "rows": rows} for name, rows in folds.items() if rows]}
     if {key for key, rec in every.items() if rec} - tickets.keys() or (not state and giving(mine, "items")):
         board["tagsNote"] = "tags stale"

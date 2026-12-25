@@ -31,10 +31,11 @@ async function make($: EngineInterface, call: Call, may: Record<string, string[]
 async function readAll($: EngineInterface, who: string): Promise<Said> {
   const root = (await $.process.hookEnv()).CLAUDE_PLUGIN_ROOT
   const argv = ['python3', `${root}/bin/software-factory`, 'reads', who]
+  const { rateLimits: limits } = await $.session.usage()
   const made: Made[] = []
   let so_far: unknown = null
   for (;;) {
-    const ran = await $.process.run(argv, { stdin: JSON.stringify({ so_far, made }), timeoutMs: 120_000 })
+    const ran = await $.process.run(argv, { stdin: JSON.stringify({ so_far, made, limits }), timeoutMs: 120_000 })
     if (ran.exitCode !== 0) {
       throw new Error(ran.stderr.trim().split('\n').pop() || `software-factory reads exited ${ran.exitCode}`)
     }

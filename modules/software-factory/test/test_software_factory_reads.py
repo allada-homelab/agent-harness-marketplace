@@ -494,8 +494,9 @@ def test_a_part_that_can_not_run_is_said_and_one_without_a_reader_is_not(desk, w
 
 # --- who reads, and when
 
-def run(desk, monkeypatch, capsys, *argv, so_far=None, made=()):
-    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"so_far": so_far, "made": [*made]})))
+def run(desk, monkeypatch, capsys, *argv, so_far=None, made=(), limits=()):
+    given = {"so_far": so_far, "made": [*made], "limits": [*limits]}
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(given)))
     desk.reads.main([*argv])
     return json.loads(capsys.readouterr().out)
 
@@ -522,6 +523,28 @@ def test_while_a_set_goes_on_it_reads_at_night_too(desk, load, monkeypatch, caps
     load("asked").write({"at": 0, "name": "notes", "land": False, "items": ["EX-1"]})
     assert "calls" in run(desk, monkeypatch, capsys, "sess-a")
     assert "calls" not in run(desk, monkeypatch, capsys, "sess-b")
+
+
+@pytest.fixture
+def usage(desk, monkeypatch, capsys):
+    """usage(<percent of the week>, <when it resets>): a session says so. Returns what is kept of the week."""
+    def say(percent, resets="2026-12-20T08:00:00.000Z", session="sess-b"):
+        limits = [{"kind": "seven_day", "percentUsed": percent, "resetsAt": resets}]
+        assert run(desk, monkeypatch, capsys, session, limits=limits) == {"said": ""}
+        return desk.store.load(desk.store.USAGE())["seven_day"]["percent"]
+    return say
+
+
+def test_every_session_says_how_much_of_the_plan_is_used_and_the_newest_word_counts(usage):
+    assert usage(40) == 40 and usage(88.5) == 88.5
+    assert usage(41) == 88.5, "that session's last turn is older"
+    assert usage(3, "2026-12-27T08:00:00.000Z") == 3, "a new week"
+    assert usage(99) == 3
+
+
+def test_a_limit_that_says_no_time_is_left_out(desk, monkeypatch, capsys):
+    run(desk, monkeypatch, capsys, "sess-b", limits=[{"kind": "spend_limit", "percentUsed": 99}])
+    assert desk.store.load(desk.store.USAGE()) == {}
 
 
 @pytest.fixture

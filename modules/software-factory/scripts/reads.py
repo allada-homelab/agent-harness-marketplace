@@ -6,7 +6,8 @@
 Only an open session of Claude Code can reach a connector of claude.ai. So this program names the calls that the parts
 ask for, reads.ts makes them, and this runs once more, until no part asks for another. Standard input is
 
-  {"so_far": <what the round before printed there, null at first>, "made": [<each call so far, with `text` or `error`>]}
+  {"so_far": <what the round before printed there, null at first>, "made": [<each call so far, with `text` or `error`>],
+   "limits": [{"kind": "five_hour" or "seven_day", "percentUsed", "resetsAt"}]}   # as this session last heard them
 
 and standard output one of
 
@@ -229,6 +230,17 @@ def reader():
     return store.LOCK().read_text().partition("\n")[2] if store.LOCK().exists() else ""
 
 
+def heard(limits):
+    """Saves how much of the plan's limits is used, for sidebar.py: {kind: {"percent", "resets"}}. Each session knows
+    only what its own last answer said, so of one window the fullest counts."""
+    used = store.load(store.USAGE())
+    for one in limits:
+        if "resetsAt" in one:
+            new = {"percent": one["percentUsed"], "resets": datetime.fromisoformat(one["resetsAt"]).timestamp()}
+            used[one["kind"]] = max(new, used.get(one["kind"], new), key=lambda it: (it["resets"], it["percent"]))
+    store.save(store.USAGE(), used)
+
+
 def go_on(session, now):
     """GO_ON when a usage limit refused the last turn of this session, is over, and no watcher is there to wake it."""
     with open(store.LOCK()) as lock:
@@ -247,13 +259,15 @@ def main(argv):
     p.add_argument("session", nargs="?", help="read only if this session started the newest watcher")
     p.add_argument("--now", action="store_true", help="read whatever the session and the time")
     a, now = p.parse_args(argv), time.time()
+    given = json.load(sys.stdin)
+    heard(given.pop("limits"))
     if not a.now and a.session == reader() and (wake := go_on(a.session, now)):
         print(json.dumps({"said": "", "wake": wake}))
         return
     if not a.now and (a.session != reader() or quiet.is_quiet(now, quiet.last_prompt()) and not asked.going(now)):
         print(json.dumps({"said": ""}))
         return
-    out = step(**json.load(sys.stdin), fresh=a.now)
+    out = step(**given, fresh=a.now)
     if a.now and "said" in out:   # in quiet mode the watcher holds its lines back, and the digest is made from these
         told = store.load(store.REPORTED()).get("timers", [])
         out["said"] = "\n".join([out["said"] or "nothing was read: no part that reads a tracker or a chat is on "

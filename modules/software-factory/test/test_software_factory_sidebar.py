@@ -1247,6 +1247,41 @@ def test_in_quiet_mode_no_worker_starts(places):
     assert out["start"] == {"build": [], "groom": []} and out["pulse"][-1] == {"text": "quiet since 14:44"}
 
 
+FINISHED = {"who": "you", "action": "a finished draft", "step": "draft"}
+CAN_MERGE = {"who": "you", "action": "could merge now", "step": "merge"}
+
+
+@pytest.mark.parametrize("kind, percent, why", [("seven_day", 90, "90% of the week is used"),
+                                                ("five_hour", 85, "85% of the five hours is used")])
+def test_near_a_limit_of_the_plan_nothing_starts_that_the_user_did_not_ask_for(places, kind, percent, why):
+    places.set("notes", "EX-17")
+    def used(share, resets):
+        places.store.save(places.store.USAGE(), {kind: {"percent": share, "resets": resets}})
+        return places()
+    out = used(percent, NOW + HOUR)
+    assert starts(out) == {"build": ["EX-17"], "groom": []}
+    assert out["pulse"][-1] == {"text": f"no starts by themselves: {why}"}
+    assert starts(used(percent - 1, NOW + HOUR))["groom"] == ["EX-13"]
+    assert starts(used(percent, NOW - 1))["groom"] == ["EX-13"], "that window is over"
+
+
+def test_nor_while_twelve_finished_pull_requests_wait_for_a_yes(places):
+    waiting = {f"hello_{n}": pr(n, say=CAN_MERGE if n % 2 else FINISHED) for n in range(1, 13)}
+    places.prs(**waiting)
+    assert starts(places()) == {"build": [], "groom": []}
+    assert places()["pulse"][-1] == {"text": "no starts by themselves: 12 finished PRs wait for your yes"}
+    places.pauses(**{"hello#1": (DAY, "")})
+    assert starts(places())["build"] == ["EX-11"], "a paused one waits for nothing"
+    places.prs(**{**waiting, "hello_1": pr(1, say={**CAN_MERGE, "who": "agent"})})
+    places.pauses()
+    assert starts(places())["build"] == ["EX-11"], "one that may land without asking waits for no yes"
+
+
+def test_without_a_target_nothing_would_start_so_no_line_says_that_it_waits(board):
+    board.prs(**{f"hello_{n}": pr(n, say=FINISHED) for n in range(1, 13)})
+    assert not [line for line in board()["pulse"] if "no starts" in line["text"]]
+
+
 # ---- a set: several items that the user started with one yes
 
 def starts(out):
