@@ -2,6 +2,7 @@
 """UserPromptSubmit hook: notes when the user last typed something, as the time of the file `last-prompt` in the
 factory's folder. scripts/quiet.py goes by it. Where that folder is missing, nobody uses the factory yet."""
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -12,10 +13,12 @@ import store  # noqa: E402
 # those are known by how they begin; the last one is workers.LEAD, written by the main session.
 NOT_TYPED = ("<task-notification>", "Another Claude session sent a message", "<agent-message", "<cross-session-message",
              "[Cross-session idle notice]", "Factory worker ")
+# A script's `claude -p`, as in nudge.py. A background session has the second one, and the user can type there.
+SCRIPTED = os.environ.get("CLAUDE_CODE_SESSION_ATTENDED") == "0" and "CLAUDE_JOB_DIR" not in os.environ
 
 try:
     prompt = json.load(sys.stdin).get("prompt") or ""
 except ValueError:
     prompt = ""   # counts as typed: to go quiet on a user who is here costs more than a missed quiet hour
-if not prompt.startswith(NOT_TYPED) and store.folder().is_dir():
+if not SCRIPTED and not prompt.startswith(NOT_TYPED) and store.folder().is_dir():
     store.LAST_PROMPT().touch()
