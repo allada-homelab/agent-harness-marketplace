@@ -36,6 +36,11 @@ def of(repo, settings, marker=None):
     return {**facts, "wrong": wrong}
 
 
+def says_deploys(repo, settings, marker):
+    """Whether the settings or the repo itself (`marker`) say what a merge there deploys, be it nothing."""
+    return marker is not None or "deploys" in held(repo, settings)[0]
+
+
 def mistakes(settings):
     """Every line in a [repo.*] table that can't be read, once."""
     return [Mistake(fault, (name,)) for file, tables in settings.tables for name, facts in tables.items()

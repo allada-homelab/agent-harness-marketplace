@@ -38,8 +38,7 @@ import words
 
 def every():
     """{name: the newest line about that set}."""
-    lines = store.SETS().read_text(encoding="utf-8").splitlines() if store.SETS().exists() else []
-    return {line["name"]: line for line in map(json.loads, lines)}
+    return {line["name"]: line for line in map(json.loads, store.lines(store.SETS()))}
 
 
 def live():
@@ -128,9 +127,8 @@ def free(name):
 def named(asked_for):
     """The items that these words name."""
     known, found = items.known(), []
-    short = names.short(known)
     for word in asked_for:
-        its = [short[word]] if word in short else [key for key in names.find(word, known) if key in known]
+        its = [key for key in names.meant(word, known) if key in known]
         if not its:
             raise ship.Fail(f"{word!r} is no open item on your lists: it is done, or no part lists it, or two are "
                             "called so (then name its repo, as in hello#EX-12). Name a pull request by itself")
@@ -172,16 +170,15 @@ def preview(name, asked_for, now):
     its = next(row for row in sidebar.current(now, also=[trial])["sets"] if row["key"] == name)["items"]
     turn, by_key = in_rounds(its), {item["key"]: item for item in its}
 
-    lines = [f"## {name}: {len(keys)} items, {len(turn)} of them can be built", "",
-             "| Round | Item | What it is | Starts with |", "|---|---|---|---|"]
+    table = []
     for key in sorted(turn, key=turn.get):
         item = by_key[key]
         first = "a study, then it asks you to pick" if items.tags(known[key]) == ["not groomed"] else "its build"
         first = f"is at work: {item['what']}" if item["how"] == "at work" else first
-        cells = [f"{turn[key]}", f"[{key}]({item['url']})" if item["url"] else key, rows.cell(item["title"]),
-                 rows.cell(f"{first}, after {', '.join(item['by'])}" if item["by"] else first)]
-        lines.append(f"| {' | '.join(cells)} |")
-    lines.append("")
+        table.append((f"{turn[key]}", f"[{key}]({item['url']})" if item["url"] else key, rows.cell(item["title"]),
+                      rows.cell(f"{first}, after {', '.join(item['by'])}" if item["by"] else first)))
+    lines = [f"## {name}: {len(keys)} items, {len(turn)} of them can be built", "",
+             rows.table(("Round", "Item", "What it is", "Starts with"), table), ""]
     if len(longest := chain(turn, its) if turn else []) > 1:
         lines += [f"The longest chain, one after the other: {', '.join(longest)}", ""]
     if over:
@@ -199,7 +196,7 @@ def preview(name, asked_for, now):
         f"{repo}: " + " and ".join(f"{what} (a change in `{folder}`)" if folder else what
                                    for folder, what in its_folders.items())
         for repo, its_folders in deploys.items() if its_folders])
-    if silent := [repo for repo in repos if markers[repo] is None and "deploys" not in facts.held(repo, mine)[0]]:
+    if silent := [repo for repo in repos if not facts.says_deploys(repo, mine, markers[repo])]:
         lines += [f"Not known whether a merge deploys anything: {', '.join(silent)}. If one of them does, say so "
                   "before your yes.", ""]
     prs, others = store.load(store.WATCH()), [other for other in live() if not other["land"]]
@@ -258,9 +255,8 @@ def start(name, said, land, now):
            "items": seen["items"], "about": seen["about"]}
     write(one)
     shown().unlink()   # one yes starts it once
-    many = len(one["items"])
-    return [f'Understood: {answer(one)} the {many} item{"s" if many > 1 else ""} of "{name}".   Your words: '
-            f'"{" ".join(said.split())}"',
+    return [f'Understood: {answer(one)} the {rows.count(len(one["items"]), "item", "items")} of "{name}".   '
+            f'Your words: "{" ".join(said.split())}"',
             *(f"start {kind}: {r['key']} {r['title']}" for kind, its in sidebar.current(now)["start"].items()
               for r in its if r.get("set") == name)]
 
@@ -275,17 +271,15 @@ def end(name, now):
 
 def ended(now):
     """[(the line with which a set began, the one with which it ended)] for the last week, the newest first."""
-    lines = store.SETS().read_text(encoding="utf-8").splitlines() if store.SETS().exists() else []
-    began = {line["name"]: line for line in map(json.loads, lines) if "items" in line}
+    began = {line["name"]: line for line in map(json.loads, store.lines(store.SETS())) if "items" in line}
     over = sorted((one for one in every().values() if "over" in one), key=lambda one: one["at"], reverse=True)
     return [(began[one["name"]], one) for one in over if now - one["at"] < rows.WEEK]
 
 
 def block(heading, said, its):
     """How a set stands. `its`: (item, its title, its link, how it stands) for each."""
-    return ["", f"## {heading}", "", said, "", "| Item | What it is | Now |", "|---|---|---|",
-            *(f"| {f'[{key}]({url})' if url else key} | {rows.cell(title)} | {rows.cell(how)} |"
-              for key, title, url, how in its)]
+    return ["", f"## {heading}", "", said, "", rows.table(("Item", "What it is", "Now"), (
+        (f"[{key}]({url})" if url else key, rows.cell(title), rows.cell(how)) for key, title, url, how in its))]
 
 
 def progress(now):

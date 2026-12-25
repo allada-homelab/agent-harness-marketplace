@@ -54,7 +54,8 @@ def desk(load, world, pr, monkeypatch, capsys):
     world.state.mkdir()
     d = SimpleNamespace(now=world.now, open=[], world=world, turn=s.workers.turn, **vars(s))
     monkeypatch.setattr(s.my_prs, "search", lambda settings: d.open)
-    monkeypatch.setattr(s.my_prs, "reread", lambda urls: {one["url"]: one for one in d.open if one["url"] in urls})
+    monkeypatch.setattr(s.my_prs, "ask_for", lambda urls, _: {**dict.fromkeys(urls), **{
+        one["url"]: one for one in d.open if one["url"] in urls}})
     monkeypatch.setattr(s.workers, "workers", lambda: d.workers)
     monkeypatch.setattr(s.tools, "claims", lambda now: d.claims)
     monkeypatch.setattr(s.ship, "review_threads", lambda pr, comments: pr["reviewThreads"]["nodes"])
@@ -375,6 +376,12 @@ def test_with_nothing_to_land_it_says_so_and_writes_no_note(desk):
     desk.set_up(one={"items": ["EX-2"]})
     assert desk.run() == ["Nothing may land now without asking."]
     assert not desk.yes.notes().exists()
+
+
+def test_the_code_of_one_that_no_words_cover_is_not_asked_for(desk, monkeypatch):
+    """The watcher looks every five minutes, at all of them."""
+    monkeypatch.setattr(desk.tools, "unreviewed", lambda pr: pytest.fail("GitHub was asked"))
+    assert desk.lands(one={"items": ["EX-2"]}, settings='[repo."octocat/hello"]\nreview = "each"\n') == {}
 
 
 @pytest.mark.parametrize("changed, why", [

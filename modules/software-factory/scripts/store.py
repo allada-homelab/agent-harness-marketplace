@@ -36,6 +36,11 @@ def user():
     return USER().read_text(encoding="utf-8") if USER().exists() else ""
 
 
+def lines(path):
+    """The lines of a file that only grows; [] without one."""
+    return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+
 def load(path, empty=dict):
     """What a JSON file holds, or `empty()` when there is none. Raises ship.Fail for one that can't be read."""
     try:

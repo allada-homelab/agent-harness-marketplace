@@ -93,9 +93,8 @@ reread, read, change = patient(my_prs.reread_alone), patient(ship.read), patient
 
 def agreed(number):
     """The PRs that the yes with this number lands, as `yes` noted them. `alone`: that no yes named it (alone.py)."""
-    lines = yes.notes().read_text().splitlines() if yes.notes().exists() else []
-    note = json.loads(lines[number - 1]) if 0 < number <= len(lines) else {"lands": []}
-    lands = [{**one, "alone": True} for one in note["lands"]] if note.get("alone") else note["lands"]
+    note = yes.numbered(number)
+    lands = [{**one, "alone": True} if note.get("alone") else one for one in note.get("lands", ())]
     if not lands or "after" not in lands[0]:   # version 0.1.0 noted no order, and gave its notes no number
         raise ship.Fail(f"there is no yes {number} that lands something: `software-factory yes` prints the number")
     return lands
@@ -513,7 +512,7 @@ def say_owed(landed):
             go = "They agreed to it: do it now, as it stands here" if step in one.get("then", ()) else (
                 "Ask them before anybody does it")
             print(f"after the merge of {names.ref(url)}: {lines.code(step)}. {go}. "
-                  f"Once it is done: software-factory done {repo_of(url)}#{number_of(url)}")
+                  f"Once it is done: software-factory done {names.full(url)}")
 
 
 def land(number):

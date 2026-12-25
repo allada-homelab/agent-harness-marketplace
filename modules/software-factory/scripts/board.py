@@ -27,7 +27,7 @@ import ship
 import sidebar
 import store
 import tools
-from rows import cell
+from rows import cell, table
 
 WHO = ("agent", "you", "others")   # an item with several PRs shows the first of these that one of them waits for
 NO_GROUP = "No cycle or milestone"
@@ -116,11 +116,6 @@ def blockers(ticket, tickets, linked):
     for key in items.still_needs(ticket, bool(linked)):
         state = tickets[key]["status"] if key in tickets else states.get(key)
         yield f"{key} ({state})" if state else key
-
-
-def table(head, lines):
-    rows = (f"| {' | '.join(line)} |" for line in lines)
-    return "\n".join([f"| {' | '.join(head)} |", "|---" * len(head) + "|", *rows])
 
 
 def text(now):

@@ -155,16 +155,17 @@ def landings(prs, mine, now):
             continue
         url, its, about = pr["url"], names.tied(pr, known), facts.of(pr["repo"], mine, pr["marker"])
         theirs = [one for one in live if set(one["items"]).intersection(its)]
+        to_land = [one for one in theirs if one["land"] and set(one["items"]).issuperset(its)]
+        if not (said := rule_for("land", pr, mine)) and not to_land:
+            continue
         seen = rows.look(pr, prs, mine, busy[url], aside.get(url, ()))
         packet = store.load(store.PACKETS()).get(url, "")
         ways = [(Landing(f'They started the set "{one["name"]}" with', one["said"], packet),
                  against("land", seen, mine, about, of_a_set=True) or unfinished(pr, packet, its, one["at"], now, team)
                  or unasked(pr, its, known, mine))
-                for one in theirs if one["land"] and set(one["items"]).issuperset(its)]
-        if said := rule_for("land", seen, mine):
+                for one in to_land]
+        if said:
             ways.append((Landing("Their rule", said, pr["headRefOid"]), against("land", seen, mine, about)))
-        if not ways:
-            continue
         landing, why = next((way for way in ways if not way[1]), ways[0])
         ask = next((asks[name] for name in (*its, pr["ref"]) if name in asks), "")
         why = why or waits(pr, its, known, theirs, team) or ask and f'you have not answered yet: "{ask}"'
@@ -203,7 +204,7 @@ def unasked(pr, its, known, mine):
     """Why the user was not asked, before their yes to the set, whether a merge of this one deploys, or "": the set
     was shown with the repos that its items name, and with no other."""
     shown = {(known[key].get("repo") or "").lower() for key in its}
-    if pr["repo"].lower() in shown or pr["marker"] is not None or "deploys" in facts.held(pr["repo"], mine)[0]:
+    if pr["repo"].lower() in shown or facts.says_deploys(pr["repo"], mine, pr["marker"]):
         return ""
     return f"it is not known whether a merge in {pr['repo']} deploys anything, and the set was not shown with that repo"
 
@@ -241,12 +242,11 @@ def leave(name, why, prs):
 def still(number):
     """Raises ship.Fail when the note with this number is one of `software-factory alone`, and what it names may not
     land without asking any more."""
-    lines = yes.notes().read_text(encoding="utf-8").splitlines() if yes.notes().exists() else []
-    note = json.loads(lines[number - 1]) if 0 < number <= len(lines) else {}
+    note = yes.numbered(number)
     if not note.get("alone"):
         return
     url, mine = note["lands"][0]["url"], settings.load()
-    if my_prs.reread([url]).get(url, {"state": "OPEN"})["state"] != "OPEN":
+    if (now := my_prs.ask_for([url], "state")[url]) and now["state"] != "OPEN":
         return   # what is left to do after its merge, or that it was closed, `land` says
     prs = my_prs.search(mine)
     found, held = landings(prs, mine, time.time())

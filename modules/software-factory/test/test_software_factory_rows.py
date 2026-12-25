@@ -71,7 +71,7 @@ def saved(rows, build, world):
 @pytest.fixture
 def to_know(rows, build):
     """The last cell of each line."""
-    return lambda *prs: [line.rpartition(" | ")[2].removesuffix(" |") for row in build(*prs) for line in rows.lines(row)]
+    return lambda *prs: [line[-1] for row in build(*prs) for line in rows.lines(row)]
 
 
 def refs(found):

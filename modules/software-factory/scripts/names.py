@@ -79,6 +79,12 @@ def short(tickets):
     return {name: key for key, name in names.items() if name and not name.isdigit() and many[name] == 1}
 
 
+def meant(word, tickets, among=()):
+    """`find` for a word that somebody typed: EX-41b is the item hello#EX-41b too (`short`)."""
+    its = short(tickets).get(word)
+    return [its] if its else find(word, tickets, among)
+
+
 def candidates(text, patterns):
     """Words that fit a part's `key` pattern. Only its reader knows whether they are items, so they are good for asking
     it (`known`) and for nothing else."""

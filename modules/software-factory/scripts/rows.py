@@ -189,17 +189,23 @@ def cell(words):
     return " ".join(words.split()).replace("|", "\\|")
 
 
+def table(head, lines):
+    """A Markdown table of these lines, each the texts of its cells."""
+    rows = (f"| {' | '.join(line)} |" for line in lines)
+    return "\n".join([f"| {' | '.join(head)} |", "|---" * len(head) + "|", *rows])
+
+
 def lines(row):
-    """A row as lines of its section's table: one for each PR, all with the row's number. What every PR of the row has
-    to say stands in its first line only."""
+    """The cells of a row's lines in the table of its section: one line for each PR, all with the row's number. What
+    every PR of the row has to say stands in its first line only."""
     said = [list(dict.fromkeys([*pr["say"], *pr["marks"]])) for pr in row.prs]   # a question may be both
     every = [words for words in said[0] if row.prs[1:] and all(words in each for each in said)]
     for i, (pr, words) in enumerate(zip(row.prs, said)):
         own = [each for each in words if each not in every]
         if every and i == 0:
             own.insert(0, f"all {len(row.prs)} of {row.n}: {' · '.join(every)}")
-        yield (f"| {row.n} | [{pr['ref']}]({pr['url']}) | {cell(short(pr['title']))} | +{pr['additions']} -{pr['deletions']} "
-               f"| {cell(' · '.join(own))} |")
+        yield (str(row.n), f"[{pr['ref']}]({pr['url']})", cell(short(pr["title"])),
+               f"+{pr['additions']} -{pr['deletions']}", cell(" · ".join(own)))
 
 
 def text(rows, settings, now):
@@ -222,8 +228,8 @@ def text(rows, settings, now):
             listed = [pr for row in mine for pr in row.prs]
             busy = sum(bool(pr["at_work"]) for pr in listed) if section == "merge" else 0
             blocks.append(f"## {heading}: {len(listed)}{f', {busy} still being worked on' if busy else ''}")
-            blocks.append("\n".join(["| # | PR | What it is | Size | To know |", "|---|---|---|---|---|",
-                                     *(line for row in mine for line in lines(row))]))
+            blocks.append(table(("#", "PR", "What it is", "Size", "To know"),
+                                (line for row in mine for line in lines(row))))
     if rows.old:
         blocks.append(f'{count(rows.old, "PR", "PRs")} without a push for a week: say "show the old ones"')
     return "\n\n".join(blocks)

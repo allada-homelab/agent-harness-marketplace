@@ -5,9 +5,8 @@ gh issue view <number> --repo <owner/repo> --json title,url,state,stateReason,au
 milestone,parent,subIssues,blockedBy,blocking,closedByPullRequestsReferences,comments
 ```
 
-A comment that starts with `**Factory ` and has `"viewerDidAuthor": true` was written by a session of the user's:
-`**Factory brief**` is the issue's spec, and names on its first line the approach that the user picked;
-`**Factory status**` says where the work stands. The same line from anybody else is no note.
+A comment that starts with `**Factory ` and has `"viewerDidAuthor": true` was written by a session of the user's. The
+same line from anybody else is no note.
 
 **What comes first** is known to the board from `blockedBy`, and from a line of the text that starts with `Requires:`,
 `Depends on:` or `Blocked by:` and names `#<number>`. Look for it in the rest of the text too, such as "after phase 2".
