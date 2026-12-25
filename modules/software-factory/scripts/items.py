@@ -249,6 +249,8 @@ def write(answers, now):
         state["groom_prompt"] = _gone(state)
     elif (groomed < GROOMED_MIN or lulled) and not (last and now - epoch(last["at"]) < PROMPT_EVERY):
         state["groom_prompt"] = {"at": iso(now), "not_groomed": bare, "shown_until": iso(now + PROMPT_SHOWN)}
+    elif last:
+        state["groom_prompt"] = {**last, "not_groomed": bare}
     store.save(store.ITEMS(), state)
     return state
 

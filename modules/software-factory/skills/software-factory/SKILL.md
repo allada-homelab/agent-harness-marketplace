@@ -1,6 +1,6 @@
 ---
 name: software-factory
-description: Keeps the user's tickets moving until each one needs them. Shows a board of their tickets with who acts next, has workers study, build and repair the ones they name, and ends with what waits on them. Use when they name the software factory, ask to groom, start, continue or finish one of their tickets, or ask for their board, what needs them or what comes next. Not for a list of their open pull requests or for landing them (software-factory:prs does that), and not for changing the factory's settings (software-factory:settings).
+description: Keeps the user's tickets moving until each one needs them. Shows a board of their tickets with who acts next, has workers study, build and repair the ones they name, and ends with what waits on them. Use when they name the software factory, ask to groom, start, continue or finish one of their tickets or how one stands, or ask for their board, what needs them or what comes next. Not for a list of their open pull requests or for landing them (software-factory:prs does that), and not for changing the factory's settings (software-factory:settings).
 argument-hint: "[tickets or pull requests]"
 user-invocable: true
 harness: [claude]
@@ -194,6 +194,8 @@ and nothing after it:
   nothing waits on is a line above it. Only a reply that shows the numbered list of `/software-factory:prs` ends with
   that list instead.
 - **A `FIX FIRST:` line is yours:** do it, then run the command again.
+- **It has each PR as the watcher's last look had it,** up to 5 minutes ago. After a step of yours on one (`gh pr ready`,
+  a thread closed, a merge), run `software-factory watch --once` first, act on its lines, and start the watcher again.
 - **Finish each proof.** Put what the file says in place of `read <file>`: what was tried, at which commit, what failed
   or was not run. A file may hold the runs of several PRs: take this one's. Behind `not shown` or `NOT run` write
   `started now`, when it is allowed and worth a run, or why it is missing. All four are owed only at the commit that

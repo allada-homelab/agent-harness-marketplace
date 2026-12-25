@@ -451,6 +451,13 @@ def test_the_question_goes_once_the_last_item_is_groomed_and_the_next_waits_its_
     assert state["groom_prompt"]["at"] == first["groom_prompt"]["at"] and "Groom prompt" not in said
 
 
+def test_the_question_counts_what_is_left_to_groom_now(factory, world):
+    first, _ = factory.read([item("EX-51"), item("EX-52")])
+    state, said = factory.read([item("EX-51", marks=["groomed"]), item("EX-52")], at=world.now + HOUR)
+    assert first["groom_prompt"]["not_groomed"] == 2
+    assert state["groom_prompt"] == {**first["groom_prompt"], "not_groomed": 1} and "Groom prompt" not in said
+
+
 def test_there_may_be_no_question_to_put_off(factory, capsys):
     assert factory.cli(capsys, "dismiss") == "no groom prompt"
 
