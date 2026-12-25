@@ -215,7 +215,9 @@ def preview(name, asked_for, now):
     lines += [
         "At most five are built at once, or as many as your target says, also while you are away, as long as this "
         "session stays open and the computer awake.", "", "Ask the user, as one question with two answers:",
-        '- "build": each comes back as a finished draft, for them to approve',
+        '- "build": each comes back as a finished draft, for them to approve' + (
+            ". One of a later round starts only when those before it have landed, so by itself it gets no further than "
+            "round 1" if max(turn.values(), default=1) > 1 else ""),
         '- "build and land": one that is finished, green and has the review its repo asks for also lands by itself. '
         "One that deploys, asks something or leaves a step for after its merge still waits for them, and so does each "
         "change to hooks, workflows, settings of permissions or agents, and what the factory itself goes by",

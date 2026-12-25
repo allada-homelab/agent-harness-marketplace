@@ -72,6 +72,15 @@ def test_the_items_stand_in_rounds_each_after_what_it_needs(desk):
     assert "The longest chain, one after the other: EX-1, EX-2, EX-3" in lines
 
 
+@pytest.mark.parametrize("keys, says", [(["EX-1", "EX-2"], True), (["EX-1", "EX-3"], False)])
+def test_the_question_says_that_build_alone_ends_with_the_first_round(desk, keys, says):
+    """What comes after another starts only when that one has landed, and with "build" each landing waits for a yes."""
+    desk.board.items(EX_1=picked(), EX_2=picked(blocked_by=["EX-1"]), EX_3=picked())
+    lines, _ = desk.run("notes", *keys)
+    build = next(line for line in lines if line.startswith('- "build":'))
+    assert ("starts only when those before it have landed" in build) is says
+
+
 def test_what_cannot_start_stands_apart_with_the_reason_and_so_does_what_waits_for_it(desk):
     desk.board.items(EX_1=picked(trusted=False, title="Share"), EX_2=item(needs_input=True), EX_3=picked(),
                      EX_4=picked(blocked_by=["EX-1"]), EX_5=picked(blocked_by=["EX-99"]), EX_6=picked(mine=False))

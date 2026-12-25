@@ -37,6 +37,8 @@ def prompt(text):
     (prompt('<agent-message from="a1">\ndone\n</agent-message>'), False),
     (prompt('<cross-session-message from="s2">\nhi\n</cross-session-message>'), False),
     (prompt(NOTICE), False),
+    (prompt("Your claude.ai usage limit has reset. Continue the task you were working on"), False),
+    (prompt("Your claude.ai usage is available again before the usage-limit reset. Continue the task"), False),
     ('{"session_id": "s1"}', True),
     ("not json", True),
 ])

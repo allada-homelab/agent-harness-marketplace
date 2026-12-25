@@ -531,6 +531,19 @@ def test_a_pause_hushes_on_when_a_second_repo_of_that_name_joins(desk):
     assert desk.look("--once") == ["nothing new (3 open PRs)"]
 
 
+@pytest.mark.parametrize("name", ["EX-12", "hello_7"])
+def test_a_pause_hushes_the_worker_of_its_item_until_it_ends(desk, name):
+    """Or the main session would tell it to go on."""
+    desk.listed(EX_12={"title": "a"})
+    desk.open[0] = desk.pr(7, body="Part of EX-12", **RUNS)
+    desk.look()
+    desk.paused(**{name: NOW + HOUR})
+    desk.says["workers"] = {"a": "worker EX-12 failed: tell it to go on", "b": "worker EX-8 returned"}
+    assert [desk.look(), desk.look("--once")] == [["worker EX-8 returned"], LOOK]
+    desk.paused()
+    assert desk.look() == ["worker EX-12 failed: tell it to go on"]
+
+
 def test_a_pause_that_is_over_hushes_nothing_and_is_asked_about(desk):
     desk.look()
     desk.open[0] = desk.pr(7, **RED)

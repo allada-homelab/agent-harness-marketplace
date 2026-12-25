@@ -403,7 +403,8 @@ def test_the_watcher_gets_one_line_for_each_worker_to_look_at(desk):
             "worker EX-3 waits (permission prompt): only the user can answer it: claude attach EX-3-id",
         "EX-4-id failed ": "worker EX-4 failed: `software-factory tell EX-4` it to go on",
         "EX-5-id returned ": "worker EX-5 returned: read `software-factory report EX-5`",
-        "EX-6-id stopped ": "worker EX-6 stopped: `software-factory tell EX-6` it to go on"}
+        "EX-6-id stopped ": "worker EX-6 stopped: perhaps the user did that: ask them before `software-factory tell "
+                            "EX-6` it to go on, unless they have just ended `pause all`"}
 
 
 def test_a_report_silences_its_turn_and_no_other(desk):
@@ -520,7 +521,7 @@ def test_a_worker_in_the_middle_of_its_work_is_stopped_with_what_it_left_running
     assert stop_all() == [(True, "stopped: worker EX-12, and what it left running: sleep 301")]
     assert not runs(its) and not runs(command)
     assert desk.ran("stop")[1:] == ["stop", "EX-12-id"] and desk.ran("rm") is None
-    assert [*desk.due().values()] == ["worker EX-12 stopped: `software-factory tell EX-12` it to go on"]
+    assert ["perhaps the user did that: ask them" in line for line in desk.due().values()] == [True]
 
 
 def test_a_shell_is_no_name_for_what_it_runs(desk, leaves, stop_all):

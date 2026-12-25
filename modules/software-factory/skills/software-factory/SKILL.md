@@ -110,8 +110,8 @@ They name the work once. From then on you keep it moving and wake yourself; they
 
 1. **The watcher:** `software-factory watch`. It stays silent until something may need a step, then ends with one line
    for each, which wakes you. Start it again each time it ends, except after `replaced by a newer watcher`. When it ends
-   with exit code 1, GitHub could not be read three times in a row: say so and start it once more. While it runs, the
-   tracker and the chat are read every 5 minutes without you. To have them read now, call the tool
+   with exit code 1, GitHub could not be read three times in a row: say so and start it again, every time. While it runs,
+   the tracker and the chat are read every 5 minutes without you. To have them read now, call the tool
    `software_factory_refresh` (load it with ToolSearch): with your first watcher, on `morning`, before a board and after
    each hand-back. Act on the lines it ends with; the watcher says them once more. No such tool: this session is older
    than the plugin, so ask for a restart.
@@ -130,7 +130,7 @@ Make the `notify_when_idle` call of `start` for each one that is working.
 | `set …`, `the set … is over` | what became of it, as `software-factory words set` says |
 | `Your last turn broke off` | what that turn had begun, and what came in since. Start the watcher if none runs |
 | `worker <key> returned`, an idle notice, an agent that finished | [a hand-back](#who-does-the-work) |
-| `worker <key> stopped` or `failed` | the computer, the session or a usage limit ended it: `software-factory tell` it to go on |
+| `worker <key> stopped` or `failed` | something or somebody ended it in the middle: do what the line says |
 | `worker <key> waits` | a dialog that only the user can answer: an ask with its `claude attach <id>`; never answer it another way |
 | `workers failing:` | run `software-factory workers` and tell the user what it says |
 | `timer due:` | a line of their Timers: act on it. A pause that ended: ask them to resume, extend or clear it |

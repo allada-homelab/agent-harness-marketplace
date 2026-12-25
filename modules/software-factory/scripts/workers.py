@@ -214,6 +214,8 @@ def due():
             what = f"read `software-factory report {w['key']}`"
         elif now.startswith("waits"):
             what = f"only the user can answer it: claude attach {w['id']}"
+        elif now == "stopped":   # nothing broke it off, so somebody did: a restart of the computer gives `failed`
+            what = f"perhaps the user did that: ask them before {what}, unless they have just ended `pause all`"
         done = now == "returned" and read.get(w["key"]) == turn(w)
         out[turn(w)] = "" if done else f"worker {w['key']} {now}: {what}"
     store.save(store.STOPPED(), stopped)

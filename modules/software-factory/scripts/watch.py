@@ -453,7 +453,10 @@ def watch(argv, once, parent, same):
         lines, silent = found(now, marks["awake"], unsure)
         holds = {**clock, **ended(paused, now), **lines}
         fired = {i for i in fired if i in holds or i.split(" ")[0] in silent}
-        due = [i for i, line in holds.items() if line and i not in fired]
+        # The line of a worker, `worker <key> …`, is not due as long as its item or a pull request of that is paused.
+        rest = aside | {key for url, row in after.items() if name_of(url, every) in aside for key in row["tickets"]}
+        due = [i for i, line in holds.items() if line and i not in fired
+               and not (i.startswith("workers ") and line.split()[1] in rest)]
         told = []
         if everything:
             due = [i for i in due if i in clock]
