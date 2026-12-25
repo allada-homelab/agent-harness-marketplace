@@ -1504,6 +1504,25 @@ def test_five_of_a_set_run_at_once_or_as_many_as_the_users_target_says(board):
     assert starts(board())["build"] == ["EX-2"]
 
 
+def test_those_that_were_stopped_keep_their_places_until_somebody_takes_them_up(board):
+    """After `pause all --end`, or a crash that ended the workers, no five more start beside them."""
+    board.items(**{f"EX_{n}": picked() for n in range(1, 9)})
+    board.set("notes", *(f"EX-{n}" for n in range(1, 9)))
+    board.people([lease(f"ticket:EX-{n}", "factory: 3 build · a", "gone") for n in range(1, 5)])
+    board.prs(hello_4=pr(4, "EX-4", {"who": "agent", "action": "red: test"}))
+    assert keys(board()["stalled"]) == ["EX-1", "EX-2", "EX-3"], "hello#4 has waited for minutes only"
+    assert starts(board())["build"] == ["EX-5"]
+
+
+def test_the_claim_of_one_that_is_finished_takes_no_place(board):
+    board.items(EX_1=picked(), EX_2=picked())
+    board.user("## Agent targets\n\nTarget build agents: 1\n")
+    board.set("notes", "EX-1", "EX-2")
+    board.people([lease("ticket:EX-1", "factory: 3 build · a", "gone")])
+    board.prs(hello_1=pr(1, "EX-1", say=FINISHED))
+    assert starts(board())["build"] == ["EX-2"]
+
+
 def test_builds_and_studies_of_a_set_share_the_five(board):
     board.items(**{f"EX_{n}": picked() for n in range(1, 5)}, **{f"EX_{n}": item() for n in range(5, 9)})
     board.set("notes", *(f"EX-{n}" for n in range(1, 9)))
@@ -1569,6 +1588,17 @@ def test_a_set_is_one_row_that_says_how_far_it_is(board):
         "EX-7": "you", "EX-8": "paused"}
     # What the user has to do stands where it always does, and the rest of the set only in its own row.
     assert keys(out["ready"]) == ["hello#5"] and keys(out["focus"]) == ["EX-6"] and out["next"] == []
+
+
+def test_one_whose_worker_a_usage_limit_stopped_does_not_stand_as_at_work(board):
+    board.items(EX_1=picked(), EX_2=picked())
+    board.set("notes", "EX-1", "EX-2")
+    board.people([lease("ticket:EX-1", "factory: 3 build · a"), lease("ticket:EX-2", "factory: 3 build · b")])
+    board.store.save(board.store.STOPPED(), {"EX-1": NOW + 3 * HOUR, "EX-2": NOW - MIN})
+    out = board()
+    assert get(out["agents"], "EX-1")["what"] == "stopped by a usage limit, over in 3h"
+    assert out["sets"][0]["what"] == "0 of 2 done · 1 at work · 1 stopped"
+    assert of(out["sets"][0]["items"][0], "how", "what") == ("stopped", "by a usage limit, over in 3h")
 
 
 def test_the_row_of_a_set_says_why_an_item_does_not_start(board):

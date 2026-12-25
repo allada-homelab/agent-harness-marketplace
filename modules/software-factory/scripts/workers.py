@@ -165,11 +165,17 @@ def turn(w):
 
 def due():
     """{id: line} for each worker that the main session must look at, one id for each turn that ended. The line is empty
-    for a finished turn whose report was read. One that a usage limit stopped is due once the limit is over."""
-    out, read = {}, store.load(store.READ())
+    for a finished turn whose report was read. One that a usage limit stopped is said, and is due once the limit is
+    over: until then it stands in store.STOPPED, for the sidebar."""
+    out, read, stopped = {}, store.load(store.READ()), {}
     for w in workers():
         now = state(w)
-        if now == "working" or w["resets"] > time.time():
+        if now == "working":
+            continue
+        if w["resets"] > time.time():
+            stopped[w["key"]] = w["resets"]
+            until = f"{datetime.fromtimestamp(w['resets']):%m-%d %H:%M} ({w['error']})"
+            out[f"{turn(w)} until"] = f"worker {w['key']} stopped until {until}: nothing to do before that"
             continue
         what = f"`software-factory tell {w['key']}` it to go on"
         if now == "returned":
@@ -178,6 +184,7 @@ def due():
             what = f"only the user can answer it: claude attach {w['id']}"
         done = now == "returned" and read.get(w["key"]) == turn(w)
         out[turn(w)] = "" if done else f"worker {w['key']} {now}: {what}"
+    store.save(store.STOPPED(), stopped)
     return out
 
 

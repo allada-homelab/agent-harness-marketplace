@@ -27,6 +27,7 @@ LOCK = partial(path, "watch-state.lock")                 # the running watcher's
 LIVE = partial(path, "live.json")                        # live.py
 OWED = partial(path, "owed.json")                        # owed.py: the merged pull requests with a step still to do
 READ = partial(path, "workers-read.json")                # workers.py: the last answer of each worker that was shown
+STOPPED = partial(path, "workers-stopped.json")          # workers.py: {worker: until when a usage limit stops it}
 LAST_PROMPT = partial(path, "last-prompt")               # empty: its time is when the user last typed something
 
 

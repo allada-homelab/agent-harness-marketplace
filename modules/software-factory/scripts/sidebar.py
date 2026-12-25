@@ -159,9 +159,11 @@ def lapse(claim):
     return f"{claim['holder']}'s claim {how}"
 
 
-def live_workers(held, stage):
-    """The items at a worker's stage. A claim on a PR or a task takes no place under the user's targets."""
-    return sum(1 for claim in held.values() if claim["kind"] == "ticket" and claim["alive"] and claim["stage"] == stage)
+def live_workers(held, stage, also=()):
+    """How many items are at a worker's stage, those of `also` without a live claim too. A claim on a PR or a task takes
+    no place under the user's targets."""
+    return sum(1 for key, claim in held.items() if claim["kind"] == "ticket" and claim["stage"] == stage
+               and (claim["alive"] or key in also))
 
 
 # Rows
@@ -575,12 +577,16 @@ def current(now, state=None, also=(), missed=None):
 
     def agent(claim, session, line, keys):
         """A row of `agents`: the claim's holder and what it does, or the session on the PR's branch."""
+        if at_limit := [limited[key] for key in (line["key"], *keys) if key in limited]:
+            return {**line, "what": f"stopped {at_limit[0]}", "age": "", "who": session, "detail": " ".join(keys)}
         if claim:
             its = re.sub(rf"\s*\({re.escape(line['key'])}\)", "", claim["title"])
             return {**line, "title": its or line["title"], "what": doing(claim), "age": age(now - claim["since"]),
                     "who": claim["holder"], "detail": " ".join(keys)}
         return {**line, "what": "session on its branch", "age": "", "who": session, "detail": " ".join(keys)}
 
+    limited = {key: f"by a usage limit, over {when_words(until, until, now)}"
+               for key, until in store.load(store.STOPPED()).items() if until > now}
     looked = now - store.WATCH().stat().st_mtime if watched else None
     if not watched:
         ask(row(key="PR watcher", what="has not run: no PR rows"), None, 0, first=True)
@@ -923,7 +929,9 @@ def current(now, state=None, also=(), missed=None):
         missed = not {pr["url"] for pr in told.values()} <= {pr["url"] for pr in prs.values()}
     # An item may have a pull request by now that nobody knows of.
     none = everything or not watched or looked > STALE_WATCHER or missed
-    running = {kind: live_workers(held, stage) for kind, stage in WORKER_STAGES.items()}
+    # A worker that was stopped keeps its place: it is to go on.
+    stopped_too = {key for r in (*stalled, *agents) for key in (r["key"], *prs.get(r["key"], {}).get("tickets", ()))}
+    running = {kind: live_workers(held, stage, stopped_too) for kind, stage in WORKER_STAGES.items()}
     for kind in WORKER_STAGES:
         target, fit = agent_target(text, kind), [r for r in upcoming if may_start(r, kind)]
         free = 0 if none else max(0, target - running[kind] if target else MOST - sum(running.values()))
@@ -952,8 +960,8 @@ def current(now, state=None, also=(), missed=None):
 
     def stands(key):
         """An item of a set: `how` it stands, `what` its row says, and `by` which open ones it waits. It is `done`,
-        `paused`, `at work` (also while its pull request waits for others), `waits` for a free place or for what has to
-        land first, or waits on `you`: only the user gets it on."""
+        `paused`, `at work` (also while its pull request waits for others), `stopped` by a usage limit, `waits` for a
+        free place or for what has to land first, or waits on `you`: only the user gets it on."""
         rec, spot = known.get(key), pr_of.get(key, key)
         how, r = next(((how, r) for how, rows in places.items() for r in rows if spot in r["key"].split()),
                       ("you", row(what="on none of your lists")))
@@ -966,6 +974,8 @@ def current(now, state=None, also=(), missed=None):
             how, r = "done", row()
         elif key in active or any(key in pr["tickets"] and name in active for name, pr in prs.items()):
             how, r = "paused", row()
+        elif how == "at work" and (at_limit := limited.get(key) or limited.get(spot)):
+            how, r = "stopped", row(what=at_limit)
         return {"key": key, "title": (rec or {}).get("title", ""), "url": (rec or {}).get("url") or "", "how": how,
                 "what": joined(r["what"], r.get("blocked", "")), "by": blockers(key, {key, spot})}
 

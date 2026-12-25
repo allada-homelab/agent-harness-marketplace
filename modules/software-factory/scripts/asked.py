@@ -89,7 +89,7 @@ def row(one, its, age):
     its = [item if item["title"] else {**item, **one["about"].get(item["key"], {})} for item in its]
     many = Counter(item["how"] for item in its)
     said = [f"{many['done']} of {len(its)} done"]
-    said += [f"{many[how]} {how}" for how in ("at work", "waits", "paused") if many[how]]
+    said += [f"{many[how]} {how}" for how in ("at work", "stopped", "waits", "paused") if many[how]]
     if many["you"]:
         said.append(f"on you: {', '.join(item['key'] for item in its if item['how'] == 'you')}")
     return {"key": one["name"], "title": "", "what": " · ".join(said), "why": "", "age": age, "url": "",

@@ -6,8 +6,9 @@ over, an item that is done or dropped or a PR that is open no more, holds nothin
 
 **`pause all` stops everything at once** until `pause all --end`: it has no date, and nobody is asked about it later.
 Nothing starts and nothing lands (`refuse`), the watcher names no step, a landing that runs ends before its next merge
-(land.py), and the workers that run are stopped with the commands they left running (workers.py). Branches, worktrees
-and claims stay. Reading and showing go on, and say first that everything is paused (`everything`).
+(land.py), and the workers that run are stopped with the commands they left running (workers.py). Their branches and
+worktrees stay, and they keep their places among those that may run at once. Reading and showing go on, and say first
+that everything is paused (`everything`).
 
 pauses.json holds {name: {"status": "paused", "until": <epoch seconds>, "note", "set": <when, in epoch seconds>}}, and
 under ALL, while everything is paused, only its `set`. Only this file writes it. An item's name is its key. A PR's
@@ -137,7 +138,7 @@ def stop(now):
     """Pauses everything, then stops what runs. Whether all of it was stopped."""
     held = store.load(store.PAUSES())
     store.save(store.PAUSES(), {ALL: {"set": round(now)}, **held})   # first: what starts from now on is refused
-    print(f"{everything()}. A landing that runs ends before its next merge. Branches, worktrees and claims stay.")
+    print(f"{everything()}. A landing that runs ends before its next merge. Branches and worktrees stay.")
     fine = True
     try:
         for well, said in workers.stop_all():

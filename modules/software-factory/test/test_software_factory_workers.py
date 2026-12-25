@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -321,13 +322,26 @@ def test_a_second_dialog_is_news_and_no_report_silences_one(desk):
         assert desk.due()[f"EX-12-id waits (permission prompt) {turn}"].startswith("worker EX-12 waits")
 
 
+def test_one_that_a_usage_limit_stops_is_noted_for_the_sidebar_until_that_is_over(desk, load):
+    def noted(over):
+        desk.wrote("EX-12", "u1", "Limit", isApiErrorMessage=True, quotaLimits={"resetsAt": over})
+        desk.due()
+        return load("store").load(load("store").STOPPED())
+    desk.rows(desk.row())
+    over = time.time() + 600
+    assert noted(over) == {"EX-12": over} and noted(time.time() - 1) == {}
+
+
 def test_a_turn_that_a_usage_limit_broke_off_has_stopped_and_is_due_when_the_limit_is_over(desk):
     limit = "You've hit your 5-hour limit · resets 8pm"
     desk.rows(desk.row())
     desk.wrote("EX-12", "u1", "Half of it is done")
     broke_off = {"isApiErrorMessage": True, "error": "rate_limit"}
-    desk.wrote("EX-12", "u2", limit, **broke_off, quotaLimits={"resetsAt": time.time() + 600})
-    assert desk.run("ls") == (0, f"EX-12 stopped ({limit}) · claude attach EX-12-id") and desk.due() == {}
+    over = time.time() + 600
+    desk.wrote("EX-12", "u2", limit, **broke_off, quotaLimits={"resetsAt": over})
+    assert desk.run("ls") == (0, f"EX-12 stopped ({limit}) · claude attach EX-12-id")
+    assert desk.due() == {f"EX-12-id stopped ({limit}) u2 until": f"worker EX-12 stopped until "
+                          f"{datetime.fromtimestamp(over):%m-%d %H:%M} ({limit}): nothing to do before that"}
     desk.wrote("EX-12", "u3", limit, **broke_off, quotaLimits={"resetsAt": time.time() - 1})
     assert desk.due() == {f"EX-12-id stopped ({limit}) u3":
                           f"worker EX-12 stopped ({limit}): `software-factory tell EX-12` it to go on"}
