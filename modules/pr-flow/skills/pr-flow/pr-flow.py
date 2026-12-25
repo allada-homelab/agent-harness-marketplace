@@ -2193,18 +2193,28 @@ class Events:
         self.types = ",".join(f"com.github.pull_request.{kind}.v1" for kind in kinds)
 
     def __enter__(self):
-        # By default these end this process at once and leave the child running.
-        self.signals = [s for s in (signal.SIGTERM, signal.SIGHUP) if signal.getsignal(s) == signal.SIG_DFL]
+        # By default SIGTERM and SIGHUP end this process at once and leave the child running.
+        self.signals = {s: was for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+                        if (was := signal.getsignal(s)) in (signal.SIG_DFL, signal.default_int_handler)}
         for s in self.signals:
-            signal.signal(s, lambda signum, _: sys.exit(128 + signum))
+            signal.signal(s, self.end)
         return self
+
+    def end(self, signum, _):
+        """Only the first one counts. A second, such as the SIGTERM of a caller that got the same Ctrl-C, can break off the
+        clean-up of `subprocess` while it holds a lock, and this process then waits for that lock for ever."""
+        for s in self.signals:
+            signal.signal(s, signal.SIG_IGN)
+        if signum == signal.SIGINT:
+            raise KeyboardInterrupt
+        sys.exit(128 + signum)
 
     def stop(self, *_):
         if self.child:
             self.child.kill()
             self.child.wait()
-        for s in self.signals:
-            signal.signal(s, signal.SIG_DFL)
+        for s, was in self.signals.items():
+            signal.signal(s, was)
 
     __exit__ = stop
 

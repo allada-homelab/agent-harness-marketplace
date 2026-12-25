@@ -2,12 +2,13 @@
 polling interval is longer than the watch, so a verdict in time came from the event."""
 import json
 import os
+import runpy
 import signal
 import subprocess
 import time
 
 import pytest
-from pr_flow_testlib import gh_calls, git, popen, run
+from pr_flow_testlib import SCRIPT, gh_calls, git, popen, run
 from test_teardown import alive
 from test_watch import LIMIT, check, commit, job, last, opened, pr, status
 
@@ -211,6 +212,18 @@ def test_the_listener_never_outlives_the_watch(repo, end):
     assert not alive(pid), out + err
     want = {"verdict": 0, "timeout": 14, "error": 2, signal.SIGTERM: 143, signal.SIGHUP: 129}.get(end)
     assert p.returncode == want or end == signal.SIGINT, out + err
+
+
+@pytest.mark.parametrize("first, second, end", [(signal.SIGINT, signal.SIGTERM, KeyboardInterrupt),
+                                                (signal.SIGTERM, signal.SIGINT, SystemExit)])
+def test_a_second_signal_does_not_break_off_the_clean_up(first, second, end):
+    events, before = runpy.run_path(str(SCRIPT))["Events"](reviews=False), signal.getsignal(second)
+    with pytest.raises(end), events:
+        try:
+            signal.raise_signal(first)
+        finally:   # here `subprocess` waits for the child it had started
+            signal.raise_signal(second)
+    assert signal.getsignal(second) == before
 
 
 def test_a_killed_watch_leaves_a_listener_with_an_end(repo):
