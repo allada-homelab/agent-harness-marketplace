@@ -44,7 +44,7 @@ def show(a):
 
 def yes(a):
     import yes as answer
-    print(answer.text(answer.read(a.what, a.but, a.deploy, a.said, time.time())))
+    print(answer.text(answer.read(a.what, a.but, a.deploy, a.said, time.time(), a.answered)))
 
 
 def land(a):
@@ -84,6 +84,8 @@ def main():
     c.add_argument("--but", nargs="+", action="extend", default=[], metavar="WHAT")
     c.add_argument("--deploy", nargs="+", action="extend", default=[], metavar="WHAT",
                    help="those whose deploy the user agreed to")
+    c.add_argument("--answered", nargs="+", action="extend", default=[], metavar="WHAT",
+                   help="those whose question in the list the user has answered")
     c.add_argument("--said", required=True, help="the user's own words")
     c.set_defaults(run=yes)
     c = sub.add_parser("land", help="land what a yes covers; after a stop, the same command goes on")

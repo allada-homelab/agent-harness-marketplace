@@ -111,7 +111,7 @@ def read_the_rest(pr):
 
 
 def standing(pr):
-    """How a PR stands for one that lands after it: OPEN, MERGED into the default branch, or in words what else it is."""
+    """How a PR stands for one that lands after it: OPEN, MERGED (into the default branch), or in words what else."""
     if not pr:
         return "which GitHub does not show"
     default = pr["baseRepository"]["defaultBranchRef"]["name"]
@@ -208,12 +208,6 @@ def some_threads(urls):
     return f"{len(urls)} review thread{'s' if urls[1:] else ''}: {' '.join(f'[{n}]({url})' for n, url in enumerate(urls, 1))}"
 
 
-def asked(questions):
-    """What its text asks the user, as one sentence."""
-    quoted = [f'"{question}"' for question in questions]
-    return f"asks you: {' and '.join(quoted)}"
-
-
 def told(names):
     """`{what you are told: [the checks it is about]}` as one sentence."""
     return "; ".join(f"{say}: {', '.join(about)}" for say, about in names.items())
@@ -257,7 +251,7 @@ def next_action(pr, facts):
     if pr["isDraft"]:
         return Action("you", "a finished draft", "draft")
     if pr["asks"]:
-        return Action("you", asked(pr["asks"]))
+        return Action("you", lines.asked(pr["asks"]))
     if pr["reviewDecision"] == "CHANGES_REQUESTED":
         # What they wrote is answered, or a line above had said so. GitHub waits for their next review.
         if people := ship.against(pr):

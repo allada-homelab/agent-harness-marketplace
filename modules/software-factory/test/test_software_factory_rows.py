@@ -185,6 +185,13 @@ def test_a_mark_says_what_to_know_before_the_yes(to_know, pr, mark, of_the_pr):
     assert to_know(pr(**of_the_pr)) == [mark]
 
 
+@pytest.mark.parametrize("action, said", [
+    (Action("you", 'asks you: "in French too?"'), 'asks you: "in French too?"'),
+    (RED, 'red: test · asks you: "in French too?"')])
+def test_a_question_of_its_text_is_said_once_wherever_the_pr_stands(to_know, pr, action, said):
+    assert to_know(pr(body="Asks: in French too?", _action=action)) == [said]
+
+
 def test_a_pr_with_nothing_to_know_has_no_mark(to_know, pr):
     assert to_know(pr()) == [""]
 
@@ -285,11 +292,11 @@ def test_a_list_without_prs_says_so(text):
 
 def test_the_saved_list_holds_what_yes_needs(rows, build, pr, world, settings):
     settings.facts["octocat/hello"] = {"deploys": {"": "the public blog"}}
-    rows.save(build(pr(8, _brings=["hello#7"], isDraft=True, _action=DRAFT)))
+    rows.save(build(pr(8, _brings=["hello#7"], isDraft=True, _action=DRAFT, body="Asks: in French too?")))
     assert rows.shown() == [{"n": 1, "section": "drafts", "prs": [
         {"url": "https://github.com/octocat/hello/pull/8", "ref": "hello#8", "sha": f"{8:040x}", "base": "main",
          "deploys": ["the public blog"], "brings": ["hello#7"], "draft": True, "approval": [], "at_work": "",
-         "no_review": False, "ok": False}]}]
+         "no_review": False, "asks": ["in French too?"], "holds": ["Asks: in French too?"], "ok": False}]}]
 
 
 def test_a_merge_with_nothing_against_it_is_ok(saved, pr):

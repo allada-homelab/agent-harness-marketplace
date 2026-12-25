@@ -15,6 +15,7 @@ import parts
 import sets
 import ship
 import tools
+from lines import asked
 from settings import fits, state
 
 SECTIONS = {
@@ -25,7 +26,8 @@ SECTIONS = {
     "waits": "Waiting for checks or people",
     "left": "Left alone (not yours to work on, land one by naming it)",
 }
-SAVED = ("url", "ref", "sha", "base", "deploys", "brings", "draft", "approval", "at_work", "no_review", "ok")
+SAVED = ("url", "ref", "sha", "base", "deploys", "brings", "draft", "approval", "at_work", "no_review", "asks", "holds",
+         "ok")
 WEEK = 7 * 24 * 3600
 KEEP = 50
 
@@ -64,6 +66,8 @@ def deploys(pr, folders):
 def marks(pr):
     """What the user should know about a PR before a yes."""
     found = ["a draft"] if pr["draft"] and not pr["finished"] else []
+    if pr["asks"]:
+        found.append(asked(pr["asks"]))
     if pr["deploys"]:
         found.append(f"DEPLOYS: {' and '.join(pr['deploys'])}")
     if pr["brings"]:
@@ -167,7 +171,7 @@ def cell(words):
 def lines(row):
     """A row as lines of its section's table: one for each PR, all with the row's number. What every PR of the row has
     to say stands in its first line only."""
-    said = [[*pr["say"], *pr["marks"]] for pr in row.prs]
+    said = [list(dict.fromkeys([*pr["say"], *pr["marks"]])) for pr in row.prs]   # a question may be both
     every = [words for words in said[0] if row.prs[1:] and all(words in each for each in said)]
     for i, (pr, words) in enumerate(zip(row.prs, said)):
         own = [each for each in words if each not in every]

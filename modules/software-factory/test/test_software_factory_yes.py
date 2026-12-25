@@ -36,9 +36,9 @@ RED = {"commits": check(conclusion="FAILURE")}
 
 @pytest.fixture
 def desk(load, world, monkeypatch, pr):
-    """`put(section, pr, …)`: one more row on the list, as those PRs are now. `push(pr, …)`: commits that came after it.
-    `say("1-3", deploy=["2"])`: the answer, whose text is `d.text`. The repos take merge
-    commits until `no_merge_commits()`."""
+    """`put(section, pr, …)`: one more row on the list, as those PRs are now. `push(pr, …)`: commits that came after it,
+    `rewrite(pr, text)`: a new text of the PR. `say("1-3", deploy=["2"])`: the answer, whose text is `d.text`. The repos
+    take merge commits until `no_merge_commits()`."""
     d = SimpleNamespace(pr=pr, state=world.state, settings=world.settings, github={}, rows=[], reads=[],
                         refused=load("ship").Fail)
 
@@ -54,7 +54,7 @@ def desk(load, world, monkeypatch, pr):
             d.github[p["url"]] = p
             entry = {"url": p["url"], "ref": p["ref"], "sha": p["headRefOid"], "deploys": [], "base": p["baseRefName"],
                      "brings": [], "draft": p["isDraft"], "approval": p["approval"], "at_work": "", "no_review": False,
-                     "ok": section == "merge"}
+                     "asks": p["asks"], "holds": p["holds"], "ok": section == "merge"}
             saved.append({**entry, **over})
         d.rows.append({"n": len(d.rows) + 1, "section": section, "prs": saved})
         return prs[0]
@@ -64,11 +64,14 @@ def desk(load, world, monkeypatch, pr):
         p["shas"] += [c["commit"]["oid"] for c in commits]
         p["headRefOid"] = p["shas"][-1]
 
-    def say(*what, but=(), deploy=(), said="merge them", session="here"):
+    def rewrite(p, body):
+        p.update(body=body, **load("lines").read(body, p["repo"]))
+
+    def say(*what, but=(), deploy=(), said="merge them", session="here", **more):
         (d.state / "lists").mkdir(parents=True, exist_ok=True)
         (d.state / f"lists/{session}.json").write_text(json.dumps(d.rows))
         yes = load("yes")
-        answer = yes.read(list(what), list(but), list(deploy), said, world.now)
+        answer = yes.read(list(what), list(but), list(deploy), said, world.now, **more)
         d.text = yes.text(answer)
         return answer
 
@@ -76,7 +79,7 @@ def desk(load, world, monkeypatch, pr):
         for p in d.github.values():
             p["baseRepository"]["mergeCommitAllowed"] = False
 
-    d.put, d.push, d.say, d.no_merge_commits = put, push, say, no_merge_commits
+    d.put, d.push, d.rewrite, d.say, d.no_merge_commits = put, push, rewrite, say, no_merge_commits
     d.noted = lambda: [json.loads(line) for line in (d.state / "yes.jsonl").read_text().splitlines()]
     return d
 
@@ -309,7 +312,7 @@ def test_a_merge_of_the_default_branch_is_no_change_and_the_note_still_names_the
     seen = p["headRefOid"]
     desk.push(p, commit("b1" * 20, title))
     assert lands(desk.say("1")) == ["hello#7"]
-    assert desk.noted()[-1]["lands"] == [{"url": url(7), "sha": seen, "after": []}]
+    assert desk.noted()[-1]["lands"] == [{"url": url(7), "sha": seen, "after": [], "holds": []}]
 
 
 @pytest.mark.parametrize("title", [
@@ -387,6 +390,70 @@ def test_all_that_is_asked_about_one_is_asked_at_once(desk):
     assert "hello#7  changed since" in desk.text and "hello#7  its merge deploys" in desk.text
 
 
+# --- a question in its text ---
+
+FRENCH = "Asks: in French too?"
+
+
+def asking(desk):
+    """hello#7, whose text asks something, in row 1, and hello#8 in row 2."""
+    return desk.put("you", desk.pr(7, body=FRENCH)), desk.put("merge", desk.pr(8))
+
+
+@pytest.mark.parametrize("what", [["1", "2"], ["1-2"], ["hello#7", "green"]])
+def test_a_question_comes_back_however_the_pull_request_was_named(desk, what):
+    asking(desk)
+    assert lands(desk.say(*what)) == ["hello#8"]
+    assert 'Asks you first:\n  hello#7  asks you: "in French too?"\n' in desk.text
+
+
+def test_the_green_ones_leave_out_one_that_asks_and_say_so(desk):
+    asking(desk)
+    assert lands(desk.say("green")) == ["hello#8"]
+    assert 'Left out of "the green ones": hello#7 (asks you: "in French too?")' in desk.text
+
+
+def test_it_lands_once_they_have_answered(desk):
+    asking(desk)
+    assert lands(desk.say("1-2", answered=["1"])) == ["hello#7", "hello#8"]
+    assert desk.text.startswith("Understood: land hello#7, hello#8; answered hello#7. ")
+    assert [one["holds"] for one in desk.noted()[-1]["lands"]] == [[FRENCH], []]
+
+
+@pytest.mark.parametrize("late", [f"{FRENCH}\nAsks: and drop the old table?", "Asks: and drop the old table?"])
+def test_an_answer_covers_only_questions_that_the_list_showed(desk, late):
+    seven, eight = asking(desk)
+    desk.rewrite(seven, late)
+    desk.rewrite(eight, "Asks: and drop the old table?")
+    assert lands(desk.say("1-2", answered=["1-2"])) == []
+    assert ('hello#7, hello#8  its text says since you saw it: "Asks: and drop the old table?" '
+            "(to land it as it is now, name it on a new list)") in desk.text
+
+
+def test_a_question_that_was_ticked_off_since_the_list_is_none(desk):
+    desk.rewrite(asking(desk)[0], f"- [x] {FRENCH}")
+    assert lands(desk.say("1-2")) == ["hello#7", "hello#8"]
+
+
+def test_an_answer_for_one_that_is_not_to_land_is_a_misread_answer(desk):
+    asking(desk)
+    with pytest.raises(desk.refused, match="hello#7 is named for its question, but not to land"):
+        desk.say("2", answered=["1"])
+
+
+def test_an_answer_covers_nothing_but_the_question(desk):
+    asking(desk)
+    desk.settings(DEPLOYS)
+    assert lands(desk.say("1", answered=["1"])) == []
+    assert "hello#7  its merge deploys: the public blog" in desk.text
+
+
+def test_a_question_in_a_draft_is_asked_when_the_draft_is_named(desk):
+    desk.put("drafts", desk.pr(7, isDraft=True, body=FRENCH))
+    assert lands(desk.say("1")) == []
+    assert lands(desk.say("1", answered=["1"])) == ["hello#7"]
+
+
 # --- pull requests that come along ---
 
 def built_on(desk, upper, lower):
@@ -426,8 +493,8 @@ def test_the_ones_brought_along_go_first_and_the_upper_one_waits_for_them(desk):
     desk.no_merge_commits()
     assert lands(desk.say("2-3")) == ["hello#7", "hello#8"]
     assert "\n  octocat/hello: hello#7, then hello#8 once hello#7 has landed\n" in desk.text
-    assert desk.noted()[-1]["lands"] == [{"url": url(7), "sha": lower["headRefOid"], "after": []},
-                                         {"url": url(8), "sha": upper["headRefOid"], "after": [url(7)]}]
+    assert desk.noted()[-1]["lands"] == [{"url": url(7), "sha": lower["headRefOid"], "after": [], "holds": []},
+                                         {"url": url(8), "sha": upper["headRefOid"], "after": [url(7)], "holds": []}]
 
 
 def test_each_of_a_chain_waits_for_all_below_it(desk):
@@ -451,6 +518,14 @@ def test_nothing_lands_that_would_bring_along_one_that_cannot_land(desk):
     assert lands(desk.say("1-3")) == []
     assert "hello#1  red: test" in desk.text
     assert "hello#2, hello#3  it brings or builds on hello#1, which can't land now" in desk.text
+
+
+def test_what_builds_on_one_with_a_question_waits_for_the_answer(desk):
+    desk.rewrite(chain(desk)[1], FRENCH)
+    desk.rows[1]["prs"][0].update(asks=["in French too?"], holds=[FRENCH])
+    assert lands(desk.say("1-3")) == ["hello#1"]
+    assert "hello#3  it brings or builds on hello#2, which asks you something first" in desk.text
+    assert lands(desk.say("1-3", answered=["2"])) == ["hello#1", "hello#2", "hello#3"]
 
 
 def test_nothing_lands_that_would_bring_along_one_that_is_asked_about(desk):
@@ -769,8 +844,8 @@ def test_every_yes_is_noted(desk):
     desk.say("hello#8", said="and 8")
     assert desk.noted() == [
         {"at": 1798127000, "session": "here", "said": 'merge 1-3,\nand "deploy" 3',
-         "lands": [{"url": url(7), "sha": first["headRefOid"], "after": []},
-                   {"url": url(3, NOTES), "sha": third["headRefOid"], "after": []}],
+         "lands": [{"url": url(7), "sha": first["headRefOid"], "after": [], "holds": []},
+                   {"url": url(3, NOTES), "sha": third["headRefOid"], "after": [], "holds": []}],
          "deploys": [url(3, NOTES)], "asked": [url(8)]},
         {"at": 1798127000, "session": "here", "said": "and 8",
          "lands": [], "deploys": [], "asked": [url(8)]}]

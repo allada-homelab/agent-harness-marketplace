@@ -231,7 +231,11 @@ class Repo:
     def lacks(self, url):
         """What stands between this PR and its merge now, in the words of the list, or ""."""
         pr = reread([url]).get(url)
-        return yes.missing(pr, self.its) if pr and pr["state"] != "MERGED" else ""
+        return self.written(pr) or yes.missing(pr, self.its) if pr and pr["state"] != "MERGED" else ""
+
+    def written(self, pr):
+        """What its text asks for since the yes, or "". Of the one that joins them the yes knew nothing."""
+        return yes.written(pr, self.prs.get(pr["url"], {}))
 
     def unmet(self, url):
         """What it lacks once its checks are through, in the words of the list, or "". pr-flow knows only what GitHub
@@ -363,8 +367,8 @@ class Repo:
 
     def against(self, now, urls):
         """What somebody has against one of these, or "". Not that it was merged by hand meanwhile."""
-        return next((f"{self.ref(url)}: {why}" for url in urls
-                     if now[url]["state"] != "MERGED" and (why := yes.against(now[url], self.its))), "")
+        return next((f"{self.ref(url)}: {why}" for url in urls if now[url]["state"] != "MERGED"
+                     and (why := self.written(now[url]) or yes.against(now[url], self.its))), "")
 
     def earlier(self):
         """What `join` gave to a start of this command before this one, or None."""

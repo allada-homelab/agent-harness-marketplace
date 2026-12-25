@@ -200,7 +200,8 @@ def test_one_that_lands_after_others_knows_how_each_of_them_stands(search, world
     """Only those that are on the list no more are asked for."""
     into = {"baseRefName": "main", "baseRepository": {"defaultBranchRef": {"name": "main"}}}
     world.answers({"data": {
-        "p0": {"url": node(3)["url"], "state": "MERGED", **into}, "p1": {"url": node(4)["url"], "state": "CLOSED", **into},
+        "p0": {"url": node(3)["url"], "state": "MERGED", **into},
+        "p1": {"url": node(4)["url"], "state": "CLOSED", **into},
         "p2": {"url": node(5)["url"], "state": "MERGED", **into, "baseRefName": "next"}, "p3": None}}, "p0:resource")
     ready, _ = search(node(7, body="After: #3, #4, #5, mona/app#6 and #8 live"), node(8))
     assert [(one["ref"], one["state"], one["live"]) for one in ready["after"]] == [
@@ -406,7 +407,7 @@ OK = {"reviewDecision": "APPROVED"}
     (LABEL, {}, ("others", "has not run yet: build", "")),
     ({}, {"isDraft": True, "mergeStateStatus": "DRAFT"}, ("you", "a finished draft", "draft")),
     # What its text asks is yours to answer, once it is green and no draft any more.
-    ({}, {"body": "Asks: in French too?\nAsks: and Latin?"}, ("you", 'asks you: "in French too?" and "and Latin?"', "")),
+    ({}, {"body": "Asks: in French too?\nAsks: Latin?"}, ("you", 'asks you: "in French too?" and "Latin?"', "")),
     ({}, {"body": "Asks: in French too?", **WAITS}, ("you", 'asks you: "in French too?"', "")),
     ({}, {"body": "Asks: in French too?", "isDraft": True}, ("you", "a finished draft", "draft")),
     ({}, {"body": "Asks: in French too?", "mergeable": "CONFLICTING"}, ("agent", "conflicts with main", "")),

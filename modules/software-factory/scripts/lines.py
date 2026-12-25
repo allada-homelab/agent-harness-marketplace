@@ -5,7 +5,7 @@
   Then: <command or step>   somebody still has to do this after the merge
 
 Each is a line of its own, which may be a list item or bold. In a code block or a quote it is only text, and so is one
-that is ticked off: `- [x] Then: …`. Whoever wrote the text wrote the line, so it can hold a PR back or ask, never allow."""
+that is ticked off: `- [x] Then: …`. Whoever wrote the text wrote the line, so it can hold back or ask, never allow."""
 import re
 
 import names
@@ -49,9 +49,9 @@ def _prs(text, repo):
 
 
 def read(body, repo):
-    """What the text of a PR of `repo` says. `asks`: its questions. `after`: the PRs it lands after, each with its `url`,
-    the whole `line`, whether that one has to be `live`, and whether the line says `more`. `then`: its steps. `holds`: the
-    lines that hold it back, so that a new one can be told."""
+    """What the text of a PR of `repo` says. `asks`: its questions. `after`: the PRs it lands after, each with its
+    `url`, the whole `line`, whether that one has to be `live`, and whether the line says `more`. `then`: its steps.
+    `holds`: the lines that hold it back, so that a new one can be told."""
     said = [(m[2].capitalize(), _text(m)) for _, m in _found(body)[0]]
     asks, after, holds = [], [], []
     for word, text in said:
@@ -68,6 +68,12 @@ def read(body, repo):
             continue
         holds.append(line)
     return {"asks": asks, "after": after, "then": [text for word, text in said if word == "Then"], "holds": holds}
+
+
+def asked(questions):
+    """The questions of a PR's text, as its row says them."""
+    quoted = [f'"{question}"' for question in questions]
+    return f"asks you: {' and '.join(quoted)}"
 
 
 def tick(body, step):

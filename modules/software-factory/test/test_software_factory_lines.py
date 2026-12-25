@@ -18,8 +18,8 @@ def url(number, repo=HELLO):
 @pytest.mark.parametrize("body", [
     "Asks: in French too?", "Says hello.\n\nAsks: in French too?\n\nVerified by: pytest", "- Asks: in French too?",
     "* **Asks:** in French too?", "**Asks**: in French too?", "- [ ] Asks: in French too?", "1. Asks: in French too?",
-    "### Asks: in French too?", "      Asks: in French too?", "asks:in French too?", "Hello\r\nAsks: in French too?\r\n",
-    "Hello\rAsks: in French too?"])
+    "### Asks: in French too?", "      Asks: in French too?", "asks:in French too?", "Hello\rAsks: in French too?",
+    "Hello\r\nAsks: in French too?\r\n"])
 def test_the_line_may_be_a_list_item_or_bold_and_in_any_letters(read, body):
     assert read(body)["asks"] == ["in French too?"]
 

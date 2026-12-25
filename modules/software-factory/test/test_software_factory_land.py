@@ -24,9 +24,10 @@ MUST_RUN = 'version = 1\n[repo."octocat/*"]\nmust_run = ["lint"]\n'
 @pytest.fixture
 def github(load, world, monkeypatch, capsys):
     """`repo(…)`: a repo with a first commit. `pr(7, {"a.py": "…"})`: one of its PRs. `agree(7, 8)`: the yes to them, as
-    `yes` notes it; returns its number. `land(1)`: (whether all landed, the lines). `start(1)`: the same as a program of
-    its own, which `kill` ends. `lose("pr merge")`: GitHub does not answer this call of gh, a pattern, `times` times:
-    `since` a write that begins like this, after the first `skip`; `when="after"`: it did what the call asks for."""
+    `yes` notes it, with the lines of their texts that it `holds` answered; returns its number. `land(1)`: (whether all
+    landed, the lines). `start(1)`: the same as a program of its own, which `kill` ends. `lose("pr merge")`: GitHub does
+    not answer this call of gh, a pattern, `times` times: `since` a write that begins like this, after the first `skip`;
+    `when="after"`: it did what the call asks for."""
     root = world.tmp / "github"
     root.mkdir()
     world.state.mkdir()
@@ -50,9 +51,9 @@ def github(load, world, monkeypatch, capsys):
             hub.commit(over.get("head", f"feat/{number}"), files, onto=onto, text=f"Work {number}")
             return hub.open(number, over.pop("head", f"feat/{number}"), **over)
 
-    def agree(*numbers, name=HELLO, after=None, lands=()):
+    def agree(*numbers, name=HELLO, after=None, lands=(), holds=()):
         with Hub(root, name) as hub:
-            lands = [*lands, *({"url": hub.url(n), "sha": hub.st["prs"][str(n)]["sha"],
+            lands = [*lands, *({"url": hub.url(n), "sha": hub.st["prs"][str(n)]["sha"], "holds": holds,
                                 "after": [hub.url(lower) for lower in (after or {}).get(n, ())]} for n in numbers)]
         g.lands = lands
         return load("yes").note({"at": world.now, "session": "here", "list": 1, "said": "merge them", "lands": lands,
@@ -295,6 +296,54 @@ def test_what_somebody_wrote_below_it_since_the_yes_holds_it_back(github, number
     assert github.state().states[7] == "OPEN"
 
 
+# A question written into its text
+
+LATE = "Says hello.\n\nAsks: and drop the old table?\n"
+TOLD = 'its text says since you saw it: "Asks: and drop the old table?"'
+
+
+@pytest.fixture
+def none_starts(github, monkeypatch):
+    """No commit gets a check. pr-flow looks for twenty seconds whether one starts, here for none."""
+    quick = github.world.tmp / "quick" / "pr-flow"
+    quick.parent.mkdir()
+    quick.write_text(f'#!/bin/sh\n[ "$1" != watch ] || set -- "$@" --no-runs-confirm 0\nexec {PR_FLOW}/pr-flow "$@"\n')
+    quick.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{quick.parent}:{os.environ['PATH']}")
+    return {"no_ci": True}
+
+
+def test_a_question_that_came_after_the_yes_holds_it_back(github):
+    github.repo()
+    github.pr(7, {"c.py": "c\n"}, body=LATE)
+    fine, said = github.land(github.agree(7))
+    assert not fine and said[-1] == f"octocat/hello: nothing landed. Not landed: hello#7 ({TOLD})"
+    assert github.state().states == {7: "OPEN"}
+
+
+def test_a_question_holds_it_back_also_where_no_check_ever_starts(github, none_starts):
+    """There `land` does not wait until the last push is some minutes old, but the text counts."""
+    github.repo(**none_starts)
+    github.pr(7, {"c.py": "c\n"}, body=LATE)
+    github.pr(8, {"d.py": "d\n"}, body=LATE)
+    assert not github.land(github.agree(7))[0] and not github.land(github.agree(7, 8))[0]
+    assert "MERGED" not in github.state().states.values()
+
+
+def test_a_question_that_the_yes_has_answered_holds_nothing(github):
+    github.repo()
+    github.pr(7, {"c.py": "c\n"}, body=LATE)
+    assert github.land(github.agree(7, holds=["Asks: and drop the old table?"]))[0]
+
+
+def test_a_yes_from_before_there_were_such_lines_has_answered_none(github):
+    github.repo()
+    github.pr(7, {"c.py": "c\n"}, body=LATE)
+    github.agree(7)
+    del github.lands[0]["holds"]
+    assert not github.land(github.agree(lands=github.lands))[0]
+
+
 # Several
 
 JOINED = ["branch land/1", "join 7", "join 8", "join 9", "open 10 Land #7, #8 and #9", "merge 10", "delete land/1"]
@@ -439,7 +488,8 @@ THREAD = {"isResolved": False, "isOutdated": False, "comments": {"totalCount": 1
 
 @pytest.mark.parametrize("change, why", [
     ({"threads": [THREAD]}, "answer 1 review comment"), ({"decision": "CHANGES_REQUESTED"}, "a review asks for changes"),
-    ({"state": "CLOSED"}, "it was closed meanwhile")], ids=["a comment", "a review", "closed"])
+    ({"state": "CLOSED"}, "it was closed meanwhile"), ({"body": LATE}, TOLD)],
+    ids=["a comment", "a review", "closed", "a question in its text"])
 def test_what_is_said_of_one_while_they_are_checked_joined_holds_it_back(github, change, why):
     three(github, then={"8": change})
     fine, said = github.land(github.agree(7, 8, 9))
@@ -497,6 +547,13 @@ def test_what_is_said_of_the_joined_one_holds_all_of_them(github, change, why):
     assert github.land(number)[0] and github.state().log == JOINED
 
 
+def test_a_question_in_the_text_of_the_joined_one_holds_all_of_them(github):
+    three(github, then={"10": {"body": LATE}})
+    fine, said = github.land(github.agree(7, 8, 9))
+    assert not fine and f"hello#7 (on the one that joins them, hello#10: {TOLD}" in said[-1]
+    assert "MERGED" not in github.state().states.values()
+
+
 def land_and(github, number, meanwhile):
     """Lands, and does this to the repo while the checks of the joined one run."""
     with ThreadPoolExecutor() as pool:
@@ -538,14 +595,8 @@ def test_a_stacked_one_aims_where_it_did_when_the_joined_one_can_not_be_merged(g
     assert "aim 8" in github.state().log and github.state().prs["8"]["base"] == "feat/7"
 
 
-def test_where_no_check_ever_runs_they_land_joined_all_the_same(github, monkeypatch):
-    """pr-flow looks for twenty seconds whether one starts, here for none."""
-    quick = github.world.tmp / "quick" / "pr-flow"
-    quick.parent.mkdir()
-    quick.write_text(f'#!/bin/sh\n[ "$1" != watch ] || set -- "$@" --no-runs-confirm 0\nexec {PR_FLOW}/pr-flow "$@"\n')
-    quick.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{quick.parent}:{os.environ['PATH']}")
-    three(github, no_ci=True)
+def test_where_no_check_ever_runs_they_land_joined_all_the_same(github, none_starts):
+    three(github, **none_starts)
     fine, said = github.land(github.agree(7, 8, 9))
     assert fine and github.state().log == JOINED, said
 
