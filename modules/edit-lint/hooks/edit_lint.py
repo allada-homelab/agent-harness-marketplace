@@ -75,17 +75,19 @@ def uses_jsx(path):
     except ValueError:
         return False
     deps = {**data.get("dependencies", {}), **data.get("devDependencies", {}), **data.get("peerDependencies", {})}
-    return any(d in deps for d in JSX_DEPS)
+    if any(d in deps for d in JSX_DEPS):
+        return True
+    package = os.path.dirname(pkg)
+    return package != os.sep and uses_jsx(package)  # a workspace can declare it in its root only
 
 
-def pick(path):
+def pick(path, in_claude):
     """(label, argv, cwd, finding_codes, output_filter, old_argv) for the edited file, or None.
     old_argv lints the text from before the edit, given on stdin; None when the linter cannot."""
     name = os.path.basename(path)
     ext = os.path.splitext(name)[1].lower()
     parts = path.split(os.sep)
     d = os.path.dirname(path)
-    in_claude = os.environ.get("CLAUDECODE") == "1"
 
     if ext in SHELL_EXTS or (ext == "" and shebang(path) in SHELLS):
         if shebang(path) not in (None, *SHELLS):
@@ -116,17 +118,18 @@ def pick(path):
             return None
         return "node --check", ["node", "--check", path], d, {1}, None, None
     if ext in TS_EXTS:
-        tsconfig = find_up(d, "tsconfig.json")
+        path = os.path.realpath(path)  # tsc names files by their real path
+        tsconfig = find_up(os.path.dirname(path), "tsconfig.json")
         if not tsconfig:
             return None
         root = os.path.dirname(tsconfig)
-        local = os.path.join(root, "node_modules", ".bin", "tsc")
-        tsc = local if os.access(local, os.X_OK) else "tsc"
+        # a monorepo has it only in its root
+        tsc = find_up(root, os.path.join("node_modules", ".bin", "tsc")) or "tsc"
         import hashlib
         info = os.path.join(cache_dir("tsc"), hashlib.sha1(root.encode()).hexdigest()[:16] + ".tsbuildinfo")
         rel = os.path.relpath(path, root)
         return ("tsc", [tsc, "--noEmit", "--pretty", "false", "-p", tsconfig,
-                        "--incremental", "--tsBuildInfoFile", info],
+                        "--incremental", "--tsBuildInfoFile", info, "--listFiles"],
                 root, {1, 2}, lambda line: line.startswith(rel + "("), None)
     return None
 
@@ -157,8 +160,12 @@ def caused_by_edit(lines, after, old_lines, before):
         m = re.match(r"(\d+):(?:\d+:)? ?(.*)", ln)
         if not m:
             return ln.split(" - ", 1)[-1]  # kubeconform: "<file> - <resource> <problem>"
-        n = int(m[1])
-        return m[2], src[n - 1].strip() if n <= len(src) else ""
+        n, msg = int(m[1]), m[2]
+        # actionlint names places in its messages; those of a script count from below its `run: |`
+        script = re.search(r" in this script: (?:SC\d+:\w+:)?(\d+):\d+", msg)
+        if script and re.search(r"\|[-+\d]*\s*(#.*)?$", src[n - 1]):
+            n += int(script[1])
+        return re.sub(r"\d+(:|,col:)\d+", "", msg), src[n - 1].strip() if n <= len(src) else ""
     src, old_src = after.split("\n"), before.split("\n")
     known = [key(ln, old_src) for ln in old_lines]
     kept = []
@@ -169,6 +176,22 @@ def caused_by_edit(lines, after, old_lines, before):
         else:
             kept.append(ln)
     return kept
+
+
+def missed_by_tsc(lines, keep, path):
+    """Why tsc says nothing about this file although it ran, or None: its settings decide what it checks."""
+    own = [ln for ln in lines if keep(ln)]
+    if own:
+        packages = any(re.search(r"error TS2307: Cannot find module '[^./]|install type definitions for node", ln) for ln in own)
+        if packages and not find_up(os.path.dirname(os.path.realpath(path)), "node_modules"):
+            return "cannot see the packages of this project (no node_modules)"
+        return None
+    settings = next((ln for ln in lines if re.match(r"([^(]*\.json\(\d+,\d+\): )?error TS", ln)), None)
+    if settings:
+        return f"found a problem in the project's settings ({settings[:200]})"
+    if os.path.realpath(path) not in lines:
+        return "found that the nearest tsconfig.json leaves this file out"
+    return None
 
 
 def not_linted(ev, label, why, path):
@@ -192,7 +215,8 @@ def lint(ev):
     fp = os.path.abspath(fp)
     if not os.path.isfile(fp):
         return None
-    choice = pick(fp)
+    # the result is an object on Claude; CLAUDECODE is also set in a pi or dsh that a Claude session started
+    choice = pick(fp, in_claude=isinstance(ev.get("tool_response"), dict))
     if not choice:
         return None
     label, argv, cwd, finding_codes, keep, old_argv = choice
@@ -214,6 +238,10 @@ def lint(ev):
         p.kill()
         p.wait()  # not communicate(): a child of the linter can hold the pipes open
         return not_linted(ev, label, f"took longer than {seconds} s", fp)
+    if label == "tsc" and p.returncode in (0, *finding_codes):
+        why = missed_by_tsc((out + err).splitlines(), keep, fp)
+        if why:
+            return not_linted(ev, label, why, fp)
     if p.returncode == 0:
         return None
     def split(text):
