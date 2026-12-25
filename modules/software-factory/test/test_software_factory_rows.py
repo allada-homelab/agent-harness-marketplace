@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 Action = namedtuple("Action", "who action step", defaults=("",))
-Mistake = namedtuple("Mistake", "text repos")
+Mistake = namedtuple("Mistake", "text repos lands", defaults=[False])
 MERGE = Action("you", "could merge now", "merge")
 DRAFT = Action("you", "a finished draft", "draft")
 RED = Action("agent", "red: test")
@@ -20,7 +20,7 @@ LONG_AGO = "2026-12-10T10:00:00Z"
 
 @pytest.fixture
 def settings():
-    return SimpleNamespace(mistakes=(), facts={}, wrong_facts=[])
+    return SimpleNamespace(mistakes=(), facts={}, wrong_facts=[], wrong_parts=[])
 
 
 @pytest.fixture
@@ -30,10 +30,13 @@ def rows(load, world, settings, monkeypatch):
 
     neighbours = {
         "my_prs": SimpleNamespace(next_action=lambda pr, facts: pr.get("_action", MERGE)),
-        "facts": SimpleNamespace(of=facts_of, mistakes=lambda mine: mine.wrong_facts),
-        "ship": SimpleNamespace(contexts=load("ship").contexts, no_review=lambda pr, facts: pr.get("_no_review", False)),
+        "facts": SimpleNamespace(of=facts_of),
+        "tools": SimpleNamespace(no_review=lambda pr, facts: pr.get("_no_review", False)),
+        "parts": SimpleNamespace(mistakes=lambda mine: [*mine.mistakes, *mine.wrong_facts, *mine.wrong_parts]),
+        "pauses": SimpleNamespace(set_aside=lambda prs, now: {pr["url"]: [(pr["_aside"], "")] for pr in prs
+                                                              if "_aside" in pr}),
         "sets": SimpleNamespace(brings=lambda pr, prs: pr.get("_brings", []),
-                                at_work=lambda pr, prs, open_sessions, now: pr.get("_at_work", ""),
+                                busy=lambda prs, open_sessions, now: {pr["url"]: pr.get("_at_work", "") for pr in prs},
                                 left_alone=lambda pr, mine: pr.get("_left", False),
                                 hidden=lambda pr, mine: pr.get("_hidden", False)),
     }
@@ -178,6 +181,7 @@ def test_a_shared_row_says_once_what_all_its_prs_say(to_know, pr, settings):
     ("no checks", {"commits": {"nodes": [{"commit": {"statusCheckRollup": None}}]}}),
     ("no review", {"_no_review": True}),
     ('session "blue" is on it', {"_at_work": 'session "blue" is on it'}),
+    ("paused until 12-26", {"_aside": "paused until 12-26"}),
     ('first read @mona: "rename it"', {"approval": ['@mona: "rename it"']}),
 ])
 def test_a_mark_says_what_to_know_before_the_yes(to_know, pr, mark, of_the_pr):
@@ -244,6 +248,9 @@ Mistakes in your settings:
 
 7 open PRs · 2 wait only for your yes · read 15:43
 
+A number that stands at several PRs means all of them, which come from one session. One alone goes by its name, \
+such as notes#5.
+
 ## Merge on your yes: 3, 1 still being worked on
 
 | # | PR | What it is | Size | To know |
@@ -268,6 +275,11 @@ Mistakes in your settings:
 1 PR without a push for a week: say "show the old ones\""""
 
 
+def test_what_the_user_put_aside_does_not_wait_for_their_yes(text, pr):
+    said = text(pr(7), pr(8, _aside="on hold"))
+    assert said.startswith("2 open PRs · 1 waits only for your yes · read 15:43\n\n## Merge on your yes: 2\n")
+
+
 def test_a_long_title_is_cut_at_70_characters(text, pr):
     assert f"| {'a' * 69}… |" in text(pr(title="a" * 71)) and f"| {'a' * 70} |" in text(pr(title="a" * 70))
 
@@ -288,7 +300,7 @@ def test_the_saved_list_holds_what_yes_needs(rows, build, pr, world, settings):
     assert rows.shown() == [{"n": 1, "section": "drafts", "prs": [
         {"url": "https://github.com/octocat/hello/pull/8", "ref": "hello#8", "sha": f"{8:040x}", "base": "main",
          "deploys": ["the public blog"], "brings": ["hello#7"], "draft": True, "approval": [], "at_work": "",
-         "no_review": False, "ok": False}]}]
+         "aside": "", "no_review": False, "ok": False}]}]
 
 
 def test_a_merge_with_nothing_against_it_is_ok(saved, pr):
@@ -297,7 +309,7 @@ def test_a_merge_with_nothing_against_it_is_ok(saved, pr):
 
 @pytest.mark.parametrize("against", [
     {"_action": DRAFT, "isDraft": True}, {"_action": RED}, {"_left": True}, {"_at_work": "busy"}, {"_no_review": True},
-    {"_brings": ["hello#9"]},
+    {"_brings": ["hello#9"]}, {"_aside": "on hold"},
 ])
 def test_the_green_ones_leave_out(saved, pr, against):
     assert saved(pr(**against), pr(9, _action=RED))["hello#7"]["ok"] is False
@@ -323,6 +335,14 @@ def test_a_wrong_fact_about_a_repo_is_a_mark_and_no_other_section(to_know, build
 def test_a_mistake_in_the_settings_takes_out_the_repos_it_is_about(saved, pr, settings, repos, ok):
     settings.mistakes = (Mistake("wrong", repos),)
     assert saved(pr())["hello#7"]["ok"] is ok
+
+
+def test_a_mistake_in_your_own_words_or_a_part_is_named_and_holds_up_no_merge(saved, text, pr, settings):
+    settings.mistakes = (Mistake("words/all/chekc.md is read at no step", None, lands=True),)
+    settings.wrong_parts = [Mistake("parts/slack/part.toml is not there", None, lands=True)]
+    assert saved(pr())["hello#7"]["ok"]
+    assert text(pr()).startswith("Mistakes in your settings:\n- words/all/chekc.md is read at no step\n"
+                                 "- parts/slack/part.toml is not there\n\n")
 
 
 def test_a_session_gets_its_own_last_list(rows, build, pr, world, monkeypatch):

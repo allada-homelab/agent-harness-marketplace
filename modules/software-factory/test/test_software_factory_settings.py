@@ -1,4 +1,5 @@
-"""The two settings files, what holds for one repo, and the text that explains every setting."""
+"""The two settings files, what the user's parts and words add, what holds for one repo, and the text that explains
+every setting."""
 import datetime
 import os
 import re
@@ -33,8 +34,39 @@ def facts(load):
 
 
 @pytest.fixture
-def table(load):
-    return load("table")
+def missing():
+    """What parts.py says about the parts that are on: a list for a test to fill."""
+    return []
+
+
+@pytest.fixture
+def table(load, missing):
+    with pytest.MonkeyPatch.context() as patch:   # undone before `load` puts other modules' names back
+        patch.setattr(load("parts"), "wrong", lambda settings: missing)
+        yield load("table")
+
+
+@pytest.fixture
+def part(world):
+    """part("my-deploys", **{"repos.toml": …}): a part of the user's own, with these files."""
+    def make(name, **files):
+        folder = world.config / "parts" / name
+        folder.mkdir(parents=True)
+        for file, text in {"part.toml": 'contract = 1\nabout = "Deploys of the blog"\n', **files}.items():
+            (folder / file).write_text(text)
+        return folder
+    return make
+
+
+@pytest.fixture
+def words(world):
+    """words("all/check.md"): a file with the user's own words. Returns its path."""
+    def write(name):
+        path = world.config / "words" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("- [ ] update the changelog\n")
+        return path
+    return write
 
 
 def said(settings):
@@ -73,8 +105,19 @@ def test_without_a_line_that_says_which_all_groups_are_on(read):
 
 
 @pytest.mark.parametrize("line, place, names", [
-    ('[steps]\npersonal = {}', "user.toml", "`steps`"),
-    ('clones = ["code/*"]', "user.toml", "`clones`"),
+    ('speed = 3', "user.toml", "`speed`"),
+    ('clones = ["code/*"]', "user.toml", '`clones = ["code/*"]`'),
+    ('clones = ["~/code/"]', "user.toml", '`clones = ["~/code/"]`'),
+    ('clones = ["~/*/hello"]', "user.toml", '`clones = ["~/*/hello"]`'),
+    ('clones = []', "user.toml", "`clones = []`"),
+    ('[steps]\nwork = {}', "user.toml, [steps]", "`work = {}`"),
+    ('[steps]\nwork = {off = ["pick"], on = []}', "user.toml, [steps]", "`work = "),
+    ('[steps]\nwork = {off = ["build"]}', "user.toml, [steps]", '`work = {off = ["build"]}`'),
+    ('[steps]\nplay = {off = ["pick"]}', "user.toml, [steps]", "there is no play, only work"),
+    ('[on]\nparts = "slack"', "user.toml, [on]", '`parts = "slack"`'),
+    ('[on]\nparts = ["../slack"]', "user.toml, [on]", '`parts = ["../slack"]`'),
+    ('[part]\nslack = "C0EXAMPLE"', "user.toml", '[part."slack"]'),
+    ('[alone]\ndo = "land"', "user.toml", "`alone`"),
     ('on = "personal"', "user.toml", "`on`"),
     ('groups = ["octocat/*"]', "user.toml", "`groups`"),
     ('[[repo]]\nreview = "big"', "user.toml", "`repo`"),
@@ -173,6 +216,169 @@ def test_the_files_are_found_in_the_home_folder(load, world, monkeypatch):
     assert load("settings").load().on == ("personal",)
 
 
+# ---- where the clones are, what is left out, what each part has to know
+
+def test_the_folders_with_clones(read, world):
+    mine = read(user='version = 1\nclones = ["~/code/*", "/srv/hello"]')
+    assert mine.clones == (f"{world.tmp}/code/*", "/srv/hello")
+    assert read(account='version = 1\nclones = ["~/work/*"]').clones == (f"{world.tmp}/work/*",)
+
+
+def test_the_parts_that_are_on(read):
+    assert read(user='version = 1\n[on]\nparts = ["slack", "linear", "slack"]').parts == ("slack", "linear")
+    assert read(account='version = 1\n[on]\nparts = []').parts == ()
+
+
+def test_a_part_gets_what_both_files_say_to_it_and_the_account_wins(read):
+    mine = read(user='version = 1\n[part.slack]\nchannel = "C0EXAMPLE"\ndays = 7\n[part.linear]\nteam = "EX"',
+                account='version = 1\n[part.slack]\nchannel = "C1EXAMPLE"')
+    assert mine.part == {"slack": {"channel": "C1EXAMPLE", "days": 7}, "linear": {"team": "EX"}}
+    assert mine.mistakes == ()
+
+
+def test_a_step_is_left_out_when_one_group_of_the_repo_says_so(read):
+    mine = read(user="""version = 1
+[groups]
+personal = ["octocat/*"]
+notes = ["octocat/notes"]
+work = ["example/*"]
+[steps]
+personal = {off = ["ask", "pick"]}
+notes = {off = ["groom", "pick"]}
+work = {off = ["tell"]}
+""", account='version = 1\n[steps]\nwork = {off = []}')
+    assert mine.off("octocat/notes") == ("groom", "pick", "ask")
+    assert (mine.off("octocat/hello"), mine.off("example/app"), mine.off("mona/notes")) == (("pick", "ask"), (), ())
+
+
+# ---- what may happen without asking
+
+RULE = """
+[[alone]]
+do = "land"
+repos = ["octocat/*"]
+only = ["docs/"]
+said = "docs merge once they are green"
+"""
+
+
+def test_the_rules_of_both_files_count(read):
+    mine = read(user=f"version = 1\n{RULE}", account="""version = 1
+[[alone]]
+do = "file"
+repos = ["example/*"]
+said = "file what you find"
+[[alone]]
+do = "land"
+repos = ["example/app"]
+said = "this one may go"
+""")
+    assert mine.mistakes == ()
+    assert mine.alone == (("land", ("octocat/*",), ("docs/",), "docs merge once they are green", "user.toml", 1),
+                          ("file", ("example/*",), (), "file what you find", "account.toml", 1),
+                          ("land", ("example/app",), (), "this one may go", "account.toml", 2))
+
+
+@pytest.mark.parametrize("line, wrong, names, about", [
+    ('only = ["docs/"]', 'onyl = ["docs/"]', "there is no setting `onyl`", ("octocat/*",)),
+    ('only = ["docs/"]', "only = []", "`only = []`", ("octocat/*",)),
+    ('only = ["docs/"]', 'only = ["/docs"]', '`only = ["/docs"]`', ("octocat/*",)),
+    ('only = ["docs/"]', 'only = ["docs/*"]', '`only = ["docs/*"]`', ("octocat/*",)),
+    ('do = "land"', 'do = "merge"', '`do = "merge"`', ("octocat/*",)),
+    ('do = "land"', "", "it has no `do`", ("octocat/*",)),
+    ('do = "land"', 'do = "file"', "`only` goes with", ("octocat/*",)),
+    ('said = "docs merge once they are green"', "", "it has no `said`", ("octocat/*",)),
+    ('said = "docs merge once they are green"', 'said = " "', '`said = " "`', ("octocat/*",)),
+    ('repos = ["octocat/*"]', 'repos = ["octocat"]', '`repos = ["octocat"]`', None),
+    ('repos = ["octocat/*"]', "", "it has no `repos`", None)])
+def test_one_mistake_costs_the_whole_rule_and_the_others_count(read, line, wrong, names, about):
+    mine = read(user=f"version = 1\n{RULE}{RULE.replace(line, wrong)}")
+    (mistake,) = mine.mistakes
+    assert mistake.text.startswith("user.toml, [[alone]] rule 2 does not count") and names in mistake.text
+    assert mistake.repos == about
+    assert [rule.n for rule in mine.alone] == [1]
+
+
+# ---- the parts there are, and what they say about repos
+
+def test_the_users_own_part_takes_the_place_of_one_of_the_plugin(load, world, part):
+    folders = load("settings").part_folders
+    assert {"linear", "slack"} <= set(folders()) and folders()["slack"].parent.name == "parts"
+    own = part("slack")
+    assert (folders()["slack"], folders()["linear"].is_relative_to(world.config)) == (own, False)
+
+
+def test_a_part_that_is_a_link_to_nothing_does_not_bring_the_plugins_back(read, load, world):
+    (world.config / "parts").mkdir()
+    (world.config / "parts/slack").symlink_to(world.tmp / "gone")
+    assert load("settings").part_folders()["slack"] == world.config / "parts/slack"
+    assert read(user='version = 1\n[on]\nparts = ["slack"]').mistakes == ()   # parts.py says it, once
+
+
+def test_what_a_part_says_about_a_repo_counts_while_it_is_on_and_yours_wins(read, facts, part):
+    part("day-job", **{"repos.toml": '[repo."example/app"]\nreview = "each"\nmust_run = ["test"]\nowed_by = 3'})
+    on = 'version = 1\n[on]\nparts = ["day-job"]\n[repo."example/*"]\nreview = "big"'
+    mine = read(user=on)
+    app = facts.of("example/app", mine)
+    assert (app["review"], app["must_run"], mine.mistakes) == ("big", ["test"], ())
+    (mistake,) = facts.mistakes(mine)
+    assert mistake.text.startswith('parts/day-job/repos.toml, [repo."example/app"]: `owed_by = 3`')
+    assert app["wrong"] == [mistake.text]
+    assert facts.of("example/app", read(user=on.replace('["day-job"]', "[]")))["must_run"] == []
+
+
+@pytest.mark.parametrize("text, says", [
+    ('[[alone]]\ndo = "land"\nrepos = ["*/*"]\nsaid = "all of it"', "`alone` does not belong there"),
+    ('[on]\nhide = ["octocat/*"]', "`[on]` does not belong there"),
+    ('version = 1', "`version` does not belong there"),
+    ('[repo.app]\nreview = "big"', '[repo."app"] is about no repo'),
+    ('[repo.example/app]', "can't be read")])
+def test_a_part_can_say_nothing_but_facts_about_repos(read, part, text, says):
+    part("day-job", **{"repos.toml": text})
+    mine = read(user='version = 1\n[on]\nparts = ["day-job"]')
+    (mistake,) = mine.mistakes
+    assert mistake.text.startswith("parts/day-job/repos.toml") and says in mistake.text and mistake.repos is None
+    assert (mine.alone, mine.hide) == ((), ())
+
+
+# ---- the user's own words
+
+def test_the_words_of_a_group_and_those_for_every_repo_are_found(read, words):
+    check, always = words("personal/check.md"), words("all/always.md")
+    for name in (".DS_Store", "check.md.before"):   # the second is what the settings skill keeps for "undo that"
+        (check.parent / name).write_text("")
+    mine = read(user=USER)
+    assert (mine.words, mine.mistakes) == ({("personal", "check"): check, ("all", "always"): always}, ())
+
+
+@pytest.mark.parametrize("name, says", [
+    ("persnal/check.md", "<name> is all or personal or work"), ("all/chekc.md", "<step> is one of read, groom"),
+    ("all/check.txt", "<step>.md"), ("check.md", "words/<name>/<step>.md")])
+def test_words_that_no_step_would_read_are_a_mistake(read, words, name, says):
+    words(name)
+    mine = read(user=USER)
+    (mistake,) = mine.mistakes
+    assert mistake.text.startswith("words/") and "is read at no step" in mistake.text and says in mistake.text
+    assert (mine.words, mistake.repos) == ({}, None)
+
+
+@pytest.mark.parametrize("link", ["words", "words/all", "words/all/check.md"])
+def test_words_behind_a_link_to_nothing_are_a_mistake(read, world, link):
+    path = world.config / link
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.symlink_to(world.tmp / "gone")
+    assert said(read()) == [f"{link} can't be read: it is a link to {world.tmp}/gone, which is not there"]
+
+
+def test_words_in_a_linked_folder_are_found(read, world):
+    real = world.tmp / "dotfiles"
+    real.mkdir()
+    (real / "land.md").write_text("Say which site it changes.")
+    (world.config / "words").mkdir()
+    (world.config / "words/all").symlink_to(real)
+    assert list(read().words) == [("all", "land")]
+
+
 # ---- repos and patterns
 
 @pytest.mark.parametrize("repo, patterns, fit", [
@@ -202,14 +408,16 @@ def test_scope(load, patterns, search):
 # ---- what holds for one repo
 
 DEFAULTS = {"must_run": [], "start_ci": None, "approved_by": "github", "owed_by": None, "person_checks": {},
-            "not_ci": {}, "before_merge": None, "no_reply": [], "review": "off", "deploys": {}, "wrong": []}
+            "not_ci": {}, "before_merge": None, "bots": {}, "no_reply": [], "review": "off", "ask": "off",
+            "deploys": {}, "shared": [], "live": None, "wrong": []}
 
 
 def test_a_repo_without_settings_has_the_defaults(read, facts):
     assert facts.of("octocat/hello", read()) == DEFAULTS
 
 
-def test_every_fact_is_read(read, facts):
+def test_every_fact_is_read(read, facts, part):
+    part("my-deploys")
     mine = read(user="""version = 1
 [repo."octocat/hello"]
 must_run = ["test"]
@@ -219,16 +427,22 @@ owed_by = "owners"
 person_checks = {"UI Review" = "accept the new screenshots"}
 not_ci = {"plan/" = "read the failed plan"}
 before_merge = {when = "plan/", unless = "apply", say = "apply, then merge"}
+bots = {"reviewer" = {by = "hubot", starts = "<!-- reviewer", call = "@reviewer"}, "other" = {by = "hubot"}}
 no_reply = ["hubot"]
 review = "each"
+ask = "slack"
 deploys = {"site/" = "the public blog"}
+shared = ["CHANGELOG.md", "docs/index.md"]
+live = "my-deploys"
 """)
     assert facts.of("octocat/hello", mine) == {
         "must_run": ["test"], "start_ci": "label:run the checks", "approved_by": "label:owner-approved",
         "owed_by": "owners", "person_checks": {"UI Review": "accept the new screenshots"},
         "not_ci": {"plan/": "read the failed plan"},
-        "before_merge": {"when": "plan/", "unless": "apply", "say": "apply, then merge"}, "no_reply": ["hubot"],
-        "review": "each", "deploys": {"site/": "the public blog"}, "wrong": []}
+        "before_merge": {"when": "plan/", "unless": "apply", "say": "apply, then merge"},
+        "bots": {"reviewer": {"by": "hubot", "starts": "<!-- reviewer", "call": "@reviewer"}, "other": {"by": "hubot"}},
+        "no_reply": ["hubot"], "review": "each", "ask": "slack", "deploys": {"site/": "the public blog"},
+        "shared": ["CHANGELOG.md", "docs/index.md"], "live": "my-deploys", "wrong": []}
 
 
 def test_an_exact_name_wins_over_a_pattern_and_the_account_over_both(read, facts):
@@ -266,7 +480,11 @@ def test_the_repos_own_file_counts_whatever_a_table_says(read, facts, marker, wh
 
 
 @pytest.mark.parametrize("line", [
-    'must_rnu = ["test"]', 'bots = {}', 'shared = ["index.md"]',
+    'must_rnu = ["test"]',
+    'bots = ["hubot"]', 'bots = {"reviewer" = "hubot"}', 'bots = {"reviewer" = {call = "@reviewer"}}',
+    'bots = {"reviewer" = {by = "@hubot"}}', 'bots = {"reviewer" = {by = "hubot", start = "x"}}',
+    'shared = "index.md"', 'shared = ["docs/"]', 'shared = ["*.md"]', 'shared = ["/index.md"]',
+    'ask = "slak"', "ask = true", 'live = "my-deploys"', 'live = "off"',
     'must_run = "test"', 'must_run = ["test", 3]', 'must_run = [""]',
     'start_ci = "run-ci"', 'start_ci = "label:"', "start_ci = true",
     'approved_by = "check:owners"', 'approved_by = "label: "',
@@ -299,12 +517,23 @@ def test_a_wrong_line_of_the_account_leaves_the_fact_for_every_computer(read, fa
 
 # ---- the table
 
-def test_every_example_can_be_pasted_and_changes_something(read, facts, table):
+def test_every_example_can_be_pasted_and_changes_something(read, facts, table, part):
+    part("my-deploys")
     for setting in table.SETTINGS[1:]:
         mine = read(user=USER, account=f"version = 1\n{setting.example}\n")
         assert (mine.mistakes, facts.mistakes(mine)) == ((), []), setting.name
-        assert [line for line in mine.lines if line[0] == "account.toml"][1:] or mine.tables[1][1], setting.name
+        assert [line for line in mine.lines if line[0] == "account.toml"][1:] or mine.tables[-1][1] or mine.alone, (
+            setting.name)
     assert table.SETTINGS[0].example == "version = 1"
+
+
+def test_the_readers_know_what_the_table_declares_and_nothing_else(load, facts, table):
+    names = [setting.name for setting in table.SETTINGS]
+    assert names[:9] == ["version", "clones", "[groups] <name>", "[on] groups", "[on] parts", "[on] leave", "[on] hide",
+                         "[steps] <name>", "[part.*] <name>"]
+    assert names[9:13] == [f"[[alone]] {name}" for name in load("settings").Rule._fields[:4]]
+    assert names[13:] == [f"[repo.*] {name}" for name in facts.FIELDS]
+    assert list(facts.FIELDS) == [name for name in DEFAULTS if name != "wrong"]
 
 
 @pytest.mark.parametrize("value", [
@@ -317,7 +546,7 @@ def test_any_value_a_file_can_hold_gets_a_yes_or_a_no(table, value):
 
 def test_each_setting_says_what_its_change_lets_through(table):
     silent = {setting.name for setting in table.SETTINGS if not setting.loosens}
-    assert silent == {"version", "[repo.*] start_ci", "[repo.*] person_checks"}
+    assert silent == {"version", "clones", "[[alone]] said", "[repo.*] start_ci", "[repo.*] person_checks"}
     hide = next(setting for setting in table.SETTINGS if setting.name == "[on] hide")
     assert hide.loosens.startswith("Add an entry") and "disappear" in hide.loosens
 
@@ -329,7 +558,7 @@ def block(text, name):
 
 def test_the_text_explains_each_setting_and_where_both_files_belong(read, table, world):
     text = table.text(read())
-    for setting in table.SETTINGS:
+    for setting in (*table.SETTINGS, table.WORDS):
         part = block(text, setting.name)
         for piece in (setting.about, setting.values, setting.loosens, *setting.example.splitlines()):
             assert piece in part, (setting.name, piece)
@@ -383,7 +612,9 @@ hide = ["octocat/he*"]
 no_reply = "hubot"
 """)
     lines = table.text(mine, "octocat/hello").splitlines()
-    assert lines[:3] == ["octocat/hello", "Groups: personal (on)", "On the list: no, [on] hide names it"]
+    assert lines[:7] == ["octocat/hello", "Groups: personal (on)", "On the list: no, [on] hide names it",
+                         "Left alone: no", "Steps left out: none", "Your own words: none",
+                         "Without asking you: nothing"]
     assert 'must_run = ["test"]   user.toml, [repo."octocat/*"]' in lines
     assert 'review = "big"   user.toml, [repo."octocat/hello"]' in lines
     assert 'deploys = {"site/" = "the public blog"}   user.toml, [repo."octocat/hello"]' in lines
@@ -409,3 +640,59 @@ def test_without_groups_every_repo_is_on_the_list(read, table):
 def test_what_is_no_repo_gets_a_sentence_not_defaults(read, table, word):
     text = table.text(read(), word)
     assert text == f"{word} is not the name of a repo: write owner/name, such as octocat/hello"
+
+
+def test_the_text_shows_the_rules_the_words_and_the_parts(read, table, world, part, words):
+    folder = part("my-deploys", **{"repos.toml": '[repo."octocat/blog"]\nlive = "my-deploys"'})
+    check = words("personal/check.md")
+    (world.tmp / "bare").mkdir()
+    (world.config / "parts/bare").symlink_to(world.tmp / "bare")
+    text = table.text(read(user=USER + RULE, account="""version = 1
+[on]
+parts = ["my-deploys"]
+[part.slack]
+channel = "C0EXAMPLE"
+"""))
+    assert block(text, "[[alone]] only").endswith('Now: only = ["docs/"]   rule 1 of user.toml')
+    assert block(text, "[part.*] <name>").endswith('Now: [part.slack] channel = "C0EXAMPLE"   account.toml')
+    assert block(text, "[repo.*] live").endswith(
+        'Now: [repo."octocat/blog"] live = "my-deploys"   parts/my-deploys/repos.toml')
+    assert f"  Now: {check}\n" in block(text, "words/<name>/<step>.md")
+    assert all(f"\n    {step}: {what}\n" in text for step, what in table.STEPS.items())
+    assert f"- my-deploys (on): Deploys of the blog. Its folder: {folder}\n" in text
+    assert f"- bare (off): it doesn't say what it does. Its folder: {world.config}/parts/bare, a link to" in text
+    assert "- slack (off): " in text
+
+
+def test_the_text_for_one_repo_says_what_is_left_out_and_what_goes_without_asking(read, table, words):
+    words("personal/check.md"), words("work/check.md"), words("all/land.md")
+    lines = table.text(read(user=f"""{USER}[steps]
+personal = {{off = ["pick"]}}
+{RULE}
+[[alone]]
+do = "repair"
+repos = ["octocat/hello"]
+said = "you may mend that one"
+[[alone]]
+do = "file"
+repos = ["example/*"]
+said = "file what you find"
+"""), "octocat/hello").splitlines()
+    assert lines[4:9] == [
+        "Steps left out: pick", "Your own words: all/land.md, personal/check.md",
+        "Not in use yet, so it still asks you: land, when nothing but docs/ changes, because you said "
+        '"docs merge once they are green"   rule 1 of user.toml',
+        'Without asking you: repair, because you said "you may mend that one"   rule 2 of user.toml',
+        "must_run: not set"]
+
+
+def test_a_rule_that_lets_it_land_alone_leaves_nothing_that_goes_without_asking(read, table):
+    assert "Without asking you: nothing" in table.text(read(user=USER + RULE), "octocat/hello").splitlines()
+
+
+def test_a_mistake_about_another_repo_is_not_in_the_text_for_this_one(read, table, load, missing):
+    missing.append(load("settings").Mistake("the part day-job is not there", None))
+    mine = read(user=f"version = 1\n{RULE.replace('only', 'onyl')}")
+    assert "`onyl`" in table.text(mine) and "`onyl`" in table.text(mine, "octocat/hello")
+    text = table.text(mine, "example/app")
+    assert "`onyl`" not in text and "- the part day-job is not there" in text

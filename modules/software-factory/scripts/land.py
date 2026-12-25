@@ -41,9 +41,6 @@ WHY = {"green": "no check has reported on it, and nothing says whether one still
        "other-base": "it aims at another branch than the default one",
        "brings-others": "it would also land another open pull request, one that your yes does not cover",
        "not-landed": "GitHub calls it merged, but does not show it on the default branch"}
-# How my_prs.next_action begins what only takes time.
-JUST_PUSHED = "pushed just now"
-NOT_YET = ("has not run yet", "still running", JUST_PUSHED)
 CONFIG = """[remote "origin"]
 	url = https://github.com/{repo}.git
 	promisor = true
@@ -239,10 +236,10 @@ class Repo:
         for _ in range(LOOKS // 2):   # for a quarter of an hour
             verdict, _ = self.pr_flow(url)
             lacks = self.lacks(url)
-            if verdict == "green" and lacks.startswith(JUST_PUSHED):
+            if verdict == "green" and lacks.startswith(my_prs.PUSHED):
                 return ""   # the list only goes by the time, and pr-flow has found out that no check will start
             # No verdict: GitHub could not be read for some minutes, and the checks may still run.
-            if verdict not in (None, "green", "ci-green-awaiting-review") or not lacks.startswith(NOT_YET):
+            if verdict not in (None, "green", "ci-green-awaiting-review") or not lacks.startswith(my_prs.NOT_YET):
                 break
             time.sleep(30 * PAUSE)   # a check of `must_run` may start late, and pr-flow does not know that it has to
         return lacks

@@ -1,0 +1,14 @@
+contract = 1
+about    = "Review requests in one Slack channel: yours with the replies to them, and your teammates'"
+
+[read]
+run   = ["python3", "read.py"]
+gives = ["signals", "reviews"]
+
+[read.calls]
+# All its tools that only read. slack_search_public_and_private is not here: it also finds direct messages.
+"claude.ai Slack" = [
+  "slack_read_user_profile", "slack_read_channel", "slack_read_thread",
+  "slack_search_public", "slack_search_channels", "slack_search_users", "slack_search_emojis",
+  "slack_list_channel_members", "slack_get_reactions", "slack_read_file", "slack_read_canvas",
+]

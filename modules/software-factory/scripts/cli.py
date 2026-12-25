@@ -1,11 +1,32 @@
-"""The command line: `list`, `yes`, `land`, `settings`, `check`, and `nudge` for the session-start hook."""
+"""The command line. OWN names the commands whose file reads its own arguments; the others are below."""
 import argparse
 import signal
 import sys
+from importlib import import_module
 import time
 
 import settings
 import ship
+
+# {command: (its file, what that is given before the arguments, what it does)}
+OWN = {
+    "board": ("board", (), "every item of yours with its pull requests, and whose turn each one is"),
+    "needs": ("needs", (), "what waits on you now, numbered"),
+    "words": ("words", (), "what to know before a step of the work"),
+    "start": ("workers", ("start",), "start a worker for an item"),
+    "tell": ("workers", ("tell",), "give a worker its next instruction"),
+    "report": ("workers", ("report",), "what a worker said last"),
+    "workers": ("workers", (), "every worker and its state, or `rm <key>` to end one"),
+    "packet": ("packet", (), "whether a draft is finished, with the proof or what is missing"),
+    "evidence": ("evidence", (), "which reviews and tests a pull request has had"),
+    "live": ("live", (), "which of your merged changes do not run yet"),
+    "items": ("items", (), "note what happened to an item before its tracker is read again"),
+    "pause": ("pauses", (), "put items and pull requests aside until a date"),
+    "reviews": ("review_queue", (), "the pull requests of others that wait for your review"),
+    "watch": ("watch", (), "wait until something may need a step, and say what"),
+    "sidebar": ("sidebar", (), "the same work as JSON, for the pane"),
+    "reads": ("reads", (), ""),   # the plugin runs it itself
+}
 
 
 def show(a):
@@ -73,8 +94,14 @@ def main():
     c.set_defaults(run=table)
     sub.add_parser("check", help="what is missing or wrong in the set-up").set_defaults(run=check)
     sub.add_parser("nudge").set_defaults(run=nudge)
-    a = p.parse_args()
+    for name, (_, _, about) in OWN.items():
+        sub.add_parser(name, **({"help": about} if about else {}))
+    name, *rest = sys.argv[1:] or [""]
     try:
+        if name in OWN:
+            file, first, _ = OWN[name]
+            sys.exit(import_module(file).main([*first, *rest]))
+        a = p.parse_args()
         sys.exit(a.run(a))
     except ship.Fail as e:
         sys.exit(f"software-factory: {e}")
