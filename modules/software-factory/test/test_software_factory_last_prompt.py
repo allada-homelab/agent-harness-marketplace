@@ -11,8 +11,11 @@ NOTICE = '[Cross-session idle notice] "EX-12", which you asked to be notified ab
 
 
 @pytest.fixture
-def types(world):
+def types(world, monkeypatch):
     """types("hi"): whether the hook noted a prompt; it says nothing and never fails, or it would hold up the prompt."""
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ATTENDED", raising=False)
+    monkeypatch.delenv("CLAUDE_JOB_DIR", raising=False)
+
     def run(said):
         done = subprocess.run([HOOK], input=said, text=True, capture_output=True, timeout=30, env={**os.environ})
         assert (done.returncode, done.stdout, done.stderr) == (0, "", "")
@@ -53,6 +56,18 @@ def test_what_the_plugin_says_after_a_usage_limit_is_not_typed(types, world, loa
     said = load("reads").GO_ON
     assert types(prompt(said)) is False
     assert types(prompt(f"The software-factory plugin sent a message:\n{said}")) is False
+
+
+@pytest.mark.parametrize("env, typed", [
+    ({"CLAUDE_CODE_SESSION_ATTENDED": "1"}, True),
+    ({"CLAUDE_CODE_SESSION_ATTENDED": "0"}, False),                             # a script's `claude -p`
+    ({"CLAUDE_CODE_SESSION_ATTENDED": "0", "CLAUDE_JOB_DIR": "/jobs/1"}, True),   # the user may have opened it
+])
+def test_the_prompt_of_a_script_is_not_typed(types, world, monkeypatch, env, typed):
+    world.state.mkdir()
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    assert types(prompt("write the notes of the week")) is typed
 
 
 def test_a_new_prompt_moves_the_time(types, world):

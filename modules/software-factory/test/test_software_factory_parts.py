@@ -102,6 +102,8 @@ def test_a_part_that_can_not_be_read_is_named_and_stops_no_other(desk, world):
     ('["ListIssues", "GetIssue"]', '"ListIssues"', "`calls = "),
     ("key = '[A-Z]+-\\d+'\n", "", "it gives items, so it needs a `key`"),
     ("key = '[A-Z]+-\\d+'", "key = '[A-Z'", "`key = "),
+    ("key = '[A-Z]+-\\d+'", "key = '(?i)ex-\\d+'", "write (?i:…) for (?i)…"),
+    ("key = '[A-Z]+-\\d+'", "key = '[A-Z]*'", "`key = "),
     ("[read]", 'read = "read.py"\n[other]', "`read = "),
     ("[read]", "[live]\n[read]", "[live]: it has no `run`"),
     ("key = ", 'closes = "Fixes it"\nkey = ', "`closes = "),
@@ -125,6 +127,14 @@ def test_a_repo_that_leans_on_a_part_that_is_off_is_named(desk):
     assert desk.parts.wrong(desk.settings("tracker", "runs", more=table)) == []
 
 
+@pytest.mark.parametrize("line, why", [('ask = "tracker"', "the part tracker has no words/ask.md"),
+                                       ('live = "tracker"', "the part tracker has no live check")])
+def test_a_repo_that_leans_on_a_part_that_can_not_do_it_is_named(desk, line, why):
+    desk.write()
+    mistake, = desk.parts.wrong(desk.settings("tracker", more=f'[repo."octocat/hello"]\n{line}\n'))
+    assert mistake.repos == ("octocat/hello",) and f"`{line}` does nothing, because {why}." in mistake.text
+
+
 # --- what a reader is told
 
 def test_a_reader_gets_the_contract_its_own_settings_and_the_question(desk, monkeypatch):
@@ -138,6 +148,13 @@ def test_a_reader_gets_the_contract_its_own_settings_and_the_question(desk, monk
     assert "SECRET" not in told["env"] and "SOFTWARE_FACTORY_STATE" not in told["env"]
     assert told["env"]["GH_TOKEN"] == "for gh"   # else gh is signed out in the part, though not in the core
     assert told["env"]["HOME"] == os.environ["HOME"] and told["env"]["PATH"] == os.environ["PATH"]
+
+
+def test_a_date_in_the_settings_of_a_part_reaches_it_as_text(desk):
+    desk.write().joinpath("says.json").write_text('{"items": [], "whole": true}')
+    part, = desk.parts.active(desk.settings("tracker", more="[part.tracker]\nsince = 2026-12-01\n"))
+    desk.parts.step(part, {})
+    assert json.loads((part.folder / "told.json").read_text())["ask"]["settings"] == {"since": "2026-12-01"}
 
 
 def test_python3_is_the_python_that_the_factory_runs_with(desk, monkeypatch):
@@ -184,6 +201,11 @@ def test_a_need_that_can_not_be_read_still_holds_its_item_up(desk, needs, read):
     assert desk.one("needs", needs)["needs"] == read
 
 
+def test_a_need_that_is_a_sub_item_says_so(desk):
+    sub = {"key": "EX-9", "state": "open", "sub": True}
+    assert desk.one("needs", [sub])["needs"] == [sub]
+
+
 @pytest.mark.parametrize("field, value, why", [
     ("key", "EX 1", 'its `key` is "EX 1"'), ("title", " ", 'its `title` is " "'), ("url", "tracker/EX-1", "its `url`"),
     ("state", "paused", 'its `state` is "paused"'), ("word", 3, "its `word` is 3"),
@@ -211,11 +233,15 @@ def test_signals_and_reviews(desk):
     answer = desk.step({"whole": True, "signals": [
         {"id": "a", "kind": "words", "prs": [PULL], "text": "can you\nwait?", "at": 17.5, "about": about},
         {"id": "b", "kind": "asked", "key": "EX-1", "by": {"name": "Mona"}},
+        {"id": "e", "kind": "words", "key": "EX-1", "by": {"name": "Octo", "trusted": True, "user": True}},
+        {"id": "f", "kind": "words", "key": "EX-1", "by": {"name": "Eve", "trusted": False, "user": "yes"}},
         {"id": "c", "kind": "words"}, {"id": "d", "kind": "approved", "prs": [PULL]}],
         "reviews": [{"pr": PULL, "about": about, "at": 17}, {"pr": "hello#7"}]}, toml=toml)
     assert answer["signals"] == [
         {"id": "a", "kind": "words", "prs": [PULL], "text": "can you wait?", "at": 17.5, "about": about},
-        {"id": "b", "kind": "asked", "key": "EX-1"}]
+        {"id": "b", "kind": "asked", "key": "EX-1"},
+        {"id": "e", "kind": "words", "key": "EX-1", "by": {"name": "Octo", "trusted": True, "user": True}},
+        {"id": "f", "kind": "words", "key": "EX-1", "by": {"name": "Eve", "trusted": False}}]
     assert answer["reviews"] == [{"pr": PULL, "about": about, "at": 17}]
     assert answer["left_out"] == {"c": "it names neither `prs` nor a `key`", "d": 'its `kind` is "approved"',
                                   "hello#7": 'its `pr` is "hello#7"'}
@@ -242,7 +268,8 @@ def test_an_answer_that_can_not_count_is_an_error_in_one_line(desk, says, why):
 @pytest.mark.parametrize("program, why", [
     ("import sys\nsys.exit('no such team')", "broke off with exit code 1: no such team"),
     ("raise SystemExit(3)", "exit code 3: it does not say why"),
-    ("print('hello')", "did not print one JSON object, but")])
+    ("print('hello')", "did not print one JSON object, but"),
+    ("print('[' * 200_000)", "its reader could not be asked: RecursionError")])
 def test_a_program_that_breaks_off_is_an_error(desk, program, why):
     desk.write(program=program)
     part, = desk.parts.active(desk.settings("tracker"))

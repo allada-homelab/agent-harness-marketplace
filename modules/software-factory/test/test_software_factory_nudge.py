@@ -43,7 +43,7 @@ def day(load, world, pr, monkeypatch, capsys):
 
     def build(prs, settings, open_sessions, now, old=False):
         """One row for each section, as when one session opened all of its PRs."""
-        return [rows.Row(n, section, [{**p, "at_work": "is on it" if p["number"] in it.busy else ""} for p, its in zip(prs, it.sections, strict=True) if its == section])
+        return [rows.Row(n, section, [{**p, "aside": "", "at_work": "is on it" if p["number"] in it.busy else ""} for p, its in zip(prs, it.sections, strict=True) if its == section])
                 for n, section in enumerate(dict.fromkeys(it.sections), 1)]
 
     def start(**over):

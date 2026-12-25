@@ -5,17 +5,18 @@ ones of the user or of nobody that carry one of the two labels below; and every 
 and whoever's it is.
 
 A comment on a listed ticket that carries the label ASKS is a signal, `words`, when it was written since the last read.
-It stays one until the label is taken off: `keep` is {"read": <when>, "told": [<the ids of these comments>]}."""
+It stays one until the label is taken off: `keep` is {"read": <when>, "asks": [<the tickets with the label>], "told":
+[<the ids of these comments>]}. When the label comes back, that is another question, which no older comment answers."""
 import json
 import sys
 from datetime import datetime
 
 SERVER = "claude.ai Linear"
 ASKS, PICKED = "Factory: needs input", "Factory: approach picked"   # words/note.md says when they are set
-OURS = "**Factory "    # how each comment starts that the factory writes on a ticket
+OURS = "**Factory "    # how each comment starts that the factory writes on a ticket, from the user's account
 REPO = "repo › "       # how Linear shows a label of the group "repo"; coding agents want each named owner/name
 PAGE, BATCH = 50, 10   # the most tickets that ListIssues and RetrieveEntities give per call
-OVERLAP = 600          # a comment written while the last read ran
+OVERLAP = 600          # a comment written while the last read ran, on a ticket that asked then
 STATES = {"triage": "open", "backlog": "open", "unstarted": "open", "started": "started",
           "completed": "done", "canceled": "dropped", "duplicate": "dropped"}
 PRIORITIES = {"Urgent": 1, "High": 2, "Medium": 3, "Low": 4}
@@ -31,9 +32,11 @@ def fields(names, **deeper):
 
 
 PERSON = fields("name role")
-TICKET = fields("identifier title url status statusType priority dueDate assignee externalUserCreator labels",
-                creator=PERSON, cycle=fields("name endsAt isCurrent isNext"), pullRequests=fields("url"),
-                relations=fields("relationType", issue=fields("identifier statusType")))
+OTHER = fields("identifier statusType")
+TICKET = {**fields("identifier title url status statusType priority dueDate assignee externalUserCreator labels",
+                   creator=PERSON, cycle=fields("name endsAt isCurrent isNext"), pullRequests=fields("url"),
+                   relations=fields("relationType", issue=OTHER)),
+          "subIssues": {"limit": PAGE, "select": OTHER}}
 COMMENT = fields("body createdAt url", author=PERSON)
 TALK = fields("identifier", comments={**COMMENT, "replies": {"select": COMMENT}})
 
@@ -59,10 +62,11 @@ def calls(got, known):
     return out
 
 
-def who(user):
+def who(person, me):
     """Trusted is who may write in the workspace: not a guest, an app, or somebody outside it, who has no role."""
-    user = user or {}
-    return {"name": user.get("name") or "someone", "trusted": user.get("role") in ("owner", "admin", "user")}
+    person = person or {}
+    return {"name": person.get("name") or "someone", "trusted": person.get("role") in ("owner", "admin", "user"),
+            "user": person.get("id") == me}
 
 
 def group(ticket, team):
@@ -79,29 +83,34 @@ def group(ticket, team):
 def item(t, me, team):
     names, kind = labels(t), t["statusType"]
     asks, picked = ASKS in names, PICKED in names
+    first = [(r["issue"], {}) for r in t["relations"] if r["relationType"] == "blockedBy"]
+    first += [(sub, {"sub": True}) for sub in t["subIssues"]["items"]]
     out = {
         "key": t["identifier"], "title": t["title"], "url": t["url"], "word": t["status"],
         # A kind of status that is new in Linear goes out as it is: the core leaves that ticket out, and says so.
         "state": "dropped" if t.get("trashed") else STATES.get(kind, kind),
-        "by": who(t["creator"] or t["externalUserCreator"]),
+        "by": who(t["creator"] or t["externalUserCreator"], me),
         "repo": next((name[len(REPO):] for name in names if name.lower().startswith(REPO)), None),
         "mine": t["assignee"]["id"] == me if t["assignee"] else None,
         "marks": [mark for mark, on in (("groomed", asks or picked), ("picked", picked), ("asks", asks)) if on],
-        "needs": [{"key": r["issue"]["identifier"], "state": STATES.get(r["issue"]["statusType"], "unknown")}
-                  for r in t["relations"] if r["relationType"] == "blockedBy"],
+        "needs": [{"key": other["identifier"], "state": STATES.get(other["statusType"], "unknown"), **sub}
+                  for other, sub in first],
         "prs": [pr["url"] for pr in t["pullRequests"]],
         "priority": PRIORITIES.get(t["priority"]), "due": t["dueDate"], "group": group(t, team)}
     return {name: value for name, value in out.items() if value is not None}
 
 
-def signals(talks, keep, now):
+def signals(talks, me, keep, now):
     out = []
     for t in talks:
+        key = t["identifier"]
+        since = keep.get("read", now) - (OVERLAP if key in keep.get("asks", [key]) else 0)
         for c in (c for top in t["comments"] for c in (top, *(top["replies"] or []))):
             at = datetime.fromisoformat(c["createdAt"]).timestamp()
-            new = at > keep.get("read", now) - OVERLAP or c["id"] in keep.get("told", [])
-            if new and not c["body"].startswith(OURS):
-                out.append({"id": c["id"], "kind": "words", "key": t["identifier"], "by": who(c["author"]),
+            new = at > since or c["id"] in keep.get("told", [])
+            by = who(c["author"], me)
+            if new and not (by["user"] and c["body"].startswith(OURS)):
+                out.append({"id": c["id"], "kind": "words", "key": key, "by": by,
                             "text": " ".join(c["body"].split())[:160], "url": c["url"], "at": int(at)})
     return out
 
@@ -122,9 +131,10 @@ def read(ask, team):
     # By key: a ticket that moves in the list while its pages are read comes twice.
     tickets = {t["identifier"]: t for t in [*(t for page in got["ListIssues"] for t in page["issues"]),
                                             *(t for t in found if "comments" not in t)]}
-    said = signals(talks, ask["keep"], ask["now"])
+    said = signals(talks, me["id"], ask["keep"], ask["now"])
     return {"items": [item(t, me["id"], team) for t in tickets.values()], "signals": said, "whole": True,
-            "said": f"{len(tickets)} tickets", "keep": {"read": ask["now"], "told": [s["id"] for s in said]}}
+            "said": f"{len(tickets)} tickets",
+            "keep": {"read": ask["now"], "asks": [t["identifier"] for t in talks], "told": [s["id"] for s in said]}}
 
 
 def main(ask):

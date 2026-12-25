@@ -10,6 +10,10 @@ acceptance criteria, and the link of the item's page. After the pick its first l
 `Picked: <letter> (<date>)`. An item without code gets its new text in place of a brief: above it the user's own text
 stays, and there is no brief note.
 
+**An ask without an item** has both notes in a file of its own, `~/.local/state/software-factory/asks/<key>.md`, where
+the next session and its worker find them; name that file in the worker's brief. In place of the marks it has a line in
+`user.md`: under "Waiting on you" while it waits for the user, and under "What you have decided" from the pick on.
+
 **The marks:** `asks` while the item waits for the user; `picked` from the pick on, set in the same step that takes
 `asks` off. When the tracker has no such mark, don't make one: tell the user.
 

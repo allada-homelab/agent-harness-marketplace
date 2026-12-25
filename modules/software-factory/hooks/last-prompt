@@ -2,6 +2,7 @@
 """UserPromptSubmit hook: notes when the user last typed something, as the time of the file `last-prompt` in the
 factory's folder. scripts/quiet.py goes by it. Where that folder is missing, nobody uses the factory yet."""
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -9,14 +10,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import store  # noqa: E402
 
 # Claude Code runs this also for turns that it starts itself, and no field of the input says who wrote the prompt. So
-# those are known by how they begin; the last two are workers.LEAD, written by the main session, and reads.GO_ON.
+# those are known by how they begin; the last three are workers.LEAD, written by the main session, and reads.GO_ON,
+# alone and as Claude Code puts it.
 NOT_TYPED = ("<task-notification>", "Another Claude session sent a message", "<agent-message", "<cross-session-message",
              "[Cross-session idle notice]", "Factory worker ",
              "The usage limit is over", "The software-factory plugin sent a message")
+# A script's `claude -p`, as in nudge.py. A background session has the second one, and the user can type there.
+SCRIPTED = os.environ.get("CLAUDE_CODE_SESSION_ATTENDED") == "0" and "CLAUDE_JOB_DIR" not in os.environ
 
 try:
     prompt = json.load(sys.stdin).get("prompt") or ""
 except ValueError:
     prompt = ""   # counts as typed: to go quiet on a user who is here costs more than a missed quiet hour
-if not prompt.startswith(NOT_TYPED) and store.folder().is_dir():
+if not SCRIPTED and not prompt.startswith(NOT_TYPED) and store.folder().is_dir():
     store.LAST_PROMPT().touch()

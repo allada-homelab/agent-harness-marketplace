@@ -5,17 +5,17 @@
 
 **Before it.** What `before_merge` above says is the user's to do, after the approval. A merge that `deploys` something
 needs their yes to that deploy as well. When the row says `changed after its review: review it again`, code
-differs from what the last finished review read. That shows only once a PR is approved and green, nothing earlier waits
-for it, and the user may merge without it. Run `/dual-agent-pr-review <PR url>` in the PR's worktree, and treat what it
-finds as `check` says. A fix changes the code, so the row comes back once; a rebase, a merge of the default branch, docs
-and tests don't bring it back. The row compares only the changed lines, so it misses one that a rebase put in another
-place.
+differs from what the last finished review read. That shows only once a PR is approved and green, and nothing earlier
+waits for it. Run `/dual-agent-pr-review <PR url>` in the PR's worktree, with `force` behind the link when it answers
+ALREADY REVIEWED, and treat what it finds as `check` says. `software-factory yes` does not land it before that: a user
+who wants it in without a review merges it on GitHub themselves. A fix changes the code, so the row comes back once; a
+rebase, a merge of the default branch, docs and tests don't bring it back. In a file that the default branch changed
+too, only the changed lines are compared: one that a rebase put in another place goes unseen.
 
 **They say "merge hello#7", "land the green ones", or yes to a row that says merge:** load the skill
-`/software-factory:prs` and do what it says. It reads the PRs again, checks their words against its own numbered list,
-and lands the commits they saw. The numbers of your list mean nothing there: write the names, and their own words behind
-them, such as `software-factory yes 'hello#7' --said '1 yes'`. Merge in no other way: no `gh pr merge`, no button in a
-browser.
+`/software-factory:prs` and do what it says. It reads the PRs again, checks their words against the list they saw last,
+and lands the commits that stood there. Yours from `software-factory needs` is such a list, with the same numbers: "1
+yes" is `software-factory yes 1 --said '1 yes'`. Merge in no other way: no `gh pr merge`, no button in a browser.
 
 **What lands without asking.** `software-factory alone` lists each PR that may land now by a rule in their settings, or
 by a set that they told to build and land, and nothing else lands so. Run it when the watcher says `may land without

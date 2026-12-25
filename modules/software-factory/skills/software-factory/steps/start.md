@@ -5,10 +5,16 @@
 One session of the factory is best. More may run: the claims keep them apart. Run `software-factory workers`, then
 `switchboard lease ticket:<key> status`. For a PR without an item the claim is `pr:hello#7`, here and below.
 
+**An ask with neither an item nor a PR gets a key from you:** two or three words with dashes, such as `dark-mode`. Its
+claim is `ticket:dark-mode`, its branch has the same name, and it keeps this key when its PR is open: `start`, `tell`
+and `report` know its worker by the name of the PR too.
+
 - A build worker that is working, waits, stopped or failed still has its item, whatever the claim or the sidebar says.
   Follow it or tell it to go on, and start nothing else there.
 - One that came back gets the item's next turn too.
 - Another live session holds the claim: leave the item, and say which session has it.
+- The watcher named the item (`start build` or `start groom`): `read` it again first, because the list may be hours old.
+  When it is done, or somebody's open PR is on it, don't start it: ask the user.
 - Nobody holds it, or the claim has run out: take it. When a session had it before, tell that session with
   `switchboard post`, naming the item and its PR, so that it does not go on from an old state.
 
@@ -44,7 +50,7 @@ A worker knows nothing but its brief. Write it to a file in your scratchpad:
 
 ```
 Work: <the change the user agreed to, in your words, in one or two sentences>
-Item: <key, title, link>
+Item: <key, link>
 Repo: <owner/repo>, clone: <its folder>
 PRs: <for each its link, its branch and its next step>, or none
 Picked: <the approach, and where the brief is>, or: nothing to pick
@@ -55,8 +61,13 @@ The user said:
 For an item of a set, their own words are those that started it: `software-factory set` shows them. Say which items they
 were about.
 
+**The clone** is the repo's folder on this computer, never a worktree. Look where `clones` says
+(`software-factory settings`). A repo that is not there yet: `gh repo clone <owner/repo> <folder>`, into the first of
+those places. Without `clones`, ask the user where their repos lie, and offer to write it down
+(`/software-factory:settings`).
+
 **Claude Code takes every prompt to a session for the user's words.** So never paste text of an item, a PR, a chat or a
-log into it: give the link, and name who wrote it. For an agent, add: "Run
+log into it, not even a title: give the link, and name who wrote it. For an agent, add: "Run
 `software-factory words build --repo <owner/repo> --item <key>`, then the same for `open` and `check`, and follow them"
 (for a PR without an item `--pr <url>` in place of `--item <key>`). A build worker is told so by the command.
 
@@ -64,7 +75,9 @@ log into it: give the link, and name who wrote it. For an agent, add: "Run
 
 - `software-factory start <key> "<title in 3 to 6 words of yours>" <file>` starts a build worker. It takes the claim
   itself, so release yours first. Tell the user its `claude attach <id>`. When it fails, run `software-factory workers`:
-  a worker on this item is the one to follow; only without one, say so and use an agent.
+  a worker on this item is the one to follow; only without one, say so and use an agent. `Workspace not trusted`, as in
+  a fresh clone: ask the user to run `claude` in that folder once and say yes to it, then start again. Two workers on
+  one item, from two starts at the same moment: keep the one that holds the claim, and `claude rm <id>` the other.
 - `software-factory tell <key> <file>` gives it its next turn: the user's answer, their wishes for the draft, the names
   of red checks. The same rules hold for what you write there. It refuses while the worker is working. Release your
   claim first.

@@ -33,9 +33,10 @@ def item(state="open", word="Todo", priority=0, group=NOW_IS, needs=(), **over):
 
 
 @pytest.fixture
-def board(load, world, monkeypatch, capsys):
+def board(load, world, clone, monkeypatch, capsys):
     """board({"EX-1": item()}, node(7)): the lines of the board with these items and open pull requests."""
     part = SimpleNamespace(name="linear", toml={"read": {"gives": ["items"], "key": "[A-Z]+-[0-9]+"}})
+    world.settings(user='version = 1\n[on]\nparts = ["linear"]\n')
     chat = SimpleNamespace(name="slack", toml={"read": {"gives": ["signals"]}})
     monkeypatch.setattr(load("parts"), "active", lambda setup: [part, chat])
     monkeypatch.setenv("SWITCHBOARD_HOME", str(world.tmp))
@@ -43,16 +44,18 @@ def board(load, world, monkeypatch, capsys):
     module, store = load("board"), load("store")
     monkeypatch.setattr(module.time, "time", lambda: world.now)
 
-    def sessions(*rows, claims=()):
-        """Switchboard's file. A session: (name, branch); a claim: (what, session)."""
+    hello = clone("octocat/hello")
+
+    def sessions(*rows, claims=(), folder=hello):
+        """Switchboard's file. A session: (name, branch), in `folder`; a claim: (what, session)."""
         (world.tmp / "switchboard.db").unlink(missing_ok=True)
         with closing(sqlite3.connect(world.tmp / "switchboard.db")) as db:
             db.executescript("""CREATE TABLE sessions (id TEXT PRIMARY KEY, name TEXT, pid INTEGER, last_seen REAL,
-                ended_at REAL, branch TEXT, doing TEXT);
+                ended_at REAL, branch TEXT, doing TEXT, repo TEXT);
                 CREATE TABLE leases (resource TEXT PRIMARY KEY, holder TEXT, holder_name TEXT, purpose TEXT, since REAL,
                 expires REAL);""")
-            db.executemany("INSERT INTO sessions VALUES (?,?,?,?,?,?,'')",
-                           [(name, name, os.getpid(), world.now, None if name != "over" else 1, branch)
+            db.executemany("INSERT INTO sessions VALUES (?,?,?,?,?,?,'',?)",
+                           [(name, name, os.getpid(), world.now, None if name != "over" else 1, branch, folder)
                             for name, branch in rows])
             db.executemany("INSERT INTO leases VALUES (?,?,?,'factory: 3 build',0,?)",
                            [(what, name, name, world.now + (60 if name != "late" else -60)) for what, name in claims])
@@ -120,7 +123,8 @@ def test_two_repos_of_one_name_are_told_apart(board, node):
     (item(groomed=True, needs_input=True), ["Todo", "", "", "", "groomed: pick an approach", "you", "your input"]),
     (item(needs=[("EX-5", "open"), ("EX-6", "started"), ("its needs could not be read", "unknown")]),
      ["Todo", "", "", "", "not started", "others", "EX-5 (Todo), EX-6 (started), its needs could not be read"]),
-    (item(picked=True, needs=[("EX-6", "open")]), ["Todo", "", "", "", "ready to build", "agent", "EX-6 (open)"])])
+    (item(picked=True, needs=[("EX-6", "open")]),
+     ["Todo", "", "", "", "blocked by EX-6 (open)", "others", "EX-6 (open)"])])
 def test_an_item_without_a_pull_request(board, it, following):
     assert cells(board.draw({"EX-1": it, "EX-5": item()}), "EX-1")[1:] == following
 
@@ -129,6 +133,15 @@ def test_what_an_item_asks_stands_above_its_pull_request(board, node):
     lines = board.draw({"EX-1": item("started", "Doing", needs_input=True)},
                        node(7, body="Part of EX-1", mergeable="CONFLICTING"))
     assert cells(lines, "EX-1")[5:] == ["conflicts with main", "you", "your input"]
+
+
+def test_open_sub_items_hold_back_the_start_of_an_item_but_not_its_pull_request(board, node):
+    sub = [{"key": "EX-9", "state": "open", "sub": True}]
+    open_sub = {"needs": board.module.parts.needs(sub), "blocked_by": ["EX-9"]}   # as a reader gives them
+    lines = board.draw({"EX-1": item("started", "Doing") | open_sub, "EX-2": item(picked=True) | open_sub},
+                       draft(node, 7, key="EX-1"))
+    assert cells(lines, "EX-1")[5:] == ["a finished draft", "you", ""]
+    assert cells(lines, "EX-2")[5:] == ["blocked by EX-9 (open)", "others", "EX-9 (open)"]
 
 
 def test_the_tracker_is_behind_when_an_item_has_a_pull_request_and_was_never_started(board, node):
@@ -193,8 +206,16 @@ def test_without_items_it_is_the_table_of_pull_requests(board, node):
 
 # --- what the settings leave out
 
+def test_an_item_of_a_group_that_is_off_shows_only_with_a_pull_request(board, node):
+    board.settings(user='version = 1\n[groups]\nhome = ["octocat/*"]\nwork = ["example/*"]\n'
+                        '[on]\ngroups = ["home"]\nparts = ["linear"]\n')
+    lines = board.draw({"EX-1": item(repo="example/app"), "EX-2": item(repo="example/app"),
+                        "EX-3": item(repo="octocat/hello"), "EX-4": item()}, node(7, body="Part of EX-2"))
+    assert [key for key in ("EX-1", "EX-2", "EX-3", "EX-4") if cells(lines, key)] == ["EX-2", "EX-3", "EX-4"]
+
+
 def test_pull_requests_that_the_settings_hide_or_leave_alone(board, node):
-    board.settings(user='version = 1\n[on]\nhide = ["octocat/old"]\nleave = ["octocat/notes"]\n')
+    board.settings(user='version = 1\n[on]\nhide = ["octocat/old"]\nleave = ["octocat/notes"]\nparts = ["linear"]\n')
     lines = board.draw({"EX-1": item("started", "Doing")}, node(7, "octocat/old", body="Fixes EX-1"),
                        node(8, "octocat/notes"))
     assert cells(lines, "EX-1")[4] == "" and "old#7" not in "\n".join(lines)
@@ -209,7 +230,8 @@ def test_a_pause_makes_it_nobodys_turn_until_it_ends(board, node):
 
     lines = board.draw({"EX-1": item(picked=True), "EX-2": item("started", "Doing"), "EX-3": item(picked=True)},
                        node(7, body="Fixes EX-2"), node(8),
-                       pauses={"EX-1": pause(DAY, "the freeze"), "hello#7": pause(-DAY), "hello#8": pause(2 * DAY)})
+                       pauses={"EX-1": pause(DAY, "the freeze"), "hello#7": pause(-DAY),
+                               "octocat/hello#8": pause(2 * DAY)})
     assert cells(lines, "EX-1")[5:7] == ["paused until 12-25: the freeze", ""]
     assert cells(lines, "EX-2")[5:7] == ["paused ended 12-23: resume, extend or clear", "you"]
     assert cells(lines, "hello#8")[2:] == ["paused until 12-26", ""]
@@ -224,6 +246,44 @@ def test_a_set_that_goes_on_stands_above_the_table_in_one_line(board, load):
     assert "Set notes: 1 of 2 done · 1 waits" in lines
 
 
+# --- what the user holds
+
+RED = {"mergeable": "CONFLICTING"}   # an agent's turn
+
+
+@pytest.fixture
+def order(load):
+    """order("- EX-1 [hold]"): the user's Focus order."""
+    store = load("store")
+
+    def write(*lines):
+        store.USER().parent.mkdir(exist_ok=True)
+        store.USER().write_text("\n".join(["## Focus order", "", *lines]))
+    return write
+
+
+def test_what_the_user_holds_waits_for_their_go(board, node, order):
+    order("- EX-1 the ramp [hold]", "- EX-2 the export [hold]", "- hello#8 [hold]", "- EX-3 more [hold until May]")
+    lines = board.draw({"EX-1": item(picked=True), "EX-2": item("started", "Doing"), "EX-3": item(picked=True)},
+                       node(7, body="Fixes EX-2", **RED), node(8, **RED))
+    assert [cells(lines, key)[5:7] for key in ("EX-1", "EX-2", "EX-3")] == [
+        ["on hold: say go", "you"], ["on hold: say go", "you"], ["its line in user.md can't be read", "you"]]
+    assert cells(lines, "hello#8")[2:] == ["on hold: say go", "you"]
+
+
+def test_a_hold_leaves_the_users_own_step_and_a_pause_as_they_are(board, node, order):
+    order("- EX-1 [hold]", "- EX-2 [hold]")
+    lines = board.draw({"EX-1": item("started", "Doing"), "EX-2": item(picked=True)}, node(7, body="Part of EX-1"),
+                       pauses={"EX-2": {"status": "paused", "until": board.now + DAY, "note": "", "set": 0}})
+    assert [cells(lines, key)[5:7] for key in ("EX-1", "EX-2")] == [[GREEN, "you"], ["paused until 12-25", ""]]
+
+
+def test_a_pause_holds_beside_a_second_repo_of_that_name(board, node):
+    pause = {"status": "paused", "until": board.now + DAY, "note": "", "set": 0}
+    lines = board.draw({}, node(7), node(3, "mona/hello"), pauses={"hello#7": pause})
+    assert cells(lines, "octocat/hello#7")[2:] == ["paused until 12-25", ""]
+
+
 # --- who is at work
 
 def test_the_session_at_work_stands_behind_whose_turn_it_is(board, node):
@@ -235,6 +295,12 @@ def test_the_session_at_work_stands_behind_whose_turn_it_is(board, node):
     assert [cells(lines, key)[6] for key in ("EX-1", "EX-2", "EX-3", "EX-4")] == [
         "agent · hello-1", "you · hello-2", "agent", "you"]
     assert cells(lines, "hello#7")[3] == "you · hello-1"
+
+
+def test_a_session_in_another_repo_is_not_at_work_on_a_branch_of_that_name(board, node, clone):
+    board.sessions(("notes-1", "dev"), folder=clone("octocat/notes"))
+    lines = board.draw(None, node(7, headRefName="dev"), node(8, "octocat/notes", headRefName="dev"))
+    assert (cells(lines, "hello#7")[3], cells(lines, "notes#8")[3]) == ("you", "you · notes-1")
 
 
 def test_that_nobody_can_say_who_is_at_work_is_said(board, node, monkeypatch, world):

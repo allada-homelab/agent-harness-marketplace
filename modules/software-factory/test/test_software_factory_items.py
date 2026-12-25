@@ -33,7 +33,8 @@ def factory(load, world, monkeypatch):
                  "hold": "[hold]" in line, "you": "[you]" in line} for line in lines]
 
     def current(now, state):
-        known, view = items.known(state), {"next": [], "focus": [], "agents": [], **watched}
+        known, view = items.known(state), {**dict.fromkeys(("focus", "later", "agents", "stalled"), []),
+                                              "next": [], **watched}
         for one in focus_order(store.user(), known):
             key = one["refs"][0] if one["refs"] else ""
             tags = items.tags(known.get(key), one["hold"], one["you"])
@@ -48,10 +49,18 @@ def factory(load, world, monkeypatch):
         monkeypatch.setitem(sys.modules, name, stand_in)
     items = load("items")
 
+    other = world.config / "parts/ticket-files/part.toml"
+    other.parent.mkdir(parents=True)
+    other.write_text('contract = 1\nabout = "More"\n[read]\nrun = ["true"]\ngives = ["items"]\nkey = "DOC-[0-9]+"\n')
+
+    def on(*names, more=""):
+        world.settings(user=f"version = 1\n[on]\nparts = {json.dumps(names)}\n{more}")
+    on("linear", "ticket-files")
+
     def write(answers, order=(), at=world.now):
         store.USER().parent.mkdir(exist_ok=True)
         store.USER().write_text("## Focus order\n\n" + "".join(f"- {line}\n" for line in order))
-        state = items.write(answers, at)
+        state = items.write({part: {"left_out": {}, **answer} for part, answer in answers.items()}, at)
         assert state == items.read()
         lines = items.asks(state, at)
         asked[:] = [i for i in asked if i in lines]
@@ -67,8 +76,12 @@ def factory(load, world, monkeypatch):
         items.main(list(args))
         return capsys.readouterr().out.strip()
 
-    return SimpleNamespace(items=items, store=store, ship=ship, read=read, write=write, cli=cli, off=off,
-                           watched=watched)
+    def landed(*keys, at=world.now):
+        monkeypatch.setattr(items.time, "time", lambda: at)
+        items.landed(keys)
+
+    return SimpleNamespace(items=items, store=store, ship=ship, read=read, write=write, landed=landed, cli=cli, off=off,
+                           on=on, watched=watched)
 
 
 def lists(state):
@@ -178,10 +191,34 @@ def test_a_landed_item_holds_up_nobody_and_stays_until_it_is_done(factory):
 def test_a_failed_read_leaves_the_items_of_its_part_and_no_others(factory):
     files = {"items": [item("DOC-1", when=None)], "whole": True}
     factory.write({"linear": {"items": MINE, "whole": True}, "ticket-files": files})
-    state, _ = factory.write({"linear": None, "ticket-files": {"items": [item("DOC-2", when=None)], "whole": True}})
+    state, _ = factory.write({"ticket-files": {"items": [item("DOC-2", when=None)], "whole": True}})
     assert sorted(state["tickets"]) == ["DOC-2", "EX-1", "EX-2"]
-    state, _ = factory.write({"ticket-files": files})   # `linear` is not used any more
-    assert sorted(state["tickets"]) == ["DOC-1"]
+
+
+def test_the_items_of_a_part_that_is_switched_off_are_gone_at_once(factory, world):
+    factory.write({"linear": {"items": [*MINE, item("EX-51")], "whole": True}})
+    assert factory.items.read()["groom_prompt"]
+    factory.on("ticket-files")
+    state = factory.items.load(world.now)
+    assert (state["tickets"], state["pool"], factory.items.asks(state, world.now)) == ({}, [], {})
+    assert factory.items.known() == {}
+
+
+def test_a_part_that_is_switched_on_again_has_its_items_with_the_next_read(factory):
+    factory.read(MINE)
+    factory.on("ticket-files")
+    factory.write({"ticket-files": {"items": [item("DOC-1")], "whole": True}})
+    factory.on("linear", "ticket-files")
+    assert sorted(factory.read(MINE)[0]["tickets"]) == ["DOC-1", "EX-1", "EX-2"]
+
+
+@pytest.mark.parametrize("line", ["parts = [", 'parts = ["liner", "ticket-files"]'])
+def test_a_mistake_in_the_settings_takes_no_items_away(factory, world, line):
+    """While it stands, nobody can say which parts are off."""
+    factory.read(MINE)
+    world.settings(user=f"version = 1\n[on]\n{line}\n")
+    state, _ = factory.write({"ticket-files": {"items": [item("DOC-1")], "whole": True}})
+    assert sorted(state["tickets"]) == ["DOC-1", "EX-1", "EX-2"]
 
 
 def test_what_a_half_answer_leaves_out_stays(factory):
@@ -191,9 +228,24 @@ def test_what_a_half_answer_leaves_out_stays(factory):
     assert {key: t["status"] for key, t in state["tickets"].items()} == {"EX-1": "Doing", "EX-2": "Todo"}
 
 
+def test_an_entry_that_could_not_be_used_leaves_its_item_as_it_was(factory):
+    factory.read([*MINE, item("EX-3")])
+    state, _ = factory.write({"linear": {"items": MINE[:1], "whole": True, "left_out": {"EX-2": "it has no `word`"}}})
+    assert sorted(state["tickets"]) == ["EX-1", "EX-2"]
+
+
+def test_an_item_that_two_parts_list_belongs_to_the_first_and_the_second_is_told_so(factory):
+    first, second = ({"items": [item("EX-1", word=word)], "whole": True, "left_out": {}} for word in ("Todo", "Draft"))
+    factory.write({"linear": first, "ticket-files": second})
+    assert second["left_out"] == {"EX-1": "the part linear lists it too"}
+    # Also when the second has finished before the first is read again.
+    state, _ = factory.write({"ticket-files": second})
+    assert (state["tickets"]["EX-1"]["part"], state["tickets"]["EX-1"]["status"]) == ("linear", "Todo")
+
+
 def test_what_a_failed_read_left_is_blocked_by_nothing_that_is_done_now(factory):
     factory.write({"linear": {"items": [item("EX-1", needs=[("DOC-1", "open")])], "whole": True}})
-    state, _ = factory.write({"linear": None, "ticket-files": {"items": [item("DOC-1", state="done")], "whole": True}})
+    state, _ = factory.write({"ticket-files": {"items": [item("DOC-1", state="done")], "whole": True}})
     assert state["tickets"]["EX-1"]["blocked_by"] == []
 
 
@@ -202,7 +254,7 @@ def test_tags_go_by_a_fresh_read_only_names_by_any(factory, world):
     factory.write({"linear": {"items": MINE, "whole": True}, "ticket-files": {"items": [item("DOC-1")], "whole": True}})
     assert factory.items.load(late) and factory.items.load(late + 1) is None
     # One part answers, the other has not for more than two hours.
-    factory.write({"linear": None, "ticket-files": {"items": [item("DOC-1")], "whole": True}}, at=late + 1)
+    factory.write({"ticket-files": {"items": [item("DOC-1")], "whole": True}}, at=late + 1)
     assert sorted(factory.items.load(late + 1)["tickets"]) == ["DOC-1", "EX-1", "EX-2"]
     reads = {"linear": {"read": now, "error": "signed out"}, "ticket-files": {"read": late + 1}}
     factory.store.save(factory.store.READS(), {"parts": reads})
@@ -304,6 +356,19 @@ def test_what_is_paused_is_not_proposed(factory, world):
     assert factory.read(MINE + POOL, FOUR[:2])[0]["pool"] == ["EX-22", "EX-23", "EX-26"]
 
 
+def test_what_somebody_is_on_is_not_proposed(factory):
+    factory.watched.update(agents=[{"key": "EX-21"}], stalled=[{"key": "EX-22"}])
+    factory.store.save(factory.store.WATCH(), {"hello#7": {"tickets": ["EX-23"]}})
+    assert factory.read(MINE + POOL, FOUR[:2])[0]["pool"] == ["EX-26"]
+
+
+def test_what_is_in_a_group_that_is_off_is_neither_proposed_nor_counted_for_grooming(factory):
+    factory.on("linear", more='groups = ["mine"]\n[groups]\nmine = ["octocat/*"]\nwork = ["example/*"]\n')
+    listed = [item("EX-1", repo="octocat/hello", pri=1), item("EX-2", repo="example/app", pri=1), item("EX-3", pri=2)]
+    state, _ = factory.read(listed)
+    assert state["suggested"] == ["EX-1", "EX-3"] and state["groom_prompt"]["not_groomed"] == 2
+
+
 def test_what_waits_for_another_item_is_not_proposed(factory):
     held = item("EX-24", pri=1, needs=[("EX-21", "open")])
     freed = item("EX-25", pri=1, needs=[("EX-9", "done")])
@@ -363,12 +428,29 @@ def test_it_is_asked_once_per_working_day_and_can_be_put_off(factory, world, cap
     assert not any(i.startswith("groom") for i in factory.items.asks(state, again + 2 * HOUR))
 
 
+def test_nobody_is_asked_to_groom_when_nothing_is_left_to_groom(factory, world):
+    factory.off.append(("groom", "octocat/notes"))
+    factory.read([item("EX-51", repo="octocat/notes")])
+    state, said = factory.read([item("EX-51", repo="octocat/notes")], at=world.now + 2 * HOUR)
+    assert (state["groom_prompt"], said) == (None, "")
+
+
+def test_the_question_goes_once_the_last_item_is_groomed_and_the_next_waits_its_day(factory, world):
+    first, _ = factory.read([item("EX-51")])
+    state, _ = factory.read([item("EX-51", marks=["groomed"])], at=world.now + HOUR)
+    assert first["groom_prompt"]["not_groomed"] == 1
+    assert not any(i.startswith("groom") for i in factory.items.asks(state, world.now + HOUR))
+    state, said = factory.read([item("EX-52")], at=world.now + 2 * HOUR)
+    assert state["groom_prompt"]["at"] == first["groom_prompt"]["at"] and "Groom prompt" not in said
+
+
 def test_there_may_be_no_question_to_put_off(factory, capsys):
     assert factory.cli(capsys, "dismiss") == "no groom prompt"
 
 
 def test_two_hours_with_nothing_going_on_ask_to_groom(factory, world):
-    listed, order, iso = [*MINE, READY], ["EX-1 one", "EX-2 two", "EX-27 three"], factory.items.iso
+    listed, order = [*MINE, READY, item("EX-51")], ["EX-1 one", "EX-2 two", "EX-27 three"]
+    iso = factory.items.iso
     state, _ = factory.read(listed, order)
     assert state["lull_since"] == iso(world.now) and not state["groom_prompt"]
     state, said = factory.read(listed, order, at=world.now + 2 * HOUR)
@@ -402,7 +484,7 @@ def test_done_without_any_read_changes_nothing(factory, capsys):
 def test_a_merged_closing_pull_request_lands_its_item_whatever_the_tracker_says(factory):
     listed = [item("EX-1", state="started", word="In Review"), item("EX-2", needs=[("EX-1", "started")])]
     factory.read(listed)
-    factory.items.landed(["EX-1", "EX-404"])
+    factory.landed("EX-1", "EX-404")
     for state in (factory.items.read(), factory.read(listed)[0], factory.read(listed)[0]):
         one = state["tickets"]["EX-1"]
         assert (one["landed"], one["done"], one["state"], one["status"]) == (True, True, "landed", "In Review")
@@ -414,10 +496,21 @@ def test_a_merged_closing_pull_request_lands_its_item_whatever_the_tracker_says(
     assert state["tickets"]["EX-2"]["blocked_by"] == ["EX-1"]
 
 
+def test_the_word_that_the_merge_itself_gives_an_item_takes_nothing_back(factory, world):
+    def lands(seconds, word):
+        state, _ = factory.read([item("EX-1", state="started", word=word)], at=world.now + seconds)
+        return state["tickets"]["EX-1"]["landed"]
+    assert not lands(0, "In Review")
+    factory.landed("EX-1", at=world.now + 60)
+    assert lands(50, "In Review")   # a read that was under way when it merged
+    assert lands(90, "To release") and lands(120, "To release")
+    assert not lands(150, "In Progress")
+
+
 def test_a_landed_item_goes_when_its_tracker_closes_it(factory):
     """Also where the tracker has one word for all its states."""
     factory.read([item("EX-1")])
-    factory.items.landed(["EX-1"])
+    factory.landed("EX-1")
     state, _ = factory.read([item("EX-1", state="done")])
     assert (state["tickets"], state["done"]) == ({}, ["EX-1"])
 
@@ -437,9 +530,10 @@ def test_groomed_needs_a_first_read(factory, capsys):
         factory.cli(capsys, "groomed", "EX-71")
 
 
-def test_a_key_may_be_written_short(factory, capsys):
-    factory.read([item("octocat/hello#12")])
+def test_a_key_may_be_written_short_and_in_any_capitals(factory, capsys):
+    factory.read([item("octocat/hello#12"), item("EX-1")])
     assert factory.cli(capsys, "groomed", "hello#12") == "octocat/hello#12 groomed"
+    assert factory.cli(capsys, "groomed", "ex-1") == "EX-1 groomed"
     assert factory.cli(capsys, "done", "EX-404") == "EX-404 done; no longer blocks: none"
 
 

@@ -19,10 +19,15 @@ import tools
 
 SPEC = Path(".local-dev/ship/spec.md")
 ANSWERS = Path(".local-dev/ship/dispositions.md")
+# As the dual review prints a diff, whatever the user's git is set to.
+GIT = ("git", "-c", "core.attributesFile=/dev/null", "-c", "core.quotePath=true", "-c", "diff.suppressBlankEmpty=false",
+       "-c", "diff.orderFile=/dev/null")
+DIFF = ("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--submodule=short", "--diff-algorithm=myers", "-M",
+        "-U3", "--inter-hunk-context=0", "--src-prefix=a/", "--dst-prefix=b/")
 
 
 def git(*args):
-    p = subprocess.run(["git", *args], capture_output=True, encoding="utf-8", errors="replace")
+    p = subprocess.run([*GIT, *args], capture_output=True, encoding="utf-8", errors="replace")
     if p.returncode:
         raise ship.Fail(f'`git {args[0]}` says "{" ".join(p.stderr.split())}"')
     return p.stdout
@@ -115,10 +120,9 @@ def ci(pr, its):
 def rewritten(run, base, head):
     """The commit that a review read, after a rebase wrote it anew: the first since `base` whose changes are what it
     read, with the lines around them. None when no commit holds that."""
-    read = tools.read_by(run)
+    read = tools.code(tools.read_by(run))
     for commit in git("rev-list", "--reverse", f"{base}..{head}").split():
-        # As GitHub prints it, and so as the review saved it, whatever the user's git is set to.
-        if tools.code(git("diff", "-M", "--diff-algorithm=myers", f"{base}...{commit}")) == read:
+        if tools.code(git(*DIFF, f"{base}...{commit}")) == read:
             return commit
 
 

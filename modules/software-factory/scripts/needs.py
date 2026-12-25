@@ -3,6 +3,7 @@ so that they can answer by number. That is the sidebar's `ready`, `focus` and `l
 teammate's pull request (PR) whose drafted review is theirs to send.
 
 - Every item and PR stands there with what it is in words, also one that an ask only mentions.
+- Its numbers answer to `software-factory yes`, as those of `software-factory list` do: at the commit that stood there.
 - A PR of the user's that waits for them, or that is no draft any more, has a line `proof:`, the checks of
   `software-factory evidence`. When GitHub does not answer for one, that line says so and the list goes on.
 - A line `FIX FIRST:`, on standard error, is what the main session has to put right before the list counts. It is never
@@ -18,8 +19,12 @@ from datetime import datetime
 import evidence
 import items
 import live
+import my_prs
 import names
 import pauses
+import rows
+import sets
+import settings
 import ship
 import sidebar
 import store
@@ -85,24 +90,41 @@ def merged_today(prs, repos, now):
 
 def others(view, merged):
     """[(heading, rows)] of the user's open work that does not wait for them, and what merged today."""
-    return [("Sets", view["sets"]), ("Moving", [*view["agents"], *view["stalled"]]), ("Waiting on others", view["waiting"]),
-            ("In your hands", view["yours"]),
+    return [("Sets", view["sets"]), ("Moving", [*view["agents"], *view["stalled"]]),
+            ("Waiting on others", view["waiting"]), ("In your hands", view["yours"]),
             ("Not started", [r for r in view["next"] if not r["what"].startswith("your turn: ")]),   # in `later` too
             ("Set aside", [sidebar.row(what=NOTE.sub("", fold["label"])) for fold in view["folds"]]),
             ("Merged today, in repos with a live check", merged)]
 
 
-def fix_first(view, asks, lines, now):
-    """What the main session has to put right before the list counts. `lines`: those of "Waiting on you"."""
+def fix_first(view, asks, lines, paused):
+    """What the main session has to put right before the list counts. `lines`: those of "Waiting on you"; `paused`: the
+    names of what is."""
     yield from (f"{r['key']}: {r['what']}: {OURS[r['key']]}, then run this again" for r in asks if r["key"] in OURS)
     if view.get("tagsNote"):
         yield "some items were not read for two hours: call software_factory_refresh, then run this again"
-    shown, paused = {r["what"] for r in asks}, pauses.active(store.load(store.PAUSES()), now)
+    shown = {r["what"] for r in asks}
     for refs, r, _, named in lines:
         if r["what"] not in shown and not paused & {*refs, *named}:
             yield (f'not in the list, because its pull request has a row of its own or is closed: "{r["key"]} '
                    f'{r["what"]}". Take that line out of user.md; when they still owe an answer, start it with words '
                    "and name no pull request")
+
+
+def keep(asks, mine, now):
+    """Saves which PR stands at which number, and at which commit, for `software-factory yes`. With none to merge there
+    is nothing that a yes could land, so GitHub is not asked."""
+    numbers = {mine[r["key"]]["url"]: n for n, r in enumerate(asks, 1) if r["key"] in mine}
+    found = []
+    if any(pr["step"] == "merge" for pr in mine.values() if pr["url"] in numbers):
+        its = settings.load()
+        try:
+            found = rows.build(my_prs.search(its), its, sets.sessions(), now, old=True)
+        except ship.Fail:   # the line `proof:` says so, and `yes` refuses the numbers
+            pass
+    # A step for after the merge does not stand in this list, so a yes to a number of it says nothing about one.
+    rows.save([rows.Row(numbers[pr["url"]], row.section, [{**pr, "then": []}])
+               for row in found for pr in row.prs if pr["url"] in numbers])
 
 
 def main(argv):
@@ -125,13 +147,16 @@ def main(argv):
                 print(f"   {proof(pr['url'])}")
 
     asks = [*view["ready"], *view["focus"], *view["later"]]
-    for what in fix_first(view, asks, sidebar.listed(text, "Waiting on you", now, known, repos), now):
+    paused = pauses.active(pauses.load(known, repos, [pr["url"] for pr in mine.values()]), now)
+    for what in fix_first(view, asks, sidebar.listed(text, "Waiting on you", now, known, repos), paused):
         print(f"FIX FIRST: {what}", file=sys.stderr)
     asks = [r for r in asks if r["key"] not in OURS]
     asks += [to_send(r) for r in view.get("reviews", ()) if r.get("drafted") or r.get("approvable")]
-    for heading, rows in others(view, merged_today(merged, repos, now)) if everything else ():
-        if rows:
-            show(heading, rows)
+    if asks:   # without a number of its own, those of the last list still count
+        keep(asks, mine, now)
+    for heading, those in others(view, merged_today(merged, repos, now)) if everything else ():
+        if those:
+            show(heading, those)
             print()
     if asks:
         show("Needs you now", asks, numbered=True)

@@ -52,8 +52,8 @@ def may(do, what, mine, its, asked_for=""):
     says about it counts here too; for the others anything with its `repo`. `mine` are the settings, `its` what
     `facts.of` says of that repo. `asked_for`: for "land", their words for the set whose finished work this is; they
     stand in for a rule, and cover a finished draft too, but none of GUARDS: that could widen what happens alone
-    later. The caller still has to see that nothing is paused, and Claude reads the sentence beside the change: it
-    may hold an exception."""
+    later. That a pull request is paused or on hold is among its marks; for "file" and the like the caller has to see
+    to that. Claude reads the sentence beside the change: it may hold an exception."""
     repo = what["repo"]
     # Nobody knows what a line with a mistake should have said.
     if settings.about(repo, mine.mistakes) or its["wrong"] or parts.wrong(mine):
@@ -102,16 +102,17 @@ def landings(prs, mine, now):
     """{address: its Landing} for those of `prs`, all the open ones of the user, that may land now without another
     question. Everything is read again each time: nothing is remembered from the last look."""
     known, sessions, live = items.known(), sets.sessions(), asked.live()
-    aside, every, found = pauses.active(store.load(store.PAUSES()), now), {pr["url"]: pr for pr in prs}, {}
+    aside, every, found = pauses.set_aside(prs, now), {pr["url"]: pr for pr in prs}, {}
     for pr in prs:
-        its, name = names.tied(pr, known), names.PULL.match(pr["url"]).groups()
+        its = names.tied(pr, known)
         theirs = [one for one in live if set(one["items"]).intersection(its)]
-        if (sets.hidden(pr, mine) or aside.intersection([*its, names.ref(pr["url"]), "#".join(name)])
+        if (sets.hidden(pr, mine)
                 or any(known[key].get("needs_input") or known[key].get("trusted") is False for key in its)
                 or not all(one["land"] for one in theirs)):   # told only to build: each comes back to them
             continue
         one = next((one for one in theirs if set(one["items"]).issuperset(its)), None)
-        about, seen = facts.of(pr["repo"], mine, pr["marker"]), rows.look(pr, prs, mine, sessions, now)
+        about = facts.of(pr["repo"], mine, pr["marker"])
+        seen = rows.look(pr, prs, mine, sessions, aside.get(pr["url"], ()), now)
         landing = Landing("Their rule", may("land", seen, mine, about), pr["headRefOid"])
         if (one and (said := may("land", seen, mine, about, one["said"]))
                 and (sha := handed_back(pr, its, one["at"], now))):

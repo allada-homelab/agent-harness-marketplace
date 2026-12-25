@@ -25,7 +25,8 @@ refuses that turn, so nobody starts the watcher again, and after the reset it do
 timer needs no turn of Claude's: `go_on` finds such a session, and `wake` gives it one.
 
 What a part gives is saved as soon as it has finished: its items by items.py, the reviews by review_queue.py, the rest
-in reads.json. A part that fails keeps what its last good read gave, and never stops another.
+in reads.json. A part that fails keeps what its last good read gave, and never stops another. What a part gave goes
+when the part is taken off, but not while nobody can say which parts are on (parts.counts).
 
   {"parts": {"linear": {"read": <time of the last good read>, "error": <why the newest one failed, while it does>,
                         "said", "keep": <as the part gave them>, "left_out": {"EX-12": <what is wrong with it>}}},
@@ -119,16 +120,23 @@ def begin(mine, readers, fresh):
             prs = {pr["url"]: names.could_tie(pr, keys.values()) for pr in my_prs.search(mine)}
     except ship.Fail as e:
         lines["GitHub"] = f"{e}. The open pull requests are those of the watcher's last look"
-    named = dict.fromkeys([*(key for its in prs.values() for key in its), *typed(known, keys.values(), now)])
-    repos = mine.patterns()
+    by_user = [*typed(known, keys.values(), now)]
+    named = dict.fromkeys([*(key for its in prs.values() for key in its), *by_user])
+
+    def over(item):
+        return item.get("state", "done") in ("done", "dropped")
 
     def still(key, item):
         """Whether an item that was listed is asked about again: until it is over, or its repo is off the list."""
-        return item["state"] not in ("done", "dropped") and (
-            key in named or not item["repo"] or not repos or settings.fits(item["repo"], repos))
-    return {"asked": {"now": now, "me": me, "repos": repos, "prs": [*prs]},
+        return not over(item) and (key in named or mine.lists(item["repo"]))
+
+    def new(word):
+        """Whether it may be an item that is not listed: nobody knows it, or it is over and may be open again, because
+        the user names it."""
+        return word not in known or (word in by_user and over(known[word]))
+    return {"asked": {"now": now, "me": me, "repos": mine.patterns(), "prs": [*prs]},
             "known": {name: [*(key for key, item in known.items() if item.get("part") == name and still(key, item)),
-                             *(word for word in named if word not in known and re.fullmatch(key, word))]
+                             *(word for word in named if new(word) and re.fullmatch(key, word))]
                       for name, key in keys.items()},
             "round": 0, "lines": lines}
 
@@ -169,22 +177,22 @@ def save(got, mine, now):
         except Exception as e:
             failed.update(dict.fromkeys(whose, (f"{e}" if isinstance(e, (ValueError, ship.Fail)) else repr(e))[:300]))
     if lists := {name: answer for name, answer in good.items() if "items" in answer}:
-        # None: a part that failed, or that has not finished yet. Its items stay; those of a part that is off go.
-        hand(lists, items.write, {**dict.fromkeys(mine.parts), **lists}, now)
+        hand(lists, items.write, lists, now)
     for name, answer in good.items():
         if "reviews" in answer:
-            listed = hand([name], review_queue.ingest, answer["reviews"], now)
+            listed = hand([name], review_queue.ingest, name, answer["reviews"], now)
             said[name] = "; ".join(filter(None, (said[name], listed)))
 
     state = store.load(store.READS())   # now, not before the parts ran: another session may have read meanwhile
-    read = {name: one for name, one in state.get("parts", {}).items() if name in mine.parts}
+    counts = parts.counts(mine)
+    read = {name: one for name, one in state.get("parts", {}).items() if counts(name)}
     read |= {name: {**read.get(name, {"read": None}), "error": failed[name]} if name in failed else
              {"read": now, "said": said[name], "keep": got[name]["keep"], "left_out": got[name]["left_out"]}
              for name in got}
     new = {name: answer for name, answer in good.items() if name not in failed}
-    replaced = {name for name, answer in new.items() if answer["whole"]}
+    replaced = {name: answer["left_out"] for name, answer in new.items() if answer["whole"]}
     signals = {i: one for i, one in state.get("signals", {}).items()
-               if one["part"] in mine.parts and one["part"] not in replaced}
+               if counts(one["part"]) and one["id"] in replaced.get(one["part"], [one["id"]])}
     signals |= {f"{name} {one['id']}": {**one, "part": name} for name, answer in new.items()
                 for one in answer.get("signals", ())}
     store.save(store.READS(), {"parts": read, "signals": signals})
@@ -210,12 +218,12 @@ def due(now, awake):
             more = f" and {len(left) - 3} more" if len(left) > 3 else ""
             out[f"left out {name} {' '.join(left)}"] = f"left out of the items of {name}: {some}{more}"
     prs = {pr["url"] for pr in store.load(store.WATCH()).values()}
-    repos = {names.PULL.match(url)[1] for url in prs}
+    repos, counts = {names.PULL.match(url)[1] for url in prs}, parts.counts(mine)
     for i, one in state.get("signals", {}).items():
         its = one.get("prs", ())
-        if one["kind"] != "words" or its and prs.isdisjoint(its):   # `asked` is the user's own request
-            continue
-        who = one.get("by", {}).get("name", "someone")
+        if one["kind"] != "words" or not counts(one["part"]) or its and prs.isdisjoint(its):
+            continue   # `asked` is the user's own request
+        who = whose(one.get("by"))
         words = f'{who}: "{one["text"][:160]}"' if "text" in one else f"{who} wrote there"
         where = (f"reply about {', '.join(names.ref(url, repos) for url in its)}" if its else
                  f"comment on {one['key']}, which waits on the user")
@@ -223,6 +231,13 @@ def due(now, awake):
         about = f", about: {json.dumps(one['about'])}" if "about" in one else ""
         out[f"said {i}"] = f"{where}, in {one['part']}: {words} {links}{about}".rstrip()
     return out
+
+
+def whose(by):
+    """Whose words they are. What somebody is stands before their name, because anybody can take the user's."""
+    if not by:
+        return "a stranger"
+    return "the user" if by.get("user") else f"{'somebody trusted' if by['trusted'] else 'a stranger'}, {by['name']}"
 
 
 def reader():

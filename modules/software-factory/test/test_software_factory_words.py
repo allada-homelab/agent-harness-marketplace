@@ -60,7 +60,7 @@ def f(load, world, monkeypatch, tmp_path, capsys):
         return capsys.readouterr().out.removesuffix("\n")
 
     def items(**tickets):
-        store.save(store.ITEMS(), {"done": ["EX-5"], "tickets": {
+        store.save(store.ITEMS(), {**load("items").BEFORE, "done": ["EX-5"], "tickets": {
             key.replace("_", "-"): {**TICKET, **over} for key, over in tickets.items()}})
 
     world.settings(user=USER)
@@ -192,8 +192,17 @@ def test_an_item_that_no_read_has_listed_gets_the_words_of_the_part_that_writes_
                                                 "`closes`, the line of a pull request that finishes it: Fixes EX-99"]
     assert "ask the tracker" in one and "open the file" not in one
     assert "open the file" in other and "ask the tracker" not in other and "Closes DOC018" in other
-    nobody = f.show("read", "--item", "tidy-up")
-    assert not {"ask the tracker", "open the file"} & set(nobody.splitlines()) and "`closes`" not in nobody
+
+
+def test_an_ask_without_an_item_has_nothing_to_read(f):
+    """Its key, a few words with dashes, is one that no tracker writes."""
+    f.github()
+    f.part("tickets", TRACKER, build="see the tracker")
+    said = f.show("build", "--item", "dark-mode")
+    assert under(said, "dark-mode").splitlines() == [
+        "No read of a tracker has listed it.",
+        "When it is an ask without an item, its brief holds all there is to read."]
+    assert "see the tracker" not in said
 
 
 def test_an_item_that_is_over(f):
@@ -284,6 +293,7 @@ team = "EX"
 channel = "C0EXAMPLE"
 [repo."octocat/hello"]
 review = "big"
+ask = "slack"
 must_run = ["test"]
 """
 
@@ -314,13 +324,22 @@ def test_a_repo_without_a_commit(f):
 
 def test_the_steps_that_are_off_are_named_and_the_step_itself_first_of_all(f):
     f.github()
-    f.world.settings(user=USER + '[steps]\npersonal = {off = ["pick", "groom"]}\n')
+    ask = '[repo."*/*"]\nask = "slack"\n'
+    f.world.settings(user=USER + ask + '[steps]\npersonal = {off = ["pick", "groom"]}\n')
     f.ours("groom", "study it")
     said = f.show("groom")
     assert said.startswith("The step `groom` is off in octocat/hello: it counts as done.") and "study it" in said
     assert "Steps that are off here and count as done: groom, pick" in under(said, HELLO)
     assert not f.show("build").startswith("The step")
     assert "are off here" not in f.show("build", repo="example/app")
+
+
+def test_nobody_is_asked_for_a_review_where_no_setting_says_whom(f):
+    f.github()
+    f.world.settings(user=USER + '[repo."example/*"]\nask = "slack"\n')
+    f.ours("ask", "ask people")
+    assert f.show("ask").startswith("The step `ask` is off in octocat/hello: it counts as done.")
+    assert not f.show("ask", repo="example/app").startswith("The step")
 
 
 def test_off_is_what_the_settings_say_for_the_repo(f):

@@ -39,7 +39,8 @@ run may take 60 seconds and sees `PATH`, `HOME`, `LANG` and the variables that s
 
 When it can't read, it prints `{"error": "<one line that says what to do>"}`. Never give an empty list because a read failed: some
 services answer a wrong password or project with one, so ask first whether you are signed in and the project is there. After an
-error the last good answer stays, the user is told, and the other parts go on.
+error the last good answer stays, but no worker starts by itself on one of its items; the user is told, and the other parts go
+on.
 
 ## The reader
 
@@ -71,7 +72,8 @@ It prints one of these:
   most. Only a tool that `part.toml` names is called. These calls take an open session.
 - A finished answer has each list that `gives` names. `whole`: whether nothing is missing. `keep`: anything, up to 1 MB.
 
-An entry without what it needs is left out, and the user is told which. An optional field in a wrong form is dropped.
+An entry without what it needs is left out, and what is known of it stays as it was. So is an item that another part
+lists already: a key belongs to one part. The user is told which. An optional field in a wrong form is dropped.
 
 **An item**
 
@@ -81,11 +83,11 @@ An entry without what it needs is left out, and the user is told which. An optio
 | `title`, `url` | yes | |
 | `state` | yes | `open`, `started`, `landed` (merged, holds up nobody, but the tracker still wants something), `done` or `dropped` |
 | `word` | yes | the tracker's own name for that state |
-| `by` | yes | who wrote its text: `{"name": "mona", "trusted": true}`. Trusted is somebody who may push to the repo or belongs to the team, never an app or bot that copies what others wrote. When you can't tell, `false`: it then never starts by itself |
+| `by` | yes | who wrote its text: `{"name": "mona", "trusted": true, "user": false}`. Trusted is somebody who may push to the repo or belongs to the team, never an app or bot that copies what others wrote. When you can't tell, `false`: it then never starts by itself. `user`, which may be left out: `true` when it is the user's own account, never judged by its name |
 | `repo` | | `owner/name` |
 | `mine` | | `true`, or `false` when it is somebody else's. Leave it out when it is nobody's |
 | `marks` | | any of `groomed`, `picked` and `asks` (it waits for the user's answer) |
-| `needs` | | what must be done first: `[{"key": "EX-9", "state": "open"}]`. A state you can't see is `unknown` |
+| `needs` | | what must be done first: `[{"key": "EX-9", "state": "open"}]`. A state you can't see is `unknown`. Its own sub-items belong here too, with `"sub": true`: they hold back its start, but not a pull request it already has |
 | `prs` | | addresses of the pull requests that the tracker itself ties to it |
 | `priority`, `due` | | 1 (most urgent) to 4; `2026-12-28` |
 | `group` | | its cycle or milestone: `{"name": "Cycle 42", "ends": "2026-12-28", "when": "now"}`, or `"next"` |
@@ -93,7 +95,8 @@ An entry without what it needs is left out, and the user is told which. An optio
 
 **A signal** is something that somebody said to the user. It needs an `id` that never changes, a `kind`, and `prs` or a `key`. The
 kind is `words` (somebody answered) or `asked` (the user's own request for a review is there). It may have `by`, `text`, `url`,
-`at` in seconds, and `about`.
+`at` in seconds, and `about`. The words of the user's own account count as the user's answer, so set `user` in `by` where you
+can.
 
 **A review** is a pull request that somebody asked the user to look at: `pr`, its address. It may have `at` and `about`.
 

@@ -1,13 +1,15 @@
 """The factory's build workers, each a Claude Code session of its own in the background.
 
-  start <key> "<title>" <brief file>   start the worker of an item (EX-12) or of a pull request without one (hello#7)
+  start <key> "<title>" <brief file>   start the worker of an item (EX-12), of a pull request without one (hello#7), or
+                                       of an ask with neither, under a name of its own (dark-mode)
   tell <key> <message file>            give it its next turn, in the same conversation
   report <key>                         print its last message; the watcher then stays silent about that turn
   ls                                   one line for each worker
   rm <key>                             once its work is over: take it off the list of `claude agents`
 
 A worker is the session named `software-factory <key>` in `claude agents --json`; that name is the only record of it. It
-outlives the session that started it, and holds the claim on its work itself.
+outlives the session that started it, and holds the claim on its work itself. The branch of an ask has the ask's name,
+so its worker is found by its pull request too: `tell hello#8` reaches `dark-mode`.
 
 Claude Code takes every prompt of a session for the user's own words. So each one sent from here starts with LEAD, which
 says who wrote it. The hook that notes when the user was last here knows LEAD's first words.
@@ -28,6 +30,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+import items
 import names
 import parts
 import settings
@@ -101,10 +104,18 @@ def last(session):
     return found
 
 
+def on(key):
+    """The workers of an item, a pull request or an ask. `pr-flow start dark-mode` makes the branch `feat/dark-mode`,
+    and `fix-login` is `fix/login`."""
+    branch = store.load(store.WATCH()).get(key, {}).get("branch", "").replace("/", "-")
+    return [w for w in workers() if w["key"] in (key, branch, branch.removeprefix("feat-"))]
+
+
 def the(key):
-    found = [w for w in workers() if w["key"] == key]
+    found = on(key)
     if len(found) != 1:
-        raise ship.Fail(f"{key} has {len(found)} workers" + "".join(f"; {w['id']} {state(w)}" for w in found))
+        raise ship.Fail(f"{key} has {len(found)} workers" + "".join(f"; {w['id']} {state(w)}" for w in found)
+                        + (". Keep one: claude rm <id> takes another off the list" if found else ""))
     return found[0]
 
 
@@ -169,8 +180,11 @@ def halt(w):
 
 
 def start(key, title, brief):
-    if had := [w for w in workers() if w["key"] == key]:
-        raise ship.Fail(f"{key} has a worker already ({had[0]['id']} {state(had[0])}): tell it, or rm it first")
+    if not re.fullmatch(r"\S+", key):
+        raise ship.Fail(f"{key!r} is no key: its worker is found again by it, so write one word, such as dark-mode")
+    if had := on(key):
+        raise ship.Fail(f"{key} has a worker already, {had[0]['key']} ({had[0]['id']} {state(had[0])}): tell it, or rm "
+                        "it first")
     if not (m := BRIEF.match(brief)):
         raise ship.Fail("the brief starts with `Work: <what the user agreed to>` and has a line "
                         "`Repo: <owner/repo>, clone: <its folder>`: the worker starts there")
@@ -178,7 +192,7 @@ def start(key, title, brief):
     if not clone.is_dir():
         raise ship.Fail(f"{clone} is no folder: the brief's `Repo:` line has to name the clone of {repo}")
     title = " ".join(title.split())
-    is_pr = re.fullmatch(names.PULL_NAME, key) and key not in store.load(store.ITEMS()).get("tickets", {})
+    is_pr = re.fullmatch(names.PULL_NAME, key) and key not in items.known()
     about = f"--pr https://github.com/{repo}/pull/{key.rpartition('#')[2]}" if is_pr else f"--item {shlex.quote(key)}"
     claim = tools.claim(f"{'pr' if is_pr else 'ticket'}:{key}", f"factory: 3 build · {title}")
     first = FIRST.format(about=f"--repo {shlex.quote(repo)} {about}", claim=claim)
@@ -207,15 +221,20 @@ def own_settings():
                        "hooks": {"PreToolUse": [{"matcher": "|".join(["^Bash$", *held]), "hooks": [hook]}]}})
 
 
-def tell(key, message):
-    w = the(key)
+def tell(w, message):
     halt(w)
-    prompt = LEAD.format(key=key, title="next turn") + "\n\n" + message
+    prompt = LEAD.format(key=w["key"], title="next turn") + "\n\n" + message
     if (new := begun(claude("--resume", w["sessionId"], "--bg", prompt, cwd=w["cwd"]))) != w["id"]:
         claude("stop", new)
         claude("rm", new)   # a copy has the worker's name, so it must not stay on the list
-        raise ship.Fail(f"{key}: Claude Code started a copy ({new}) and not {w['id']}; the copy is gone, try again")
+        raise ship.Fail(f"{w['key']}: Claude Code started a copy ({new}) and not {w['id']}; the copy is gone, "
+                        "try again")
     return new
+
+
+def whole(key):
+    """hello#12 is the item octocat/hello#12, when a part has listed that one."""
+    return next((name for name in names.find(key, items.known()) if name.endswith(key)), key)
 
 
 def text(file):
@@ -238,19 +257,21 @@ def main(argv):
         if name in ("start", "tell"):
             c.add_argument("file", type=text)
     a = p.parse_args(argv or ["ls"])
-    if a.cmd == "start":
-        print(f"worker {a.key} started: claude attach {start(a.key, a.title, a.file)}")
-        print(NOTICE % (NAME + a.key))
-    elif a.cmd == "tell":
-        print(f"worker {a.key} goes on: claude attach {tell(a.key, a.file)}")
-        print(NOTICE % (NAME + a.key))
-    elif a.cmd == "report":
-        w = the(a.key)
-        print(w["said"])
-        store.save(store.READ(), {**store.load(store.READ()), a.key: turn(w)})
-    elif a.cmd == "ls":
+    if a.cmd == "ls":
         print("\n".join(f"{w['key']} {state(w)} · claude attach {w['id']}" for w in workers()) or "no workers")
+        return
+    key = whole(a.key)
+    if a.cmd == "start":
+        print(f"worker {key} started: claude attach {start(key, a.title, a.file)}")
+        print(NOTICE % (NAME + key))
+        return
+    w = the(key)
+    if a.cmd == "tell":
+        print(f"worker {w['key']} goes on: claude attach {tell(w, a.file)}")
+        print(NOTICE % (NAME + w["key"]))
+    elif a.cmd == "report":
+        print(w["said"])
+        store.save(store.READ(), {**store.load(store.READ()), w["key"]: turn(w)})
     else:
-        w = the(a.key)
         halt(w)
         print(claude("rm", w["id"]).strip())

@@ -17,7 +17,8 @@ from settings import fits, load, scope
 SEARCH = """query($q:String!,$endCursor:String){search(query:$q,type:ISSUE,first:100,after:$endCursor){
 pageInfo{hasNextPage endCursor} nodes{... on PullRequest{FIELDS}}}}"""
 # One search each, side by side: GitHub gives up on a question after ten seconds. For 75 PRs each of these takes it five
-# to seven, and all of it in two searches eight.
+# to seven, and all of it in two searches eight. A search counts as if it found a hundred PRs with all that is asked of
+# each: these take 1, 2 and 26 of the 5,000 points that GitHub gives an hour. With 50 threads the last one takes 56.
 PARTS = (
     """url number title state isDraft body createdAt headRefName baseRefName headRefOid isCrossRepository
     additions deletions mergeable mergeStateStatus reviewDecision labels(first:100){nodes{name}}
@@ -31,7 +32,7 @@ PARTS = (
     first:commits(first:1){nodes{commit{author{name}}}}
     author{login} reviews(last:100){nodes{author{__typename login} body state submittedAt}}
     comments(last:100){nodes{author{__typename login} body createdAt}}
-    reviewThreads(first:50){pageInfo{hasNextPage} nodes{isResolved isOutdated
+    reviewThreads(first:20){pageInfo{hasNextPage} nodes{isResolved isOutdated
     comments(last:1){nodes{author{login} body url}}}}""",
 )
 SESSION = re.compile(r"https://claude\.ai/code/(session_\w+)")
@@ -110,8 +111,8 @@ def add_plain_keys(pr):
 
 
 def read_the_rest(pr):
-    """What a search does not say or cuts off: old names of renamed files, commits before the last 100, threads after 50,
-    checks after 100."""
+    """What a search does not say or cuts off: old names of renamed files, commits before the last 100, threads
+    after 20, checks after 100."""
     if pr["paths"] and any(file.get("changeType") == "RENAMED" for file in pr["files"]["nodes"]):
         files = ship.read("api", f"repos/{pr['repo']}/pulls/{pr['number']}/files?per_page=100")
         pr["paths"] += [file["previous_filename"] for file in files if "previous_filename" in file]
@@ -194,8 +195,8 @@ def reread(urls):
 
 
 def reread_alone(urls):
-    """The same without the other PRs of those repos, so without a true `onto`. Of the 5,000 points that GitHub gives an
-    hour, `reread` takes 59, because a search counts as if it found a hundred PRs. This takes 6 for ten."""
+    """The same without the other PRs of those repos, so without a true `onto`: ten PRs take 3 points, and `reread`
+    takes 29 (see PARTS)."""
     # Nor with `after`: whoever asks this keeps the order himself.
     return {pr["url"]: {**pr, "after": []} for pr in finish([*filter(None, ask_for(urls, " ".join(PARTS)).values())])}
 

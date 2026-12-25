@@ -5,7 +5,8 @@ for, before anyone finishes it. Start a groom for it as `start` says: an agent o
 the prompt goes, besides the brief: "You study this item and change nothing. Run
 `software-factory words groom --repo <owner/repo> --item <key>` and do what it says." Name what the item belongs to and
 the user's other items on the board. Claim the item for it before it starts. An ask without an item is studied as it
-stands; its text for a new item comes back on top of the brief. The user may ask for a groom at any time.
+stands, under the key that `start` tells you to give it; its text for a new item comes back on top of the brief. The
+user may ask for a groom at any time.
 
 **When the brief is back:**
 
@@ -14,7 +15,8 @@ stands; its text for a new item comes back on top of the brief. The user may ask
 3. Ask the user to pick, with the lines above `--- detail ---` and the link of the item's page. Copy the acceptance
    criteria of the approach one by one; say which ones you leave out, and which questions of the brief are still open.
 4. Once they picked, `note` it and `start` the build worker, which reads the brief by itself. For an ask without an item
-   the pick covers the new item's text too, and only then you create it, as `file` says.
+   the pick covers the new item's text too, and only then you create it, as `file` says. From then on it goes by the
+   item's key. Without a tracker, or where `file` is off, it stays an ask and keeps its own.
 
 **The item's page.** The user reads briefs and summaries as an artifact, when this session has the tool for it (read its
 guide first). One page per item, titled `<key> <short title>`, published again in the same place as the item moves: the

@@ -17,30 +17,34 @@ that finishes an item and has merged also makes that item count as landed (items
 - `stalled:`, `start build:` and `start groom:` the sidebar's rows of these names;
 - a set of the user's (asked.py) that is over;
 - what the parts found in trackers and chats (reads.py), what to ask the user about their items (items.py), what went
-  live or failed to (live.py), whose author pushed since the user's review (review_queue.py), and which worker returned,
-  stopped or waits (workers.py). `workers failing:` when that can't be read, because nothing else says it.
-A source that fails stops nothing, and what it said is not forgotten. Only an approval by the user (review_queue.py) is
-told at every look, until the session has passed it on.
+  live or failed to (live.py), what the user approved and whose author pushed since their review (review_queue.py), and
+  which worker returned, stopped or waits (workers.py). `workers failing:` when that can't be read, because nothing else
+  says it.
+A source that fails stops nothing, and what it said is not forgotten. An approval that was not passed on yet is told
+once to each new session.
 
 **Its files.** watch-state.json has the open PRs at the last look: {name: {"title", "url", "who", "action", "step",
 "draft", "decision", "approved", "approval", "tickets", "could_tie", "branch", "since"}}. When it was written is when
 GitHub was last read. `who` is "" for a PR that is left alone. `approval`: what somebody wrote in their approval.
 `tickets`: its items. `could_tie`: words that would tie it to one if a part lists them, so that the readers are asked
 about them. `since`: when `who` or `action` last changed.
-watch-state-reported.json has the same PRs as of the last lines that were printed, and is written after them: a watcher
-that dies in between leaves the change to the next one. Beside them `timers`, the ids of the lines that were said and
-still hold, and three times: `quiet`, when the quiet mode that was last seen began; `digest`, when the last digest was
-given; `awake`, since when somebody had to read the trackers and chats: the start of this session's first watcher, the
-end of quiet mode, or the first look after AWAY without one, when the computer slept or the session was closed. At its
-very first look there is nothing to compare with, so it says nothing and waits on. A new session's first watcher, and
-one after such a gap, says again what is still to be started or taken up and which workers' answers nobody has read.
+watch-state-reported.json has the same PRs as the session knows them, and is written after the lines are printed: a
+watcher that dies in between leaves the change to the next one. A move that needs no step is known at once; one that is
+held back, by a pause or for the digest, only when it is told. One that is on the list no more stays there for one look
+when GitHub does not say that it ended. In that look the sidebar takes its item for free, so no `stalled:` or `start`
+line is said. Beside them `timers`, the ids of the lines that were said and still hold, and three times: `quiet`, when
+the quiet mode that was last seen began; `digest`, when the last digest was given; `awake`, since when somebody had to
+read the trackers and chats: the start of this session's first watcher, the end of quiet mode, or the first look after
+AWAY without one, when the computer slept or the session was closed. At its very first look there is nothing to compare
+with, so it says nothing and waits on. A new session's first watcher, and one after such a gap, says again what is still
+to be started or taken up and which workers' answers nobody has read.
 
 **Quiet mode** (quiet.py). It looks every quiet.QUIET_POLL seconds, asks nothing about reviews and deploys, and wakes
 the session only for what can't wait: a PR that merged or closed, one that moved to `agent` or got a request for
-changes, a line of `## Timers`, a worker. The rest is held for the digest, a line `morning` with all of it below: first
-how far each set is. While a set goes on, the night is looked after like the day: it looks every POLL seconds, the
-trackers are read, and what the set needs wakes the session too, as does what may land without asking. All other lines
-still wait for the digest.
+changes, also when it was opened that night, a line of `## Timers`, a worker. The rest is held for the digest, a line
+`morning` with all of it below: first how far each set is. While a set goes on, the night is looked after like the day:
+it looks every POLL seconds, the trackers are read, and what the set needs wakes the session too, as does what may land
+without asking. All other lines still wait for the digest.
 
 **One watcher at a time.** A new one replaces the one that holds store.LOCK, which prints REPLACED and ends. That file
 has its process id and, on the next line, its session's id: the trackers and chats are read in that session. A watcher
@@ -180,20 +184,19 @@ def change(old, row):
     return f"{row['title']}: {'; '.join(moved)}" if moved else ""
 
 
-def left(rows):
-    """{address: what became of it, in words} for PRs that are on the list no more. The items that a merged one finishes
-    count as landed from now on."""
-    if not rows:
-        return {}
-    try:
-        found = my_prs.ask_for(list(rows), "url state title body headRefName baseRefName "
-                                           "baseRepository{defaultBranchRef{name}}")
-    except ship.Fail:
-        found = {}
+def left(rows, seen):
+    """{address: what became of it, in words} for PRs that are on the list no more. Without those that the look before
+    had `seen` and that GitHub still calls open or gives no answer for: its search can miss one, so the next look asks
+    once more. The items that a merged one finishes count as landed from now on."""
+    found = my_prs.ask_each(list(rows), "url state title body headRefName baseRefName "
+                                        "baseRepository{defaultBranchRef{name}}") if rows else {}
     known, out = items.known(), {}
     for url, row in rows.items():
+        pr = found.get(url)
+        if url in seen and (url not in found or pr and pr["state"] == "OPEN"):
+            continue
         its, what = row["tickets"], "is on the list of open PRs no more"
-        if pr := found.get(url):
+        if pr:
             its, what = names.tied(pr, known), pr["state"].lower()
             base, default = pr["baseRefName"], pr["baseRepository"]["defaultBranchRef"]["name"]
             if what == "open":
@@ -208,20 +211,21 @@ def left(rows):
 
 
 def wakes_at_night(old, row):
-    """Whether a change can't wait for the morning. `row` is None for a PR that is on the list no more."""
-    if row is None or old is None:
-        return row is None
-    return ((steady(old) != steady(row) and row["who"] == "agent")
-            or (old["decision"] != row["decision"] and row["decision"] == "CHANGES_REQUESTED"))
+    """Whether a change can't wait for the morning. `old` is None for a PR that nobody was told of yet, `row` for one
+    that is on the list no more."""
+    if row is None:
+        return True
+    return (row["who"] == "agent" and (not old or steady(old) != steady(row))
+            or row["decision"] == "CHANGES_REQUESTED" and (not old or old["decision"] != row["decision"]))
 
 
 # The other sources. Each gives {id: line}.
 
 def timers(text, now):
-    """The lines of `## Timers` that the sidebar shows as `now`."""
+    """The lines of `## Timers` whose time has come, however long ago: maybe nobody watched then."""
     out = {}
     for line in sidebar.section(text, "Timers"):
-        if (span := sidebar.span(line.partition(" ")[0])) and sidebar.showing(*span, now):
+        if (span := sidebar.span(line.partition(" ")[0])) and span[0] <= now:
             out[line] = f"timer due: {line}"
     return out
 
@@ -243,10 +247,12 @@ def asks(now):
     return items.asks(state, now) if state else None
 
 
-def owed(now):
+def owed(now, missed):
     """Each step of an agent that nobody is on, and each worker to start now. The id of one that can't wait for the
-    morning while a set goes on begins with `night`."""
-    view = sidebar.current(now)
+    morning while a set goes on begins with `night`. None when the look `missed` a PR: its item looks free then."""
+    if missed:
+        return None
+    view = sidebar.current(now, missed=False)
     found = [(row, f"stalled {row['key']} {row['what']}",
               f"stalled: {row['key']} {row['title']}: {row['what']} {row['url']}".rstrip()) for row in view["stalled"]]
     found += [(row, f"start {kind} {row['key']}", f"start {kind}: {row['key']} {row['title']}")
@@ -263,12 +269,13 @@ def how_far(now):
         return []
 
 
-def found(now, awake):
+def found(now, awake, missed):
     """({id: line} of every source, the names of those that could not answer). An id starts with the name of its source.
     One with an empty line holds, but there is nothing to say."""
     out, silent = {}, set()
-    for name, source in {"reads": lambda: reads.due(now, awake), "asks": lambda: asks(now), "owed": lambda: owed(now),
-                         "sets": lambda: asked.news(now), "live": live.due, "rereviews": review_queue.rereviews,
+    for name, source in {"reads": lambda: reads.due(now, awake), "asks": lambda: asks(now),
+                         "owed": lambda: owed(now, missed), "sets": lambda: asked.news(now), "live": live.due,
+                         "approvals": review_queue.approvals, "rereviews": review_queue.rereviews,
                          "workers": workers.due}.items():
         try:
             lines = source()
@@ -310,8 +317,9 @@ def doze(seconds, last):
 
 
 def replaced(*_):
+    """At once, also in the middle of a look: sys.exit would first wait for every answer of GitHub that is under way."""
     print(REPLACED, flush=True)
-    sys.exit(0)
+    os._exit(0)
 
 
 def hold(path):
@@ -369,7 +377,7 @@ def watch(argv, once, parent, same):
     prev = by_url(store.load(state)) if state.exists() else None
     said = store.load(store.REPORTED())
     old = by_url(said["prs"]) if said.get("prs") is not None else prev
-    fired = set(said.get("timers", []))
+    fired = {i for i in said.get("timers", []) if same or not i.startswith("approvals ")}
     if time.time() - polled > AWAY:   # nobody may have acted on what was said last
         fired = {i for i in fired if not i.startswith(("owed ", "workers "))}
     marks = {name: said[name] for name in ("quiet", "digest", "awake") if name in said}
@@ -385,20 +393,20 @@ def watch(argv, once, parent, same):
             print("watch: its session is gone, so it ends", file=sys.stderr)
             return
         if command := newest():
-            report([], old)   # what holds no more may be said again when it comes back
             os.execv(sys.executable, [sys.executable, str(command), "watch", *argv])
+        seen = prev or {}
         last, now = quiet.last_prompt(), time.time()
         hushing = quiet.is_quiet(now, last)
         at_work = hushing and asked.going(now)   # a set goes on in the night
         try:
-            new = prev = snapshot(prev or {}, not hushing or at_work)
+            new = prev = snapshot(seen, not hushing or at_work)
             failures = 0
             store.save(state, by_name(new))
         except ship.Fail as e:
             failures += 1
             if once or failures == 3:
                 raise ship.Fail(f"your open pull requests could not be read: {e}") from e
-            new = old
+            new, seen = old, {}
         if hushing:
             marks["quiet"] = quiet.since(now, last)
         # In quiet mode nobody reads either, but for a set.
@@ -406,11 +414,9 @@ def watch(argv, once, parent, same):
         if woke:
             marks["awake"] = now
         polled = now
-        approved = []
         if not hushing:
             try:
                 review_queue.refresh(now)
-                approved = review_queue.approvals()
             except Exception as e:   # neither this nor the next may stop the watch on the user's own PRs
                 print(f"watch: the reviews could not be looked at: {e!r}", file=sys.stderr)
             try:
@@ -424,41 +430,44 @@ def watch(argv, once, parent, same):
             report([], old)
 
         before, after = old or {}, new or {}
-        paused = store.load(store.PAUSES())
+        # One that was opened and is gone again may stand only in the look before: at night nobody was told of it yet.
+        missing = {url: row for url, row in {**seen, **before}.items() if url not in after}
+        gone = left(missing, seen)
+        every = {*gone, *after}
+        unsure = missing.keys() - gone.keys()
+        paused = pauses.load(items.known(), {names.PULL.match(url)[1] for url in every}, {*after, *unsure})
         aside = pauses.active(paused, now)
-        gone, every = left({url: row for url, row in before.items() if url not in after}), {*before, *after}
-        pending = {}
+        pending, untold = {}, set()   # `untold`: whose change waits for the end of a pause or for the digest
         for url in sorted(every, key=in_order):
             name = name_of(url, every)
             if url in after and aside & {name, *after[url]["tickets"]}:
+                untold.add(url)
                 continue
             if what := gone.get(url) or change(before.get(url), after[url]):
                 pending[url] = f"{name} {what} {url}"
         clock = timers(store.user(), now)
-        lines, silent = found(now, marks["awake"])
+        lines, silent = found(now, marks["awake"], unsure)
         holds = {**clock, **ended(paused, now), **lines}
         fired = {i for i in fired if i in holds or i.split(" ")[0] in silent}
         due = [i for i, line in holds.items() if line and i not in fired]
+        told = []
         if quiet.digest_due(now, last, marks.get("quiet"), marks.get("digest", 0)):
-            fired |= set(due)
-            marks["digest"] = now
-            report(["morning", *how_far(now), *pending.values(), *(holds[i] for i in due), *approved], new)
-            return
-        of_sets = {key for one in asked.live() for key in one["items"]} if at_work else set()
-        wake = {url: line for url, line in pending.items()
-                if not hushing or wakes_at_night(before.get(url), after.get(url)) or of_sets & {*after[url]["tickets"]}}
-        held = pending.keys() - wake.keys()
-        due = [i for i in due if not hushing or i in clock or i.startswith("workers ")
-               or at_work and i.startswith("owed night ")]
+            told, marks["digest"] = ["morning", *how_far(now)], now
+        elif hushing:
+            due = [i for i in due if i in clock or i.startswith("workers ") or at_work and i.startswith("owed night ")]
+            of_sets = {key for one in asked.live() for key in one["items"]} if at_work else set()
+            untold |= {url for url in pending if not wakes_at_night(before.get(url), after.get(url))
+                       and of_sets.isdisjoint(after[url]["tickets"])}
         fired |= set(due)
-        if wake or due or approved:
-            # One that is held keeps its old row, so the digest still tells it.
-            prs = {url: before.get(url) if url in held else row for url, row in after.items()}
-            report([*wake.values(), *(holds[i] for i in due), *approved],
-                   None if new is None else {url: row for url, row in prs.items() if row})
-            return
-        if once and not hushing:
-            report([f"nothing new ({len(after)} open PRs)"], new)
+        told += [*(line for url, line in pending.items() if url not in untold), *(holds[i] for i in due)]
+        if once and not hushing and not told:
+            told = [f"nothing new ({len(after)} open PRs)"]
+        if new is not None:   # what the next look compares with, also after a move that woke nobody
+            old = {url: row for url, new_row in after.items()
+                   if (row := before.get(url) if url in untold else new_row)}
+            old |= {url: row for url, row in missing.items() if url not in gone}
+        report(told, old)
+        if told:
             return
         if hushing:
             doze(POLL if at_work else quiet.QUIET_POLL, last)

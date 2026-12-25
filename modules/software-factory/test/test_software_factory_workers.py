@@ -56,7 +56,9 @@ def desk(load, world, monkeypatch, capsys):
     monkeypatch.setenv("PATH", f"{bin_}:/usr/bin:/bin")
     calls = {"claude.ai Example": ["ListIssues", "GetIssue"]}
     on = [SimpleNamespace(toml={"read": {"calls": calls}}), SimpleNamespace(toml={})]
-    monkeypatch.setitem(sys.modules, "parts", SimpleNamespace(active=lambda settings: on, wrong=lambda settings: []))
+    monkeypatch.setattr(load("parts"), "active", lambda settings: on)
+    monkeypatch.setattr(load("parts"), "wrong", lambda settings: [])
+    world.settings(user='version = 1\n[on]\nparts = ["linear"]\n')
     workers = load("workers")
     ship = load("ship")
     clone = world.tmp / "code" / "hello"
@@ -170,14 +172,17 @@ def test_a_key_is_quoted_in_the_first_commands(desk):
     assert "words build --repo octocat/hello --item 'EX-1;ls'\n" in desk.ran("--bg")[8]
 
 
-@pytest.mark.parametrize("key, tickets, claim, about", [
-    ("hello#7", {}, "'pr:hello#7'", "--pr https://github.com/octocat/hello/pull/7"),
-    ("octocat/hello#7", {}, "'pr:octocat/hello#7'", "--pr https://github.com/octocat/hello/pull/7"),
-    ("octocat/hello#12", {"octocat/hello#12": {}}, "'ticket:octocat/hello#12'", "--item 'octocat/hello#12'"),
+@pytest.mark.parametrize("key, listed, claim, about", [
+    ("hello#7", [], "'pr:hello#7'", "--pr https://github.com/octocat/hello/pull/7"),
+    ("octocat/hello#7", [], "'pr:octocat/hello#7'", "--pr https://github.com/octocat/hello/pull/7"),
+    ("octocat/hello#12", ["octocat/hello#12"], "'ticket:octocat/hello#12'", "--item 'octocat/hello#12'"),
+    ("hello#12", ["octocat/hello#12"], "'ticket:octocat/hello#12'", "--item 'octocat/hello#12'"),
+    ("dark-mode", [], "ticket:dark-mode", "--item dark-mode"),
 ])
-def test_a_pull_request_without_an_item_has_a_claim_and_words_of_its_own(desk, key, tickets, claim, about):
+def test_an_item_a_pull_request_and_an_ask_have_each_their_claim_and_words(desk, load, key, listed, claim, about):
     desk.world.state.mkdir(exist_ok=True)
-    (desk.world.state / "items.json").write_text(json.dumps({"tickets": tickets}))
+    (desk.world.state / "items.json").write_text(json.dumps(
+        {**load("items").BEFORE, "tickets": dict.fromkeys(listed, {"part": "linear"})}))
     assert desk.run("start", key, "Say hello", desk.brief)[0] == 0
     prompt = desk.ran("--bg")[8]
     assert f"lease {claim} acquire" in prompt and f"words build --repo octocat/hello {about}\n" in prompt
@@ -197,7 +202,23 @@ def test_a_brief_without_its_work_or_its_folder_starts_nobody(desk, brief, why):
 def test_no_second_worker_on_the_same_work(desk):
     desk.rows(desk.row())
     code, said = desk.run("start", "EX-12", "Say hello", desk.brief)
-    assert code == 1 and "EX-12 has a worker already (EX-12-id returned)" in said and not desk.ran("--bg")
+    assert code == 1 and "EX-12 has a worker already, EX-12 (EX-12-id returned)" in said and not desk.ran("--bg")
+
+
+@pytest.mark.parametrize("ask, branch", [("dark-mode", "feat/dark-mode"), ("fix-login", "fix/login")])
+def test_the_worker_of_an_ask_is_the_one_of_its_pull_request_too(desk, ask, branch):
+    desk.world.state.mkdir(exist_ok=True)
+    (desk.world.state / "watch-state.json").write_text(json.dumps({"hello#8": {"branch": branch}}))
+    desk.rows(desk.row(ask), desk.row("mode"))
+    code, said = desk.run("start", "hello#8", "Dark mode", desk.brief)
+    assert code == 1 and f"hello#8 has a worker already, {ask} ({ask}-id returned)" in said
+    assert desk.run("tell", "hello#8", desk.brief)[1].startswith(f"worker {ask} goes on: ")
+
+
+@pytest.mark.parametrize("key", ["dark mode", "EX-12 again", ""])
+def test_a_key_by_which_nobody_would_find_the_worker_again_is_refused(desk, key):
+    code, said = desk.run("start", key, "Dark mode", desk.brief)
+    assert code == 1 and "such as dark-mode" in said and not desk.ran("--bg")
 
 
 def test_tell_waits_for_the_process_to_end_so_that_no_copy_starts(desk):
@@ -247,7 +268,8 @@ def test_an_idle_process_has_returned_whatever_its_state_says(desk):
 
 def test_of_two_workers_with_one_name_none_is_told(desk):
     desk.rows(desk.row(), desk.row(id="other"))
-    assert desk.run("tell", "EX-12", desk.brief) == (1, "EX-12 has 2 workers; EX-12-id returned; other returned")
+    code, said = desk.run("tell", "EX-12", desk.brief)
+    assert code == 1 and said.startswith("EX-12 has 2 workers; EX-12-id returned; other returned. Keep one: claude rm ")
 
 
 def test_the_watcher_gets_one_line_for_each_worker_to_look_at(desk):

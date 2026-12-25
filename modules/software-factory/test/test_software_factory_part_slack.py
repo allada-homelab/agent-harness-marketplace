@@ -50,11 +50,12 @@ class Slack:
     def slack_read_user_profile(self, response_format):
         return {"result": "octo.cat (octo)\nExample\nEngineer\nocto@example.com\nStatus:  \n"}
 
-    def slack_read_channel(self, channel_id, oldest, limit, response_format, cursor="0"):
-        found = sorted((p for p in self.posts if float(p["ts"]) > float(oldest)), key=lambda p: p["ts"])
+    def slack_read_channel(self, channel_id, oldest, latest, limit, response_format, cursor="0"):
+        found = sorted((p for p in self.posts if float(oldest) < float(p["ts"]) < float(latest)),
+                       key=lambda p: p["ts"], reverse=True)   # with `oldest` alone, the oldest page would come first
         first, end = int(cursor), int(cursor) + self.page
         shown = [f"=== Message from {p['who']} at 2026-12-24 10:00:00 EST === \n{self.body(p)}"
-                 for p in reversed(found[first:end])]   # each page newest first, the oldest page first
+                 for p in found[first:end]]
         more = f"There are more messages available. To view the next page, use cursor: `{end}`\n"
         return {"messages": "Channel: #reviews (C0TEAM)\n\n" + "\n".join(shown),
                 "pagination_info": more if found[end:] else "There are no more messages available.\n"}
@@ -124,7 +125,7 @@ def test_your_message_that_links_an_open_pull_request_of_yours_is_a_request():
     out = read(Slack(post(900, f"Say hello: {link(SEVEN)}", who=ME)))
     assert out["signals"] == [{
         "id": f"asked {ts(900)}", "kind": "asked", "prs": [SEVEN], "at": NOW - 900,
-        "text": f"Say hello: {link(SEVEN)}", "by": {"name": "octo", "trusted": True},
+        "text": f"Say hello: {link(SEVEN)}", "by": {"name": "octo", "trusted": True, "user": True},
         "about": {"channel": "C0TEAM", "ts": ts(900)}}]
 
 
@@ -142,7 +143,7 @@ def test_a_reply_is_what_somebody_else_wrote_not_you_and_not_a_bot():
     assert ids(out, "words") == [f"reply {ts(900)} {ts(700)}", f"reply {ts(900)} {ts(500)}"]
     assert out["signals"][1] == {
         "id": f"reply {ts(900)} {ts(700)}", "kind": "words", "prs": [SEVEN], "at": NOW - 700,
-        "text": "can you keep the old flag?", "by": {"name": "mona", "trusted": False},
+        "text": "can you keep the old flag?", "by": {"name": "mona", "trusted": False, "user": False},
         "about": {"channel": "C0TEAM", "ts": ts(900)}}
 
 
@@ -276,6 +277,13 @@ def test_a_quiet_channel_is_a_finished_answer_and_it_says_what_was_read():
 def test_after_more_than_two_weeks_away_it_says_which_days_nobody_read():
     out = read(Slack(), keep={"read": NOW - 40 * DAY, "requests": {}})
     assert not out["whole"] and out["said"].endswith(", nothing read from 11-14 15:43 to 12-09 00:00")
+
+
+def test_of_a_busy_channel_the_newest_ten_pages_are_read_and_it_says_what_was_not():
+    busy = [post(minutes * MINUTE, link(SEVEN), who=ME) for minutes in range(60, 0, -1)]
+    out = read(Slack(*busy, page=2))
+    assert requests(out) == [minutes * MINUTE for minutes in range(20, 0, -1)]
+    assert not out["whole"] and out["said"].endswith(", nothing read from 12-09 00:00 to 12-24 15:23")
 
 
 def test_without_a_channel_it_says_what_to_write_and_calls_nothing():

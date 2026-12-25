@@ -7,16 +7,17 @@ import pytest
 from test_software_factory_sidebar import DAY, NOW, Board, item, lease, picked
 
 URL = "https://github.com/octocat/hello/issues/1"
+ON = 'version = 1\n[on]\nparts = ["my-list"]\n'
 DEPLOYS = '[repo."octocat/notes"]\ndeploys = { "site/" = "the public notes" }\n'
 
 
 @pytest.fixture
-def desk(load, world, monkeypatch, capsys):
+def desk(load, world, clone, monkeypatch, capsys):
     """`run("notes", "EX-1")`: (the lines that `software-factory set` prints, what it refuses). `board`: the files that
     it reads. `clone("hello", trusted=True)`: a clone of that repo, and whether Claude Code may work there. `marker`:
     what .agents/deploys-on-merge says in each repo."""
     asked, ship = load("asked"), load("ship")
-    board = Board(load, world, monkeypatch)
+    board = Board(load, world, clone, monkeypatch)
     monkeypatch.setattr(asked, "time", SimpleNamespace(time=lambda: NOW))
     trusts, d = {}, SimpleNamespace(board=board, asked=asked, world=world, marker=None)
 
@@ -101,7 +102,7 @@ def test_one_that_somebody_works_on_is_shown_so_and_one_that_is_done_is_left_out
 
 
 def test_what_a_landing_deploys_is_said_before(desk):
-    desk.world.settings(user=f"version = 1\n{DEPLOYS}")
+    desk.world.settings(user=ON + DEPLOYS)
     desk.board.items(EX_1=picked(repo="octocat/notes"), EX_2=picked(repo="octocat/hello"), EX_3=picked())
     lines, _ = desk.run("notes", "EX-1", "EX-2", "EX-3")
     assert after(lines, "A merge there deploys") == ["octocat/notes: the public notes (a change in `site/`)"]
@@ -115,7 +116,7 @@ def test_a_repo_that_says_itself_what_it_deploys_counts_too(desk):
 
 
 def test_a_folder_that_claude_code_does_not_trust_stops_its_items(desk):
-    desk.world.settings(user=f'version = 1\nclones = ["{desk.world.tmp}/code/*"]\n')
+    desk.world.settings(user=ON.replace("\n", f'\nclones = ["{desk.world.tmp}/code/*"]\n', 1))
     desk.clone("hello", trusted=True)
     notes = desk.clone("notes", trusted=False)
     desk.board.items(EX_1=picked(repo="octocat/hello"), EX_2=picked(repo="octocat/notes"),

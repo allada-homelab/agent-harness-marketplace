@@ -125,7 +125,8 @@ class Night:
         (self.bin / "builders.json").write_text("[]")
         with closing(sqlite3.connect(world.tmp / "switchboard.db")) as db:
             db.executescript(TABLES)
-            db.execute("INSERT INTO sessions VALUES ('b', 'builder', ?, 0, NULL, '', '')", (os.getpid(),))
+            db.execute("INSERT INTO sessions VALUES ('b', 'builder', ?, 0, NULL, '', '', ?)",
+                       (os.getpid(), str(world.tmp / "code/hello")))
             db.commit()
 
     def save(self, path, data):

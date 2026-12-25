@@ -39,8 +39,9 @@ class Part(NamedTuple):
 # part.toml: each heading with its lines, as {word: (what may stand there, in words, and as a check)}
 
 def is_pattern(v):
+    """Whether names.py can look for it: within a larger pattern, and it never fits an empty word."""
     try:
-        return table.is_text(v) and bool(re.compile(v))
+        return table.is_text(v) and bool(re.compile(v)) and not names.candidates("", [v])
     except re.error:
         return False
 
@@ -62,7 +63,8 @@ TOML = {
                   table.some_of(lambda v: v in ("items", "signals", "reviews"))),
         "calls": ('for each connector its tools that only read, such as {"Example Connector" = ["ListIssues"]}',
                   is_calls),
-        "key": (r"a regular expression in '…' that fits the keys of its items, such as '[A-Z]+-\d+'", is_pattern),
+        "key": (r"a regular expression in '…' that fits the keys of its items, such as '[A-Z]+-\d+'. It has "
+                "no flags at its start: write (?i:…) for (?i)…", is_pattern),
         "closes": ('a line with {key} in it, such as "Fixes {key}"', lambda v: table.is_text(v) and "{key}" in v)},
     "live": {"run": RUN},
 }
@@ -75,16 +77,36 @@ def active(settings):
 
 
 def wrong(settings):
-    """A Mistake for each thing that keeps a part from running, and for each repo that leans on a part that is off."""
+    """A Mistake for each thing that keeps a part from running, and for each repo that leans on a part that is off or
+    can't do what it is named for."""
     out = [Mistake(fault, None, lands=True) for _, faults in _on(settings) for fault in faults]
+    on = {part.name: part for part in active(settings)}
+
+    def why_not(word, name):
+        """Why a line that names this part does nothing, or "" when it works."""
+        if name not in settings.parts:
+            return "is not on. Add it to `parts` under [on]"
+        part = on.get(name)   # one with a fault is told above
+        if part and word == "ask" and not (part.folder / "words/ask.md").exists():
+            return "has no words/ask.md. Name one that has"
+        if part and word == "live" and "live" not in part.toml:
+            return "has no live check. Name one that has"
+        return ""
     for file, tables in settings.tables:
         for repo, facts in tables.items():
-            out += [Mistake(f"{file}, [repo.{table.toml(repo)}]: `{table.line(word, facts[word])}` does nothing, "
-                            f"because the part {facts[word]} is not on. Add it to `parts` under [on], or take this "
-                            "line out",
-                            (repo,))
-                    for word in ("ask", "live") if table.is_part(facts.get(word)) and facts[word] not in settings.parts]
+            named = {word: name for word in ("ask", "live") if table.is_part(name := facts.get(word))}
+            out += [Mistake(f"{file}, [repo.{table.toml(repo)}]: `{table.line(word, name)}` does nothing, because the "
+                            f"part {name} {why}, or take this line out", (repo,))
+                    for word, name in named.items() if (why := why_not(word, name))]
     return out
+
+
+def counts(settings):
+    """A test for the name of a part: whether what it gave counts. That of a part that is off does not. While a mistake
+    in the settings is about everything, or `parts` has a name that no part has, nobody can say which parts are off: so
+    that of every part does."""
+    unsure = any(mistake.repos is None for mistake in settings.mistakes) or not {*settings.parts} <= {*part_folders()}
+    return lambda name: unsure or name in settings.parts
 
 
 def _on(settings):
@@ -177,7 +199,7 @@ def person(v):
     """Whether somebody is trusted is never guessed."""
     if not isinstance(v, dict) or text(v.get("name")) is None or yes_or_no(v.get("trusted")) is None:
         return None
-    return {"name": text(v["name"]), "trusted": v["trusted"]}
+    return {"name": text(v["name"]), "trusted": v["trusted"], **({"user": True} if v.get("user") is True else {})}
 
 
 def group(v):
@@ -193,7 +215,8 @@ def needs(v):
         return None
     if not isinstance(v, list) or not all(isinstance(one, dict) and text(one.get("key")) for one in v):
         return [{"key": "its blockers could not be read", "state": "unknown"}]
-    return [{"key": text(one["key"]), "state": one_of(*STATES)(one.get("state")) or "unknown"} for one in v]
+    return [{"key": text(one["key"]), "state": one_of(*STATES)(one.get("state")) or "unknown",
+             **({"sub": True} if one.get("sub") is True else {})} for one in v]
 
 
 # {list: (the fields that an entry needs, those that it may have)}. The first field is what the entry is called.
@@ -263,8 +286,9 @@ def _round(part, what, ask):
                 raise ship.Fail(f"its {SPEAKS[what]} names no call and gives no answer either")
             return {"calls": calls}
         return _finished(part, what, said)
-    except ship.Fail as e:
-        return {"error": str(e)[:400]}
+    except Exception as e:   # whatever a part gives, it stops no other
+        why = str(e) if isinstance(e, ship.Fail) else f"its {SPEAKS[what]} could not be asked: {e!r}"
+        return {"error": why[:400]}
 
 
 def _run(part, what, ask):
@@ -281,7 +305,8 @@ def _run(part, what, ask):
         raise ship.Fail(f"its {its} does not start: {e}") from e
     with ran:
         try:
-            out, complaint = ran.communicate(json.dumps(ask), timeout=SECONDS)
+            # str: the user's settings for a part may hold a date.
+            out, complaint = ran.communicate(json.dumps(ask, default=str), timeout=SECONDS)
         except subprocess.TimeoutExpired:
             os.killpg(ran.pid, signal.SIGKILL)   # with all that it started, such as the Python below a `uv run`
             raise ship.Fail(f"its {its} did not end within {SECONDS} seconds") from None

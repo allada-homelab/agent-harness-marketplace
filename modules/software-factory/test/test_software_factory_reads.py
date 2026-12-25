@@ -78,13 +78,14 @@ def reply(n, *prs, text="can you keep the old flag?"):
 
 def row(n, *could_tie, repo="octocat/hello"):
     """What the watcher saves of an open pull request, as far as it matters here."""
-    return {"url": f"https://github.com/{repo}/pull/{n}", "could_tie": [*could_tie]}
+    return {"url": f"https://github.com/{repo}/pull/{n}", "tickets": [],
+            "could_tie": [*could_tie]}
 
 
 @pytest.fixture
 def desk(load, world, monkeypatch):
     reads, items, store, sidebar = load("reads"), load("items"), load("store"), load("sidebar")
-    nothing = {"next": [], "ready": [], "focus": [], "agents": []}
+    nothing = dict.fromkeys(("next", "ready", "focus", "later", "agents", "stalled"), [])
     monkeypatch.setattr(sidebar, "current", lambda now, state: nothing)
     clock = SimpleNamespace(now=float(world.now), time=lambda: clock.now)
     monkeypatch.setattr(reads, "time", clock)
@@ -154,7 +155,8 @@ def desk(load, world, monkeypatch):
             return reads.due(world.now + at, world.now + awake)
     desk = Desk()
     desk.real_ingest = reads.review_queue.ingest
-    monkeypatch.setattr(reads.review_queue, "ingest", lambda reviews, now: desk.asked.append(reviews) or "2 to review")
+    monkeypatch.setattr(reads.review_queue, "ingest",
+                        lambda part, reviews, now: desk.asked.append((part, reviews)) or "2 to review")
     monkeypatch.setattr(Desk, "asked", [])
     desk.part("tracker", TRACKER, READ_TRACKER)
     desk.part("chat", CHAT, READ_CHAT)
@@ -179,7 +181,7 @@ def test_what_was_read_is_saved(desk, world):
     desk.drive()
     assert {key: t["part"] for key, t in desk.items.read()["tickets"].items()} == dict.fromkeys(
         ("EX-1", "EX-3", "EX-7"), "tracker")
-    assert desk.asked == [reviews]
+    assert desk.asked == [("chat", reviews)]
     read = {"read": world.now, "keep": {"read": world.now}, "left_out": {}}
     assert desk.saved() == {
         "parts": {"chat": {**read, "said": "1 request; 2 to review"}, "tracker": {**read, "said": "3 tickets"}},
@@ -191,7 +193,8 @@ def test_what_a_part_gives_for_review_reaches_the_review_queue(desk, monkeypatch
     desk.posts = {**desk.posts, "reviews": [{"pr": HELLO(99), "at": 17, "about": {"ts": "17"}}]}
     _, said = desk.drive()
     asked = desk.store.load(desk.store.REVIEWS())["prs"][HELLO(99)]
-    assert "chat: 1 request; " in said and (asked["at"], asked["about"]) == (17, {"ts": "17"})
+    assert "chat: 1 request; " in said
+    assert (asked["part"], asked["at"], asked["about"]) == ("chat", 17, {"ts": "17"})
 
 
 def test_a_part_is_told_the_same_in_each_round_and_what_it_kept(desk, world):
@@ -276,10 +279,20 @@ def test_what_is_over_is_not_asked_about_again_but_what_only_landed_is(desk):
     desk.user("## Focus order\n- EX-9 the old one\n")
     desk.drive()
     assert desk.told("tracker")[0]["known"] == ["EX-1", "EX-7", "EX-9"] and desk.items.read()["done"] == ["EX-9"]
+    desk.user("")
     desk.items.done("EX-1")
     desk.items.landed(["EX-3"])
     desk.drive(at=5 * MINUTE)
     assert desk.told("tracker")[-1]["known"] == ["EX-3", "EX-7"]
+
+
+def test_what_was_over_is_back_when_it_is_open_again_and_the_user_names_it(desk):
+    desk.user("## Focus order\n- EX-9 the old one\n")
+    desk.drive()
+    assert desk.items.known()["EX-9"] == {}
+    desk.others = {**desk.others, "EX-9": ticket("EX-9")}
+    desk.drive(at=5 * MINUTE)
+    assert desk.items.known()["EX-9"]["state"] == "open" and desk.items.read()["done"] == []
 
 
 def test_an_item_of_one_part_is_not_asked_of_another(desk):
@@ -356,6 +369,24 @@ def test_a_part_that_can_not_run_keeps_its_items_and_one_that_is_off_loses_them(
     assert [*desk.saved()["parts"]] == ["files"]
 
 
+def test_what_a_part_gave_is_said_no_more_once_it_is_off(desk):
+    desk.posts = {**desk.posts, "signals": [reply(1, 1)]}
+    desk.drive()
+    desk.on("tracker")
+    assert desk.due() == {}
+
+
+@pytest.mark.parametrize("text", ["version = 1\n[on\n", 'version = 1\n[on]\nparts = ["trakcer", "chat"]\n'])
+def test_a_slip_in_the_settings_takes_nothing_away(desk, world, text):
+    desk.tickets = [[ticket("EX-1", said=[{"id": "c1", "kind": "words", "key": "EX-1"}])], []]
+    desk.drive()
+    kept = desk.saved()["parts"]["tracker"]
+    world.settings(user=text)
+    desk.drive(at=5 * MINUTE)
+    assert desk.saved()["parts"]["tracker"] == kept and "tracker c1" in desk.saved()["signals"]
+    assert sorted(desk.items.read()["tickets"]) == ["EX-1", "EX-7"]
+
+
 def test_a_part_that_takes_longer_keeps_its_items_until_it_has_finished(desk):
     desk.drive()
     desk.part("files", TRACKER, """print('{"items": [], "signals": [], "whole": true}')""")
@@ -403,7 +434,7 @@ def test_an_answer_of_somebody_is_said_while_its_pull_request_is_open(desk):
     desk.posts = {**desk.posts, "signals": [reply(1, 1), reply(2, 1, 2), {**reply(3, 2), "kind": "asked"}, reply(4, 5)]}
     desk.drive()
     about = 'about: {"channel": "C0EXAMPLE", "ts": "17.%d"}'
-    says = 'in chat: Mona: "can you keep the old flag?"'
+    says = 'in chat: a stranger, Mona: "can you keep the old flag?"'
     assert desk.due() == {
         "said chat reply 1": f"reply about hello#1, {says} {HELLO(1)}, {about % 1}",
         "said chat reply 2": f"reply about hello#1, hello#2, {says} {HELLO(1)} {HELLO(2)}, {about % 2}"}
@@ -425,11 +456,21 @@ def test_an_answer_on_an_item_is_said_with_its_link(desk):
          "text": "Go with B,\nplease"}, {"id": "c6", "kind": "words", "key": "EX-3"}])]]
     desk.drive()
     assert desk.due() == {
-        "said tracker c5": f'comment on EX-3, which waits on the user, in tracker: Octo: "Go with B, please" {link}',
-        "said tracker c6": "comment on EX-3, which waits on the user, in tracker: someone wrote there"}
+        "said tracker c5": f'comment on EX-3, which waits on the user, in tracker: somebody trusted, Octo: '
+                            f'"Go with B, please" {link}',
+        "said tracker c6": "comment on EX-3, which waits on the user, in tracker: a stranger wrote there"}
     desk.tickets = [[], [ticket("EX-3")]]   # it was answered, so its part says it no more
     desk.drive(at=5 * MINUTE)
     assert desk.due() == {}
+
+
+@pytest.mark.parametrize("by, says", [
+    ({"trusted": True, "user": True}, "the user"), ({"trusted": True}, "somebody trusted, the user"),
+    ({"trusted": False}, "a stranger, the user")])
+def test_the_line_says_what_somebody_is_before_the_name_they_gave_themselves(desk, by, says):
+    desk.posts = {**desk.posts, "signals": [{**reply(1, 1, text="go"), "by": {"name": "the user", **by}}]}
+    desk.drive()
+    assert f'in chat: {says}: "go"' in desk.due()["said chat reply 1"]
 
 
 def test_a_long_answer_is_cut(desk):
@@ -449,6 +490,23 @@ def test_an_entry_that_was_left_out_is_named(desk):
     desk.drive()
     line, = desk.due().values()
     assert line.endswith(f"EX-31 {why}, EX-32 {why}, EX-33 {why} and 1 more")
+
+
+def test_an_entry_that_was_left_out_stays_as_it_was(desk):
+    desk.posts = {**desk.posts, "signals": [reply(1, 1), reply(2, 1)]}
+    desk.drive()
+    desk.tickets, desk.posts["signals"] = [[ticket("EX-1", state="paused")], []], [{**reply(1, 1), "kind": "shout"}]
+    desk.drive()
+    assert "EX-1" in desk.items.known() and "EX-3" not in desk.items.known()
+    assert [name for name in desk.due() if name.startswith("said")] == ["said chat reply 1"]
+
+
+def test_an_item_that_another_part_lists_already_is_named(desk):
+    desk.part("tracker-2", TRACKER, READ_TRACKER)
+    desk.on("tracker", "tracker-2")
+    desk.drive()
+    line, = desk.due().values()
+    assert line.startswith("left out of the items of tracker-2: EX-1 (the part tracker lists it too), ")
 
 
 def test_a_part_that_was_not_read_for_half_an_hour_is_said(desk, world):

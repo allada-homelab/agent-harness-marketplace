@@ -47,9 +47,9 @@ def desk(load, world, pr, monkeypatch, capsys):
         monkeypatch.setattr(module, "time", SimpleNamespace(time=lambda: d.now), raising=False)
 
     def set_up(pr_=None, item=None, one=None, worker=None, packet=f"{7:040x}", settings="", read=0, others=()):
-        world.settings(user=f"version = 1\n{settings}")
+        world.settings(user=f"version = 1\n{settings}", account='version = 1\n[on]\nparts = ["linear"]\n')
         s.store.save(s.store.ITEMS(), {**s.items.BEFORE, "written_at": s.items.iso(world.now - read), "tickets": {
-            "EX-1": picked(**(item or {})), "EX-9": picked()}})
+            "EX-1": picked(part="linear", **(item or {})), "EX-9": picked(part="linear")}})
         if s.store.SETS().exists():
             s.store.SETS().unlink()
         s.asked.write({"at": NINE, "session": "", "name": "notes", "said": "build and land, good night", "land": True,
@@ -140,6 +140,13 @@ def test_nothing_lands_for_a_set_that_they_ended(desk):
 def test_what_is_paused_waits(desk, paused):
     desk.set_up()
     desk.store.save(desk.store.PAUSES(), {paused: {"status": "paused", "until": desk.now + HOUR, "note": "", "set": 1}})
+    assert desk.alone.landings(desk.open, desk.settings(), desk.now) == {}
+
+
+@pytest.mark.parametrize("line", ["- EX-1 say hello [hold]", "- hello#7 [hold]", "- hello#7 [hold until May]"])
+def test_what_is_on_hold_waits(desk, line):
+    desk.set_up()
+    desk.store.USER().write_text(f"## Focus order\n\n{line}\n")
     assert desk.alone.landings(desk.open, desk.settings(), desk.now) == {}
 
 

@@ -25,8 +25,10 @@ user's main session, not from the user; it reads your last message, and nobody w
    yourself, and name them in your last message. Start from the files and facts that the item's brief names; explore
    again only where a fact has no source.
 2. **A worktree:** `pr-flow start <slug> --base <default branch> --leave-dirty` from the clone in your brief, or
-   `pr-flow start --pr <number>` for a PR that exists. Work only in the folder it prints. Read the repo's AGENTS.md or
-   CLAUDE.md and its CONTRIBUTING.md there first, and set it up as they say.
+   `pr-flow start --pr <number>` for a PR that exists. Without an item, `<slug>` is the key that your first prompt
+   begins with, such as `dark-mode`: by that name the main session finds you once the PR is open. Work only in the
+   folder it prints. Read the repo's AGENTS.md or CLAUDE.md and its CONTRIBUTING.md there first, and set it up as they
+   say.
 3. **Save what you build** as `.local-dev/ship/spec.md` in the worktree: first line `Ticket: <key>`, or
    `Ask: <the user's words>` without an item, and the criteria as a list under `## Acceptance criteria`. Git must not
    see `.local-dev/`: when it does, add it to the file that `git rev-parse --git-path info/exclude` names.

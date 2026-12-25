@@ -92,16 +92,21 @@ def by(issue):
     return {"name": author["login"], "trusted": may_push and author["__typename"] == "User"}
 
 
+def first(seen, still_open):
+    """These issues as needs. GitHub leaves out those that the user may not see, but counts how many are open."""
+    found = [{"key": key(one), "state": state(one)} for one in seen]
+    if (hidden := still_open - sum(one["state"] == "OPEN" for one in seen)) > 0:
+        found.append({"key": f"{hidden} that GitHub does not show you", "state": "unknown"})
+    return found
+
+
 def needs(issue):
-    """What blocks it, and its sub-issues. GitHub leaves out those that the user may not see, but counts them."""
-    seen = issue["blockedBy"]["nodes"] + issue["subIssues"]["nodes"]
+    """What blocks it, and its sub-issues that do not."""
     subs = issue["subIssuesSummary"]
-    hidden = (issue["issueDependenciesSummary"]["blockedBy"] + subs["total"] - subs["completed"]
-              - sum(one["state"] == "OPEN" for one in seen))
-    found = {key(one): state(one) for one in seen}
-    if hidden > 0:
-        found[f"{hidden} that GitHub does not show you"] = "unknown"
-    return [{"key": name, "state": its} for name, its in found.items()]
+    blockers = first(issue["blockedBy"]["nodes"], issue["issueDependenciesSummary"]["blockedBy"])
+    return [*blockers, *({**one, "sub": True}
+                         for one in first(issue["subIssues"]["nodes"], subs["total"] - subs["completed"])
+                         if one not in blockers)]
 
 
 def marks(issue):

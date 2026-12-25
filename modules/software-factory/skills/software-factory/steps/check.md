@@ -6,12 +6,15 @@ With the draft open, make each of these true. Each needs an answer in your last 
   changed; `big`: only over 100 changed lines): run `/dual-agent-pr-review <PR url>` once, while the checks run; a round
   takes 5 to 20 minutes. Not when every changed file is docs or tests; a changed comment in code that runs still gets
   it. One that this branch had before counts, also after a rebase that left the reviewed lines and those right around
-  them as they were. After any other, as most conflicts are, it needs a new one.
+  them as they were. After any other, as most conflicts are, it needs a new one. If it then answers
+  ALREADY REVIEWED, run `/dual-agent-pr-review <PR url> force`. Its own page says to start it again after the fixes: here
+  you don't, since the main session has them reviewed before the merge.
 - [ ] **Everything it found, each red check and each open review thread is fixed in one pass,** or declined with the
   proof. A check that `person_checks` or `not_ci` above names is the user's: name it in your last message.
 - [ ] **`.local-dev/ship/dispositions.md` answers each finding of that review.** First line: `run: <folder of the run>`,
-  since every run counts its findings from 1. Then a line for each finding (`CC-1`, `CX-2`, …): `<id> | fixed <sha>` or
-  `<id> | declined | <reason>`. The commit named is newer than the reviewed one; after a rebase, write the new ones in.
+  since every run counts its findings from 1. Then a line for each finding (`CC-1`, `CX-2`, …, and `OLD-1` for one
+  carried over from the review before it): `<id> | fixed <sha>` or `<id> | declined | <reason>`. The commit named is
+  newer than the reviewed one; after a rebase, write the new ones in.
   One that the two reviewers took back still gets its line: `declined | withdrawn in reconciliation`.
 - [ ] **Each review thread has its answer,** and so does each comment or review text that a person wrote on the PR. It
   starts with `Fixed in <sha>` or `Not acting: <reason, with the commit or PR it points to>`; a person gets it as a
@@ -29,11 +32,12 @@ With the draft open, make each of these true. Each needs an answer in your last 
 
 ## Your last message
 
-A build worker first clears its status and releases its claim:
+A build worker first clears its status and gives back the claim that its first prompt named, `ticket:…` or `pr:…`. As
+long as you hold it, the user does not hear that the draft is finished. An agent has none.
 
 ```
 switchboard doing ""
-switchboard lease ticket:<key> release --result "<the state reached>" --state "NOT checked"
+switchboard lease <your claim> release --result "<the state reached>" --state "NOT checked"
 ```
 
 Then **end your turn** with this as your last message, whatever your output style says. A question goes back the same

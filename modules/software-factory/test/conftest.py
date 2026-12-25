@@ -78,6 +78,19 @@ def world(tmp_path, monkeypatch):
                            config=config, state=state, claude=claude, gh=gh, now=NOW)
 
 
+@pytest.fixture
+def clone(tmp_path):
+    """clone("mona/hello", "octocat/hello"): a folder whose clone knows these repos."""
+    def make(*repos):
+        folder = tmp_path / "clones" / repos[0]
+        subprocess.run(["git", "init", "-q", folder], check=True)
+        for repo in repos:
+            subprocess.run(["git", "-C", folder, "remote", "add", repo.partition("/")[0],
+                            f"git@github.com:{repo}.git"], check=True)
+        return str(folder)
+    return make
+
+
 NODE = {   # what GitHub's GraphQL gives for a pull request that is green and needs nobody's review
     "number": 7, "title": "Say hello", "url": "https://github.com/octocat/hello/pull/7", "state": "OPEN", "isDraft": False,
     "headRefName": "feat/hello", "baseRefName": "main", "headRefOid": "a7" * 20, "body": "", "createdAt": "2026-12-24T10:00:00Z",

@@ -216,15 +216,21 @@ def test_trusted_is_only_who_surely_may_push(github, trusted, author, tie, its):
 def test_blockers_and_sub_issues_come_first_in_other_repos_too(github):
     got = one(github(issue(12, blocked_by=[ref(9), ref(3, "CLOSED", "COMPLETED", repo="octocat/notes")],
                            subs=[ref(13, status="In review"), ref(14, "CLOSED", "NOT_PLANNED")])))
-    assert {need["key"]: need["state"] for need in got["needs"]} == {
-        "octocat/hello#9": "open", "octocat/notes#3": "done", "octocat/hello#13": "started",
-        "octocat/hello#14": "dropped"}
+    assert got["needs"] == [
+        {"key": "octocat/hello#9", "state": "open"}, {"key": "octocat/notes#3", "state": "done"},
+        {"key": "octocat/hello#13", "state": "started", "sub": True},
+        {"key": "octocat/hello#14", "state": "dropped", "sub": True}]
 
 
-@pytest.mark.parametrize("unseen", [{"hidden": 2}, {"hidden_subs": 2}, {"hidden": 1, "hidden_subs": 1}])
-def test_what_the_user_may_not_see_holds_the_issue_up_all_the_same(github, unseen):
+def test_a_sub_issue_that_blocks_it_too_is_a_blocker(github):
+    got = one(github(issue(12, blocked_by=[ref(9)], subs=[ref(9)])))
+    assert got["needs"] == [{"key": "octocat/hello#9", "state": "open"}]
+
+
+@pytest.mark.parametrize("unseen, sub", [({"hidden": 2}, {}), ({"hidden_subs": 2}, {"sub": True})])
+def test_what_the_user_may_not_see_holds_the_issue_up_all_the_same(github, unseen, sub):
     got = one(github(issue(12, blocked_by=[ref(9)], **unseen)))
-    assert got["needs"][1:] == [{"key": "2 that GitHub does not show you", "state": "unknown"}]
+    assert got["needs"][1:] == [{"key": "2 that GitHub does not show you", "state": "unknown", **sub}]
 
 
 ASKS = re.search(r"`(\*\*Factory status\*\* \S+ asks)`", WORDS["note"])[1]   # as a session is told to write it

@@ -1,7 +1,4 @@
 """What may happen without asking. The pull requests come from `rows.build`, as they do for whoever asks."""
-import sys
-from types import ModuleType
-
 import pytest
 
 DOCS = """[[alone]]
@@ -23,10 +20,11 @@ said = "you may mend my PRs"
 
 
 @pytest.fixture
-def factory(load, world, pr):
+def factory(load, world, pr, monkeypatch):
     """may("land", rules, paths=[…], **what else is so about the PR): the sentence, or ""."""
-    parts, missing = ModuleType("parts"), []
-    parts.wrong = lambda settings: missing
+    missing, names = [], ("alone", "facts", "rows", "settings", "store", "parts")
+    alone, facts, rows, settings, store, parts = map(load, names)
+    monkeypatch.setattr(parts, "wrong", lambda settings: missing)
 
     def may(do, rules, *others, sessions={}, number=7, **over):
         world.settings(user=f"version = 1\n{rules}")
@@ -37,11 +35,8 @@ def factory(load, world, pr):
         assert found, "the list doesn't show it"
         return alone.may(do, found[0], mine, facts.of(one["repo"], mine, one["marker"]))
 
-    with pytest.MonkeyPatch.context() as patch:   # undone before `load` puts other modules' names back
-        patch.setitem(sys.modules, "parts", parts)
-        alone, facts, rows, settings = map(load, ("alone", "facts", "rows", "settings"))
-        may.missing, may.load, may.facts, may.alone = missing, settings.load, facts, alone
-        yield may
+    may.missing, may.load, may.facts, may.alone, may.store = missing, settings.load, facts, alone, store
+    return may
 
 
 def test_nothing_happens_without_a_rule_for_it(factory):
@@ -61,6 +56,14 @@ def test_a_repo_without_any_checks_is_no_reason_to_wait(factory):
 
 
 # ---- which pull requests wait for a yes whatever a rule says
+
+def test_one_that_the_user_put_aside_waits(factory, world):
+    paused = {"status": "paused", "until": world.now + 60, "note": "", "set": 1}
+    factory.store.save(factory.store.PAUSES(), {"hello#7": paused})
+    factory.store.USER().write_text("## Focus order\n\n- hello#8 [hold]\n")
+    assert [factory("land", ALL, number=n) for n in (7, 8)] == ["", ""]
+    assert factory("land", ALL, number=9)
+
 
 @pytest.mark.parametrize("over", [
     {"isDraft": True},

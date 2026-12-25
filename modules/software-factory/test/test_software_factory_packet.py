@@ -85,6 +85,11 @@ def draft(load, world, node, monkeypatch, capsys):
         git("commit", "-q", "--allow-empty", "-m", say)
         return git("rev-parse", "HEAD")
 
+    def diff():
+        """As GitHub and the dual review print it, whatever the user's git is set to."""
+        return git("diff", "--no-ext-diff", "--no-color", "-U3", "--src-prefix=a/", "--dst-prefix=b/",
+                   "origin/main...HEAD") + "\n"
+
     git("init", "-q")
     base = commit("base")
     git("update-ref", "refs/remotes/origin/main", base)
@@ -93,7 +98,7 @@ def draft(load, world, node, monkeypatch, capsys):
 
     (folder / "round1").mkdir(parents=True)
     (folder / "pr.json").write_text(json.dumps({"url": URL, "headRefOid": read}))
-    (folder / "diff.patch").write_text(git("diff", "origin/main...HEAD") + "\n")
+    (folder / "diff.patch").write_text(diff())
     (folder / "round1/claude.json").write_text(json.dumps({"findings": [finding("CC-1")]}))
     (folder / "round1/codex.json").write_text(json.dumps({"findings": [finding("CX-1")]}))
     (folder / "final.md").touch()
@@ -113,7 +118,7 @@ def draft(load, world, node, monkeypatch, capsys):
     checks = [job("test"), job("deploy", "SKIPPED"),
               {"__typename": "StatusContext", "context": "owners", "state": "PENDING", "description": ""}]
     it = SimpleNamespace(
-        pr=pr, checks=checks, git=git, commit=commit, base=base, read=read, fix=fix, folder=folder, world=world,
+        pr=pr, checks=checks, git=git, commit=commit, diff=diff, base=base, read=read, fix=fix, folder=folder, world=world,
         spec=kept / "spec.md", answers=kept / "dispositions.md", head=None, newest=[],
         comments=[comment(login, body, url=f"{URL}#c{n}") for n, (login, body) in enumerate((
             ("octocat", "@reviewer"), ("scribe", "<!-- reviewer --> one bug"), ("hubot", "fine"),
@@ -122,11 +127,11 @@ def draft(load, world, node, monkeypatch, capsys):
     def run():
         files = [line.split("\t") for line in git("diff", "--numstat", "origin/main...HEAD").splitlines()]
         pr["files"] = {"totalCount": len(files), "nodes": [
-            {"path": path, "additions": int(more), "deletions": int(less)} for more, less, path in files]}
+            {"path": path, "additions": int(more.strip("-") or 0), "deletions": int(less.strip("-") or 0)} for more, less, path in files]}
         pr["headRefOid"] = it.head or git("rev-parse", "HEAD")
         pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["nodes"] = checks
         world.answers({"url": URL, "comments": it.comments}, "pr view")
-        world.answers(git("diff", "origin/main...HEAD") + "\n", "pr diff")
+        world.answers(diff(), "pr diff")
         world.answers({"workflow_runs": [{"id": n, "name": "ci", "status": state,
                                             "conclusion": "success" if state == "completed" else None} for n, state in it.newest]},
                       "actions/runs?head_sha=")
@@ -164,6 +169,14 @@ def guard(draft, line):
     lines = Path("big.py").read_text().splitlines(keepends=True)
     Path("big.py").write_text("".join([*lines[:line], "check(user)\n", *lines[line:]]))
     draft.git("commit", "-q", "-a", "-m", "reviewed")
+
+
+def binary(draft, holds):
+    """The change under review: m.wasm, which holds these bytes."""
+    draft.git("reset", "-q", "--hard", "origin/main")
+    Path("m.wasm").write_bytes(holds)
+    draft.git("add", "m.wasm")
+    draft.git("commit", "-q", "-m", "reviewed")
 
 
 def merge_the_base(draft):
@@ -268,8 +281,9 @@ def test_only_a_line_of_the_text_ties_the_ticket(draft):
 
 def test_the_line_that_the_tickets_part_wants(draft, load):
     draft.spec.write_text(SPEC.replace("EX-7", "octocat/hello#12"))
-    tickets = {"octocat/hello#12": {"closes": "Settles {key}"}}
-    load("store").save(load("store").ITEMS(), {"tickets": tickets, "done": []})
+    tickets = {"octocat/hello#12": {"part": "linear", "closes": "Settles {key}"}}
+    load("store").save(load("store").ITEMS(), {**load("items").BEFORE, "tickets": tickets})
+    draft.world.settings(account='version = 1\n[on]\nparts = ["linear"]\n')
     draft.pr["body"] = "Settles octocat/hello#12"
     assert draft.run()[0] == 0
 
@@ -387,6 +401,14 @@ def test_a_finding_without_an_answer(draft):
     assert "review: CX-1: no answer that can be read. Fix: write a line for each" in refused(draft, "review")
 
 
+def test_a_blocker_of_the_review_before_that_nobody_reported_again(draft):
+    old = {"id": "OLD-1", "file": "a.py", "line": 3, "title": "anyone can delete", "claim": "no check"}
+    (draft.folder / "pairs.json").write_text(json.dumps({"same": [], "carried": [old]}))
+    assert "review: OLD-1: no answer that can be read" in refused(draft, "review")
+    draft.answers.write_text(draft.answers.read_text() + "OLD-1 | declined | only the owner gets here\n")
+    assert "- OLD-1 (blocking) a.py:3 anyone can delete: only the owner gets here\n" in draft.run()[1]
+
+
 def test_fixed_by_the_commit_that_was_reviewed(draft):
     draft.answers.write_text(draft.answers.read_text().replace(draft.fix, draft.read))
     assert f"CC-1: {draft.read} is no commit of this branch after the reviewed" in refused(draft, "review")
@@ -450,10 +472,26 @@ def test_a_rebase_that_put_a_reviewed_line_elsewhere(draft):
     draft.git("reset", "-q", "--hard", draft.base)
     draft.git("update-ref", "refs/remotes/origin/main", draft.commit("base moved", "big.py", lines=60))
     guard(draft, 5)
-    (draft.folder / "diff.patch").write_text(draft.git("diff", "origin/main...HEAD") + "\n")
+    (draft.folder / "diff.patch").write_text(draft.diff())
     guard(draft, 50)
     draft.answers.write_text(f"run: {RUN}\nCC-1 | declined | by design\nCX-1 | declined | by design\n")
     assert "or a rebase changed the code that one had read" in refused(draft, "review")
+
+
+def test_a_rebase_that_put_another_binary_in_place_of_the_reviewed_one(draft):
+    """Git shows no line of either."""
+    binary(draft, b"\0good")
+    (draft.folder / "diff.patch").write_text(draft.diff())
+    binary(draft, b"\0evil")
+    draft.answers.write_text(f"run: {RUN}\nCC-1 | declined | by design\nCX-1 | declined | by design\n")
+    assert "or a rebase changed the code that one had read" in refused(draft, "review")
+
+
+@pytest.mark.parametrize("name, value", [("diff.noprefix", "true"), ("diff.external", "true"), ("color.ui", "always")])
+def test_a_rebase_with_git_settings_of_the_users_own(draft, name, value):
+    rebase(draft)
+    draft.git("config", name, value)
+    assert draft.run()[0] == 0
 
 
 def test_fixed_by_the_reviewed_commit_under_its_new_name(draft):
