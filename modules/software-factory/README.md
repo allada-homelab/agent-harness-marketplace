@@ -123,7 +123,7 @@ something, deploys, was written by somebody you don't work with, or that somebod
 
 Leave that Claude Code session open and the computer awake. If either stops, open a new session and say
 `/software-factory:software-factory`: it goes on from its files and GitHub. When your plan's five-hour limit is reached, work
-stops until the limit is over and then goes on.
+stops, and it should go on by itself within about ten minutes after the limit is over. If it doesn't, type the same there.
 
 ### Landing without asking
 

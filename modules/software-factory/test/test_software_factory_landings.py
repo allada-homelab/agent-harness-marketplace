@@ -120,6 +120,7 @@ def test_a_pull_request_that_is_not_just_what_they_agreed_to_waits(desk, over):
     {"worker": {"error": "You've hit your session limit"}},
     {"settings": '[repo."octocat/hello"]\nreview = "each"\n'},   # its repo wants a review, and none has read it
     {"settings": '[repo."octocat/hello"]\nreview = "huge"\n'},   # a mistake
+    {"settings": "[broken"},                                     # nothing in the file can be read
     {"settings": '[on]\nhide = ["octocat/hello"]\n'},
     {"settings": '[on]\nleave = ["octocat/hello"]\n'},
 ], ids=str)
