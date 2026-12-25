@@ -191,7 +191,10 @@ def start(key, title, brief):
         raise ship.Fail(f"{clone} is no folder: the brief's `Repo:` line has to name the clone of {repo}")
     title = " ".join(title.split())
     is_pr = re.fullmatch(names.PULL_NAME, key) and key not in items.known()
-    about = f"--pr https://github.com/{repo}/pull/{key.rpartition('#')[2]}" if is_pr else f"--item {shlex.quote(key)}"
+    url = f"https://github.com/{repo}/pull/{key.rpartition('#')[2]}"
+    if is_pr and (its := store.load(store.WATCH()).get(key, {}).get("url", url)).lower() != url.lower():
+        raise ship.Fail(f"{key} is {its}, and the brief's `Repo:` line names {repo}")
+    about = f"--pr {url}" if is_pr else f"--item {shlex.quote(key)}"
     claim = tools.claim(f"{'pr' if is_pr else 'ticket'}:{key}", f"factory: 3 build · {title}")
     first = FIRST.format(about=f"--repo {shlex.quote(repo)} {about}", claim=claim)
     prompt = "\n\n".join((LEAD.format(key=key, title=title), first, brief))

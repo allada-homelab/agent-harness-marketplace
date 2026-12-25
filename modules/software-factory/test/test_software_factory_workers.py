@@ -214,6 +214,14 @@ def test_the_worker_of_an_ask_is_the_one_of_its_pull_request_too(desk, ask, bran
     assert desk.run("tell", "hello#8", desk.brief)[1].startswith(f"worker {ask} goes on: ")
 
 
+def test_a_brief_about_another_repo_of_the_same_name_is_refused(desk):
+    desk.world.state.mkdir(exist_ok=True)
+    pull = {"branch": "feat/x", "url": "https://github.com/example/hello/pull/9"}
+    (desk.world.state / "watch-state.json").write_text(json.dumps({"hello#9": pull}))
+    code, said = desk.run("start", "hello#9", "Say hello", desk.brief)
+    assert code == 1 and "example/hello/pull/9" in said and "names octocat/hello" in said and not desk.ran("--bg")
+
+
 @pytest.mark.parametrize("key", ["dark mode", "EX-12 again", ""])
 def test_a_key_by_which_nobody_would_find_the_worker_again_is_refused(desk, key):
     code, said = desk.run("start", key, "Dark mode", desk.brief)
