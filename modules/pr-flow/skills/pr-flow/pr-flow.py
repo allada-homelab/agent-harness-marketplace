@@ -1204,6 +1204,7 @@ NO_REBASE = ("GitHub cannot rebase this branch: one of its commits conflicts wit
              "on it holds a conflict that was solved there, it has over 100 commits, or a rule of the base branch "
              "forbids it")
 ONLY_REBASE = "this repo merges by rebase only, and GitHub may refuse that once the base is merged in here"
+HOLDS_MERGED = "it holds commits of a merged PR, and this repo merges by rebase, which may land them again"
 
 
 def rebaseable(cwd, pr):
@@ -1211,22 +1212,17 @@ def rebaseable(cwd, pr):
     commit only. A rebase merge copies the branch's commits onto the base and leaves its merge commits out. GitHub
     refuses it when a commit conflicts, and when the files would not be those of a merge."""
     owner, repo = pr_owner_repo(pr)
-    try:
-        said = gh("api", f"repos/{owner}/{repo}/pulls/{pr['number']}", "--jq",
-                  f'select(.head.sha == "{pr["headRefOid"]}") | .rebaseable', cwd=cwd)
-    except (Fail, subprocess.TimeoutExpired) as e:
-        warn(f"could not read whether GitHub can rebase the branch: {e}")
-        return None
-    return {"true": True, "false": False}.get(said)
+    return {"true": True, "false": False}.get(gh("api", f"repos/{owner}/{repo}/pulls/{pr['number']}", "--jq",
+                                                 f'select(.head.sha == "{pr["headRefOid"]}") | .rebaseable', cwd=cwd))
 
 
-def rebase_only(cwd, pr=None):
-    """Whether the repo, `pr`'s or else the cwd's, lands a PR by rebase only; False when gh cannot say."""
+def known_methods(cwd, pr=None):
+    """`merge_methods`, or none when gh cannot say."""
     try:
-        return merge_methods(cwd, pr) == ["rebase"]
+        return merge_methods(cwd, pr)
     except Fail as e:
         warn(f"could not read the repo's merge methods ({e}); assuming that it takes a merge commit on the branch")
-        return False
+        return []
 
 
 def default_branch(cwd, pr):
@@ -1610,14 +1606,32 @@ def own_commits(root, below, tip, start):
                f"^{start}", cwd=root).split()
 
 
-def lands_by_rebase(root, base, tip):
-    """Whether GitHub's rebase merge (see rebaseable) surely takes `tip`, which holds the commit `base`. It drops empty
-    commits. What it makes of one whose change the base has, as after the PR below landed, is not known: a no."""
-    own = [c for c in own_commits(root, base, tip, base)
+def needs_rebase(root, base, tip):
+    """Whether GitHub's rebase merge (see rebaseable) may refuse `tip` with `base` merged in, and take it once it is
+    rebased by hand. GitHub drops empty commits. Not known, and so a yes: what it makes of a commit whose change the
+    base has, as after the PR below landed, and whether merge commits count towards the 100 that it takes."""
+    def count(new):
+        return int(git("rev-list", "--count", f"{base}..{new}", cwd=root))
+    own = [c for c in git("rev-list", "--reverse", "--topo-order", "--no-merges", f"{base}..{tip}", cwd=root).split()
            if len({*git("rev-parse", f"{c}^{{tree}}", f"{c}^^{{tree}}", cwd=root).split()}) > 1]
+    if len(own) > 100:
+        return False   # a rebase leaves as many
+    if count(tip) + (not is_ancestor(root, base, tip)) > 100:
+        return True
     new, _ = copy_commits(root, own, base, sign=False)   # after a conflict it holds fewer commits
-    return (int(git("rev-list", "--count", f"{base}..{new}", cwd=root)) == len(own)
-            and git("rev-parse", f"{new}^{{tree}}", cwd=root) == git("rev-parse", f"{tip}^{{tree}}", cwd=root))
+    return (count(new) != len(own)
+            or three_way(root, None, tip, base) != (git("rev-parse", f"{new}^{{tree}}", cwd=root), []))
+
+
+def rebase_helps(cwd, pr, base):
+    """`needs_rebase` for `pr` as it is on GitHub; no when that cannot be checked here."""
+    try:
+        onto = origin_commit(cwd, base)
+        git("fetch", "-q", "origin", onto, pr["headRefOid"], cwd=cwd)
+        return needs_rebase(cwd, onto, pr["headRefOid"])
+    except (Fail, subprocess.TimeoutExpired) as e:
+        warn(f"could not check here whether a rebase by hand would help ({e})")
+        return False
 
 
 def named(root, commits):
@@ -1717,32 +1731,35 @@ def cmd_sync(a):
     stop = None   # (layer, why, what to do in its worktree)
     why = "" if a.rebase else why_rewrite(root, branch, base)
     merges = not (a.rebase or why)
+    methods = known_methods(root)
     for x in layers:
         below = x.parent.new if x.parent else onto
         below_name = x.parent.branch if x.parent else base
         # Up to date is not enough for `--rebase` where the branch then still cannot land.
         if is_ancestor(root, below, x.source) and not (
-                a.rebase and not x.parent and rebase_only(root) and not lands_by_rebase(root, below, x.source)):
+                a.rebase and not x.parent and methods == ["rebase"] and needs_rebase(root, below, x.source)):
             continue
+        merged, reverted = None, False
+        if not x.parent and (not merges or methods[:1] == ["rebase"]):
+            merged, reverted = merged_part(root, base, x.source, onto)
         if merges:
             tree, conflicts = three_way(root, None, x.source, below)
-            new = None if conflicts else write_commit(root, tree, [x.source, below],
-                                                      f"Merge branch '{base}' into {branch}")
-            if rebase_only(root) and not (new and lands_by_rebase(root, below, new)):
+            if merged:
+                merges, why = False, HOLDS_MERGED
+            elif methods == ["rebase"] and needs_rebase(root, below, x.source):
                 merges, why = False, ONLY_REBASE
             elif conflicts:
                 stop = x, f"conflicts in {', '.join(conflicts)}", f"git merge origin/{base}, resolve, commit, push"
                 break
             else:
-                x.new = new
+                x.new = write_commit(root, tree, [x.source, below], f"Merge branch '{base}' into {branch}")
                 continue
-        merged, reverted = (None, False) if x.parent else merged_part(root, base, x.source, onto)
         if merged and not reverted:
             print(f"left out, a merged PR has them: {named(root, own_commits(root, onto, merged, onto)) or merged[:7]}")
         built_on = [below, *(c for c in ((x.parent.origin, x.parent.source) if x.parent else (merged,)) if c and not reverted)]
         fork, unclear = fork_point(root, x.source, f"refs/remotes/origin/{below_name}", built_on)
         ask = f"it holds commits that were on {below_name} and are not there now: %s. Do they belong to this PR?"
-        if reverted and (unclear := own_commits(root, below, merged, fork)):
+        if reverted and (unclear := own_commits(root, fork, merged, fork)):   # all: the base's copies are undone
             ask = f"it holds commits of a merged PR whose change is not in {base} now, as after a revert: %s. Should it bring them back?"
         again = f"then pr-flow -C {root} sync {branch} --rebase"
         if unclear:
@@ -1826,7 +1843,7 @@ def cmd_sync(a):
             make = (f"git -C {root} branch -D {x.branch}, {make}" if x.origin and is_ancestor(root, x.local, x.origin)
                     else f"push {x.branch} first: it has commits origin lacks; then git branch -D it here and {make}")
         where = f"In {wt or f'a worktree ({make})'}: {by_hand}" if by_hand else ""
-        if why:
+        if why and by_hand:
             print(f"only a rebase and a force-push bring it up to date ({why}): do that once the user says go")
         left = [y.url for y in layers[layers.index(x) + 1:]]
         print(f"{x.url}: {what}. {where}".rstrip() + (f"\nnot reached: {', '.join(left)}" if left else ""))
@@ -2446,16 +2463,18 @@ def watch(a, events):
             if verdict in ("green", AWAITING):   # only a PR that is otherwise done needs these reads
                 try:
                     methods = methods or merge_methods(cwd, pr)
+                    can = methods[0] != "rebase" or rebaseable(cwd, pr)
                 except (Fail, subprocess.TimeoutExpired) as e:
-                    if into:
-                        raise
-                    warn(f"could not read how the repo merges, so not whether this PR can land that way ({e})")
-                can = methods[:1] != ["rebase"] or rebaseable(cwd, pr)
-                no_rebase = can is False
-                if can is None:
+                    warn(f"could not read whether this PR can land the way the repo merges: {e}")
                     verdict = None
-                elif no_rebase and "squash" not in methods:
-                    verdict = "conflict"
+                else:
+                    no_rebase = can is False
+                    if can is None:
+                        warn("GitHub has not said yet whether it can rebase this branch, which is how this repo merges; "
+                             "waiting for that")
+                        verdict = None
+                    elif no_rebase and "squash" not in methods:
+                        verdict = "conflict"
 
             # Last, so that no way to a green verdict goes around it.
             if a.await_approval and not grace_expired:
@@ -2517,8 +2536,12 @@ def watch(a, events):
                       f"reviewDecision={pr.get('reviewDecision') or '-'}")
             if blocked:
                 print("blocked by branch protection (approval or required check missing)")
+        elif verdict == "conflict" and no_rebase and not rebase_helps(cwd, pr, base):
+            print("GitHub refuses to rebase this branch, and nothing was found here that a rebase by hand would mend. "
+                  "Likely it has over 100 commits, or a rule of the base branch forbids a rebase. That is for the user "
+                  "to decide: report it and stop")
         elif verdict == "conflict":
-            why = ONLY_REBASE if rebase_only(cwd, pr) else ""
+            why = ONLY_REBASE if known_methods(cwd, pr) == ["rebase"] else ""
             print(f"{NO_REBASE if no_rebase else 'conflicts with base'}; in the worktree: "
                   f"{sync_hint(ctx, cwd, branch_base(ctx.main_root, ctx.branch), why)}, watch again")
         if st["attempts"] > MAX_ATTEMPTS:

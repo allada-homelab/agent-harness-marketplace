@@ -171,7 +171,9 @@ number or URL (`pr-flow watch 42`). On main without a PR named, it refuses and n
   commits out, so merging the base in does no harm. GitHub refuses it when one of the commits conflicts by itself, when
   the files would not be those of a merge (a conflict solved in a merge commit would be lost), and for over 100 commits.
   Where `watch` would merge by rebase, it reads GitHub's answer (`rebaseable`) before it says `green`. If that is no, the
-  PR lands as one squashed commit when the repo allows that, which the output says, and else ends `conflict`.
+  PR lands as one squashed commit when the repo allows that, which the output says, and else ends `conflict`. Then
+  `watch` names `sync --rebase` only if it finds here that a rebase by hand would help. That is not so when the branch
+  has over 100 commits of its own, or when a rule of the base branch forbids a rebase.
 - **Where it lands**: with a merge flag, a PR that targets another branch than the default one of its repo
   ends `other-base` (17) at the first look, unmerged and still a draft if it was one. `--into <branch>` names
   the branch that is meant; the base that `start --base` recorded does not count as that. Once merged, GitHub is
@@ -208,16 +210,18 @@ not on a checkout, so a conflict leaves no half-done merge or rebase behind.
 
 - **Without `--rebase`** it merges the base in and pushes; no commit is replaced. It refuses, with the reason and
   the command for after the user's go, where that is not enough: open PRs are stacked on the branch, the branch is
-  itself stacked on another, or the repo merges by rebase only and GitHub may refuse that afterwards. `sync` tries that
-  out first. It is so with a conflict, now or solved in a merge commit before; with a commit that conflicts by itself;
-  and with one whose change the base has already, because what GitHub makes of that is not known.
+  itself stacked on another, the repo merges by rebase and the branch holds commits of a merged PR (see below), or
+  the repo merges by rebase only and GitHub may refuse that afterwards. `sync` tries that out first. It is so with a
+  conflict, now or solved in a merge commit before; with a commit that conflicts by itself; with one whose change the
+  base has already, because what GitHub makes of that is not known; and when a merge commit more makes it over 100.
 - **With `--rebase`** it rebases the branch and then every PR of the user's stacked above it, each on the new
   version of the one below. All branches go up in one push that fails as a whole if any of them moved on origin
   meanwhile (`--force-with-lease` with the exact commit). In a repo that merges by rebase only, it also goes to work on
   a branch that is up to date but has a merge commit that keeps it from landing. A PR of somebody else, from a fork, or
   from a long-lived branch such as `dev` is named and left alone, and so is what stands on it.
-- **Commits of a merged PR below** (a squash merge leaves them out of the base) are not repeated; `sync` names them.
-  When that PR's change is not in the base now, as after a revert, it stops and asks.
+- **Commits of a merged PR below** (a squash or rebase merge leaves them out of the base) are not repeated by a rebase;
+  `sync` names them. When that PR's change is not in the base now, as after a revert, it stops and asks. Without
+  `--rebase` it looks for them only in a repo that merges by rebase, where they could land again one by one.
 - **It stops at the first thing it cannot decide** (exit 11): the branches below are done and pushed, that one and
   those above are unchanged, and the output gives the commands to run by hand and the `sync` that goes on after
   them. That is a conflict; a change that only a merge commit holds, which a rebase drops; or commits that left the

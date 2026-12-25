@@ -103,9 +103,11 @@ elif argv[:2] == ["repo", "view"]:
             sys.exit(1)
         print(replay.get("visibility", "PUBLIC"))
     elif any("mergeCommitAllowed" in a for a in argv):
+        # merge_methods_fail: how many reads fail before one works.
         if replay.get("merge_methods_fail"):
-            print("boom", file=sys.stderr)
-            sys.exit(1)
+            replay["merge_methods_fail"] -= 1
+            save()
+            sys.exit("boom")
         allowed = replay.get("merge_methods", ["merge", "squash", "rebase"])
         print(json.dumps({"mergeCommitAllowed": "merge" in allowed, "squashMergeAllowed": "squash" in allowed,
                           "rebaseMergeAllowed": "rebase" in allowed}))

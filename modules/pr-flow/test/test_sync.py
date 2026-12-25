@@ -36,6 +36,14 @@ def row(n, head, base="main", author="me", fork=False):
             "author": {"login": author}}
 
 
+def view(origin, slug):
+    """PR 1 as GitHub shows it: feat/<slug> at its newest commit, checks green."""
+    ci = {"__typename": "CheckRun", "name": "ci", "status": "COMPLETED", "conclusion": "SUCCESS"}
+    return {"state": "OPEN", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "reviewDecision": "", "number": 1,
+            "url": f"{URL}1", "headRefOid": tip(origin, f"feat/{slug}"), "headRefName": f"feat/{slug}",
+            "baseRefName": "main", "statusCheckRollup": [ci]}
+
+
 def tip(origin, branch):
     return git("rev-parse", f"refs/heads/{branch}", cwd=origin)
 
@@ -182,13 +190,84 @@ def test_a_yes_for_a_commit_holds_after_sync_where_only_a_rebase_lands(repo):
     on_main(root, "news", "news\n")
     assert sync(root, "w", open_prs=[row(1, "feat/w")], merge_methods=["rebase"]).returncode == 0
     head = tip(origin, "feat/w")
-    view = {"state": "OPEN", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "reviewDecision": "", "number": 1,
-            "url": f"{URL}1", "headRefOid": head, "headRefName": "feat/w", "baseRefName": "main",
-            "statusCheckRollup": [{"__typename": "CheckRun", "name": "ci", "status": "COMPLETED", "conclusion": "SUCCESS"}]}
-    r = run("watch", "1", "--merge", "--head", agreed, cwd=root, replay={"pr_view": [view], "merge_methods": ["rebase"]})
+    r = run("watch", "1", "--merge", "--head", agreed, cwd=root,
+            replay={"pr_view": [view(origin, "w")], "merge_methods": ["rebase"]})
     assert "pr-flow: watch merged" in r.stdout, r.stdout + r.stderr
     merge = next(c for c in gh_calls(root) if c[:2] == ["pr", "merge"])
     assert head != agreed and merge[3:] == ["--rebase", "--match-head-commit", head]
+
+
+def land(root, slug):
+    """As a rebase merge does: main gets a copy of the branch's one commit."""
+    git("cherry-pick", f"origin/feat/{slug}", cwd=root)
+    git("push", "-q", "origin", "main", cwd=root)
+
+
+def land_and_revert(root, slug):
+    land(root, slug)
+    git("revert", "--no-edit", "HEAD", cwd=root)
+    git("push", "-q", "origin", "main", cwd=root)
+
+
+@pytest.mark.parametrize("methods", [["rebase"], ["rebase", "squash"]])
+@pytest.mark.parametrize("before, code, says", [
+    (land, 2, "it holds commits of a merged PR"), (land_and_revert, 11, "as after a revert")])
+def test_sync_asks_before_the_commits_of_a_merged_pr_could_land_again_by_rebase(stack, methods, before, code, says):
+    root, origin, _, _ = stack
+    before(root, "a")
+    old = tip(origin, "feat/b")
+    r = sync(root, "b", open_prs=[row(2, "feat/b")], merge_methods=methods, merged_heads=[tip(origin, "feat/a")])
+    assert r.returncode == code and says in r.stdout + r.stderr and tip(origin, "feat/b") == old, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("methods", [["merge", "squash", "rebase"], ["squash"]])
+def test_sync_merges_the_base_in_over_the_commits_of_a_merged_pr_where_none_can_land_alone(stack, methods):
+    root, origin, _, _ = stack
+    land(root, "a")
+    r = sync(root, "b", open_prs=[row(2, "feat/b")], merge_methods=methods, merged_heads=[tip(origin, "feat/a")])
+    assert r.returncode == 0 and subjects(origin, "main..feat/b")[:2] == ["a: a", "b: b"], r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("merges, code", [(98, 0), (99, 2)])   # and one commit of its own, and sync's merge
+def test_sync_asks_when_its_merge_commit_would_make_a_branch_too_long_for_a_rebase_merge(repo, merges, code):
+    root, origin = repo
+    wt = layer(root, "w", w="w\n")
+    subprocess.run(["sh", "-ec", f"for n in $(seq {merges}); do git reset -q --soft "
+                    "$(git commit-tree HEAD^{tree} -p HEAD -p main -m merge); done"], cwd=wt, check=True)
+    git("push", "-q", "origin", "feat/w", cwd=wt)
+    on_main(root, "news", "news\n")
+    r = sync(root, "w", open_prs=[row(1, "feat/w")], merge_methods=["rebase"])
+    assert r.returncode == code, r.stdout + r.stderr
+
+
+def test_sync_merges_the_base_in_where_a_rebase_would_leave_too_many_commits_as_well(repo):
+    root, origin = repo
+    wt = layer(root, "w", w="w\n")
+    subprocess.run(["sh", "-ec", "for n in $(seq 100); do echo $n > w; git commit -qam $n; done"], cwd=wt, check=True)
+    git("push", "-q", "origin", "feat/w", cwd=wt)
+    on_main(root, "news", "news\n")
+    assert sync(root, "w", open_prs=[row(1, "feat/w")], merge_methods=["rebase"]).returncode == 0
+    assert git("merge-base", "--is-ancestor", "main", "feat/w", cwd=origin) == ""
+
+
+def test_sync_does_not_name_a_rebase_for_a_branch_with_nothing_of_its_own(repo):
+    root, _ = repo
+    layer(root, "w", w="w\n")
+    on_main(root, "news", "news\n")
+    land(root, "w")
+    r = sync(root, "w", open_prs=[row(1, "feat/w")], merge_methods=["rebase"])
+    assert r.returncode == 11 and "nothing of its own is left" in r.stdout and "rebase" not in r.stdout, r.stdout
+
+
+@pytest.mark.parametrize("branch, helps", [(solved_in_a_merge, True), (lambda root: layer(root, "w", w="w\n"), False)])
+def test_watch_names_a_rebase_only_where_it_makes_the_branch_land(repo, branch, helps):
+    # The second branch is one plain commit, so that only a rule of the base branch can be what GitHub refuses it for.
+    root, origin = repo
+    branch(root)
+    r = run("watch", "1", cwd=root,
+            replay={"pr_view": [view(origin, "w")], "merge_methods": ["rebase"], "rebaseable": [False]})
+    assert r.returncode == 11 and "GitHub" in r.stdout, r.stdout + r.stderr
+    assert ("sync feat/w --rebase" in r.stdout) == helps and ("report it and stop" in r.stdout) == (not helps)
 
 
 def test_sync_signs_what_it_pushes_and_nothing_that_it_only_tries(repo, tmp_path):
