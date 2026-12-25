@@ -224,6 +224,11 @@ codex_failure_cause() {
      || grep -qiE 'requires bubblewrap|bubblewrap.*(unavailable|not available)' <<<"$answer"; then
     echo "codex could not start its sandbox (bubblewrap) — run preflight; it picks the right mode for this machine"; return
   fi
+  # When it gave up by itself, its last word says why: a model that the account has not, for one.
+  if [[ "$(cat "$dir/codex.exit" 2>/dev/null)" != 0 ]]; then
+    errs=$(grep '^ERROR: ' <<<"$errs" | tail -1) || true
+    [[ -z "$errs" ]] || echo "codex says ${errs:0:300}"
+  fi
 }
 
 # A lower bound on successful codex commands that did more than read the run dir.
@@ -1068,7 +1073,10 @@ Every other shell command (ls, cat, grep, find, rg, sed) is denied — read and 
   # num_turns is its tool calls plus one, and the answer itself is one call, so two
   # turns or fewer, not counting denied calls, means it opened nothing.
   settle_claude() {
-    local who="$1" name="$2" ok="$3" cause="gave no valid answer; see $1.log"
+    local who="$1" name="$2" ok="$3" cause="gave no valid answer; see $1.log" said
+    # Its own error, such as a limit that is reached, stands in the envelope and not in the log.
+    said=$(jq -r 'select(.is_error) | .result // .subtype' "$dir/$who.raw.json" 2>/dev/null | head -1) || true
+    [[ -z "$said" ]] || cause="gave no valid answer: ${said:0:300}"
     if jq -e '.structured_output // (.result | fromjson) | objects' "$dir/$who.raw.json" > "$dir/$who.json" 2>/dev/null \
         && [[ -s "$dir/$who.json" ]]; then  # jq 1.6 exits 0 on an empty file
       if jq -e '.num_turns - (.permission_denials // [] | length) > 2' "$dir/$who.raw.json" >/dev/null 2>&1; then echo "$ok" > "$dir/$who.status"; return; fi

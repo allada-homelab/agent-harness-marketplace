@@ -34,6 +34,9 @@ if [[ -n "${CLAUDE_ARGS_OUT:-}" ]]; then  # both sides write here at the same ti
   until mkdir "$CLAUDE_ARGS_OUT.lock" 2>/dev/null; do sleep 0.1; done
   printf '%s\n' "$@" >> "$CLAUDE_ARGS_OUT"; rmdir "$CLAUDE_ARGS_OUT.lock"
 fi
+if [[ "${CLAUDE_MODE:-ok}" == limit ]]; then
+  echo '{"type":"result","subtype":"success","is_error":true,"num_turns":1,"result":"You have hit your weekly limit · resets Dec 29, 4am"}'; exit 1
+fi
 [[ "${CLAUDE_MODE:-ok}" == ok ]] || exit 7
 [[ -z "${CLAUDE_FAIL_ON:-}" || " $* " != *" $CLAUDE_FAIL_ON "* ]] || exit 8
 if [[ -n "${FALLBACK_SEEN:-}" ]]; then
@@ -64,6 +67,7 @@ case "${CODEX_MODE:-ok}" in
   mention) printf 'exec\n/bin/bash -lc "grep -n bubblewrap src/app.py" in /wt\n succeeded in 3ms:\n12: # 401 Unauthorized, out of credits, requires bubblewrap\n' >&2
            echo "$answer" > "$out" ;;
   credits) echo "ERROR: Your workspace is out of credits. Ask your workspace owner to refill in order to continue." >&2; exit 3 ;;
+  model)   echo "ERROR: The 'gpt-9' model is not supported when using Codex with a ChatGPT account." >&2; exit 1 ;;
   auth)    echo "ERROR codex_api: failed to connect to websocket: HTTP error: 401 Unauthorized" >&2; exit 1 ;;
 esac
 STUB
@@ -108,6 +112,10 @@ RD=$(new_run 3); CLAUDE_ARGS_OUT="$RD/claude.args" CODEX_MODE=auth "$BASH" "$SCR
 check "a 401 is named as not logged in" "not logged in" "$(status "$RD" codex)"
 ! grep -qx sonnet "$RD/claude.args" && pass "only out of credits falls back" || fail "only out of credits falls back"
 [[ $rc -ne 0 ]] && pass "a failed side makes run exit non-zero" || fail "a failed side makes run exit non-zero"
+
+RD=$(new_run 60); CLAUDE_MODE=limit CODEX_MODE=model "$BASH" "$SCRIPT" run "$RD" round1 findings >/dev/null 2>&1
+check "a claude at its limit says so" "failed (exit 1): claude gave no valid answer: You have hit your weekly limit" "$(status "$RD" claude)"
+check "a codex without the model says so" "failed (exit 1): codex says ERROR: The 'gpt-9' model is not supported" "$(status "$RD" codex)"
 
 out=$(CODEX_ARGS_OUT="$SANDBOX/probe.args" CODEX_USED=97 "$BASH" "$SCRIPT" preflight --peer codex 2>&1); rc=$?
 [[ $rc -eq 0 ]] && pass "preflight passes a codex without room (rounds fall back)" || fail "preflight passes a codex without room" "rc=$rc: $out"
