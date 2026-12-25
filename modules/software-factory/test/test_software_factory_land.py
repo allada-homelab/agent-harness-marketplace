@@ -54,7 +54,8 @@ def github(load, world, monkeypatch, capsys):
     def agree(*numbers, name=HELLO, after=None, lands=(), holds=()):
         with Hub(root, name) as hub:
             lands = [*lands, *({"url": hub.url(n), "sha": hub.st["prs"][str(n)]["sha"], "holds": holds,
-                                "after": [hub.url(lower) for lower in (after or {}).get(n, ())]} for n in numbers)]
+                                "after": [lower if isinstance(lower, str) else hub.url(lower)
+                                          for lower in (after or {}).get(n, ())]} for n in numbers)]
         g.lands = lands
         return load("yes").note({"at": world.now, "session": "here", "list": 1, "said": "merge them", "lands": lands,
                                  "deploys": [], "asked": []})
@@ -330,6 +331,13 @@ def test_a_question_holds_it_back_also_where_no_check_ever_starts(github, none_s
     assert "MERGED" not in github.state().states.values()
 
 
+def test_a_pull_request_to_land_after_that_was_named_after_the_yes_holds_it_back(github):
+    github.repo()
+    github.pr(7, {"c.py": "c\n"}, body="After: notes#3")
+    fine, said = github.land(github.agree(7))
+    assert not fine and 'hello#7 (its text says since you saw it: "After: notes#3")' in said[-1]
+
+
 def test_a_question_that_the_yes_has_answered_holds_nothing(github):
     github.repo()
     github.pr(7, {"c.py": "c\n"}, body=LATE)
@@ -450,7 +458,7 @@ def test_nothing_lands_whose_lower_one_did_not(github, methods):
     hub.commit("main", {"a.py": "theirs\n"})
     fine, said = github.land(number)
     assert not fine and said[-1] == ("octocat/hello: landed hello#5 and hello#6. Not landed: hello#7 (conflicts with "
-                                     "main); hello#8 (it builds on hello#7, which did not land)")
+                                     "main); hello#8 (it lands only after hello#7, which did not land)")
     assert "d.py" not in github.state().files
 
 
@@ -599,6 +607,69 @@ def test_where_no_check_ever_runs_they_land_joined_all_the_same(github, none_sta
     three(github, **none_starts)
     fine, said = github.land(github.agree(7, 8, 9))
     assert fine and github.state().log == JOINED, said
+
+
+# One that lands after another, also of another repo
+
+@pytest.fixture
+def two_repos(github):
+    """notes#3, and hello#7, hello#8 and hello#9. `yes(8, 9)`: the yes to all four, where these two of hello land after
+    notes#3."""
+    github.repo(NOTES)
+    github.pr(3, {"n.py": "n\n"}, NOTES)
+    three(github)
+
+    def yes(*later):
+        github.agree(3, name=NOTES)
+        return github.agree(*(n for n in (7, 8, 9) if n not in later), *later, lands=github.lands,
+                            after={n: [link(3, NOTES)] for n in later})
+    github.yes = yes
+    return github
+
+
+def test_one_that_lands_after_one_of_another_repo_waits_for_it(two_repos):
+    fine, said = two_repos.land(two_repos.yes(7))
+    assert fine and said.index(f"octocat/notes: landed notes#3: {link(3, NOTES)}") < said.index(
+        f"octocat/hello: landed hello#7: {link(7)}")
+    assert said[-1] == "octocat/hello: landed hello#8, hello#9 and hello#7"   # the last line counts them all
+
+
+def test_those_that_waited_for_another_repo_land_joined_too(two_repos):
+    fine, said = two_repos.land(two_repos.yes(8, 9))
+    assert fine and two_repos.state().log == [
+        "merge 7", "branch land/2", "join 8", "join 9", "open 10 Land #8 and #9", "merge 10", "delete land/2"]
+
+
+def test_one_does_not_land_when_the_one_of_another_repo_did_not(two_repos):
+    two_repos.change(NOTES, fails=[["n.py"]])
+    fine, said = two_repos.land(two_repos.yes(7))
+    assert not fine and two_repos.state().states[7] == "OPEN"
+    assert said[-1] == ("octocat/hello: landed hello#8 and hello#9. Not landed: hello#7 (it lands only after notes#3, "
+                        "which did not land)")
+
+
+def test_one_on_top_of_another_that_also_waits_for_another_repo_lands_on_the_default_branch(two_repos):
+    """hello#6 builds on hello#7, which has landed when notes#3 has."""
+    two_repos.pr(6, {"six.py": "x\n"}, onto="feat/7", base="feat/7")
+    two_repos.yes()
+    fine, said = two_repos.land(two_repos.agree(6, after={6: [7, link(3, NOTES)]}, lands=two_repos.lands))
+    assert fine and "six.py" in two_repos.state().files, said
+
+
+@pytest.mark.parametrize("write", [1, 5, 7])
+def test_killed_between_two_repos_the_same_command_lands_the_rest(two_repos, write):
+    """1: notes#3 has landed, 5: hello#8 and hello#9 have landed joined, 7: so has hello#7."""
+    two_repos.change(NOTES if write == 1 else HELLO, kill=write)
+    number = two_repos.yes(7)
+    assert two_repos.start(number)[0] == -9
+    code, said, err = two_repos.start(number)
+    assert code == 0 and said[-1] == "octocat/hello: landed hello#8, hello#9 and hello#7", err
+
+
+def test_one_that_lands_after_another_of_its_repo_is_joined_behind_it(github):
+    three(github)
+    fine, said = github.land(github.agree(9, 7, 8, after={7: [9]}))
+    assert fine and github.state().log[:4] == ["branch land/1", "join 9", "join 7", "join 8"]
 
 
 # GitHub does not answer
@@ -872,7 +943,7 @@ def test_no_repo_waits_for_another(github, load, monkeypatch):
     lands = [{"url": link(7, name), "sha": "a7" * 20, "after": []} for name in (HELLO, NOTES)]
     number = load("yes").note({"lands": lands})
     both = threading.Barrier(2, timeout=10)
-    monkeypatch.setattr(load("land").Repo, "run", lambda repo: both.wait() >= 0)
+    monkeypatch.setattr(load("land").Repo, "run", lambda repo: both.wait() >= 0 and dict.fromkeys(repo.prs, ""))
     assert load("land").land(number)
 
 

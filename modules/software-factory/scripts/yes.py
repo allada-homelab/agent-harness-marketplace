@@ -133,8 +133,8 @@ def against(pr, its):
 
 
 def written(pr, seen):
-    """What holds the PR back by its own text and `seen`, its row on the list or its entry in a note, did not have, or "".
-    Whoever can write that text can do so at any time."""
+    """What holds the PR back by its own text and `seen`, its row on the list or its entry in a note, did not have, or
+    "". Whoever can write that text can do so at any time."""
     new = [f'"{line}"' for line in pr["holds"] if line not in seen.get("holds", ())]   # version 0.2.0 noted none
     return f"its text says since you saw it: {' and '.join(new)}" if new else ""
 
@@ -177,18 +177,25 @@ def in_order(urls, needs):
 
 class Check:
     """The PRs of one yes against GitHub now. Each ends in one of `lands` (in their order), `asks` ({url: what is
-    asked}) or `cannot` ({url: why not}). `needs`: which others of this yes have to land before one."""
+    asked}) or `cannot` ({url: why not}). `needs`: which others of this yes land before one, `first`: those of them that
+    must not land after it. Two that hold the same commits need each other, and either may go first."""
 
     def __init__(self, wanted, agreed, answered, unsaid, listed, known, mine):
         self.wanted, self.agreed, self.answered, self.unsaid = wanted, agreed, answered, unsaid
         self.listed, self.known, self.mine = listed, known, mine
         self.open = still_open(known)
         self.names = {url: pr["ref"] for prs in (known, listed) for url, pr in prs.items()}
-        self.lands, self.asks, self.cannot, self.needs = [], {}, {}, {}
+        self.lands, self.asks, self.cannot, self.needs, self.first = [], {}, {}, {}, {}
         for url in wanted:
             self.judge(url)
         self.hold_back()
         self.lands = in_order(self.lands, self.needs)
+        for place, url in enumerate(self.lands):
+            if late := [other for other in self.first[url] if other not in self.lands[:place]]:
+                self.asks[url] = [f"it can land only after {self.refs(late)}, which waits for it in turn: mend one of "
+                                  "the texts"]
+        self.lands = [url for url in self.lands if url not in self.asks]
+        self.hold_back()
 
     def judge(self, url):
         pr = self.known.get(url)
@@ -200,7 +207,8 @@ class Check:
             self.cannot[url] = lacks
             return
         along, below = self.along(url), self.below(pr)
-        self.needs[url] = [other for other in (*along, below) if other in self.wanted]
+        self.first[url] = [other for other in (below, *(one["url"] for one in pr["after"])) if other in self.wanted]
+        self.needs[url] = [*(other for other in along if other in self.wanted), *self.first[url]]
         if asks := [*self.about_itself(url, its), *self.about_others(pr, along, below)]:
             self.asks[url] = asks
         else:
@@ -229,6 +237,8 @@ class Check:
             yield change
         if new := written(pr, seen):
             yield f"{new} ({ON_A_NEW_LIST})"
+        elif late := [question for question in pr["asks"] if question not in seen["asks"]]:
+            yield f"{asked(late)} ({ON_A_NEW_LIST})"
         elif pr["asks"] and url not in self.answered:
             yield asked(pr["asks"])
         if pr["isDraft"] and not seen["draft"]:
@@ -266,14 +276,18 @@ class Check:
         elif pr["baseRefName"] != pr["default"]:
             yield (f'it aims at branch "{pr["baseRefName"]}", not {pr["default"]}: change that on GitHub and name it '
                    "on a new list, or merge it on GitHub yourself")
+        for one in pr["after"]:
+            if one["url"] not in (*self.wanted, *along, below):
+                more = ": name both" if one["url"] in self.listed else f", which is not on this list: {one['url']}"
+                yield f"it can land only after {one['ref']}{more}"
 
     def hold_back(self):
-        """Takes out what would land another PR of this yes that doesn't land, or would land in that one's branch."""
+        """Takes out what needs another PR of this yes that doesn't land."""
         while held := next(((url, other) for url in self.lands for other in self.needs[url]
                             if other not in self.lands), None):
             url, other = held
             self.lands.remove(url)
-            why = f"it brings or builds on {self.refs([other])}"
+            why = f"it can land only after {self.refs([other])}"
             if other in self.asks:
                 self.asks[url] = [f"{why}, which asks you something first"]
             else:
@@ -293,10 +307,11 @@ def joined(prs, now, its):
     one, and none where the repo takes no merge commits or a person clears each PR: nobody has cleared a joined one."""
     there, fit = {url for url, pr in now.items() if pr["state"] == "MERGED"}, []
     for one in prs:
+        if not there.issuperset(one["after"]):
+            continue
         pr = now[one["url"]]
         aims = {pr["baseRepository"]["defaultBranchRef"]["name"], *(now[url]["headRefName"] for url in one["after"])}
-        if (pr["state"] == "OPEN" and pr["headRefOid"] == one["sha"] and pr["baseRefName"] in aims
-                and there.issuperset(one["after"])):
+        if pr["state"] == "OPEN" and pr["headRefOid"] == one["sha"] and pr["baseRefName"] in aims:
             there.add(one["url"])
             fit.append(one)
     by_a_person = its["approved_by"] != "github" or its["person_checks"] or its["before_merge"]

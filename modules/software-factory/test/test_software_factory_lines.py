@@ -63,7 +63,7 @@ def test_a_text_as_long_as_github_allows_is_read_at_once(read):
 def test_a_pull_request_is_named_as_people_write_it(read, written, numbers):
     found = read(f"After: {written}")
     assert [one["url"].lower() for one in found["after"]] == [url(n) for n in numbers]
-    assert not any(one["live"] or one["more"] for one in found["after"]) and not found["asks"]
+    assert not any(one["live"] for one in found["after"]) and not found["asks"]
 
 
 def test_one_in_another_repo_has_this_ones_owner_unless_it_says_whose(read):
@@ -71,12 +71,13 @@ def test_one_in_another_repo_has_this_ones_owner_unless_it_says_whose(read):
     assert [one["url"] for one in found] == [url(3, "octocat/notes"), url(4, "mona/app")]
 
 
-@pytest.mark.parametrize("written, live, more", [
-    ("#3 live", True, False), ("#3 (Live)", True, False), ("live-site#3", False, False), ("#3 is live", True, True),
-    ("#3 (adds the page)", False, True)])
-def test_live_and_other_words_beside_it(read, written, live, more):
-    [one] = read(f"After: {written}")["after"]
-    assert (one["live"], one["more"], one["line"]) == (live, more, f"After: {written}")
+@pytest.mark.parametrize("written, live, asks", [
+    ("#3 live", True, []), ("#3 (Live)", True, []), ("#3 is live", True, []), ("live-site#3", False, []),
+    ("#3 and the migration", False, ["After: #3 and the migration"])])
+def test_live_and_other_words_beside_it(read, written, live, asks):
+    """What else the line says may be one more thing to wait for, so the user is asked."""
+    found = read(f"After: {written}")
+    assert ([one["live"] for one in found["after"]], found["asks"]) == ([live], asks)
 
 
 def test_without_a_pull_request_it_is_a_question(read):

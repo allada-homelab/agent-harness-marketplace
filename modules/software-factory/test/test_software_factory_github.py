@@ -196,25 +196,53 @@ def test_the_lines_of_a_text_say_what_it_asks_and_what_is_owed_after_the_merge(s
         ["in French too?"], [], ["make seed"], ["Asks: in French too?"])
 
 
-def test_one_that_lands_after_others_knows_how_each_of_them_stands(search, world, node):
-    """Only those that are on the list no more are asked for."""
-    into = {"baseRefName": "main", "baseRepository": {"defaultBranchRef": {"name": "main"}}}
-    world.answers({"data": {
-        "p0": {"url": node(3)["url"], "state": "MERGED", **into},
-        "p1": {"url": node(4)["url"], "state": "CLOSED", **into},
-        "p2": {"url": node(5)["url"], "state": "MERGED", **into, "baseRefName": "next"}, "p3": None}}, "p0:resource")
-    ready, _ = search(node(7, body="After: #3, #4, #5, mona/app#6 and #8 live"), node(8))
-    assert [(one["ref"], one["state"], one["live"]) for one in ready["after"]] == [
-        ("hello#3", "MERGED", True), ("hello#4", "which was closed without a merge", True),
-        ("hello#5", "which went into the branch next, not into main", True),
-        ("app#6", "which GitHub does not show", True), ("hello#8", "OPEN", True)]
-    assert sum("p0:resource" in asked for asked in world.asked()) == 1
+@pytest.fixture
+def after(load, search, node, monkeypatch):
+    """after("#3", stands=("OPEN", "why not"), runs="waiting"): (the names that hello#7 still waits for, what it asks)
+    when live.py says this of hello#3. runs=None: its live check does not answer."""
+    def read(line, stands=("MERGED", ""), runs="live"):
+        def ask(prs, *_):
+            if not runs:
+                raise load("ship").Fail("my-deploys: production does not answer")
+            return {pr["url"]: {"state": runs} for pr in prs}
+        monkeypatch.setattr(load("live"), "runs", ask)
+        three = {"url": node(3)["url"], "state": stands[0]}
+        monkeypatch.setattr(load("live"), "standing", lambda urls: {url: (three, stands[1]) for url in urls})
+        [pr] = search(node(7, body=f"After: {line}"))
+        assert all(one["url"] == three["url"] for one in pr["after"])
+        return [one["ref"] for one in pr["after"]], pr["asks"]
+    return read
 
 
-def test_a_name_in_other_letters_is_the_same_pull_request(search, world, node):
-    seven, _ = search(node(7, body="After: Octocat/HELLO#8"), node(8))
-    assert [(one["ref"], one["url"]) for one in seven["after"]] == [("hello#8", node(8)["url"])]
-    assert not any("p0:resource" in asked for asked in world.asked())
+OPEN, CLOSED = ("OPEN", "open, not merged"), ("CLOSED", "closed, not merged")
+
+
+@pytest.mark.parametrize("line", ["#3", "Octocat/HELLO#3", "#3 live"])
+def test_it_waits_for_one_that_is_open(after, line):
+    assert after(line, stands=OPEN) == (["hello#3"], [])
+
+
+@pytest.mark.parametrize("line, runs, waits", [
+    ("#3", "waiting", []), ("#3 live", "live", []), ("#3 live", "none", []), ("#3 live", "waiting", ["hello#3"]),
+    ("#3 live", "failed", ["hello#3"])])
+def test_one_that_has_landed_holds_it_only_until_it_runs_when_the_line_says_so(after, line, runs, waits):
+    assert after(line, runs=runs) == (waits, [])
+
+
+@pytest.mark.parametrize("line, more, question", [
+    ("#3", {"stands": CLOSED}, "After: #3 (hello#3: closed, not merged)"),
+    ("#3 live", {"runs": "unknown"}, "After: #3 live (nothing says whether hello#3 runs)"),
+    ("#3 live", {"runs": None}, "After: #3 live (nothing says whether hello#3 runs)")])
+def test_what_no_program_can_tell_is_asked(after, line, more, question):
+    assert after(line, **more) == ([], [question])
+
+
+def test_a_landing_does_not_look_after_whom_it_comes(load, world, node):
+    """The yes has judged that, and `land` goes by the order it noted."""
+    seven = node(7, body="After: #3")
+    world.answers({"data": {"p0": seven}}, "p0:resource")
+    assert load("my_prs").reread_alone([seven["url"]])[seven["url"]]["after"] == []
+    assert len(world.asked()) == 1
 
 
 def test_a_fork_or_the_default_branch_is_nothing_to_stand_on(search, node):
@@ -411,6 +439,12 @@ OK = {"reviewDecision": "APPROVED"}
     ({}, {"body": "Asks: in French too?", **WAITS}, ("you", 'asks you: "in French too?"', "")),
     ({}, {"body": "Asks: in French too?", "isDraft": True}, ("you", "a finished draft", "draft")),
     ({}, {"body": "Asks: in French too?", "mergeable": "CONFLICTING"}, ("agent", "conflicts with main", "")),
+    # One that has to run first. One that only has to land first may land with the same yes.
+    ({}, {"after": [{"ref": "hello#3", "live": True}]}, ("others", "lands once hello#3 runs", "")),
+    ({}, {"after": [{"ref": "hello#3", "live": True}, {"ref": "app#4", "live": True}]},
+     ("others", "lands once hello#3 and app#4 run", "")),
+    ({}, {"after": [{"ref": "hello#3", "live": True}], **WAITS}, ("others", "waits for a review", "")),
+    ({}, {"after": [{"ref": "hello#3", "live": False}]}, ("you", "could merge now", "merge")),
     # Approvals.
     ({}, {"reviewDecision": "CHANGES_REQUESTED"}, ("agent", "a review asks for changes: make what is missing, then ask for a new look", "")),
     ({}, WAITS, ("others", "waits for a review", "")),

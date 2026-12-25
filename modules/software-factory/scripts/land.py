@@ -19,6 +19,7 @@ from urllib.parse import quote
 import check
 import facts
 import my_prs
+import names
 import settings
 import ship
 import yes
@@ -110,23 +111,28 @@ def stop(number, _):
         os._exit(128 + number)   # `exit` would wait for the other repos
 
 
+def repo_of(url):
+    return "/".join(url.split("/")[3:5])
+
+
 class Repo:
     """The PRs of one repo, `prs`: {url: its entry in the note}, lower ones first. `ends`: {url: why it did not land, ""
-    when it did} of those that are through."""
+    when it did} of those that are through, at first those of the rounds before (`land`)."""
 
-    def __init__(self, name, prs, number, mine):
+    def __init__(self, name, prs, ends, number, mine):
         self.name, self.branch, self.its = name, f"land/{number}", facts.of(name, mine)
         self.wrong = yes.mistake(name, self.its, mine)
-        self.prs, self.ends = {one["url"]: one for one in prs}, {}
+        self.prs, self.ends = {one["url"]: one for one in prs}, {**ends}
         self.aimed = {}   # {url: the branch it aimed at} of those that `merge_joined` aimed at the default branch
 
     def run(self):
-        """Whether all have landed."""
+        """`ends`, with all its PRs."""
         try:
             if self.wrong:
                 raise ship.Fail(self.wrong)
             with self.turn(), tempfile.TemporaryDirectory() as self.folder:
-                now = self.look(self.prs)
+                lower = [other for one in self.prs.values() for other in one["after"]]   # also of other repos
+                now = self.look(list(dict.fromkeys([*self.prs, *lower])))
                 self.default = next(iter(now.values()))["baseRepository"]["defaultBranchRef"]["name"]
                 self.heads = {url: pr["headRefName"] for url, pr in now.items()}
                 self.furnish()
@@ -137,11 +143,12 @@ class Repo:
         except ship.Fail as e:
             for url in self.prs:
                 self.ends.setdefault(url, str(e))
-        landed = [url for url, why in self.ends.items() if not why]
-        missed = [f"{self.ref(url)} ({self.ends[url]})" for url in self.prs if self.ends[url]]
+        its = {url: why for url, why in self.ends.items() if repo_of(url) == self.name}
+        landed = [url for url, why in its.items() if not why]
+        missed = [f"{names.ref(url)} ({why})" for url, why in its.items() if why]
         said = f"landed {self.refs(landed)}" if landed else "nothing landed"
         self.say(f"{said}. Not landed: {'; '.join(missed)}" if missed else said)
-        return not missed
+        return self.ends
 
     @contextmanager
     def turn(self):
@@ -159,20 +166,17 @@ class Repo:
     def say(self, what):
         print(f"{self.name}: {what}\n", end="", flush=True)   # in one piece: the other repos print too
 
-    def ref(self, url):
-        return self.name.partition("/")[2] + self.short(url)
-
     def short(self, url):
-        """Its name inside its repo, on GitHub only: a user reads `ref`."""
+        """Its name inside its repo, on GitHub only: a user reads `names.ref`."""
         return f"#{number_of(url)}"
 
     def refs(self, urls):
-        return yes.words_for([self.ref(url) for url in urls])
+        return yes.words_for([names.ref(url) for url in urls])
 
     def end(self, url, why=""):
         """One PR is through: it has landed, or stays behind because of `why`."""
         self.ends[url] = why
-        self.say(f"{self.ref(url)} did not land ({why}): {url}" if why else f"landed {self.ref(url)}: {url}")
+        self.say(f"{names.ref(url)} did not land ({why}): {url}" if why else f"landed {names.ref(url)}: {url}")
 
     # GitHub and pr-flow
 
@@ -278,7 +282,7 @@ class Repo:
         """Lands one. `failed`: it did not land joined with others, and what is red together may be red after them."""
         one = self.prs[url]
         if below := [lower for lower in one["after"] if self.ends[lower]]:
-            return self.end(url, f"it builds on {self.refs(below)}, which did not land")
+            return self.end(url, f"it lands only after {self.refs(below)}, which did not land")
         try:
             if one["after"] and self.above(url, self.look([url])[url]):
                 self.aim(url, self.default)
@@ -314,7 +318,7 @@ class Repo:
         pr = self.look_until([url], lambda pr: pr["headRefOid"] != newest)[url]
         if pr["headRefOid"] == newest:
             raise ship.Fail(f"GitHub did not bring it up to date with {self.default}: try again in a minute")
-        self.say(f"{self.ref(url)} is brought up to date with {self.default}, its checks run again: {url}")
+        self.say(f"{names.ref(url)} is brought up to date with {self.default}, its checks run again: {url}")
 
     # Joined
 
@@ -367,7 +371,7 @@ class Repo:
 
     def against(self, now, urls):
         """What somebody has against one of these, or "". Not that it was merged by hand meanwhile."""
-        return next((f"{self.ref(url)}: {why}" for url in urls if now[url]["state"] != "MERGED"
+        return next((f"{names.ref(url)}: {why}" for url in urls if now[url]["state"] != "MERGED"
                      and (why := self.written(now[url]) or yes.against(now[url], self.its))), "")
 
     def earlier(self):
@@ -422,7 +426,7 @@ class Repo:
             except ship.Fail as e:
                 if "HTTP 409" not in str(e):
                     raise
-                self.say(f"{self.ref(url)} conflicts with those before it, so it goes by itself after them: {url}")
+                self.say(f"{names.ref(url)} conflicts with those before it, so it goes by itself after them: {url}")
                 continue
             commit = json.loads(merged)["sha"] if merged.strip() else commit   # no answer: it was in there already
             urls.append(url)
@@ -451,8 +455,17 @@ def land(number):
     fine, said = check.pr_flow()
     if not fine:
         raise ship.Fail(said)
-    mine, repos = settings.load(), {}
-    for one in agreed(number):
-        repos.setdefault("/".join(one["url"].split("/")[3:5]), []).append(one)
-    with ThreadPoolExecutor(len(repos)) as pool:
-        return all([*pool.map(lambda repo: Repo(repo, repos[repo], number, mine).run(), repos)])
+    mine, left, ends = settings.load(), agreed(number), {}
+    while left:
+        # One that lands after one of another repo goes in the next round. If a repo waited for another one during its
+        # `turn`, two landings could wait for each other.
+        repos = {}
+        for one in left:
+            its = repos.get(repo_of(one["url"]), [])
+            if {*ends, *(lower["url"] for lower in its)}.issuperset(one["after"]):
+                repos[repo_of(one["url"])] = [*its, one]
+        with ThreadPoolExecutor(len(repos)) as pool:
+            for through in [*pool.map(lambda name: Repo(name, repos[name], ends, number, mine).run(), repos)]:
+                ends |= through
+        left = [one for one in left if one["url"] not in ends]
+    return not any(ends.values())

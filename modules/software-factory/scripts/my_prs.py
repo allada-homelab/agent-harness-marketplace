@@ -12,7 +12,7 @@ import lines
 import names
 import ship
 import tools
-from settings import fits, scope
+from settings import fits, load, scope
 
 SEARCH = """query($q:String!,$endCursor:String){search(query:$q,type:ISSUE,first:100,after:$endCursor){
 pageInfo{hasNextPage endCursor} nodes{... on PullRequest{FIELDS}}}}"""
@@ -110,30 +110,6 @@ def read_the_rest(pr):
         pr["listed"] = ship.listed_checks(pr)
 
 
-def standing(pr):
-    """How a PR stands for one that lands after it: OPEN, MERGED (into the default branch), or in words what else."""
-    if not pr:
-        return "which GitHub does not show"
-    default = pr["baseRepository"]["defaultBranchRef"]["name"]
-    if pr["state"] == "MERGED" and pr["baseRefName"] != default:
-        return f"which went into the branch {pr['baseRefName']}, not into {default}"
-    return "which was closed without a merge" if pr["state"] == "CLOSED" else pr["state"]
-
-
-def add_after(prs):
-    """`ref` and `state` (`standing`) for each PR that a line `After:` names."""
-    after = [one for pr in prs for one in pr["after"]]
-    known = {pr["url"].lower(): pr for pr in prs}
-    if rest := list(dict.fromkeys(one["url"] for one in after if one["url"].lower() not in known)):
-        found = ask_for(rest, "url state baseRefName baseRepository{defaultBranchRef{name}}")
-        known |= {url.lower(): pr for url, pr in found.items()}
-    repos = {pr["repo"] for pr in prs}
-    for one in after:
-        pr = known[one["url"].lower()]
-        one["url"] = pr["url"] if pr else one["url"]
-        one["ref"], one["state"] = names.ref(one["url"], repos), standing(pr)
-
-
 def finish(prs):
     """The same PRs with all their plain keys, oldest first."""
     # GitHub works out whether a PR can merge only once somebody asks: the second time it knows.
@@ -153,8 +129,34 @@ def finish(prs):
                 if pr["state"] == "OPEN" and not pr.get("isCrossRepository")}
     for pr in prs:
         pr["onto"] = None if pr["baseRefName"] == pr["default"] else branches.get((pr["repo"], pr["baseRefName"]))
-    add_after(prs)
     return sorted(prs, key=lambda pr: pr["createdAt"])
+
+
+def settle(prs):
+    """The same PRs. `after` keeps only what each still waits for: one that is open or, with `live`, that does not run
+    yet. What no program can tell becomes a question."""
+    import live   # it reads PRs with this file
+    after, repos = [one for pr in prs for one in pr["after"]], {pr["repo"] for pr in prs}
+    stands = live.standing(list(dict.fromkeys(one["url"] for one in after))) if after else {}
+    landed = [stands[one["url"]][0] for one in after if one["live"] and not stands[one["url"]][1]]
+    try:
+        runs = live.runs(landed, load(), time.time()) if landed else {}
+    except ship.Fail:   # a live check that does not answer
+        runs = {}
+    for pr in prs:
+        named, pr["after"] = pr["after"], []
+        for one in named:
+            its, why = stands[one["url"]]
+            url = its["url"] if its else one["url"]   # as GitHub writes it
+            ref = names.ref(url, repos)
+            how = runs.get(url, {}).get("state", "unknown") if one["live"] and not why else ""
+            if its and its["state"] == "OPEN" or how in live.OWED:
+                pr["after"].append({"url": url, "ref": ref, "live": one["live"]})
+            elif why:
+                pr["asks"].append(f"{one['line']} ({ref}: {why})")
+            elif how == "unknown":
+                pr["asks"].append(f"{one['line']} (nothing says whether {ref} runs)")
+    return prs
 
 
 def search(settings, group=None):
@@ -162,8 +164,8 @@ def search(settings, group=None):
     patterns = settings.patterns(group)
     found = find(scope(patterns))
     # The search still finds a PR some seconds after its merge.
-    return finish([pr for pr in found if pr["state"] == "OPEN"
-                   and (not patterns or fits(pr["baseRepository"]["nameWithOwner"], patterns))])
+    return settle(finish([pr for pr in found if pr["state"] == "OPEN"
+                          and (not patterns or fits(pr["baseRepository"]["nameWithOwner"], patterns))]))
 
 
 def reread(urls):
@@ -173,13 +175,15 @@ def reread(urls):
     found = find(" ".join(f"repo:{repo}" for repo in dict.fromkeys("/".join(url.split("/")[3:5]) for url in urls)))
     if gone := [url for url in urls if url not in {pr["url"] for pr in found}]:
         found += filter(None, ask_for(gone, " ".join(PARTS)).values())
-    return {pr["url"]: pr for pr in finish(found) if pr["url"] in urls}
+    return {pr["url"]: pr for pr in settle(finish(found)) if pr["url"] in urls}
 
 
 def reread_alone(urls):
-    """The same without the other PRs of those repos, so without a true `onto`. Of the 5,000 points that GitHub gives an
-    hour, `reread` takes 59, because a search counts as if it found a hundred PRs. This takes 6 for ten."""
-    return {pr["url"]: pr for pr in finish([*filter(None, ask_for(urls, " ".join(PARTS)).values())])}
+    """The same without the other PRs of those repos, so without a true `onto`, and without `after`. Of the 5,000 points
+    that GitHub gives an hour, `reread` takes 59, because a search counts as if it found a hundred PRs. This takes 6 for
+    ten."""
+    found = finish([*filter(None, ask_for(urls, " ".join(PARTS)).values())])
+    return {pr["url"]: {**pr, "after": []} for pr in found}
 
 
 # The next action
@@ -280,6 +284,8 @@ def next_action(pr, facts):
         return Action("agent", f"finish and close {some_threads(done)}")
     if last:
         return Action("others", f"waits for an answer in {some_threads([c['url'] for c in last])}")
+    if first := lines.runs_first(pr):
+        return Action("others", first)
     first = facts["before_merge"]
     if (first and any(c["name"].startswith(first["when"]) for c in checks)
             and not any(c["name"] == first["unless"] and c["bucket"] == "pass" for c in checks)):

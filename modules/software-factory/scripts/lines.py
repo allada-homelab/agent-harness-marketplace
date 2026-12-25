@@ -50,21 +50,19 @@ def _prs(text, repo):
 
 def read(body, repo):
     """What the text of a PR of `repo` says. `asks`: its questions. `after`: the PRs it lands after, each with its
-    `url`, the whole `line`, whether that one has to be `live`, and whether the line says `more`. `then`: its steps.
-    `holds`: the lines that hold it back, so that a new one can be told."""
+    `url`, the whole `line`, and whether that one has to be `live`. `then`: its steps. `holds`: the lines that hold it
+    back, so that a new one can be told."""
     said = [(m[2].capitalize(), _text(m)) for _, m in _found(body)[0]]
     asks, after, holds = [], [], []
     for word, text in said:
         line = f"{word}: {text}"
         prs, others = _prs(text, repo) if word == "After" else ([], set())
-        if prs:
-            after += [{"url": url, "line": line, "live": "live" in others, "more": bool(others - {"live", "and"})}
-                      for url in prs]
-        elif word == "Asks":
+        after += [{"url": url, "line": line, "live": "live" in others} for url in prs]
+        if word == "Asks":
             asks.append(text)
-        elif word == "After" and "Before" not in dict(said):   # with it the two compare
-            asks.append(line)   # no program can tell whether that has happened
-        else:
+        elif word == "After" and "Before" not in dict(said) and (not prs or others - {"and", "is", "live"}):
+            asks.append(line)   # no program can tell whether that has happened. Beside `Before:` it only compares
+        elif not prs:
             continue
         holds.append(line)
     return {"asks": asks, "after": after, "then": [text for word, text in said if word == "Then"], "holds": holds}
@@ -74,6 +72,18 @@ def asked(questions):
     """The questions of a PR's text, as its row says them."""
     quoted = [f'"{question}"' for question in questions]
     return f"asks you: {' and '.join(quoted)}"
+
+
+def before(pr):
+    """The names of those that land before a PR, with the same yes or an earlier one: the one below it in a stack and
+    those that its text names. `after` as `my_prs` leaves it."""
+    return [ref for ref in (pr["onto"], *(one["ref"] for one in pr["after"] if not one["live"])) if ref]
+
+
+def runs_first(pr):
+    """What the row says of those that have to run before it lands, or ""."""
+    refs = [one["ref"] for one in pr["after"] if one["live"]]
+    return f"lands once {' and '.join(refs)} run{'' if refs[1:] else 's'}" if refs else ""
 
 
 def tick(body, step):

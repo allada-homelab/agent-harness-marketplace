@@ -116,13 +116,43 @@ def test_a_stacked_merge_waits_when_the_one_below_it_does(build, to_know, pr):
     stack = pr(7, _action=RED), pr(8, onto="hello#7", baseRefName="feat/7"), pr(9, onto="hello#8", baseRefName="feat/8")
     assert [(row.section, row.prs[0]["ref"]) for row in build(*stack)] == [
         ("fix", "hello#7"), ("waits", "hello#8"), ("waits", "hello#9")]
-    assert to_know(*stack)[1:] == ["ready, but not the one below it · lands after hello#7",
-                                   "ready, but not the one below it · lands after hello#8"]
+    assert to_know(*stack)[1:] == ["ready, but not the one before it · lands after hello#7",
+                                   "ready, but not the one before it · lands after hello#8"]
 
 
 def test_a_stacked_merge_stands_after_the_one_below_it_inside_a_shared_row(build, pr):
     found = build(pr(5, session="s", onto="hello#6"), pr(6, session="s", _at_work="busy"))
     assert refs(found) == [["hello#6", "hello#5"]]
+
+
+@pytest.fixture
+def after(pr):
+    """after("hello#3"): hello#2, whose text says that it lands after this one."""
+    return lambda ref, **over: pr(2, after=[{"url": "", "ref": ref, "live": False}], **over)
+
+
+def test_one_that_lands_after_another_stands_after_it(build, to_know, pr, after):
+    prs = pr(1), after("notes#3"), pr(3, "octocat/notes")
+    assert refs(build(*prs)) == [["hello#1"], ["notes#3"], ["hello#2"]]
+    assert to_know(*prs) == ["", "", "lands after notes#3"]
+
+
+@pytest.mark.parametrize("other", [{"_action": RED}, {"_action": DRAFT}, {"_left": True}, {"_hidden": True}])
+def test_one_that_lands_after_another_waits_when_that_one_is_not_ready(build, to_know, pr, after, other):
+    [row] = [row for row in build(after("hello#3"), pr(3, **other)) if row.prs[0]["ref"] == "hello#2"]
+    assert (row.section, row.prs[0]["say"]) == ("waits", ["ready, but not the one before it"])
+
+
+def test_two_that_wait_for_each_other_are_both_listed(build, pr, after):
+    third = pr(3, after=[{"url": "", "ref": "hello#2", "live": False}])
+    assert refs(build(after("hello#3"), third)) == [["hello#2"], ["hello#3"]]
+
+
+@pytest.mark.parametrize("action, said", [
+    (Action("others", "lands once notes#3 runs"), "lands once notes#3 runs"),
+    (RED, "red: test · lands once notes#3 runs")])
+def test_one_that_has_to_run_first_is_named_once_wherever_the_pr_stands(to_know, pr, action, said):
+    assert to_know(pr(_action=action, after=[{"url": "", "ref": "notes#3", "live": True}])) == [said]
 
 
 def test_two_prs_that_bring_each_other_are_both_listed(build, pr):

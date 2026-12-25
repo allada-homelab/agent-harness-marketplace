@@ -454,6 +454,93 @@ def test_a_question_in_a_draft_is_asked_when_the_draft_is_named(desk):
     assert lands(desk.say("1", answered=["1"])) == ["hello#7"]
 
 
+# --- one that its text puts after another ---
+
+def after(desk, upper, *lower):
+    """The text of `upper` says that it lands after these."""
+    body = "\n".join(f"After: {p['url']}" for p in lower)
+    desk.rewrite(upper, body)
+    upper["after"] = [{"url": p["url"], "ref": p["ref"], "live": False} for p in lower if p["state"] == "OPEN"]
+    for row in desk.rows:
+        for shown in row["prs"]:
+            if shown["url"] == upper["url"]:
+                shown["holds"] = upper["holds"]
+
+
+@pytest.mark.parametrize("what", [["1-3"], ["green"], ["1", "3"]])
+def test_one_lands_after_the_one_its_text_names_also_of_another_repo(desk, what):
+    upper, _, lower = three(desk)
+    after(desk, upper, lower)
+    answer = desk.say(*what)
+    assert answer.lands[-1][:4] == (url(7), "hello#7", HELLO, upper["headRefOid"])
+    assert answer.lands[-1].after == (url(3, NOTES),)
+    assert "hello#7 once notes#3 has landed" in desk.text
+
+
+def test_one_that_lands_after_another_is_no_part_of_an_answer_without_that_one(desk):
+    upper, _, lower = three(desk)
+    after(desk, upper, lower)
+    assert lands(desk.say("1-2")) == ["hello#8"]
+    assert "Asks you first:\n  hello#7  it can land only after notes#3: name both\n" in desk.text
+
+
+def test_one_that_lands_after_a_pull_request_that_is_not_on_the_list_links_it(desk):
+    after(desk, three(desk)[0], desk.pr(9, "mona/app"))
+    assert lands(desk.say("1-3")) == ["hello#8", "notes#3"]
+    assert f"hello#7  it can land only after app#9, which is not on this list: {url(9, 'mona/app')}\n" in desk.text
+
+
+def test_one_does_not_land_when_the_one_before_it_can_not(desk):
+    upper, _, lower = three(desk)
+    after(desk, upper, lower)
+    lower.update(RED)
+    assert lands(desk.say("1-3")) == ["hello#8"]
+    assert "hello#7  it can land only after notes#3, which can't land now" in desk.text
+
+
+def test_two_that_wait_for_each_other_are_asked_about(desk):
+    first, _, third = three(desk)
+    after(desk, first, third)
+    after(desk, third, first)
+    assert lands(desk.say("1-3")) == ["hello#8"]
+    assert "hello#7  it can land only after notes#3, which waits for it in turn: mend one of the texts" in desk.text
+    assert "notes#3  it can land only after hello#7, which asks you something first" in desk.text
+
+
+def test_one_that_has_to_run_first_cannot_land_with_the_same_yes(desk):
+    upper, _, lower = three(desk)
+    after(desk, upper, lower)
+    upper["after"][0]["live"] = True
+    assert lands(desk.say("1-3", answered=["1"])) == ["hello#8", "notes#3"]
+    assert "Can't land now:\n  hello#7  lands once notes#3 runs" in desk.text
+
+
+def test_a_line_after_that_came_since_the_list_is_asked_about(desk):
+    upper, _, lower = three(desk)
+    after(desk, upper, lower)
+    desk.rows[0]["prs"][0]["holds"] = []
+    assert lands(desk.say("1-3")) == ["hello#8", "notes#3"]
+    assert f'hello#7  its text says since you saw it: "After: {url(3, NOTES)}"' in desk.text
+
+
+def test_an_answer_does_not_cover_a_line_that_became_a_question_since_the_list(desk):
+    """When the list was shown, hello#3 was open. It was closed since."""
+    seven, _ = asking(desk)
+    seven["asks"] = [*seven["asks"], "After: #3 (hello#3: closed, not merged)"]
+    assert lands(desk.say("1", answered=["1"])) == []
+    assert ('hello#7  asks you: "After: #3 (hello#3: closed, not merged)" (to land it as it is now, '
+            "name it on a new list)") in desk.text
+
+
+def test_those_that_land_after_one_of_another_repo_are_not_joined_with_the_others(desk):
+    upper, _, lower = three(desk)
+    desk.put("merge", desk.pr(9))
+    after(desk, upper, lower)
+    desk.say("1-4")
+    assert ("  octocat/hello: hello#8 and hello#9 joined, checked once, then hello#7 once notes#3 has landed\n"
+            in desk.text)
+
+
 # --- pull requests that come along ---
 
 def built_on(desk, upper, lower):
@@ -517,14 +604,14 @@ def test_nothing_lands_that_would_bring_along_one_that_cannot_land(desk):
     chain(desk)[0].update(RED)
     assert lands(desk.say("1-3")) == []
     assert "hello#1  red: test" in desk.text
-    assert "hello#2, hello#3  it brings or builds on hello#1, which can't land now" in desk.text
+    assert "hello#2, hello#3  it can land only after hello#1, which can't land now" in desk.text
 
 
 def test_what_builds_on_one_with_a_question_waits_for_the_answer(desk):
     desk.rewrite(chain(desk)[1], FRENCH)
     desk.rows[1]["prs"][0].update(asks=["in French too?"], holds=[FRENCH])
     assert lands(desk.say("1-3")) == ["hello#1"]
-    assert "hello#3  it brings or builds on hello#2, which asks you something first" in desk.text
+    assert "hello#3  it can land only after hello#2, which asks you something first" in desk.text
     assert lands(desk.say("1-3", answered=["2"])) == ["hello#1", "hello#2", "hello#3"]
 
 
@@ -533,7 +620,7 @@ def test_nothing_lands_that_would_bring_along_one_that_is_asked_about(desk):
     desk.push(prs[0], commit("b1" * 20))
     assert lands(desk.say("1-3")) == []
     assert "Asks you first:\n  hello#1  changed since" in desk.text
-    assert "hello#2, hello#3  it brings or builds on hello#1, which asks you something first" in desk.text
+    assert "hello#2, hello#3  it can land only after hello#1, which asks you something first" in desk.text
     assert "Can't land" not in desk.text
 
 
@@ -624,7 +711,7 @@ def test_a_stacked_one_alone_is_asked_about(desk):
 def test_a_stacked_one_does_not_land_in_the_branch_of_one_that_cannot_land(desk):
     stacked(desk)[1].update(RED)
     assert lands(desk.say("1-2")) == []
-    assert "hello#8  it brings or builds on hello#7, which can't land now" in desk.text
+    assert "hello#8  it can land only after hello#7, which can't land now" in desk.text
 
 
 def test_one_that_aims_at_any_other_branch_is_asked_about(desk):

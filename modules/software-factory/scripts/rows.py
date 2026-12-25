@@ -15,7 +15,7 @@ import parts
 import sets
 import ship
 import tools
-from lines import asked
+from lines import asked, before, runs_first
 from settings import fits, state
 
 SECTIONS = {
@@ -72,9 +72,10 @@ def marks(pr):
         found.append(f"DEPLOYS: {' and '.join(pr['deploys'])}")
     if pr["brings"]:
         found.append(f"brings {', '.join(pr['brings'])}")
-    if pr["onto"]:
-        found.append(f"lands after {pr['onto']}")
-    elif pr["baseRefName"] != pr["default"]:
+    found += [f"lands after {ref}" for ref in before(pr)]
+    if first := runs_first(pr):
+        found.append(first)
+    if not pr["onto"] and pr["baseRefName"] != pr["default"]:
         found.append(f'aims at branch "{pr["baseRefName"]}", not {pr["default"]}')
     if not ship.contexts(pr)["nodes"]:
         found.append("no checks")
@@ -106,7 +107,7 @@ def look(pr, prs, settings, open_sessions, now):
 
 
 def in_order(shared):
-    """Rows (lists of PRs): those without marks first, then by repo and number, a stacked one after the one below it."""
+    """Rows (lists of PRs): those without marks first, then by repo and number, each after those that land before it."""
     def place(prs):
         return any(pr["marks"] for pr in prs), prs[0]["ref"].partition("#")[0].lower(), prs[0]["number"]
     left = sorted(shared, key=place)
@@ -114,7 +115,7 @@ def in_order(shared):
     while left:
         row_of = {pr["ref"]: prs for prs in left for pr in prs}
         free = [prs for prs in left
-                if all(row_of.get(below, prs) is prs for pr in prs for below in (*pr["brings"], pr["onto"]))]
+                if all(row_of.get(other, prs) is prs for pr in prs for other in (*pr["brings"], *before(pr)))]
         # None is free when each brings the other: then the first one goes first.
         done.append((free or left)[0])
         left.remove(done[-1])
@@ -133,10 +134,10 @@ def build(prs, settings, open_sessions, now, old=False):
             rows.old += 1
         else:
             found[pr["section"]].append(pr)
-    # A stacked one is merged after the one below it, so it waits when that one does.
-    while stuck := [pr for pr in found["merge"] if pr["onto"] and pr["onto"] not in {pr["ref"] for pr in found["merge"]}]:
+    # One that lands after another waits when that one does.
+    while stuck := [pr for pr in found["merge"] if not {pr["ref"] for pr in found["merge"]}.issuperset(before(pr))]:
         found["merge"] = [pr for pr in found["merge"] if pr not in stuck]
-        found["waits"] += [{**pr, "section": "waits", "say": ["ready, but not the one below it"]} for pr in stuck]
+        found["waits"] += [{**pr, "section": "waits", "say": ["ready, but not the one before it"]} for pr in stuck]
     found["merge"] = sum(in_order([[pr] for pr in found["merge"]]), [])   # for the order inside a shared row
     found["left"].sort(key=lambda pr: not pr["could_merge"])
     on_your_yes = {pr["ref"] for pr in found["merge"]}

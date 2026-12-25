@@ -567,6 +567,18 @@ def test_named_ones_whoever_wrote_them_and_whenever_they_were_merged(factory, hu
         "hello#7 PR 7: nothing to deploy"])
 
 
+def test_others_can_ask_how_one_stands_and_whether_it_runs(factory, hub, load):
+    """For a line `After:` in the text of another one."""
+    hub.land(1)
+    hub.pr(4, None, hub.main, state="OPEN")
+    factory.says({1: ("waiting", "not live (server)")})
+    hub.serve()
+    live, mine = load("live"), load("settings").load()
+    standing = live.standing([url(1), url(4), url(5)])
+    assert [why for _, why in standing.values()] == ["", "open, not merged", "GitHub does not show it"]
+    assert live.runs([standing[url(1)][0]], mine, hub.now) == {url(1): {"state": "waiting", "say": "not live (server)"}}
+
+
 def test_a_name_that_leads_to_no_pull_request_is_refused(factory, hub):
     for name, said in (("7", "7 is none of"), ("#7", "#7 is none of"), ("hello#7", "hello#7 is none of"),
                        (url(7), f"GitHub does not show {url(7)}")):
