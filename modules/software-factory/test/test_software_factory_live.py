@@ -273,9 +273,9 @@ def test_one_that_runs_as_far_as_can_be_seen_leaves_the_list_with_a_word(factory
     hub.land(1)
     factory.says({1: ("waiting", "not live (server); the site can't be seen")})
     factory.poll()
-    hub.land(2)
+    hub.land(2)   # its deploy is over before the first look
     factory.says({n: ("unknown", "live (server); the site can't be seen") for n in (1, 2)})
-    assert factory.poll() == ["waits no longer: hello#1 PR 1 · live (server); the site can't be seen"]
+    assert factory.poll() == ["waits no longer: hello#1 PR 1, hello#2 PR 2 · live (server); the site can't be seen"]
     assert factory.waiting() == {}
     factory.later(5 * MINUTE)
     assert factory.poll() == []

@@ -44,7 +44,6 @@ NEWS_FOR = 4 * 24 * 3600   # a weekend's quiet mode fits in it
 FAILING = 1800             # a check that has failed for this long is said
 SETTLED = 600              # GitHub's answers can differ for a moment after a merge
 OWED = ("waiting", "failed")
-UNASKED = "its live check has not answered yet"
 FIELDS = """url title state baseRefName files(first:100){nodes{path}} mergeCommit{oid committedDate}
 commits(last:1){nodes{commit{oid committedDate}}} baseRepository{defaultBranchRef{name}}"""
 HISTORY = """query($owner:String!,$name:String!,$from:String!,$since:GitTimestamp!,$after:String){
@@ -153,7 +152,8 @@ def landed(prs, elsewhere, now):
 
 def record(pr, commit):
     return {"title": pr["title"], "url": pr["url"], "files": [file["path"] for file in pr["files"]["nodes"]],
-            "sha": commit["oid"], "merged": commit["committedDate"], "state": "waiting", "say": UNASKED}
+            "sha": commit["oid"], "merged": commit["committedDate"], "state": "waiting",
+            "say": "its live check has not answered yet"}
 
 
 # What runs
@@ -221,7 +221,7 @@ def changed(was, now):
         return "deploy failed"
     if now["state"] == "live" != was["state"]:
         return "live"
-    if now["state"] == "unknown" and was["state"] in OWED and was["say"] != UNASKED:
+    if now["state"] == "unknown" and was["state"] in OWED:
         return "waits no longer"   # what can't be seen of it keeps it from being called live
     return "went back" if (was["state"], now["state"]) == ("live", "waiting") else ""
 
