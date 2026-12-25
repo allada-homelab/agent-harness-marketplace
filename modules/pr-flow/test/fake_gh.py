@@ -7,6 +7,7 @@ import signal
 import subprocess
 import sys
 import time
+from urllib.parse import unquote
 
 argv = sys.argv[1:]
 if argv[0] == "event":
@@ -64,6 +65,10 @@ if argv[:2] == ["pr", "view"]:
     if argv[3:] == ["--json", "body"]:
         print(json.dumps({"body": replay.get("live_body", "")}))
         sys.exit(0)
+    if argv[3:5] == ["--json", "mergeCommit"]:
+        # merge_commit: what the merge became. By default a commit that git does not have, so it is on every branch (compare).
+        print(replay.get("merge_commit", "c" * 40))
+        sys.exit(0)
     if "by_url" in replay:
         # by_url: {PR url or number: its view}, for commands that read several PRs; "" is the branch's own.
         print(json.dumps(replay["by_url"][argv[2] if argv[2] != "--json" else ""]))
@@ -104,8 +109,32 @@ elif argv[:2] == ["repo", "view"]:
         allowed = replay.get("merge_methods", ["merge", "squash", "rebase"])
         print(json.dumps({"mergeCommitAllowed": "merge" in allowed, "squashMergeAllowed": "squash" in allowed,
                           "rebaseMergeAllowed": "rebase" in allowed}))
+    elif "defaultBranchRef" in argv:
+        # default_branch_fails: how many reads fail before one works.
+        if replay.get("default_branch_fails"):
+            replay["default_branch_fails"] -= 1
+            save()
+            sys.exit("boom")
+        print(replay.get("default_branch", "main"))
     else:
         print("o r")
+elif argv[0] == "api" and any("/compare/" in a for a in argv):
+    # <branch>...<commit>, worked out in the test's origin as GitHub does. compare_fails: {what is asked: how many reads of it fail before one works}.
+    asked = argv[argv.index("--jq") + 1]
+    if replay.get("compare_fails", {}).get(asked):
+        replay["compare_fails"][asked] -= 1
+        save()
+        sys.exit("boom")
+    branch, commit = next(a for a in argv if "/compare/" in a).split("/compare/")[1].split("?")[0].split("...")
+    origin = subprocess.run(["git", "config", "remote.origin.url"], capture_output=True, text=True).stdout.strip()
+
+    def in_origin(*args):
+        return subprocess.run(["git", "-C", origin, *args], capture_output=True, text=True)
+    known, branch = in_origin("cat-file", "-e", f"{commit}^{{commit}}").returncode == 0, f"refs/heads/{unquote(branch)}"
+    reached = not known or in_origin("merge-base", "--is-ancestor", commit, branch).returncode == 0
+    print({".status": "behind" if reached else "diverged",
+           ".merge_base_commit.sha": in_origin("merge-base", branch, commit).stdout.strip(),
+           ".commits[].sha": in_origin("rev-list", f"{branch}..{commit}").stdout.strip()}[asked])
 elif argv[0] == "api" and "/branches/" in argv[1]:
     # required_checks / ruleset_checks: check names branch protection / a ruleset requires (post --jq).
     if replay.get("required_fail"):
