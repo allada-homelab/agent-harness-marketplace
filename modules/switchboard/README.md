@@ -67,7 +67,7 @@ session's next prompt or tool call (or its Stop hook).
   hook tells which harness it serves. On Claude the SessionStart hook also exports
   `SWITCHBOARD_SESSION_ID` through `CLAUDE_ENV_FILE` as a fallback. A Claude subagent's
   shell has its parent's variables, and only hook payloads carry its `agent_id`. So the PreToolUse
-  hook puts `export SWITCHBOARD_AGENT=…;` in front of a subagent's Bash command that mentions
+  hook puts `export SWITCHBOARD_AGENT=…;` in front of a subagent's Bash command that calls
   switchboard, and the CLI then works as `<session>/<agent>`, a row of its own with the session as
   its `parent`. Hook payloads alone never create that row.
 - **Liveness.** Liveness is the harness pid (Claude: `CLAUDE_PID`, else the nearest `claude`

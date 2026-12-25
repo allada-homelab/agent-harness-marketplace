@@ -331,6 +331,28 @@ class Switchboard(unittest.TestCase):
         self.assertEqual(self.sub_tool("A", both, **sub)["updatedInput"]["command"], both)
         self.assertNotIn("updatedInput", self.sub_tool("A", "switchboard whoami"))
         self.assertNotIn("updatedInput", self.sub_tool("A", "ls", **sub))
+        for command, calls in (
+            ("python3 '/p/bin/switchboard' who", True),
+            ("cd x && switchboard \\\n  lease box status", True),
+            ('bash -c "switchboard doing x"', True),
+            ("for v in who feed; do switchboard $v; done", True),
+            ("S=/p/bin/switchboard; $S who", True),
+            ('S="/usr/bin/python3 -B /p/bin/switchboard"\n$S lease box acquire', True),
+            ('S="env X=1 /p/bin/switchboard"; $S lease box acquire', True),
+            ("S=$(command -v switchboard); $S lease box acquire", True),
+            ('"$(which switchboard)" lease box acquire', True),
+            ('S="${S:-switchboard}"; $S who', True),
+            ('f() { /p/bin/switchboard "$@"; }; f who', True),
+            ("python3 -c 'import subprocess; subprocess.run([\"switchboard\", \"who\"])'", True),
+            ("git diff modules/switchboard $W/docs", False),  # auto mode would refuse these for nothing
+            ("O=/tmp/switchboard; ls $O", False),
+            ("grep -rn switchboard docs | head", False),
+            ("sed -n 1,9p skills/switchboard/switchboard.py", False),
+            ('S=skills/switchboard/switchboard.py; grep -n "def who" $S', False),  # it does nothing when run
+            ("python3 skills/switchboard/switchboard.py who", False),
+            ("pr-flow -C /r start fix/switchboard", False),
+        ):
+            self.assertEqual("updatedInput" in self.sub_tool("A", command, **sub), calls, command)
 
     def test_a_subagent_has_its_own_status_under_its_session(self):
         for s in "AB":

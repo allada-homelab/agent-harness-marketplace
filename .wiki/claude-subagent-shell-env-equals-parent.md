@@ -24,7 +24,7 @@ In a main session and in a subagent it started, the `CLAUDE*`, `SWITCHBOARD*` an
 
 ## What works
 
-Hook input JSON carries `agent_id` and `agent_type`; the environment does not. switchboard's pre-tool hook puts `export SWITCHBOARD_AGENT=<session>:<agent id>:<type>;` in front of a subagent's Bash command that mentions `switchboard`, by returning `updatedInput`, and `my_agent` reads it back [^switchboard-pre-tool]. It ignores a value whose session is not its own, because a nested session inherits the variable [^switchboard-pre-tool].
+Hook input JSON carries `agent_id` and `agent_type`; the environment does not. switchboard's pre-tool hook puts `export SWITCHBOARD_AGENT=<session>:<agent id>:<type>;` in front of a subagent's Bash command that calls `switchboard`, by returning `updatedInput`, and `my_agent` reads it back [^switchboard-pre-tool]. It ignores a value whose session is not its own, because a nested session inherits the variable [^switchboard-pre-tool].
 
 With that, `try_acquire` tells three cases apart: a lease the parent session holds covers its subagents, a subagent's own lease is its own, and a sibling's is held by someone else [^switchboard-pre-tool]. Before 0.16.0 every subagent counted as its parent.
 

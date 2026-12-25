@@ -451,6 +451,19 @@ def my_agent(sid: str) -> tuple[str, str] | None:
     return (agent_id, kind) if agent_id and of == sid else None  # not ours: inherited by a nested session
 
 
+def calls_cli(cmd: str) -> bool:
+    """Whether `cmd` may run this CLI: its name with a subcommand or a variable after it, looked up, or put
+    into a variable. A path or a search that only names it does not count: in auto mode Claude Code refuses a
+    command that a hook changed, once."""
+    if "switchboard" not in cmd:
+        return False
+    verbs = "|".join(parser()[1].choices)
+    return bool(re.search(rf"""switchboard[\s'",\\]+(?:{verbs})\b"""
+                          r"""|(?:bin/|(?<![\w./-]))switchboard['"]?\s+['"]?\$"""
+                          r"""|\b(?:command\s+-v|which|type\s+-[pP])\s+switchboard\b"""
+                          r"""|(?:=|:-)(?:['"](?:[^'"\n]*\s)?)?(?:\S*bin/)?switchboard['"]?(?=[\s;&|)}]|$)""", cmd))
+
+
 def kin(a: str, b: str) -> bool:
     """Whether two session ids are the same, or one is a subagent (`<session>/<agent>`) of the other.
     Two subagents of one session are not."""
@@ -1546,7 +1559,7 @@ def cmd_hook(event: str) -> None:
             # Advisory PreToolUse additionalContext is honored by Claude Code (ignored on pi/dsh).
             notes = [w for a in load_adapters() if _adapter_applies(a, cwd) for w in [_adapter_warn(a, command, cwd)] if w]
             out = {"additionalContext": "\n".join(f"switchboard: {n}" for n in notes)} if notes else {}
-            if me_id != sid and "switchboard" in command and harness_of(sid) == "claude":
+            if me_id != sid and harness_of(sid) == "claude" and calls_cli(command):
                 tag = re.sub(r"[^\w.:-]", "-", f"{sid}:{data['agent_id']}:{data.get('agent_type') or ''}")
                 out["updatedInput"] = {**data["tool_input"], "command": f"export SWITCHBOARD_AGENT={tag}; {command}"}
             if out:
@@ -2005,6 +2018,12 @@ def main(argv: list[str] | None = None) -> None:
         if len(argv) != 2 or argv[1] not in HOOK_EVENTS:
             die(f"usage: switchboard hook {'|'.join(HOOK_EVENTS)}")
         return cmd_hook(argv[1])
+    args = parser()[0].parse_args(argv)
+    args.fn(args)
+
+
+def parser() -> tuple:
+    """The CLI's parser, and its subcommands."""
     import argparse
 
     p = argparse.ArgumentParser(prog="switchboard", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -2098,7 +2117,5 @@ def main(argv: list[str] | None = None) -> None:
         s.set_defaults(fn=cmd_lease, resource=None)
 
     sub.add_parser("digest", help="the summary a new session sees").set_defaults(fn=cmd_digest)
-
-    args = p.parse_args(argv)
-    args.fn(args)
+    return p, sub
 
