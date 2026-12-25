@@ -377,6 +377,16 @@ def test_a_report_silences_its_turn_and_no_other(desk):
     assert desk.run("report", "EX-12") == (0, "The second one\nQuestion: A or B?")
 
 
+def test_a_command_that_ends_after_the_report_does_not_hide_it(desk):
+    """Seen on 2.1.358: what ran in the background starts one more turn. The answer to an earlier prompt is no part."""
+    desk.rows(desk.row())
+    for uuid, text, by in (("p1", "The brief", "human"), ("a1", "The first report", None), ("p2", "Go on", "human"),
+                           ("a2", "I look at it", None), ("a3", "It is pushed", None),
+                           ("p3", "`sleep` has ended", "task-notification"), ("a4", "Nothing to do", None)):
+        desk.wrote("EX-12", uuid, text, **({"type": "user", "origin": {"kind": by}} if by else {}))
+    assert desk.run("report", "EX-12") == (0, "It is pushed\n\nNothing to do")
+
+
 def test_a_second_dialog_is_news_and_no_report_silences_one(desk):
     desk.rows(desk.row(state="blocked", waitingFor="permission prompt"))
     for turn in ("d1", "d2"):

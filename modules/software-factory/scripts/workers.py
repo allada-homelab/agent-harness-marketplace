@@ -76,11 +76,12 @@ def workers():
 
 
 def last(session):
-    """From the session's transcript: the id of its newest message (`at`), the newest text it wrote (`said`), and, when
-    its turn broke off, the `error` that Claude Code wrote there and when the usage limit behind it `resets`, else 0.
-    Read from the end: a build's transcript is large, and the watcher asks again and again. A line that can't be read is
-    one that is being written."""
-    found = {"at": "", "said": "", "error": "", "resets": 0}
+    """From the session's transcript: the id of its newest message (`at`), what it `said`, and, when its turn broke off,
+    the `error` that Claude Code wrote there and when the usage limit behind it `resets`, else 0. `said` is the last text
+    of each turn since the last prompt: a command that ends in the background after the report starts one more. Read
+    from the end: a build's transcript is large, and the watcher asks again and again. A line that can't be read is one
+    that is being written."""
+    found, said, in_turn = {"at": "", "error": "", "resets": 0}, [], False
     config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
     for path in (config / "projects").glob(f"*/{session}.jsonl"):
         for line in reversed(path.read_text(encoding="utf-8", errors="replace").split("\n")):
@@ -90,6 +91,7 @@ def last(session):
                 continue
             if row.get("type") not in ("user", "assistant"):
                 continue
+            by = (row.get("origin") or {}).get("kind")   # of a message that starts a turn; none of a command's output
             text = ""
             if row["type"] == "assistant":
                 text = "\n".join(b["text"] for b in row["message"]["content"] if b["type"] == "text").strip()
@@ -98,9 +100,13 @@ def last(session):
                 if row.get("isApiErrorMessage"):
                     found["error"] = " ".join(text.split())[:200] or "an error"
                     found["resets"] = (row.get("quotaLimits") or {}).get("resetsAt") or 0
-            if text:
-                return {**found, "said": text}
-    return found
+            if by == "human":
+                return {**found, "said": "\n\n".join(said)}
+            if by:
+                in_turn = False
+            elif text and not in_turn:
+                said, in_turn = [text, *said], True
+    return {**found, "said": "\n\n".join(said)}
 
 
 def open_prs():
