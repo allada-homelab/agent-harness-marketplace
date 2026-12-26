@@ -3,15 +3,19 @@ type: gotcha
 title: Test index built from SCHEMA fails migration with duplicate column
 description: "sqlite3 'duplicate column name: norm_key' in a test calling tr.build_fts or annotate: a SCHEMA-built index has user_version 0, so open_db replays MIGRATIONS; set the pragma."
 tags: [sqlite, testing]
-generated: {by: okf-wiki/unknown, at: 2026-11-17T00:23:45Z}
+status: deprecated
+generated: {by: okf-wiki/claude, at: 2026-12-26T14:10:36Z}
 verified:
   - {by: okf-wiki/unknown, at: 2026-11-17T00:23:45Z, commit: bc54aae5b88b}
+  - {by: okf-wiki/claude, at: 2026-12-26T14:10:36Z, commit: 5720bcb07a17}
 sources:
   - {id: test-review-fixture, resource: "modules/agent-transcripts/test/test_review.py :: Index.__init__ sets PRAGMA user_version = len(tr.MIGRATIONS)"}
   - {id: session-2026-11-16, resource: "local work 2026-11-16 on feat-transcripts-anchors-thread: annotate test and thread test both failed on the test_review.py Index fixture"}
 ---
 
 # Test index built from SCHEMA fails migration with duplicate column
+
+**Retired.** Since module version 0.32.0 there are no migrations, and `SCHEMA` sets `user_version` itself. An index built from it opens as it is.
 
 ## Symptom
 
@@ -31,4 +35,4 @@ Set `PRAGMA user_version = len(tr.MIGRATIONS)` after the schema runs, or create 
 
 ## Verify
 
-- `modules/agent-transcripts/test/test_review.py` :: `PRAGMA user_version = {len(tr.MIGRATIONS)}`
+- `modules/agent-transcripts/skills/transcript-ingest/transcripts.py` :: `PRAGMA user_version = {SCHEMA_VERSION};`

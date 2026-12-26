@@ -1366,7 +1366,7 @@ def workers(conn, session) -> list[Worker]:
     calls: dict[int, list] = {i: [] for i in ids}
     for owner, *call in conn.execute(
             "SELECT m.session_id, t.call_id, t.name, t.arguments, t.is_error FROM tool_calls t"
-            " JOIN messages m ON m.id = t.message_id WHERE m.session_id IN (%s) ORDER BY t.id"
+            " JOIN messages m ON m.id = t.message_id WHERE m.session_id IN (%s) ORDER BY m.ord, t.id"
             % ",".join("?" * len(ids)), list(ids)):
         calls[owner].append(call)
     spawned_by = {call_id: owner for owner in sorted(ids, key=lambda i: i == top_id)
@@ -1423,7 +1423,7 @@ def cli_reviewers(conn, session, found: list[Worker]) -> list[tuple[str, str]]:
     out = []
     for native_id, at, prompt in conn.execute(
             "SELECT s.native_id, s.started_at, (SELECT text FROM messages WHERE session_id = s.id"
-            " AND role = 'user') FROM sessions s WHERE s.harness = ? AND s.kind = 'scripted'"
+            " AND role = 'user' ORDER BY ord LIMIT 1) FROM sessions s WHERE s.harness = ? AND s.kind = 'scripted'"
             " AND s.started_at BETWEEN ? AND (SELECT ended_at FROM sessions WHERE id = ?)"
             " ORDER BY s.started_at", (harness, session[6], session_id)):
         if run := REVIEW_RUN.search(prompt or ""):

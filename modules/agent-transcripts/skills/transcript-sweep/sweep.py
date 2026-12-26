@@ -485,7 +485,7 @@ def main(argv: list[str] | None = None) -> int:
     if have < want:
         print(
             f"index was built by parser version {have}, this sweep needs {want}; "
-            "run the transcript-ingest skill (ingest --rebuild) first",
+            "run the transcript-ingest skill (ingest) first",
             file=sys.stderr,
         )
         return 2

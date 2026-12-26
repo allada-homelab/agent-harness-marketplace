@@ -1,16 +1,18 @@
 ---
 type: gotcha
 title: Transcript ingest FTS triggers dominate insert cost
-description: "transcripts.py ingest slowed to hours: per-row FTS5 triggers on messages cost ~100x the insert; v6 drops them and builds FTS in one pass — never reintroduce triggers, run `fts` when dirty."
+description: "transcripts.py ingest crawls in full text: per-row FTS5 triggers cost ~100x the insert, and PRAGMA optimize on a new, empty index makes each FTS5 merge scan the whole index; use neither."
 tags: [performance]
-generated: {by: okf-wiki/deepseek, at: 2026-11-08T08:06:11Z}
+generated: {by: okf-wiki/claude, at: 2026-12-26T14:10:35Z}
 verified:
   - {by: okf-wiki/claude-haiku-5-5, at: 2026-10-31T19:04:12Z, commit: c6fd7b12cc95}
   - {by: okf-wiki/deepseek, at: 2026-11-08T08:06:11Z, commit: 31eb5827c384}
+  - {by: okf-wiki/claude, at: 2026-12-26T14:10:35Z, commit: 5720bcb07a17}
 sources:
   - {id: measure-2026-10-31, resource: local measurement 2026-10-31 on a snapshot of a real 2.3k-file transcript corpus}
   - {id: pr-130, resource: https://github.com/allada-homelab/agent-harness-marketplace/pull/130}
   - {id: v6, resource: commit:8a06b4d, title: Build the full-text index in one pass instead of per-row triggers}
+  - {id: design, resource: https://github.com/allada-homelab/agent-harness-marketplace/pull/419, title: "The accepted ingest design of 2026-12-26, with its measurements"}
 ---
 
 # Transcript ingest FTS triggers dominate insert cost
@@ -25,20 +27,21 @@ Inserting one 1.8k-message Claude file took 28.9 s with trigger `messages_fts_ai
 
 `annotate()` runs `UPDATE messages SET injected ...`, which fired the AFTER UPDATE trigger `messages_fts_au` — it re-indexed every touched row even though the indexed text never changes [^measure-2026-10-31].
 
-That failure mode is history: migration v6 drops the per-row triggers and the code owns the index instead [^v6]. Reintroducing triggers would bring the crawl back.
+A second trap has the same symptom. `PRAGMA optimize` on a new database recorded the still empty FTS5 tables as two rows in `sqlite_stat1`. The planner then scanned the whole index for each segment FTS5 merged away: 1,696 s for one build instead of 106 s [^design].
 
 ## What works
 
-- A full build calls `build_fts` after the generation swap: `INSERT INTO messages_fts(messages_fts) VALUES('rebuild')` once, then records `fts_max_id` and clears `fts_dirty` [^v6]. On the snapshot above the one-shot rebuild took 7.5 s [^measure-2026-10-31].
-- An incremental run indexes every id above `fts_max_id` in one batch (`_fts_add_new`); ids at or below `fts_max_id` must never be reused, or the batch misses the new rows [^v6]. `_post_ingest` merges each batch (`optimize`) before `annotate()` runs.
-- A failed FTS update marks `fts_dirty`; `_fts_max_id` then returns None, so later runs skip FTS work until `transcripts.py fts` rebuilds it (it refuses before the schema is current — run `ingest` for a full build first) [^v6].
+- No triggers since schema 6 [^v6]. The writer itself changes the full text of the messages it adds, changes or deletes, in the same transaction (`_fts`), and `_fts_finish` adds the new ones at the end [^design].
+- `_fts_finish` covers every id above the highest one in `messages_fts_docsize`, so an id at or below it must never go to another message.
+- When FTS5 refuses a change, the index is emptied and built again in the same run.
+- `_connect` never runs `PRAGMA optimize`; `ingest` runs it once at its end, when the tables are full, and `ANALYZE` skips the full-text tables.
 
 ## Why
 
-The trigger runs per row and its cost grows with the index; tuning FTS5 merge settings does not reach that cost — the measurements above show no effect from merge tuning or from dropping indexes [^measure-2026-10-31]. The one-pass/batch design does the same work in one linear sweep instead.
+A trigger runs per row, also when only `injected` changes, and its cost grows with the index. Tuning FTS5's merge settings does not reach it [^measure-2026-10-31]. The writer knows which texts changed and touches only those.
 
 ## Verify
 
-- `modules/agent-transcripts/skills/transcript-ingest/transcripts.py` :: `DROP TRIGGER messages_fts_ai`
-- `modules/agent-transcripts/skills/transcript-ingest/transcripts.py` :: `_fts_add_new`
-- `modules/agent-transcripts/skills/transcript-ingest/transcripts.py` :: `_mark_fts_dirty`
+- `modules/agent-transcripts/skills/transcript-ingest/transcripts.py` :: /CREATE TRIGGER/ => 0
+- `modules/agent-transcripts/skills/transcript-ingest/transcripts.py` :: `def _fts_finish`
+- `modules/agent-transcripts/skills/transcript-ingest/transcripts.py` :: `must not run here: it recorded the empty full-text index`

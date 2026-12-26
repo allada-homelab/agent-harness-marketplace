@@ -3,9 +3,10 @@ type: gotcha
 title: annotate() resets parser-set injected flags on non-system rows
 description: annotate() in transcripts.py clears injected on every non-system row outside its target set; keep harness-injected turns as role=system or the flag is wiped.
 tags: [sqlite, injection]
-generated: {by: okf-wiki/claude-haiku-5-5, at: 2026-11-01T14:44:38Z}
+generated: {by: okf-wiki/claude, at: 2026-12-26T14:10:36Z}
 verified:
   - {by: okf-wiki/claude-haiku-5-5, at: 2026-11-01T14:44:38Z, commit: bae30dea28b6}
+  - {by: okf-wiki/claude, at: 2026-12-26T14:10:36Z, commit: 5720bcb07a17}
 sources:
   - {id: test-guard, resource: "modules/agent-transcripts/test/test_ingest.py :: test_injected_claude_turns_stay_injected_after_annotate"}
   - {id: session-2026-11-01, resource: "local work 2026-11-01 on fix-transcripts-native-author-and-coverage: harness-injected Claude and dsh user turns"}
@@ -19,15 +20,15 @@ Harness-injected user turns (Claude `isMeta`, `isCompactSummary`, `origin.kind`;
 
 ## What fails
 
-`annotate()` recomputes the flag from scratch. Its statement `UPDATE messages SET injected = 0 WHERE injected = 1 AND id NOT IN (annotate_target)` clears every row that is neither a cross-session repeat nor `role = 'system'` [^session-2026-11-01].
+`annotate()` works out from scratch which rows are flagged and corrects every row that differs. A flagged row that is neither a cross-session repeat nor `role = 'system'` is cleared [^session-2026-11-01].
 
 ## What works
 
-The parser writes harness-injected turns as `role = 'system'`. `annotate_target` includes every `system` row, so the reset cannot touch them. `test_injected_claude_turns_stay_injected_after_annotate` guards this [^test-guard].
+The parser writes harness-injected turns as `role = 'system'`. Every `system` row is among the wanted ones, so they stay flagged. `test_injected_claude_turns_stay_injected_after_annotate` guards this [^test-guard].
 
 ## Why
 
-`annotate()` recomputes from `norm_key` and `role` on every run. A parser-set `injected` flag on a `user` row is not in its target set, so the next run clears it.
+`annotate()` recomputes from `norm_key` and `role` on every run. A parser-set `injected` flag on a `user` row is not among the wanted ones, so the next run clears it.
 
 ## Verify
 

@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import shutil
 import signal
 import sqlite3
@@ -217,7 +218,7 @@ def _ingested(root, rebuild=False):
 
 def test_iter_raw_files_finds_every_harness(cache):
     found = tr.iter_raw_files(cache)
-    assert [(h, p.relative_to(cache).as_posix()) for h, p in found] == [
+    assert [(f.harness, f.relpath) for f in found] == [
         ("claude", "raw/claude/host/projects/-tmp-proj/s1.jsonl"),
         ("claude", "raw/claude/host/projects/-tmp-proj/s1/subagents/agent-a.jsonl"),
         ("dsh", "raw/dsh/host/sessions/--tmp-proj--/0001/session.jsonl.zstd"),
@@ -236,7 +237,7 @@ def test_iter_raw_files_finds_dsh_v3_sessions_and_ingest_parses_them(tmp_path):
         _frame([{**DSH_HEADER, "id": "session-v3", "version": 3}])
         + _frame(DSH_BODY[:4])
     )
-    dsh_names = [p.name for h, p in tr.iter_raw_files(cache) if h == "dsh"]
+    dsh_names = [Path(f.relpath).name for f in tr.iter_raw_files(cache) if f.harness == "dsh"]
     assert "session.v3.jsonl.zstd" in dsh_names
     assert "session.jsonl.zstd" in dsh_names
 
@@ -268,7 +269,7 @@ def _legacy_and_v3_pair(cache) -> tuple[Path, Path]:
 def test_iter_raw_files_prefers_v3_over_a_legacy_sibling(tmp_path):
     cache = build_cache(tmp_path)
     legacy, v3 = _legacy_and_v3_pair(cache)
-    found = [p for h, p in tr.iter_raw_files(cache) if h == "dsh"]
+    found = [cache / f.relpath for f in tr.iter_raw_files(cache) if f.harness == "dsh"]
     assert v3 in found
     assert legacy not in found
 
@@ -356,7 +357,7 @@ def test_an_index_holding_v3_and_v4_rows_drops_v3_on_the_next_incremental_run(
     v4 = _add_v4(v3)
     real_iter = tr.iter_raw_files
     monkeypatch.setattr(
-        tr, "iter_raw_files", lambda root: sorted([*real_iter(root), ("dsh", v3)])
+        tr, "iter_raw_files", lambda root: [*real_iter(root), tr.RawFile("dsh", v3.relative_to(cache).as_posix(), v3.stat().st_size, int(v3.stat().st_mtime))]
     )
     tr.ingest(cache, rebuild=False)
     monkeypatch.setattr(tr, "iter_raw_files", real_iter)
@@ -394,20 +395,12 @@ def test_ingest_populates_norm_key_and_harness(cache):
         )
     ]
     assert keys
-    assert all(
-        len(k) == 64 and all(c in "0123456789abcdef" for c in k) for k in keys
-    )
+    assert all(re.fullmatch("t?[0-9a-f]{16}", k) for k in keys)
+    # a tool result's key sorts behind every other, so that `annotate` need not read it
+    assert conn.execute(
+        "SELECT count(*) FROM messages WHERE norm_key != '' AND (role = 'tool_result') != (norm_key >= 't')"
+    ).fetchone()[0] == 0
     conn.close()
-
-
-def test_annotate_raises_when_norm_key_unpopulated(cache):
-    tr.ingest(cache, rebuild=False)
-    conn = tr.open_db(cache)
-    conn.execute("UPDATE messages SET norm_key = ''")
-    conn.commit()
-    conn.close()
-    with pytest.raises(RuntimeError, match="rebuild"):
-        tr.annotate(cache)
 
 
 def test_to_iso_formats_epoch_millis():
@@ -1169,27 +1162,6 @@ def test_cache_tokens_stay_null_when_the_harness_omits_them(cache):
     conn.close()
 
 
-def test_a_v2_database_gains_the_cache_columns_and_reparses(tmp_path):
-    """An index from before the cache columns migrates in place, and the parser
-    bump re-parses every file so the new columns fill without `--rebuild`."""
-    root = tmp_path / "cache"
-    root.mkdir()
-    conn = sqlite3.connect(root / "transcripts.db")
-    conn.execute("PRAGMA journal_mode=WAL")
-    for step in tr.MIGRATIONS[:2]:
-        for statement in step:
-            conn.execute(statement)
-    conn.execute("PRAGMA user_version = 2")
-    conn.commit()
-    conn.close()
-
-    conn = tr.open_db(root)
-    cols = {r[1] for r in conn.execute("PRAGMA table_info(messages)")}
-    assert {"cache_read_tokens", "cache_write_tokens"} <= cols
-    assert tr.PARSER_VERSION > 4  # rows written by version 4 lack the cache columns
-    conn.close()
-
-
 # ------------------------------------------- claude subagents and per-call usage
 
 
@@ -1204,12 +1176,14 @@ def _claude_user(uuid: str, text: str) -> dict:
     }
 
 
-def test_a_record_torn_mid_file_costs_only_that_record(tmp_path, capsys):
+@pytest.mark.parametrize("padding", ["", "\0" * 32])  # what a crash can leave of a block
+def test_a_record_torn_mid_file_costs_only_that_record(tmp_path, capsys, padding):
     """A full disk cuts a record short with no newline; the next append lands on the
     same line. The fragment is dropped, the glued record and the rest of the file kept."""
     first, torn, glued, last = (json.dumps(_claude_user(u, u)) for u in ("m1", "m2", "m3", "m4"))
     path = tmp_path / "s.jsonl"
-    path.write_text(f"{first}\n{torn[:40]}{glued}\n{last}\n")
+    cut = torn.index("{", 1) + 1  # JSON that starts with `{` and NULs passes for UTF-32
+    path.write_text(f"{first}\n{torn[:cut]}{padding}{glued}\n{last}\n")
 
     parsed = tr.parse_claude(path, "s.jsonl")
 
@@ -1516,7 +1490,7 @@ def test_ingest_reports_progress_slow_files_and_phase_timings(cache, capsys, mon
     assert "progress: " in err
     assert "slow: raw/claude/host/projects/-tmp-proj/s1.jsonl parse=" in err
     assert "timing: files=" in err
-    assert "timing: fts_optimize=" in err
+    assert "timing: annotate=" in err
 
 
 def test_ingest_is_incremental_and_rebuildable(cache, capsys):
@@ -1725,7 +1699,7 @@ def test_a_signals_version_change_recomputes_every_row_without_reparsing(cache, 
     }
 
 
-def test_a_failed_full_text_batch_marks_the_index_dirty_and_the_run_succeeds(
+def test_a_failed_full_text_batch_builds_the_full_text_anew_and_the_run_succeeds(
     cache, monkeypatch
 ):
     tr.ingest(cache, rebuild=False)
@@ -1744,7 +1718,8 @@ def test_a_failed_full_text_batch_marks_the_index_dirty_and_the_run_succeeds(
     assert tr.main(["ingest", "--dest", str(cache)]) == 0
     monkeypatch.undo()
     conn = tr.open_db(cache)
-    assert _rows(conn, "SELECT value FROM meta WHERE key = 'fts_dirty'") == [("1",)]
+    assert _rows(conn, "SELECT value FROM meta WHERE key = 'fts_dirty'") == [("0",)]
+    assert _rows(conn, "SELECT count(*) FROM messages_fts WHERE messages_fts MATCH 'aardvark'") == [(1,)]
     conn.close()
 
 
@@ -1773,8 +1748,7 @@ def test_json_lines_splits_on_newline_only_and_drops_a_torn_tail(tmp_path):
     good = '{"type": "user", "note": "line separator inside"}'
     path = tmp_path / "s.jsonl"
     path.write_text(good + "\n" + good + "\n" + "\x00" * 16, encoding="utf-8")
-    lines = tr._json_lines(path)
-    assert lines == [good, good]
+    assert list(tr._json_records(path)) == [json.loads(good)] * 2
 
 
 # ------------------------------------------------- claude SessionStart context
@@ -1981,10 +1955,10 @@ def test_ingest_exits_75_and_changes_nothing_while_another_run_holds_the_lock(
 
 
 def test_ingest_says_when_it_parses_every_file_again(cache, capsys, monkeypatch):
-    said = "full build: parsing every file"
+    said = "parsing every file in the cache"
     tr.ingest(cache, rebuild=False)
     err = capsys.readouterr().err
-    assert said in err and "several minutes" in err
+    assert said in err and "a few minutes" in err
     assert "building the full-text index, which prints nothing until it is done" in err
     tr.ingest(cache, rebuild=False)
     assert said not in capsys.readouterr().err
@@ -2018,13 +1992,13 @@ def test_a_full_build_is_annotated_before_it_goes_live(cache, monkeypatch):
     tr.ingest(cache, rebuild=False)
     live = cache / "transcripts.db"
     seen = []
-    real = tr.annotate
+    real = tr._annotate
 
-    def spy(dest_root, *args, db_path=None, **kw):
-        seen.append((db_path.name, Path(os.readlink(live)).name))
-        return real(dest_root, *args, db_path=db_path, **kw)
+    def spy(conn, *args, **kw):
+        seen.append((Path(conn.execute("PRAGMA database_list").fetchone()[2]).name, Path(os.readlink(live)).name))
+        return real(conn, *args, **kw)
 
-    monkeypatch.setattr(tr, "annotate", spy)
+    monkeypatch.setattr(tr, "_annotate", spy)
     tr.ingest(cache, rebuild=True)
 
     annotated, live_at_the_time = seen[0]
@@ -2083,7 +2057,7 @@ def test_the_first_full_build_replaces_a_plain_database_with_a_symlink(cache):
     (cache / "transcripts.db-wal").touch()
     plain.close()
 
-    tr.ingest(cache, rebuild=False)
+    tr.ingest(cache, rebuild=True)
 
     live = cache / "transcripts.db"
     assert live.is_symlink()
@@ -2092,14 +2066,17 @@ def test_the_first_full_build_replaces_a_plain_database_with_a_symlink(cache):
     assert not (cache / "transcripts.db-shm").exists()
 
 
-def test_a_parser_version_change_triggers_a_full_build(cache, monkeypatch):
+def test_a_parser_version_change_compares_every_file_and_keeps_the_ids_of_equal_rows(cache, monkeypatch):
     tr.ingest(cache, rebuild=False)
     first = os.readlink(cache / "transcripts.db")
+    rows = "SELECT id, text FROM messages ORDER BY id"
+    before = _rows(tr.open_db(cache), rows)
     monkeypatch.setattr(tr, "PARSER_VERSION", tr.PARSER_VERSION + 1)
 
-    tr.ingest(cache, rebuild=False)
+    assert tr.ingest(cache, rebuild=False).parsed == 5
 
-    assert os.readlink(cache / "transcripts.db") != first
+    assert os.readlink(cache / "transcripts.db") == first
+    assert _rows(tr.open_db(cache), rows) == before
     assert _rows(tr.open_db(cache), "SELECT value FROM meta WHERE key = 'parser_version'") == [
         (str(tr.PARSER_VERSION),)
     ]
@@ -2127,7 +2104,7 @@ def test_an_unchanged_parser_version_stays_incremental(cache):
 def test_a_newer_schema_is_refused_rather_than_rebuilt(cache):
     tr.ingest(cache, rebuild=False)
     conn = tr.open_db(cache)
-    conn.execute(f"PRAGMA user_version = {len(tr.MIGRATIONS) + 1}")
+    conn.execute(f"PRAGMA user_version = {tr.SCHEMA_VERSION + 1}")
     conn.close()
     first = os.readlink(cache / "transcripts.db")
 
@@ -2139,7 +2116,7 @@ def test_a_newer_schema_is_refused_rather_than_rebuilt(cache):
 def test_cmd_ingest_exits_0_and_reports_the_count_when_a_file_fails_to_parse(cache, capsys):
     assert tr.main(["ingest", "--dest", str(cache)]) == 0  # the pi v1 fixture fails
 
-    assert "errors: 1 files failed to parse (see files.status='error')" in capsys.readouterr().err
+    assert "errors: 1 files failed to parse or to be read" in capsys.readouterr().err
     (row,) = _rows(tr.open_db(cache), "SELECT relpath FROM files WHERE status = 'error'")
     assert row[0].endswith("v1.jsonl")
 
@@ -2670,23 +2647,6 @@ def test_dsh_jobs_time_their_calls_and_approvals_and_retries_are_events(tmp_path
     ]
 
 
-def test_a_v8_database_gains_the_events_table(tmp_path):
-    root = tmp_path / "cache"
-    root.mkdir()
-    conn = sqlite3.connect(root / "transcripts.db")
-    conn.execute("PRAGMA journal_mode=WAL")
-    for step in tr.MIGRATIONS[:8]:
-        for statement in step:
-            conn.execute(statement)
-    conn.execute("PRAGMA user_version = 8")
-    conn.commit()
-    conn.close()
-    conn = tr.open_db(root)
-    assert {r[1] for r in conn.execute("PRAGMA table_info(events)")} == {
-        "id", "session_id", "ts", "kind", "name", "value", "duration_ms"}
-    conn.close()
-
-
 def test_a_claude_subagent_records_the_call_that_spawned_it(tmp_path):
     root = tmp_path / "cache"
     proj = root / "raw/claude/host/projects/-tmp-proj"
@@ -2700,3 +2660,76 @@ def test_a_claude_subagent_records_the_call_that_spawned_it(tmp_path):
     assert errors == 0
     assert _rows(conn, "SELECT native_id, parent_call_id FROM sessions WHERE kind = 'subagent'"
                        " ORDER BY native_id") == [("agent-d1", "toolu_01abc"), ("agent-d2", None)]
+
+
+def test_of_sessions_that_share_an_id_the_first_path_has_the_lowest_row(tmp_path):
+    """Readers take `min(id)` of them, so it must not depend on which log came first."""
+    root = tmp_path / "cache"
+    projects = root / "raw/claude/host/projects"
+    order = "SELECT project_key FROM sessions WHERE native_id = 'shared' ORDER BY id"
+    for i, project in enumerate(("proj-b", "proj-c", "proj-a")):
+        text = f"typed in {project}"
+        _write_lines(projects / project / "shared.jsonl", [_claude_rec(f"u{i}", None, content=text)])
+        tr.ingest(root, rebuild=False)
+
+    conn = tr.open_db(root)
+    assert _rows(conn, order) == [("proj-a",), ("proj-b",), ("proj-c",)]
+    found = "SELECT m.text FROM messages_fts f JOIN messages m ON m.id = f.rowid WHERE messages_fts MATCH ?"
+    assert _rows(conn, found.replace("?", "'typed'") + " ORDER BY m.id") == [
+        ("typed in proj-a",), ("typed in proj-b",), ("typed in proj-c",)
+    ]
+    ids = _rows(conn, "SELECT id FROM sessions ORDER BY id")
+    (projects / "proj-a/shared.jsonl").touch()
+    tr.ingest(root, rebuild=False)  # in order now: nothing moves
+    assert _rows(tr.open_db(root), "SELECT id FROM sessions ORDER BY id") == ids
+
+
+def test_a_damaged_index_is_built_anew(cache, capsys, monkeypatch):
+    tr.ingest(cache, rebuild=False)
+    first = (cache / "transcripts.db").resolve()
+    rows = "SELECT harness, ord, role, text FROM messages ORDER BY harness, text, ord"
+    conn = tr.open_db(cache)
+    before = _rows(conn, rows)
+    page, size = conn.execute(
+        "SELECT rootpage, page_size FROM sqlite_schema, pragma_page_size WHERE name = 'messages'"
+    ).fetchone()
+    conn.close()
+    with first.open("r+b") as f:
+        f.seek((page - 1) * size)
+        f.write(bytes(size))
+    monkeypatch.setattr(tr, "PARSER_VERSION", tr.PARSER_VERSION + 1)  # so that the run reads the rows
+
+    assert tr.main(["ingest", "--dest", str(cache)]) == 0
+
+    assert "malformed: building a new index" in capsys.readouterr().err
+    assert (cache / "transcripts.db").resolve() != first
+    assert _rows(tr.open_db(cache), rows) == before
+
+
+def test_another_failure_of_the_database_ends_the_run_and_keeps_the_index(cache, monkeypatch):
+    tr.ingest(cache, rebuild=False)
+    first = (cache / "transcripts.db").resolve()
+
+    def full(*_):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    monkeypatch.setattr(tr, "_ingest_files", full)
+    with pytest.raises(sqlite3.OperationalError):
+        tr.main(["ingest", "--dest", str(cache)])
+    assert (cache / "transcripts.db").resolve() == first
+
+
+def test_an_index_of_an_older_schema_is_built_anew(cache):
+    tr.ingest(cache, rebuild=False)
+    first = os.readlink(cache / "transcripts.db")
+    conn = tr.open_db(cache)
+    conn.execute("ALTER TABLE messages DROP COLUMN turn_ms")
+    conn.execute(f"PRAGMA user_version = {tr.SCHEMA_VERSION - 1}")
+    conn.close()
+
+    with pytest.raises(RuntimeError, match="run `ingest`"):
+        tr.open_db(cache)
+    tr.ingest(cache, rebuild=False)
+
+    assert os.readlink(cache / "transcripts.db") != first
+    assert "turn_ms" in {r[1] for r in tr.open_db(cache).execute("PRAGMA table_info(messages)")}

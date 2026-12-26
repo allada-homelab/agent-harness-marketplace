@@ -6,6 +6,7 @@ index, foreign keys and the `injected` column match production.
 """
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -224,7 +225,8 @@ def test_fts_readers_exit_2_with_the_instruction_on_a_stale_index(
     with pytest.raises(SystemExit) as exc:
         FTS_READERS[reader](index)
     assert exc.value.code == 2
-    assert "full-text index is stale; run: uv run --script " in capsys.readouterr().err
+    assert re.search(r"full-text index is stale; run: uv run --script \S+/transcripts.py ingest$",
+                     capsys.readouterr().err, re.M)
 
 
 @pytest.mark.parametrize("reader", FTS_READERS)

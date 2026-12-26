@@ -81,7 +81,7 @@ def require_fresh_fts(conn: sqlite3.Connection) -> None:
         or max_id > int(meta["fts_max_id"])
     ):
         ingest = Path(__file__).resolve().parent.parent / "transcript-ingest" / "transcripts.py"
-        print(f"full-text index is stale; run: uv run --script {ingest} fts", file=sys.stderr)
+        print(f"full-text index is stale; run: uv run --script {ingest} ingest", file=sys.stderr)
         raise SystemExit(2)
 
 
