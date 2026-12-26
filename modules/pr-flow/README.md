@@ -302,12 +302,14 @@ reports `teardown ok`. `teardown` run from a shell inside the worktree it would 
   checkout on a protected branch. The target is the repo the command names (`git -C`,
   `--work-tree`, a preceding `cd`/`pushd`), the session cwd only when it names none; a
   target it cannot resolve (`cd $VAR`, `--git-dir`, `GIT_DIR=`) fails open (`fetch`, `pull --ff-only`, and read-only commands are
-  allowed; a repo can opt out via `git config pr-flow.allowMainCheckout true`), bare
+  allowed; a repo can opt out via `git config pr-flow.allowMainCheckout true`, and one without an `origin` remote
+  passes, since it has nowhere to push a branch), bare
   `git worktree add` anywhere, and shared-stack `git stash` commands (`list`, `show`,
   `create`, and `apply <sha>` are allowed).
 - **`PostToolUse` (Edit/Write/NotebookEdit, Bash)**: hints once per session per repo when a
   tracked file is edited on a protected branch in the main checkout, and reminds after any
-  `git push` to run `pr-flow watch` before reporting the push. After a `pr-flow start` in a repo
+  `git push` to run `pr-flow watch` before reporting the push; both stay silent in a repo without an
+  `origin` remote. After a `pr-flow start` in a repo
   the session did not begin in (`CLAUDE_PROJECT_DIR`), it names the new worktree's `CLAUDE.md`
   (else `AGENTS.md`) and `.wiki/index.md`, which the harness has not loaded.
 

@@ -161,6 +161,41 @@ def test_guard_silent_off_protected_branch_and_when_opted_out(repo):
     assert guard(root, "git commit -m x")[0] == 0
 
 
+@pytest.fixture
+def local_only(repo):
+    root, _ = repo
+    git("remote", "remove", "origin", cwd=root)
+    return root
+
+
+def test_guard_passes_a_commit_in_a_repo_without_an_origin(local_only):
+    assert guard(local_only, "git commit -m x") == (0, "")
+
+
+def test_guard_passes_a_repo_whose_only_remote_has_another_name(local_only):
+    git("remote", "add", "backup", "/nowhere", cwd=local_only)
+    assert guard(local_only, "git commit -m x") == (0, "")
+
+
+def test_edit_hint_is_silent_in_a_repo_without_an_origin(local_only, tmp_path):
+    assert fire(tmp_path, local_only / "README.md") is None
+
+
+def test_push_hint_is_silent_in_a_repo_without_an_origin(local_only):
+    assert after_bash(local_only, "git push backup main") is None
+
+
+def test_push_hint_stays_for_a_repo_with_an_origin(repo):
+    root, _ = repo
+    assert "pr-flow -C <worktree> watch" in after_bash(root, "git push")
+
+
+def test_guard_still_blocks_when_origin_head_is_unset(repo):
+    root, _ = repo
+    git("remote", "set-head", "origin", "--delete", cwd=root)
+    assert guard(root, "git commit -m x")[0] == 2
+
+
 def test_guard_ignores_other_tools_and_bad_stdin(repo):
     root, _ = repo
     ev = {"cwd": str(root), "hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": {"command": "git commit"}}

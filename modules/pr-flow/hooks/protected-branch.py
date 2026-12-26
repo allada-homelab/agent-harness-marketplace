@@ -13,7 +13,8 @@ watch` returns; after a `pr-flow start` in a repo the session did not begin in, 
 repo's agent files. Neither ever blocks.
 
 A repo whose convention is to change the protected branch directly opts out with
-`git config pr-flow.allowMainCheckout true`. Runs on Claude natively and on pi/dsh through
+`git config pr-flow.allowMainCheckout true`. A repo without an `origin` remote is left alone
+there: it has nowhere to push a branch or open a PR. Runs on Claude natively and on pi/dsh through
 their hook runners (same stdin shape).
 """
 import json
@@ -47,6 +48,12 @@ def git(d, *args):
     return subprocess.run(["git", "-C", d, *args], capture_output=True, text=True, timeout=3)
 
 
+def no_origin(d):
+    """True when `d` is in a repo without an `origin` remote; False when it has one or git cannot say."""
+    p = git(d, "remote")
+    return p.returncode == 0 and "origin" not in p.stdout.split()
+
+
 def protected_main(d):
     """(root, branch) when `d` is in a repo's main checkout on a protected branch, else None."""
     p = git(d, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir",
@@ -63,7 +70,7 @@ def protected_main(d):
     if branch not in PROTECTED and git(
             d, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").stdout.strip() != f"origin/{branch}":
         return None
-    if git(d, "config", "--bool", "pr-flow.allowMainCheckout").stdout.strip() == "true":
+    if git(d, "config", "--bool", "pr-flow.allowMainCheckout").stdout.strip() == "true" or no_origin(d):
         return None
     return top, branch
 
@@ -356,7 +363,8 @@ def block(ev):
 def push_hint(ev):
     cmd = (ev.get("tool_input") or {}).get("command") or ""
     initial_cwd = ev.get("cwd") or os.getcwd()
-    if not any(verb == "push" for _, verb, _ in _iter_git_commands(cmd, initial_cwd)):
+    if not any(verb == "push" and not (target and no_origin(target))
+               for target, verb, _ in _iter_git_commands(cmd, initial_cwd)):
         return None
     return ("pr-flow: a push is not a result. If it updated a PR, run `pr-flow -C <worktree> watch` before "
             "reporting it: watch waits until the PR head is the commit you pushed (a GitHub error can drop a "
