@@ -112,16 +112,17 @@ def lineage():
 
 def processes():
     """{process: its `parent`, whether it has a `terminal`, its `age` in seconds and its `command`} for all on this
-    computer. One whose parent has ended is a child of process 1."""
+    computer. One whose parent has ended is a child of process 1. One that has ended itself, but that its parent has not
+    cleared yet, is not among them."""
     try:
-        out = subprocess.run(["ps", "-axww", "-o", "pid=,ppid=,tty=,etime=,command="], capture_output=True, text=True,
-                             errors="replace", timeout=10).stdout
+        out = subprocess.run(["ps", "-axww", "-o", "pid=,ppid=,stat=,tty=,etime=,command="], capture_output=True,
+                             text=True, errors="replace", timeout=10).stdout
     except FileNotFoundError:   # in many containers
         raise ship.Fail("`ps` is not installed, so nobody can say what runs on this computer: install the package "
                         "procps") from None
     found = {}
     for pid, parent, terminal, days, clock, command in re.findall(
-            r"^ *(\d+) +(\d+) +(\S+) +(?:(\d+)-)?([\d:]+) +(.*)$", out, re.M):
+            r"^ *(\d+) +(\d+) +[^\sZ]\S* +(\S+) +(?:(\d+)-)?([\d:]+) +(.*)$", out, re.M):
         age = int(days or 0) * 86400 + sum(int(n) * 60 ** i for i, n in enumerate(reversed(clock.split(":"))))
         found[int(pid)] = {"parent": int(parent), "terminal": bool(terminal.strip("?-")), "age": age,
                            "command": command}
