@@ -272,6 +272,19 @@ def test_excerpt_writes_files_and_manifest(index, tmp_path):
     assert "Always check" not in text  # standing instruction was excluded
 
 
+def test_excerpt_searches_the_full_text_once_for_all_sessions(index, tmp_path, monkeypatch, capsys):
+    ran, connect = [], ex.connect
+
+    def traced(dest):
+        conn = connect(dest)
+        conn.set_trace_callback(ran.append)
+        return conn
+    monkeypatch.setattr(ex, "connect", traced)
+    ex.main(["--term", "devcontainer", "--dest", str(index), "--work", str(tmp_path / "w")])
+    assert "sessions=3 files=3" in capsys.readouterr().out
+    assert len([sql for sql in ran if "MATCH" in sql]) == 1
+
+
 def test_excerpts_go_beside_the_index_they_come_from(index, monkeypatch, tmp_path):
     monkeypatch.setenv("AGENT_TRANSCRIPT_DIR", str(tmp_path / "other" / "cache"))
     ex.main(["--ids", "10", "--dest", str(index), "--run", "r1"])
