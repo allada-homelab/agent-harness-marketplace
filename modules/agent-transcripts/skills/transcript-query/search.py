@@ -25,6 +25,7 @@ Results are capped and truncated exactly like `query.py`.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import re
 import sqlite3
@@ -104,15 +105,24 @@ def require_fresh_fts(conn: sqlite3.Connection) -> None:
 
 
 def quote_term(term: str) -> str:
-    """Quote each bare token that contains a hyphen/punctuation so FTS5 does not parse it
-    as operators. An already-quoted token, a phrase of several words included, is left alone."""
-    out = []
-    for tok in re.findall(r'"(?:[^"]|"")*"|\S+', term):
-        if (tok.startswith('"') and tok.endswith('"')) or re.fullmatch(r"\w+", tok):
-            out.append(tok)
-        else:
-            out.append('"%s"' % tok.replace('"', '""'))
-    return " ".join(out)
+    """`term` as an FTS5 query. Phrases, groups, `NEAR(a b, 4)` and prefixes (`word*`) stay; any
+    other token with a hyphen or punctuation is quoted, so FTS5 does not take it for an operator.
+    Where FTS5 refuses the result, as for `main()`, parentheses and commas are plain text, too."""
+    phrase = r'"(?:[^"]|"")*"'
+
+    def quoted(tokens: str, keep: str) -> str:
+        return " ".join(tok if re.fullmatch(keep, tok) else
+                        re.sub(r'(?<=\w)\*"$', '"*', '"%s"' % tok.replace('"', '""'))
+                        for tok in re.findall(tokens, term))
+
+    query = quoted(rf"{phrase}\*?|[(),]|[^\s(),]+", rf"{phrase}\*?|\w+|[(),]")
+    with contextlib.closing(sqlite3.connect(":memory:")) as conn:
+        conn.execute("CREATE VIRTUAL TABLE t USING fts5(text)")
+        try:
+            conn.execute("SELECT 1 FROM t WHERE t MATCH ?", (query,))
+        except sqlite3.OperationalError:
+            return quoted(rf"{phrase}|\S+", rf"{phrase}|\w+")
+    return query
 
 
 def render(rows: list, headers: list[str], width: int) -> str:
@@ -143,10 +153,11 @@ def build_query(args) -> tuple[str, list]:
         params.extend(r)
 
     err_cond = " OR ".join(f"m.text LIKE '%{kw}%'" for kw in ERROR_KEYWORDS)
+    # Only when asked for: it reads the text of every hit.
+    error_hits = f", sum(CASE WHEN ({err_cond}) THEN 1 ELSE 0 END) AS error_hits" if args.errors else ""
     select = (
         "SELECT s.id, s.native_id, s.title, s.started_at,"
-        " count(*) AS hits,"
-        f" sum(CASE WHEN ({err_cond}) THEN 1 ELSE 0 END) AS error_hits"
+        f" count(*) AS hits{error_hits}"
         " FROM messages_fts"
         " JOIN messages m ON m.id = messages_fts.rowid"
         " JOIN sessions s ON s.id = m.session_id"
@@ -166,7 +177,8 @@ def build_query(args) -> tuple[str, list]:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--term", required=True, help="FTS match string (hyphenated tokens auto-quoted)")
+    ap.add_argument("--term", required=True, help="FTS5 query: words, \"phrases\", AND/OR/NOT, groups, NEAR(a b, 4),"
+                    " prefix*; hyphenated tokens are quoted for you")
     ap.add_argument("--dest")
     ap.add_argument("--harness", help="comma list, e.g. 'dsh' or 'claude,dsh' (default: all)")
     ap.add_argument("--roles", help="comma list of roles to include (default: all)")

@@ -378,8 +378,8 @@ Two traps, both of which fail loudly:
   alias raises "no such column: f". Write `messages_fts MATCH ?`.
 - **Quote any term containing a hyphen or punctuation.** A bare `force-with-lease` is parsed
   as FTS5 operators and raises a syntax error; pass it as `"force-with-lease"`, quotes
-  included, so it is one phrase. (`search.py` and `excerpt.py` auto-quote hyphenated tokens
-  for you.)
+  included, so it is one phrase. (`--term` of `search.py` and `excerpt.py` does that for you and
+  keeps FTS5's phrases, `AND`/`OR`/`NOT`, groups, `NEAR(a b, 4)` and `prefix*`.)
 
 ## Hunting a topic: `search.py`, `excerpt.py`, `cluster.py`
 
@@ -404,8 +404,9 @@ uv run --script ./search.py --term '"devcontainer-cli"' --min-hits 3
   instructions, so hit counts reflect what a session actually *did*. On an index annotated
   before 0.14.0 it also drops short human replies (see "Schema facts that change
   answers").
-- `--errors` sorts by the number of matches that also carry a failure signal (`error`,
-  `failed`, `permission denied`, `not found`, `exit code`, …), so problem sessions float up.
+- `--errors` adds `error_hits`, the number of matches that also carry a failure signal (`error`,
+  `failed`, `permission denied`, `not found`, `exit code`, …), and sorts by it, so problem
+  sessions float up. It reads the text of every match, which takes seconds for a common word.
 - `--harness` / `--roles` narrow to a harness and/or role; `--min-hits` filters the tail.
 
 ### `excerpt.py` — bounded, durable per-session excerpts

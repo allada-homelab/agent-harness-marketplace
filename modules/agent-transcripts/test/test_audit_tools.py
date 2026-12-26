@@ -166,6 +166,7 @@ def test_search_excludes_injected(index, capsys):
 def test_search_counts_boilerplate_without_the_flag(index, capsys):
     s.main(["--term", "devcontainer", "--dest", str(index)])
     out = capsys.readouterr().out
+    assert out.splitlines()[0].endswith(" | hits")  # `error_hits` only with --errors
     line = next(l for l in out.splitlines() if l.startswith("10 |"))
     assert line.split(" | ")[4] == "4"  # 3 real + the standing instruction
 
@@ -184,8 +185,16 @@ def test_search_ranks_by_error_context(index, capsys):
     ('"sock docker"', set()),  # both words are there, the phrase is not
     ('"sock docker" OR shopping', {13}),
     ("sock docker", {10}),
+    ("(shopping OR docker) AND sock", {10}),
+    ('(shopping OR "docker sock") AND (add OR nothing)', {13}),
+    ("NEAR(docker sock, 1)", {10}),
+    ("NEAR(cli sock, 1)", set()),
+    ("shopp*", {13}),
+    ("devcontainer-js*", {12}),
+    ("sock()", {10}),  # not a group: FTS5 would refuse it
+    ("(sock", {10}),
 ])
-def test_a_quoted_phrase_is_searched_as_a_phrase(index, tmp_path, capsys, term, ids):
+def test_a_term_is_searched_as_the_fts5_query_it_is(index, tmp_path, capsys, term, ids):
     s.main(["--term", term, "--dest", str(index)])
     found = {int(l.split(" | ")[0]) for l in capsys.readouterr().out.splitlines() if l[0].isdigit()}
     ex.main(["--term", term, "--dest", str(index), "--work", str(tmp_path / "w")])
