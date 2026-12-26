@@ -75,7 +75,7 @@ trigger it lacked; then name the thread in the comment. Put a valid comment that
 
 ```bash
 dual-review finish <run>                 # a pending draft on someone else's PR; nothing on the user's own
-dual-review finish <run> --post [ID…]    # after no-post, when the user picks what to post: all of it, or these
+dual-review finish <run> --post [ID…]    # only when the user asks, after no-post or their own review: all of it, or these
 ```
 
 It refuses decisions that do not fit how a finding ended, checks each line, and says why when it posts nothing. It replaces an unsent
