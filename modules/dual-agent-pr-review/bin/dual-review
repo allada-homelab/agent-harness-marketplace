@@ -1,2 +1,13 @@
-#!/bin/sh
-exec python3 -B "$(dirname "$(readlink -f "$0")")/../skills/dual-agent-pr-review/scripts/review.py" "$@"
+#!/usr/bin/env python3
+# Must parse on any Python 3: an old one, as on every new Mac, gets a sentence, not a stack trace.
+import os
+import sys
+
+if sys.version_info < (3, 11):
+    sys.exit("dual-review needs Python 3.11 or newer, and `python3` here is %d.%d: get one from "
+             "https://www.python.org/downloads, then start Claude Code from a new terminal window" % sys.version_info[:2])
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "../skills/dual-agent-pr-review/scripts"))
+import review  # noqa: E402
+
+review.main()

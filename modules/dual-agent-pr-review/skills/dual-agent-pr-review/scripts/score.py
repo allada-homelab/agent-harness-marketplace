@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from functools import cached_property
 
 import review
+import reviewers
 
 NEAR = 5  # lines between two comments that are taken to be about the same code
 ANSWERS = ("fixed", "agreed", "declined", "unclear", "no answer")
@@ -43,11 +44,10 @@ class Review:
 
     def __init__(self, folder):
         self.dir, self.pr = folder, json.loads((folder / "pr.json").read_text())
-        config = dict(line.split("=", 1) for line in (folder / "config.env").read_text().splitlines() if "=" in line)
-        peer = config.get("PEER", "codex")
-        self.findings = {side: self.read(f"round1/{side}.json").get("findings", []) for side in ("claude", peer)}
-        self.models = {"claude": self.model("claude", config["CLAUDE_MODEL"]), peer: self.model(peer, config.get("PEER_MODEL") or config.get("CODEX_MODEL"))}
-        self.efforts = {"claude": config["CLAUDE_EFFORT"], peer: config.get("PEER_EFFORT") or config.get("CODEX_EFFORT")}
+        chosen = reviewers.of(folder)
+        self.sides = {one["name"]: reviewers.read_by(folder, chosen, one) for one in chosen["sides"]}
+        self.findings = {side: self.read(f"round1/{side}.json").get("findings", []) for side in self.sides}
+        self.models = {side: self.model(side, one["model"]) for side, one in self.sides.items()}
         text = "".join((folder / name).read_text() for name in ("posted.json", "final.md") if (folder / name).exists())
         self.posted = set(map(int, re.findall(r"pullrequestreview-(\d+)", text)))
 
@@ -156,7 +156,7 @@ def score(days):
     for comment, run in posted:
         severity, category = label(comment)
         sides = run.finders(comment)
-        found_by = "both reviewers" if len(sides) > 1 else f"{'Claude' if sides == ['claude'] else 'the peer'} only" if sides else "not known"
+        found_by = "both reviewers" if len(sides) > 1 else f"{sides[0]} only" if sides else "not known"
         rows = [*seen(run)[:2], ("rated", severity), ("found by", found_by), ("category", category), *(("model", run.models[side]) for side in sides)]
         for row in rows:
             table[row][outcome(comment)] += 1

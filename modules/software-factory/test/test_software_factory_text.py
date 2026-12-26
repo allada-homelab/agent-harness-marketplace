@@ -16,7 +16,7 @@ each_text = pytest.mark.parametrize("name", TEXTS)
 VERBS = set("alone board check done evidence items land list live needs nudge packet pause reads report reviews set settings"
             " sidebar start tell watch words workers yes".split())
 # What a text may be about: invented names, and what is written the same way everywhere.
-ITEMS = r"(?:EX|CC|CX|OLD)-\d+"  # CC-1, CX-2 and OLD-1 number the findings of a dual review
+ITEMS = r"(?:EX|OLD)-\d+"  # OLD-1 numbers the findings of a dual review
 REPOS = r"(?:octocat|example)/[\w.-]+"
 PULLS = r"(?:octocat/)?(?:hello|notes|blog)#\d+"
 FOLDERS = r"~/\.(?:config|local/state)/software-factory/"

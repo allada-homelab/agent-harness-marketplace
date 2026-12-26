@@ -161,14 +161,16 @@ def finding(name, **more):
 
 @pytest.fixture
 def reviewed(world):
-    """reviewed("20261224-100000", diff): a finished review of hello#7 that read `sha`. More files by name."""
+    """reviewed("20261224-100000", diff): a finished review of hello#7 that read `sha`. What `opus` and `codex` found, and
+    more files, by name."""
     def write(start, diff="", sha="old", repo="hello", finished=True, root=world.tmp / "runs", **files):
         folder = root / f"{repo}-pr7-{start}"
         (folder / "round1").mkdir(parents=True)
         about = {"url": f"https://github.com/octocat/{repo}/pull/7", "headRefOid": sha}
         (folder / "pr.json").write_text(json.dumps(about))
         (folder / "diff.patch").write_text(diff)
-        for side in ("claude", "codex", "agy", "sonnet"):
+        (folder / "reviewers.json").write_text(json.dumps({"sides": [{"name": "opus"}, {"name": "codex"}]}))
+        for side in ("opus", "codex"):
             if side in files:
                 (folder / "round1" / f"{side}.json").write_text(json.dumps({"findings": files[side]}))
         for name in ("decisions", "pairs"):
@@ -188,8 +190,7 @@ def test_the_newest_finished_review_is_the_one_that_counts(tools, pr, world, rev
     reviewed("20261224-130000.old", sha="four")   # put aside by hand
     # A rebase moved it, and GitHub writes longer hashes.
     world.answers(patch("a.py", "+x = 1", at=90, base="33333334444", now="55555556666"), "pr diff")
-    assert tools.review_of(pr()) == {"folder": first, "sha": "one", "finished": True, "peer": "", "open": [],
-                                     "changed": []}
+    assert tools.review_of(pr()) == {"folder": first, "sha": "one", "finished": True, "open": [], "changed": []}
     assert [(run["sha"], run["finished"]) for run in tools.runs(pr())] == [("one", True), ("two", False)]
     assert tools.runs(pr())[0]["folder"] == first
 
@@ -253,23 +254,23 @@ def test_any_other_failure_of_github_is_said(tools, load, pr, world, reviewed):
 
 def test_open_is_what_its_judge_left_to_act_on(tools, pr, reviewed):
     head = pr()["headRefOid"]
-    ended = {"CC-1": "blocking", "CX-1": "unresolved", "CC-2": "needs-check", "CC-3": "non-blocking", "CC-4": "nit",
-             "CX-2": "rejected", "OLD-1": "blocking", "OLD-2": "author-deferred"}
+    ended = {"A-1": "blocking", "B-1": "unresolved", "A-2": "needs-check", "A-3": "non-blocking", "A-4": "nit",
+             "B-2": "rejected", "OLD-1": "blocking", "OLD-2": "author-deferred"}
     decided = {**{name: {"as": how, "why": "seen"} for name, how in ended.items()}, "notes": ["blocking"], "head": "a7"}
-    reviewed("20261224-100000", sha=head, claude=[finding(f"CC-{n}") for n in range(1, 5)],
-             codex=[finding("CX-1"), finding("CX-2")], decisions=decided,
+    reviewed("20261224-100000", sha=head, opus=[finding(f"A-{n}") for n in range(1, 5)],
+             codex=[finding("B-1"), finding("B-2")], decisions=decided,
              pairs={"same": [], "carried": [finding("OLD-1"), finding("OLD-2")]})
     its = tools.review_of(pr())
-    left = ("CC-1", "CX-1", "CC-2", "CC-3", "OLD-1")
+    left = ("A-1", "B-1", "A-2", "A-3", "OLD-1")
     assert [f["title"] for f in its["open"]] == [f"title of {name}" for name in left]
     assert its["changed"] == []
-    reviewed("20261224-110000", sha=head, claude=[finding("CC-1")], decisions={"CC-1": {"as": "dropped-by-judge"}})
+    reviewed("20261224-110000", sha=head, opus=[finding("A-1")], decisions={"A-1": {"as": "dropped-by-judge"}})
     assert tools.review_of(pr())["open"] == []
 
 
 def test_when_nothing_says_what_became_of_the_findings_all_are_open(tools, pr, reviewed):
-    reviewed("20261224-100000", sha=pr()["headRefOid"], claude=[finding("CC-1")], sonnet=[finding("SN-1")])
-    assert [f["id"] for f in tools.review_of(pr())["open"]] == ["CC-1", "SN-1"]
+    reviewed("20261224-100000", sha=pr()["headRefOid"], opus=[finding("A-1")], codex=[finding("B-1")])
+    assert [f["id"] for f in tools.review_of(pr())["open"]] == ["A-1", "B-1"]
 
 
 @pytest.mark.parametrize("name, said, missing", [
@@ -285,36 +286,58 @@ def test_whether_a_review_can_run_here(tools, tmp_path, monkeypatch, name, said,
     assert tools.no_reviewer() == (tools.NO_REVIEWER if missing else "")
 
 
-def test_a_run_names_its_second_reviewer(tools, pr, reviewed):
-    reviewed("20261224-100000")
-    (reviewed("20261224-110000") / "config.env").write_text("PEER_MODEL=x\nPEER=sonnet\nPEER_WHY=y\n")
-    assert [run["peer"] for run in tools.runs(pr())] == ["", "sonnet"]
+def test_who_read_a_pr_are_those_that_answered_and_who_took_over(tools, reviewed):
+    folder = reviewed("20261224-100000", opus=[])
+    assert tools.readers(folder) == ["opus"]
+    (folder / "round1/codex.json").write_text('{"findings": []}')
+    (folder / "round1/codex.status").write_text("ok (low evidence)")
+    assert tools.readers(folder) == ["opus", "codex"]
+    (folder / "round1/codex.status").write_text("ok — by sonnet-2, sonnet/high: codex is out of quota")
+    assert tools.readers(folder) == ["opus", "sonnet-2"]
+    (folder / "round1/codex.status").write_text("ok — peer: claude-sonnet-5-6/high (fallback: codex out of credits)")   # before 0.13
+    assert tools.readers(folder) == ["opus", "sonnet"]
+
+
+def test_a_run_from_before_the_list_of_reviewers_is_read_too(tools, pr, reviewed):
+    folder = reviewed("20261224-100000", sha=pr()["headRefOid"])
+    (folder / "reviewers.json").unlink()
+    (folder / "round1/claude.json").write_text(json.dumps({"findings": [finding("CC-1")]}))
+    (folder / "round1/sonnet.json").write_text(json.dumps({"findings": [finding("SN-1")]}))
+    assert [f["id"] for f in tools.review_of(pr())["open"]] == ["CC-1", "SN-1"]
+    assert tools.readers(folder) == ["claude", "sonnet"]
 
 
 def test_the_runs_are_where_the_review_keeps_them(tools, pr, world, reviewed, monkeypatch):
-    """The environment, then its own settings file, then its usual place."""
-    own = world.tmp / ".claude/dual-review"
-    reviewed("20261224-100000", sha="env")
-    reviewed("20261224-100000", sha="setting", root=world.tmp / "else")
-    reviewed("20261224-100000", sha="usual", root=own / "runs")
+    """The environment, then its settings, this account's first, then those from before 0.13, then its usual place."""
+    own, new = world.tmp / ".claude/dual-review", world.tmp / ".config/dual-review"
+    new.mkdir(parents=True)
+    for sha, root in (("env", world.tmp / "runs"), ("account", world.tmp / "account"), ("user", world.tmp / "user"),
+                      ("old", world.tmp / "else"), ("usual", own / "runs")):
+        reviewed("20261224-100000", sha=sha, root=root)
 
     def at():
         return [run["sha"] for run in tools.runs(pr())]
 
     (own / "settings.json").write_text(json.dumps({"runs": "~/else"}))
+    (new / "account.toml").write_text('runs = "~/account"')
+    (new / "user.toml").write_text('runs = "~/user"')
     assert at() == ["env"]
     monkeypatch.delenv("DUAL_REVIEW_RUNS")
-    assert at() == ["setting"]
-    (own / "settings.json").write_text("{}")
-    assert at() == ["usual"]
+    assert at() == ["account"]
+    (new / "account.toml").write_text("version = 1")
+    assert at() == ["user"]
+    (new / "user.toml").unlink()
+    assert at() == ["usual"]   # the new files end the old one
+    (new / "account.toml").unlink()
+    assert at() == ["old"]
     (own / "settings.json").unlink()
     assert at() == ["usual"]
 
 
 def test_a_file_of_the_review_that_cannot_be_read_is_named(tools, load, pr, reviewed):
     folder = reviewed("20261224-100000", sha=pr()["headRefOid"])
-    (folder / "round1" / "claude.json").write_text('{"findings": [')
-    with pytest.raises(load("ship").Fail, match="claude.json can't be read"):
+    (folder / "round1" / "opus.json").write_text('{"findings": [')
+    with pytest.raises(load("ship").Fail, match="opus.json can't be read"):
         tools.review_of(pr())
 
 

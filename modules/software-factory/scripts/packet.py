@@ -187,7 +187,7 @@ def settled(run, head):
 
 
 def label(finding):
-    """`CC-1 (blocking) a.py:3 <title>`, or its id alone when no reviewer's file has it."""
+    """`A-1 (blocking) a.py:3 <title>`, or its id alone when no reviewer's file has it."""
     if "title" not in finding:
         return finding["id"]
     return f"{finding['id']} ({finding['severity']}) {finding['file']}:{finding['line']} {finding['title']}"
@@ -217,7 +217,8 @@ def review(pr, its, head):
     # Without the commits of the base, but with its merges: one can undo code that was reviewed.
     later = git("log", "--format=%H %s", f"{read}..{head}", f"^origin/{pr['baseRefName']}").splitlines()
     unseen = [f"{commit[:12]}{commit[40:]}" for commit in later if not any(commit.startswith(sha) for _, sha in fixed)]
-    proof = (f"{folder} (read {read[:12]}, second reviewer: {run['peer'] or 'not recorded'}): "
+    who = tools.readers(folder)
+    proof = (f"{folder} (read {read[:12]} by {' and '.join(who)}{', ONE reviewer only' if len(who) == 1 else ''}): "
              f"{len(fixed)} fixed, {len(declined)} declined")
     return proof, declined, [f"{what} → {sha}" for what, sha in fixed], unseen
 

@@ -12,13 +12,15 @@ from test_dual_review_command import MODULE, URL, blocking, finding, saved, verd
 sys.dont_write_bytecode = True  # another test reads every file of the skill as text
 sys.path.insert(0, str(MODULE / "skills/dual-agent-pr-review/scripts"))
 import areas  # noqa: E402
+import test_reviewers  # noqa: E402
 
 # A reviewer that answers each part of round 1 on its own and leaves the record that Claude Code keeps of its calls.
 CLAUDE = r'''#!/usr/bin/env python3
 import json, os, re, sys, uuid
 from pathlib import Path
+if sys.argv[1:] == ["auth", "status"]: sys.exit(print('{"loggedIn": true}'))
 prompt, model = sys.argv[2], sys.argv[sys.argv.index("--model") + 1]
-side, area = "peer" if "sonnet" in model else "claude", re.search(r"You read area (\d)", prompt)
+side, area = "sonnet" if "sonnet" in model else "opus", re.search(r"You read area (\d)", prompt)
 part = area[1] if area else "borders" if "You read only the borders" in prompt else "all"
 answers = Path(os.environ["ANSWERS"])
 path = answers / f"{part}-{side}.json"
@@ -40,7 +42,7 @@ print(json.dumps({"num_turns": 9, "session_id": session, "structured_output": an
 def big(world):  # noqa: F811
     """A PR with 700 new lines in each of a/1.py, a/2.py, b/1.py and b/2.py, and a lock file."""
     (world.root / "bin/claude").write_text(CLAUDE)
-    world.write("answers/opened.json", {"claude": ["a/1.py", "a/2.py", "b/1.py"], "peer": ["app.txt"], "shown": ["b/2.py"]})
+    world.write("answers/opened.json", {"opus": ["a/1.py", "a/2.py", "b/1.py"], "sonnet": ["app.txt"], "shown": ["b/2.py"]})
     world.write("gh/comments.json", {"data": {"repository": {"pullRequest": {k: {"nodes": []} for k in ("reviewThreads", "reviews", "comments")}}}})
     origin = world.root / "origin"
     for name in ("a/1.py", "a/2.py", "b/1.py", "b/2.py", "uv.lock"):
@@ -71,29 +73,29 @@ def parts(world):  # noqa: F811
 
 # ── too big ──
 def test_a_big_pr_is_read_in_areas_and_at_their_borders(big):
-    big.write("answers/1-claude.json", {"summary": "first", "findings": [finding("CC-1", file="a/1.py")]})
-    big.write("answers/2-claude.json", {"summary": "second", "findings": [finding("CC-1", file="b/1.py")]})
-    big.write("answers/borders-peer.json", {"summary": "between", "findings": [finding("SN-1", file="b/2.py")]})
+    big.write("answers/1-opus.json", {"summary": "first", "findings": [finding("A-1", file="a/1.py")]})
+    big.write("answers/2-opus.json", {"summary": "second", "findings": [finding("A-1", file="b/1.py")]})
+    big.write("answers/borders-sonnet.json", {"summary": "between", "findings": [finding("B-1", file="b/2.py")]})
     out = big.call("start", URL)
-    assert "2802 changed lines are too many for one reading: a pair of reviewers for each of 2 areas and one for the borders between them, 6 reviewers in all" in out
+    assert "2802 changed lines are too many for one reading: opus and sonnet for each of 2 areas and for the borders between them, 6 reviewers in all" in out
     assert json.loads((big.run / "areas.json").read_text()) == {"round1-1": ["a/1.py", "a/2.py", "app.txt"], "round1-2": ["b/1.py", "b/2.py"], "round1-borders": []}
-    first, borders = (big.run / "round1-1/claude.prompt.md").read_text(), (big.run / "round1-borders/sonnet.prompt.md").read_text()
+    first, borders = (big.run / "round1-1/opus.prompt.md").read_text(), (big.run / "round1-borders/sonnet.prompt.md").read_text()
     assert f"`{big.run}/round1-1/diff.patch`" in first and "- `a/2.py`\n- `app.txt`\n\n## Your materials" in first and "b/1.py" not in first.split("You read area 1")[1].split("## Your materials")[0]
     assert "Area 1:\n- `a/1.py`" in borders and "Area 2:\n- `b/1.py`" in borders and "{" not in borders.split("## Your materials")[0]
     assert re.findall(r"^diff --git a/(\S+)", (big.run / "round1-2/diff.patch").read_text(), re.M) == ["b/1.py", "b/2.py"]
-    merged = json.loads((big.run / "round1/claude.json").read_text())
-    assert [(f["id"], f["file"]) for f in merged["findings"]] == [("CC-1", "a/1.py"), ("CC-2", "b/1.py")] and "round1-2: second" in merged["summary"]
-    assert "claim CC-1" in out and "SN-1 · b/2.py:1" in out and "which findings are the same?" in out
+    merged = json.loads((big.run / "round1/opus.json").read_text())
+    assert [(f["id"], f["file"]) for f in merged["findings"]] == [("A-1", "a/1.py"), ("A-2", "b/1.py")] and "round1-2: second" in merged["summary"]
+    assert "claim A-1" in out and "B-1 · b/2.py:1" in out and "which findings are the same?" in out
 
 
 REACH = "Read in 2 areas, with one more pass over the borders between them."
 
 
 def test_what_nobody_opened_is_said_everywhere(big):
-    big.write("answers/opened.json", {"claude": ["a/1.py", "old/app.txt"], "peer": ["b/1.py"], "shown": ["b/2.py"]})
+    big.write("answers/opened.json", {"opus": ["a/1.py", "old/app.txt"], "sonnet": ["b/1.py"], "shown": ["b/2.py"]})
     out = big.call("start", URL)
     said = REACH + " Nobody opened 2 of its 5 files: `a/2.py`, `app.txt`. Left out, as generated or without changed lines: 1 files, `uv.lock`."
-    assert said in out and "Neither reviewer found anything" in out
+    assert said in out and "No reviewer found anything" in out
     (big.run / "decisions.json").write_text(json.dumps({"body": ["Checked the names."]}))
     out = big.call("finish", big.run)
     assert said in big.ledger and f"\n\n{said}\n\n> This review was drafted" in big.posted["body"]
@@ -109,27 +111,27 @@ def test_all_opened_can_be_approved(big):
 
 
 def test_a_reviewer_without_a_record_is_not_taken_for_one_that_read_all(big):
-    big.write("answers/opened.json", {"claude": ["a/1.py", "a/2.py", "app.txt", "b/1.py"]})
+    big.write("answers/opened.json", {"opus": ["a/1.py", "a/2.py", "app.txt", "b/1.py"]})
     out = big.call("start", URL)
     assert "Nobody opened 1 of its 5 files, as far as the records of 3 of the 6 reviewers show: `b/2.py`." in out
 
 
 def test_a_part_that_failed_is_run_again_alone(big):
-    (big.root / "answers/fail-2-peer").touch()
+    (big.root / "answers/fail-2-sonnet").touch()
     assert "A reviewer has no result" in big.call("start", URL, rc=1)
     assert not (big.run / "round1/sonnet.json").exists()
-    before = {part: (big.run / part / "claude.raw.json").read_text() for part in parts(big)}
-    (big.root / "answers/fail-2-peer").unlink()
+    before = {part: (big.run / part / "opus.raw.json").read_text() for part in parts(big)}
+    (big.root / "answers/fail-2-sonnet").unlink()
     assert "Your step" in big.call("next", big.run)
-    assert before == {part: (big.run / part / "claude.raw.json").read_text() for part in parts(big)}
+    assert before == {part: (big.run / part / "opus.raw.json").read_text() for part in parts(big)}
 
 
 def test_a_part_with_one_reader_is_named(big):
     for part in ("2", "borders"):
-        (big.root / f"answers/fail-{part}-peer").touch()
-    big.write("answers/1-peer.json", {"summary": "s", "findings": [finding("SN-1", file="a/1.py", severity="non-blocking", action="follow-up")]})
+        (big.root / f"answers/fail-{part}-sonnet").touch()
+    big.write("answers/1-sonnet.json", {"summary": "s", "findings": [finding("B-1", file="a/1.py", severity="non-blocking", action="follow-up")]})
     big.call("start", URL, rc=1)
-    out = big.call("next", big.run, "--single-reviewer")
+    out = big.call("next", big.run, "--without", "sonnet")
     assert REACH + " Only one reviewer read area 2 (2 files), the borders." in out
     assert [f["file"] for f in json.loads((big.run / "round1/sonnet.json").read_text())["findings"]] == ["a/1.py"]
 
@@ -155,25 +157,26 @@ record.write_text("\n".join(json.dumps({"payload": payload}) for payload in (
 
 @pytest.mark.parametrize("record", [True, False])
 def test_codex_opened_what_it_was_given_not_what_a_command_printed(big, record):
-    big.env["DUAL_REVIEW_PEER"], big.env["CODEX_BIN"] = "codex", str(big.root / "bin/codex")
+    big.settings("[reviewer.codex]\nmin_lines = 0")
+    big.env["CODEX_BIN"] = str(big.root / "bin/codex")
     big.env.update({} if record else {"NO_RECORD": "1"})
     (big.root / "bin/codex").write_text(CODEX)
     (big.root / "bin/codex").chmod(0o755)
-    big.write("answers/opened.json", {"claude": ["a/1.py"], "peer": ["b/1.py"]})
+    big.write("answers/opened.json", {"opus": ["a/1.py"], "sonnet": ["b/1.py"]})
     out = big.call("start", URL)
-    assert "ok — peer: sonnet/high (fallback: codex out of credits)" in (big.run / "round1/codex.status").read_text()
+    assert "ok — by sonnet, sonnet/high: codex is out of quota" in (big.run / "round1/codex.status").read_text()
     assert ("Nobody opened 1 of its 5 files: `b/2.py`." if record
             else "Nobody opened 3 of its 5 files, as far as the records of 5 of the 6 reviewers show: `a/2.py`, `app.txt`, `b/2.py`.") in out
 
 
 @pytest.mark.parametrize("lines, asked", [(300, 1), (1500, 1), (1501, 3), (4000, 4), (90000, 5)])
-def test_how_many_pairs_a_pr_gets(lines, asked):
-    assert areas.pairs(lines) == asked
+def test_how_often_each_reviewer_is_started(lines, asked):
+    assert areas.parts_for(lines) == asked
 
 
-@pytest.mark.parametrize("lock_lines, why, rc", [(0, "the Codex limit has no room: 5 hours 85% used", 0), (2000, "first review of 2802 changed lines", 1)])
+@pytest.mark.parametrize("lock_lines, why, rc", [(0, "not used: codex: the Codex limit has no room: 5 hours 85% used", 0), (2000, "opus and codex for each of 2 areas", 1)])
 def test_codex_needs_room_for_every_part(big, lock_lines, why, rc):
-    big.env.pop("DUAL_REVIEW_PEER")
+    big.settings("")
     big.env["CODEX_BIN"] = str(big.root / "bin/codex")
     (big.root / "bin/codex").write_text(r'''#!/usr/bin/env bash
 [[ "$1" == app-server ]] || exit 0
@@ -278,7 +281,7 @@ def test_a_diff_that_does_not_fit_the_list_of_files_is_not_split(big):
     (run / "changed_files.txt").write_text("a/1.py\na/2.py\napp.txt\nb/1.py\nb/2.py\n")
 
     class Same:
-        dir, worktree, sides, peer = run, "/wt/none", ["claude", "sonnet"], "sonnet"
+        dir, worktree, sides = run, "/wt/none", ["opus", "sonnet"]
         status = staticmethod(lambda name, side: "")
     areas.plan(Same)
     assert not (run / "areas.json").exists()
@@ -355,7 +358,7 @@ def stacked(world):  # noqa: F811
 
 def test_reviewers_look_whether_a_pr_above_repairs_it(stacked):
     out = stacked.call("start", URL)
-    prompt = (stacked.run / "round1/claude.prompt.md").read_text()
+    prompt = (stacked.run / "round1/opus.prompt.md").read_text()
     # Not the fork's #11, nor #7 itself and #12, which stand on main like nearly every PR.
     assert re.findall(r"^> - #(\d+) at `(\w+)`", prompt, re.M) == [("8", stacked.heads[8]), ("13", stacked.heads[8]), ("9", stacked.heads[9])]
     assert "end its `claim` with: Fixed in #<number>, above." in prompt
@@ -365,7 +368,7 @@ def test_reviewers_look_whether_a_pr_above_repairs_it(stacked):
 
 def test_a_pr_on_the_top_has_nothing_above(stacked):
     stacked.call("start", URL.replace("/7", "/9"))
-    assert "are stacked on this one" not in (stacked.run / "round1/claude.prompt.md").read_text()
+    assert "are stacked on this one" not in (stacked.run / "round1/opus.prompt.md").read_text()
 
 
 def test_a_stack_is_reviewed_from_the_bottom_up(stacked):
@@ -407,7 +410,7 @@ def linked(world):  # noqa: F811
 def test_a_linked_pr_is_read_at_its_own_commit(linked):
     out = linked.call("start", URL)
     folder = Path(f"{linked.checkout(linked.run)}-linked/till-3")
-    prompt = (linked.run / "round1/claude.prompt.md").read_text()
+    prompt = (linked.run / "round1/opus.prompt.md").read_text()
     assert f"- `{folder}`: acme/till#3 at {linked.till}, open: the guard" in prompt and prompt.count("acme/till#3 at") == 1
     assert "No other repository is available" not in prompt and "NOT at a revision matched" not in prompt
     assert (folder / "guard.txt").read_text() == "the guard\n"
@@ -420,12 +423,12 @@ def test_a_linked_pr_is_read_at_its_own_commit(linked):
 
 
 def test_a_linked_pr_that_was_tidied_away_is_left_out_and_named(linked):
-    linked.found([finding("CC-1")])
+    linked.found([finding("A-1")])
     linked.call("start", URL, rc=1)  # nobody answers round 2 yet
     folder = Path(f"{linked.checkout(linked.run)}-linked/till-3")
     shutil.rmtree(linked.checkout(linked.run))
     shutil.rmtree(folder.parent)
-    linked.argue(2, "peer", verdict("CC-1", "CONFIRM", "blocking"))
+    linked.argue(2, "sonnet", verdict("A-1", "CONFIRM", "blocking"))
     claude = linked.root / "bin/claude"
     claude.write_text(claude.read_text().replace("prompt, model", "print(sys.argv, file=sys.stderr)\nprompt, model", 1))
     out = linked.call("next", linked.run)
@@ -444,15 +447,32 @@ def test_a_stranger_cannot_have_another_repository_read(linked):
     linked.pull(isCrossRepository=True)
     out = linked.call("start", URL)
     assert "none for a PR from a fork: acme/till#3 acme/till#4" in out
-    assert "acme/till#3 at" not in (linked.run / "round1/claude.prompt.md").read_text() and not Path(f"{linked.checkout(linked.run)}-linked").exists()
+    assert "acme/till#3 at" not in (linked.run / "round1/opus.prompt.md").read_text() and not Path(f"{linked.checkout(linked.run)}-linked").exists()
 
 
 def test_a_named_checkout_stands_beside_a_linked_pr(linked):
     linked.call("start", URL, "--context-repo", str(linked.root / "work"))
-    prompt = (linked.run / "round1/claude.prompt.md").read_text()
+    prompt = (linked.run / "round1/opus.prompt.md").read_text()
     assert "acme/till#3 at" in prompt and "They are NOT at a revision matched to this PR" in prompt
 
 
 def test_the_note_stands_where_the_brief_has_its_materials():
     brief = (Path(areas.__file__).parents[1] / "references/review-brief.md").read_text()
     assert brief.count("## Your materials") == 1
+
+
+def test_the_reserve_cannot_give_up_what_the_side_itself_found_in_an_area(big):
+    """Opus reads area 1 and runs out, so the reserve reads the rest and answers for it later."""
+    big.settings('order = ["opus", "codex", "sonnet"]\n[reviewer.codex]\nmin_lines = 0\nfirst_review_only = false')
+    codex = big.root / "bin/codex"
+    codex.write_text(test_reviewers.CODEX)
+    codex.chmod(0o755)
+    big.env["CODEX_BIN"] = str(codex)
+    claude, empty = big.root / "bin/claude", json.dumps({"is_error": True, "num_turns": 1, "result": "You've hit your limit"})
+    claude.write_text(claude.read_text().replace("answers = Path(", f"if side == 'opus' and part != '1': sys.exit(print({empty!r}) or 1)\n"
+                                                 "if 'Round 3' in prompt: part = 'round3'\nanswers = Path(", 1))
+    big.write("answers/1-opus.json", {"summary": "s", "findings": [finding("A-1", file="a/1.py")]})
+    big.write("answers/codex-round2.json", {"verdicts": [verdict("A-1", "REJECT", "none")], "withdrawn": [], "notes": ""})
+    big.write("answers/round3-sonnet.json", {"verdicts": [], "withdrawn": ["A-1"], "notes": ""})
+    out = big.call("start", URL)
+    assert "### A-1 · blocking, disputed" in out and "The reserve gave this up in the place of opus" in out

@@ -34,7 +34,7 @@
         "properties": {
           "id": {
             "type": "string",
-            "description": "Sequential id using the prefix you were given, e.g. CC-1, CC-2."
+            "description": "Sequential id using the prefix you were given, e.g. A-1, A-2."
           },
           "title": {
             "type": "string",

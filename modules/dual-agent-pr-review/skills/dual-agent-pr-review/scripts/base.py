@@ -10,6 +10,11 @@ import settings
 
 SETTINGS = settings.load()
 RUNS = Path(SETTINGS["runs"])
+SCRIPT = str(Path(__file__).with_name("dual_review.sh"))
+
+
+def script(*args, **kwargs):
+    return subprocess.run(["bash", SCRIPT, *map(str, args)], check=False, text=True, **kwargs)
 
 
 def stop(message):

@@ -24,34 +24,34 @@ dual-review start <url-or-number> [--task "<the user's instruction, verbatim>"] 
 
 | Flag | Default |
 |---|---|
-| `--claude-model`, `--claude-effort` | the user's settings: `dual-review settings` prints them |
-| `--peer codex\|sonnet\|agy` | the `peer` setting, else picked (`SKILL.md`) |
-| `--peer-model`, `--peer-effort` (need `--peer`; agy has no effort) | the user's settings |
+| `--reviewers <name>[:<model>/<effort>],…`: whom the user named (`SKILL.md`) | the user's list: `dual-review check` prints it, with who can work here now |
 | `--context-repo <path>`, repeatable | none |
 | `--timeout <seconds>`, per reviewer and round | `2400` |
 | `--stack`: the PRs that this one is stacked on too, lowest first, one a call | |
 | `--force`: review a finished commit again · `--since <run>`: name the earlier run | |
 
-Tell the user who the second reviewer is and why, whether the PR is stacked, and every WARNING it prints. On a stacked PR,
+Tell the user who reviews, who does not and why, whether the PR is stacked, and every WARNING it prints. "No settings yet" is worth a line too: they can
+put their own reviewers in order (README). On a stacked PR,
 or with commits of other PRs in the diff, a finding in the parent's code is out of scope.
 
 - **Stack:** with `--stack`, `finish` prints the call for the next PR; run it, up to the top. Every PR has its own diff, so a finding goes to the PR
   that brought it in. The reviewers also see the open PRs above. When a claim ends with "Fixed in #N, above", check that with
   `git show <commit>:<path>` and say it in the comment.
-- **Big PR:** above 1,500 changed lines that a person wrote, up to four pairs of reviewers share the PR by area and one more pair reads only the borders
-  between them. Tell the user how many reviewers run: each pair costs about what a normal review does.
+- **Big PR:** above 1,500 changed lines that a person wrote, the reviewers share the PR by area, up to four, and each reads the borders
+  between them once more. Tell the user how many run in all: each area costs about what a normal review does.
 - **Other repositories:** up to three PRs of the same owner that the PR's text names are checked out at their own commits, and the reviewers read them
   there. A PR from a fork gets none, since a stranger wrote its text.
 
 ## 2. Pair
 
-Only when both sides found something, or on a re-review. Two findings are the same when one edit would fix both, whatever the
+Only when two reviewers found something, or on a re-review. Two findings are the same when one edit would fix both, whatever the
 wording, the line or the rating. Write `pairs.json`, run `dual-review next <run>`, and tell the user in one line each what was found.
 
 The command then argues only what someone would fix before the merge: a finding rated blocking, or one whose `action` is
 `fix-before-merge`. Round 2 asks the side that did not report it, or that rated it lower. Round 3 goes back to the owner of a
-blocker the other side did not hold, and of a minor finding the other side called blocking. Sonnet standing in for Codex
-cannot give up what Codex raised. The PR's existing comments are judged beside round 2.
+blocker the other side did not hold, and of a minor finding the other side called blocking. A reserve in somebody's
+place cannot give up what that one raised. The PR's existing comments are judged beside round 2. With one reviewer there is nothing to argue: its
+findings go straight to you.
 
 ## 3. Decide
 
@@ -60,7 +60,8 @@ flag, a version or a config value, run the command or read the file that settles
 Write one entry per finding in `decisions.json`; the command prints the words each one may get:
 
 - **blocking**: something a user or a caller will hit does not work, or an authorization gap nobody cited a guard for.
-- **unresolved**: the reviewers did not settle a blocker, or both called it minor and you find it blocking. Give both positions in the comment.
+- **unresolved**: the reviewers did not settle a blocker, or both called it minor and you find it blocking. Give both positions in the comment. With one
+  reviewer: a blocker that the code neither proves nor refutes for you.
 - **needs-check**: it rests on a claim about external behaviour that is tagged `INFERRED`, or not tagged `CONFIRMED (<cite>)`. Say what
   would confirm it. If you read the source and cite it, it may block. When only a part is unproven, judge by the proven part and name the rest.
 - **non-blocking**: real, with a trigger that exists today (a caller, an input, a stored row). Say when it can wait.
@@ -82,11 +83,11 @@ It refuses decisions that do not fit how a finding ended, checks each line, and 
 draft of the user's that still has this tool's words, and says so. One that they wrote or edited stays: ask them to send or delete it. When the
 user's answer to a no-post review is not clearly all, some ids or nothing, ask. Then report, with the full PR URL:
 
-1. What only came out of the argument: findings one side missed, confident findings that died. Who the second reviewer was; when Sonnet
-   did round 1, or alone confirmed a blocker, that both were Claude models and agree more easily. For a big PR, the line that starts with
+1. What only came out of the argument: findings one side missed, confident findings that died. Who reviewed and who did not; that it was
+   one reviewer, or two models of one family, which agree more easily, when it was, also when the reserve made it so. For a big PR, the line that starts with
    "Read in", with the files nobody opened: what those hold is not reviewed, so do not call the PR clean.
 2. **Blocking**, then **Unresolved** with both positions and your read as yours, then **Non-blocking**: `file:line`, the claim, who hits it and how
-   often, one fix, and who found it (`both`, or one side only: confirmed or not cross-checked).
+   often, one fix, and who found it (`both`, or one only: confirmed or not cross-checked).
 3. One line each: nits, not worth raising, withdrawn, rejected or dropped (say which), existing comments that are still right or are wrong,
    and what you saw yourself, labelled as yours.
 4. On the user's own PR, the fix list `finish` printed; with no-post, the draft it printed. Otherwise, last, the line `finish` ends with: the

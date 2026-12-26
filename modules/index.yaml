@@ -366,14 +366,14 @@ modules:
     summary: Review a GitHub pull request with parallel reviewers and a confidence scorer, and post one
       comment holding only the high-confidence issues.
 - name: dual-agent-pr-review
-  version: 0.12.3
+  version: 0.13.0
   kinds:
   - skills
   - dsh-plugin
   harness:
   - claude
-  description: Review a GitHub PR with Claude Code and a second reviewer (Codex, Claude Sonnet or Antigravity)
-    in parallel, then reconcile their findings into one consensus set.
+  description: Review a GitHub PR with two AI reviewers from your own list in parallel, then reconcile
+    their findings into one consensus set.
   skills:
   - name: dual-agent-pr-review
     path: modules/dual-agent-pr-review/skills/dual-agent-pr-review/SKILL.md
@@ -381,8 +381,8 @@ modules:
     - claude
     tags: []
     command: true
-    summary: Review a GitHub PR with two independent CLI reviewers (Claude Code and Codex, Claude Sonnet
-      or Antigravity) in parallel, then reconcile their findings into one evidence-backed consensus set.
+    summary: Review a GitHub PR with two independent AI reviewers from the user's own list in parallel,
+      then reconcile their findings into one evidence-backed consensus set.
 - name: edit-lint
   version: 0.3.1
   kinds:
@@ -699,7 +699,7 @@ modules:
     command, or a polling loop without a limit) and name the better way to wait.
   skills: []
 - name: software-factory
-  version: 0.6.4
+  version: 0.6.5
   kinds:
   - skills
   - dsh-plugin

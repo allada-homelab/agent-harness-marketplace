@@ -17,8 +17,10 @@ URL = "https://example.test/acme/shop/pull/7"
 CLAUDE = r'''#!/usr/bin/env python3
 import json, os, sys
 from pathlib import Path
+if sys.argv[1:] == ["auth", "status"]:
+    sys.exit(print('{"loggedIn": true}'))
 prompt, model = sys.argv[2], sys.argv[sys.argv.index("--model") + 1]
-side = "peer" if "sonnet" in model else "claude"
+side = "sonnet" if "sonnet" in model else "opus"
 name = "round2" if "## Round 2 of 3" in prompt else "round3" if "## Round 3 of 3" in prompt else "comments" if "PC-1" in prompt else "round1"
 path = Path(os.environ["ANSWERS"]) / f"{name}-{side}.json"
 if not path.exists():
@@ -123,10 +125,11 @@ class World:
             (root / "bin" / name).chmod(0o755)
         self.env = {**os.environ, "PATH": f"{MODULE / 'bin'}:{root / 'bin'}:{os.environ['PATH']}", "HOME": str(root / "home"), "GIT_CONFIG_NOSYSTEM": "1",
                     "ANSWERS": str(root / "answers"), "GH": str(root / "gh"), "DUAL_REVIEW_RUNS": str(root / "runs"),
-                    "DUAL_REVIEW_WORKTREES": str(root / "wt"), "DUAL_REVIEW_PEER": "sonnet"}
-        self.env.pop("XDG_CONFIG_HOME", None)
-        self.env.pop("GIT_CONFIG_GLOBAL", None)  # `git config --global` would write to the file it names
-        self.env.pop("CLAUDE_CONFIG_DIR", None)
+                    "DUAL_REVIEW_WORKTREES": str(root / "wt")}
+        # GIT_CONFIG_GLOBAL: `git config --global` would write to the file it names.
+        for name in ("XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "CLAUDE_CONFIG_DIR", "DUAL_REVIEW_PEER", "DUAL_REVIEW_CONFIG"):
+            self.env.pop(name, None)
+        self.settings('order = ["opus", "sonnet"]')
         self.first_env = dict(self.env)
         self.git("config", "--global", "user.email", "t@example.test")
         self.git("config", "--global", "user.name", "t")
@@ -140,6 +143,11 @@ class World:
         self.write("gh/comments.json", comment())
         self.answer("comments", assessments=[{"comment_id": "PC-1", "verdict": "NOT_A_CLAIM", "severity": "none", "overlaps_finding": "",
                                              "reasoning": "praise", "evidence": ""}], notes="")
+
+    def settings(self, text, file="user.toml", version="version = 1"):
+        folder = self.root / "home/.config/dual-review"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / file).write_text(f"{version}\n{text}\n")
 
     def git(self, *args):
         return subprocess.run(["git", *args], env=self.env, check=True, capture_output=True, text=True).stdout.strip()
@@ -167,13 +175,13 @@ class World:
     def write(self, name, value):
         (self.root / name).write_text(json.dumps(value))
 
-    def answer(self, name, sides=("claude", "peer"), **value):
+    def answer(self, name, sides=("opus", "sonnet"), **value):
         for side in sides:
             self.write(f"answers/{name}-{side}.json", value)
 
-    def found(self, claude=(), peer=()):
-        self.answer("round1", ["claude"], summary="s", findings=list(claude))
-        self.answer("round1", ["peer"], summary="s", findings=list(peer))
+    def found(self, opus=(), sonnet=()):
+        self.answer("round1", ["opus"], summary="s", findings=list(opus))
+        self.answer("round1", ["sonnet"], summary="s", findings=list(sonnet))
 
     def argue(self, number, side, *verdicts, withdrawn=()):
         self.answer(f"round{number}", [side], verdicts=list(verdicts), withdrawn=list(withdrawn), notes="")
@@ -236,10 +244,10 @@ def saved(tmp_path_factory):
     (root / "w").mkdir()
     world = World(root / "w")
     shutil.copytree(world.root, root / "before", symlinks=True)
-    world.found([finding("CC-1")])
-    world.argue(2, "peer", verdict("CC-1", "CONFIRM", "blocking"))
+    world.found([finding("A-1")])
+    world.argue(2, "sonnet", verdict("A-1", "CONFIRM", "blocking"))
     world.call("start", URL)
-    world.decide(**{"CC-1": blocking()})
+    world.decide(**{"A-1": blocking()})
     shutil.copytree(world.root, root / "decided", symlinks=True)
     return world
 
@@ -265,42 +273,42 @@ def decided(saved):
 
 # ── from the PR to the ledger ──
 def test_a_review_stops_only_where_a_judgment_is_needed(world):
-    world.found([finding("CC-1"), finding("CC-2", line=2), finding("CC-3", "non-blocking"), finding("CC-4", line=40)], [finding("SN-1", "non-blocking")])
+    world.found([finding("A-1"), finding("A-2", line=2), finding("A-3", "non-blocking"), finding("A-4", line=40)], [finding("B-1", "non-blocking")])
     out = world.call("start", URL, "--task", "look at the first line")
     assert "the user's own" not in out
-    assert "which findings are the same?" in out and "claim CC-2" in out and "claim SN-1" in out
-    assert "look at the first line" in (world.run / "round1/claude.prompt.md").read_text()
-    assert "peer: sonnet" in out or "second reviewer: sonnet/high — named by the user" in out
+    assert "which findings are the same?" in out and "claim A-2" in out and "claim B-1" in out
+    assert "look at the first line" in (world.run / "round1/opus.prompt.md").read_text()
+    assert "reviewers: opus (opus/medium) and sonnet (sonnet/high), both of one model family, which is weaker evidence than two\n" in out
 
-    world.pairs(["CC-1", "SN-1"])
-    world.argue(2, "peer", verdict("CC-1", "REVISE", "non-blocking", "only on Mondays"), verdict("CC-2", "CONFIRM", "blocking"),
-                verdict("CC-4", "REJECT", "none"))
-    world.argue(3, "claude", verdict("CC-1", "CONFIRM", "blocking", "every day"), withdrawn=["CC-4"])
+    world.pairs(["A-1", "B-1"])
+    world.argue(2, "sonnet", verdict("A-1", "REVISE", "non-blocking", "only on Mondays"), verdict("A-2", "CONFIRM", "blocking"),
+                verdict("A-4", "REJECT", "none"))
+    world.argue(3, "opus", verdict("A-1", "CONFIRM", "blocking", "every day"), withdrawn=["A-4"])
     out = world.call("next", world.run.name)
     asked = (world.run / "round2/sonnet.prompt.md").read_text()
-    assert "- CC-1: the same defect as your SN-1. The other reviewer rated it blocking, you rated yours non-blocking" in asked
-    assert "- CC-2: the other reviewer rated it blocking and would fix it before the merge. You did not report it." in asked
-    assert "CC-3" not in asked, "a minor finding is not argued"
+    assert "- A-1: the same defect as your B-1. The other reviewer rated it blocking, you rated yours non-blocking" in asked
+    assert "- A-2: the other reviewer rated it blocking and would fix it before the merge. You did not report it." in asked
+    assert "A-3" not in asked, "a minor finding is not argued"
     assert "You are **Reviewer B**" in asked and "{{" not in asked
-    assert not (world.run / "round2/claude.prompt.md").exists()
-    answer = (world.run / "round3/claude.prompt.md").read_text()
-    assert "- CC-1: you rated it blocking, the other reviewer non-blocking." in answer and "only on Mondays" in answer
-    assert "CC-2" not in answer.split("### Docket")[1], "a settled one is not argued again"
-    assert "### CC-1 = SN-1 · blocking, disputed" in out and "every day" in out
+    assert not (world.run / "round2/opus.prompt.md").exists()
+    answer = (world.run / "round3/opus.prompt.md").read_text()
+    assert "- A-1: you rated it blocking, the other reviewer non-blocking." in answer and "only on Mondays" in answer
+    assert "A-2" not in answer.split("### Docket")[1], "a settled one is not argued again"
+    assert "### A-1 = B-1 · blocking, disputed" in out and "every day" in out
     assert "You may write: unresolved, needs-check, author-deferred" in out
-    assert "### CC-3 · non-blocking, not cross-checked" in out
-    assert "### CC-4 · none, withdrawn: title CC-4" in out and "claim CC-4" not in out
-    assert (world.run / "venn.md").read_text().startswith("## AGREED\n- CC-1 = SN-1 · app.txt:1 · claude blocking / sonnet non-blocking")
+    assert "### A-3 · non-blocking, not cross-checked" in out
+    assert "### A-4 · none, withdrawn: title A-4" in out and "claim A-4" not in out
+    assert (world.run / "venn.md").read_text().startswith("## AGREED\n- A-1 = B-1 · app.txt:1 · opus blocking / sonnet non-blocking")
 
-    world.decide(**{"SN-1": blocking("unresolved"), "CC-2": blocking(at="app.txt:3", title="better title"), "CC-3": {"as": "nit", "why": "taste"},
+    world.decide(**{"B-1": blocking("unresolved"), "A-2": blocking(at="app.txt:3", title="better title"), "A-3": {"as": "nit", "why": "taste"},
                     "notes": ["OLD-1 is fixed"], "body": ["Read all of it."]})
     out = world.call("finish", world.run)
     ledger = world.ledger.splitlines()
-    assert ledger[0].startswith("second reviewer: sonnet/high")
-    assert "- CC-2 · app.txt:2 · blocking · fix-before-merge · blocking · claude only, confirmed — better title. read app.txt:1" in ledger
-    assert "- CC-1 = SN-1 · app.txt:1 · claude blocking / sonnet non-blocking · fix-before-merge · unresolved · both — title CC-1. read app.txt:1" in ledger
-    assert "- CC-3 · app.txt:1 · non-blocking · fix-later · nit · claude only, not cross-checked — title CC-3. taste" in ledger
-    assert "- CC-4 · app.txt:40 · blocking · fix-before-merge · withdrawn · claude only, withdrawn — title CC-4. nobody holds on to it" in ledger
+    assert ledger[0] == "reviewers: opus (opus/medium) and sonnet (sonnet/high), both of one model family, which is weaker evidence than two"
+    assert "- A-2 · app.txt:2 · blocking · fix-before-merge · blocking · opus only, confirmed — better title. read app.txt:1" in ledger
+    assert "- A-1 = B-1 · app.txt:1 · opus blocking / sonnet non-blocking · fix-before-merge · unresolved · both — title A-1. read app.txt:1" in ledger
+    assert "- A-3 · app.txt:1 · non-blocking · fix-later · nit · opus only, not cross-checked — title A-3. taste" in ledger
+    assert "- A-4 · app.txt:40 · blocking · fix-before-merge · withdrawn · opus only, withdrawn — title A-4. nobody holds on to it" in ledger
     assert "- OLD-1 is fixed" in ledger
     assert ledger[-1] == f"Posted: PENDING review {URL}#pullrequestreview-5 (id 5), 2 comment(s)"
     assert "recommend: changes" in out
@@ -315,16 +323,16 @@ def test_a_review_stops_only_where_a_judgment_is_needed(world):
 Read all of it.
 
 - **Blocking:** better title (`app.txt:3`)
-- **Open question:** title CC-1 (`app.txt:1`)
+- **Open question:** title A-1 (`app.txt:1`)
 
-> This review was drafted automatically by [@me](https://github.com/me)'s `/dual-agent-pr-review` — two Claude models; what should be fixed \
-before the merge was argued between them, and every finding was checked against the code."""
+> This review was drafted automatically by [@me](https://github.com/me)'s `/dual-agent-pr-review` — two AI reviewers of one model family, \
+which is weaker evidence than two; what should be fixed before the merge was argued between them, and every finding was checked against the code."""
 
 
 def test_a_clean_review_is_one_step(world):
     world.found()
     out = world.call("start", URL)
-    assert "Neither reviewer found anything" in out and (world.run / "venn.md").exists()
+    assert "No reviewer found anything" in out and (world.run / "venn.md").exists()
     assert "one to three lines" in world.call("finish", world.run, rc=1)
     world.decide(body=["The first line is right (app.txt:1)."])
     assert "recommend: approve\n" in world.call("finish", world.run)
@@ -334,73 +342,74 @@ def test_a_clean_review_is_one_step(world):
 
 
 def test_a_reviewer_that_failed_is_run_again_alone(world):
-    world.found([finding("CC-1", "non-blocking")])
-    (world.root / "answers/round1-peer.json").unlink()
+    world.found([finding("A-1", "non-blocking")])
+    (world.root / "answers/round1-sonnet.json").unlink()
     out = world.call("start", URL, rc=1)
-    assert "A reviewer has no result" in out and "--single-reviewer" in out
+    assert "A reviewer has no result" in out and "--without sonnet`" in out
     assert "The review is not that far" in world.call("finish", world.run, rc=1)
     (world.run / "round1/sonnet.status").unlink()  # as a run does when it starts
     (world.run / "round1/run.pid").write_text(str(os.getpid()))
     out = world.call("next", world.run, rc=1)
-    assert "Another session is running this round" in out and "--single-reviewer" not in out
+    assert "Another session is running this round" in out and "--without" not in out
     (world.run / "round1/run.pid").unlink()
-    world.answer("round1", ["peer"], summary="s", findings=[])
-    (world.root / "answers/round1-claude.json").unlink()
+    world.answer("round1", ["sonnet"], summary="s", findings=[])
+    (world.root / "answers/round1-opus.json").unlink()
     assert "decide" in world.call("next", world.run)
-    assert (world.run / "round1/claude.status").read_text().startswith("ok")
+    assert (world.run / "round1/opus.status").read_text().startswith("ok")
 
 
-def test_going_on_without_the_peer_is_the_users_choice_and_said(world):
-    world.found([finding("CC-1"), finding("CC-2", "non-blocking")])
-    (world.root / "answers/round1-peer.json").unlink()
+def test_going_on_without_a_reviewer_is_the_users_choice_and_said(world):
+    world.found([finding("A-1"), finding("A-2", "non-blocking")])
+    (world.root / "answers/round1-sonnet.json").unlink()
     world.call("start", URL, rc=1)
-    out = world.call("next", world.run, "--single-reviewer")
-    assert "### CC-1 · blocking, unanswered" in out
-    world.decide(**{"CC-1": blocking("unresolved"), "CC-2": blocking("non-blocking")})
+    out = world.call("next", world.run, "--without", "sonnet")
+    assert "### A-1 · blocking, not cross-checked" in out and "You may write: blocking, unresolved" in out, "nobody is left to argue with it"
+    world.decide(**{"A-1": blocking(), "A-2": blocking("non-blocking")})
     world.call("finish", world.run)
-    assert "SINGLE-REVIEWER" in world.ledger
+    assert "WITHOUT sonnet: the user chose so. It answered nothing." in world.ledger
     assert "— one AI reviewer, and every finding" in world.posted["body"]
 
 
-def test_what_the_peer_said_still_counts_when_the_user_goes_on_without_it(world):
-    world.found([finding("CC-1", "non-blocking")], [finding("SN-1"), finding("SN-2", line=2)])
+def test_what_a_reviewer_said_still_counts_when_the_user_goes_on_without_it(world):
+    world.found([finding("A-1", "non-blocking")], [finding("B-1"), finding("B-2", line=2)])
     world.call("start", URL)
-    world.pairs(["CC-1", "SN-1"])
+    world.pairs(["A-1", "B-1"])
     out = world.call("next", world.run, rc=1)
-    assert "A reviewer has no result" in out and "--single-reviewer" not in out, "it is Claude that is missing"
-    world.argue(2, "claude", verdict("CC-1", "REVISE", "non-blocking"), verdict("SN-2", "REJECT", "none"))
-    assert "--single-reviewer" in world.call("next", world.run, rc=1)
-    out = world.call("next", world.run, "--single-reviewer")
-    assert "### CC-1 = SN-1 · blocking, disputed" in out and "### SN-2 · blocking, disputed" in out
+    assert "A reviewer has no result" in out and "--without opus`" in out
+    world.argue(2, "opus", verdict("A-1", "REVISE", "non-blocking"), verdict("B-2", "REJECT", "none"))
+    assert "--without sonnet`" in world.call("next", world.run, rc=1)
+    out = world.call("next", world.run, "--without", "sonnet")
+    assert "### A-1 = B-1 · blocking, disputed" in out and "### B-2 · blocking, disputed" in out
     world.decide()
-    assert "SN-2: no decision" in world.call("finish", world.run, rc=1)
-    world.decide(**{"SN-1": blocking("unresolved"), "SN-2": blocking("unresolved")})
+    assert "B-2: no decision" in world.call("finish", world.run, rc=1)
+    world.decide(**{"B-1": blocking("unresolved"), "B-2": blocking("unresolved")})
     world.call("finish", world.run)
-    assert "without sonnet, which answered round1" in world.ledger
-    assert "— two Claude models, and every finding" in world.posted["body"], "it was not argued to the end"
+    assert "WITHOUT sonnet: the user chose so. It answered round1, comments_round." in world.ledger
+    assert "weaker evidence than two, and every finding" in world.posted["body"], "it was not argued to the end"
+    assert "sonnet is not one of two reviewers that are at work: opus" in world.call("next", world.run, "--without", "sonnet", rc=1)
 
 
 def test_the_comments_on_the_pr_are_judged_beside_round_2(world):
-    world.found([finding("CC-1")])
-    world.argue(2, "peer", verdict("CC-1", "CONFIRM", "blocking"))
-    world.answer("comments", ["claude"], assessments=[{"comment_id": "PC-1", "verdict": "VALID", "severity": "blocking", "overlaps_finding": "CC-1",
+    world.found([finding("A-1")])
+    world.argue(2, "sonnet", verdict("A-1", "CONFIRM", "blocking"))
+    world.answer("comments", ["opus"], assessments=[{"comment_id": "PC-1", "verdict": "VALID", "severity": "blocking", "overlaps_finding": "A-1",
                                                        "reasoning": "true", "evidence": "app.txt:1"}], notes="")
     out = world.call("start", URL)
     assert "running round2 and comments_round" in out
-    assert "### PC-1 · ann · https://example.test/c1" in out and "claude: VALID blocking, the same as CC-1. true" in out
-    world.decide(**{"CC-1": blocking(thread="https://example.test/c1")}, body=["The rest is fine."])
+    assert "### PC-1 · ann · https://example.test/c1" in out and "opus: VALID blocking, the same as A-1. true" in out
+    world.decide(**{"A-1": blocking(thread="https://example.test/c1")}, body=["The rest is fine."])
     assert "recommend: changes" in world.call("finish", world.run)
     assert world.posted["comments"] == []
-    assert world.posted["body"].startswith("Nothing new, but not settled yet:\n\n- **Blocking**, already raised in https://example.test/c1: title CC-1\n- The rest is fine.\n")
+    assert world.posted["body"].startswith("Nothing new, but not settled yet:\n\n- **Blocking**, already raised in https://example.test/c1: title A-1\n- The rest is fine.\n")
     assert "Not posted: https://example.test/c1 says it already." in world.ledger
 
 
 def test_a_failed_comment_round_does_not_hold_up_the_review(world):
     world.found()
-    (world.root / "answers/comments-claude.json").unlink()
-    (world.root / "answers/comments-peer.json").unlink()
+    (world.root / "answers/comments-opus.json").unlink()
+    (world.root / "answers/comments-sonnet.json").unlink()
     out = world.call("start", URL)
-    assert "comments_round claude: failed" in out and "Neither reviewer judged it." in out
+    assert "comments_round opus: failed" in out and "No reviewer judged it." in out
     assert "## Your step: finish" in out
 
 
@@ -414,13 +423,13 @@ def test_a_re_review_asks_about_old_blockers_nobody_named(decided):
     out = decided.call("start", URL)
     assert "This is a re-review" in out and "which findings are the same?" in out
     decided.pairs(carried=[{"id": "OLD-1", "file": "app.txt", "line": 1, "title": "old", "claim": "it breaks"}])
-    decided.argue(2, "claude", verdict("OLD-1", "CONFIRM", "blocking"))
-    decided.argue(2, "peer", verdict("OLD-1", "REJECT", "none", "the guard is back"))
-    decided.argue(3, "claude", verdict("OLD-1", "CONFIRM", "blocking"))
+    decided.argue(2, "opus", verdict("OLD-1", "CONFIRM", "blocking"))
+    decided.argue(2, "sonnet", verdict("OLD-1", "REJECT", "none", "the guard is back"))
+    decided.argue(3, "opus", verdict("OLD-1", "CONFIRM", "blocking"))
     out = decided.call("next", decided.run)
-    asked = (decided.run / "round2/claude.prompt.md").read_text()
-    assert "neither of you reported this time. Is it still there?" in asked and "it breaks" in asked
-    asked = (decided.run / "round3/claude.prompt.md").read_text()
+    asked = (decided.run / "round2/opus.prompt.md").read_text()
+    assert "nobody reported this time. Is it still there?" in asked and "it breaks" in asked
+    asked = (decided.run / "round3/opus.prompt.md").read_text()
     assert "- OLD-1: you rated it blocking, the other reviewer none." in asked and "it breaks" in asked and "the guard is back" in asked
     assert "### OLD-1 · blocking, disputed" in out
     decided.decide(**{"OLD-1": blocking("unresolved")})
@@ -434,9 +443,9 @@ def test_a_commit_reviewed_before_shows_the_old_result(decided):
     assert "ALREADY REVIEWED" in decided.call("start", URL, rc=3)
 
 
-def test_codex_is_not_spoken_for(world):
-    """On a codex run Sonnet answers round 2; what it gives up of Codex's goes to Codex."""
-    world.env["DUAL_REVIEW_PEER"] = "codex"
+def test_the_reserve_does_not_speak_for_codex(world):
+    """Codex reads only first reviews, so the reserve answers round 2; what it gives up of Codex's goes to Codex."""
+    world.settings("[reviewer.codex]\nmin_lines = 0")
     world.env["CODEX_BIN"] = str(world.root / "bin/codex")
     (world.root / "bin/codex").write_text(r'''#!/usr/bin/env bash
 [[ "$1" != app-server ]] || exit 1
@@ -446,36 +455,37 @@ printf 'exec\n/bin/bash -lc "sed -n 1,9p app.txt" in /wt\n succeeded in 3ms:\n' 
 if [[ "$out" == */round1/* ]]; then cp "$ANSWERS/codex-1.json" "$out"; else cp "$ANSWERS/codex-3.json" "$out"; fi
 ''')
     (world.root / "bin/codex").chmod(0o755)
-    world.found([finding("CC-1")])
-    world.write("answers/codex-1.json", {"summary": "s", "findings": [finding("CX-1", line=2)]})
-    world.write("answers/codex-3.json", {"verdicts": [verdict("CX-1", "CONFIRM", "blocking", "I stand by it")], "withdrawn": [], "notes": ""})
-    world.argue(2, "claude", verdict("CX-1", "CONFIRM", "blocking"))
-    world.argue(2, "peer", verdict("CC-1", "CONFIRM", "blocking"), withdrawn=["CX-1"])
+    world.found([finding("A-1")])
+    world.write("answers/codex-1.json", {"summary": "s", "findings": [finding("B-1", line=2)]})
+    world.write("answers/codex-3.json", {"verdicts": [verdict("B-1", "CONFIRM", "blocking", "I stand by it")], "withdrawn": [], "notes": ""})
+    world.argue(2, "opus", verdict("B-1", "CONFIRM", "blocking"))
+    world.argue(2, "sonnet", verdict("A-1", "CONFIRM", "blocking"), withdrawn=["B-1"])
     world.call("start", URL)
     world.pairs()
     out = world.call("next", world.run)
     asked = (world.run / "round3/codex.prompt.md").read_text()
-    assert "- CX-1: you rated it blocking. Another model that answered in your place gave it up." in asked and "withdrawn without a reason" in asked
+    assert "- B-1: you rated it blocking. Another model that answered in your place gave it up." in asked and "withdrawn without a reason" in asked
     assert "Round 3, codex: CONFIRM blocking. I stand by it" in out
-    assert "### CX-1 · blocking, confirmed" in out
-    world.decide(**{"CC-1": blocking(), "CX-1": blocking()})
+    assert "### B-1 · blocking, confirmed" in out
+    world.decide(**{"A-1": blocking(), "B-1": blocking()})
     world.call("finish", world.run)
-    assert "two AI reviewers of different model families; what should be fixed before the merge was argued with a second Claude model" in world.posted["body"]
-    assert "round2: ok — peer: sonnet/high (codex runs only round1 and round3)" in world.ledger
+    assert "two AI reviewers of different model families; what should be fixed before the merge was argued with the help of a third model" in world.posted["body"]
+    assert "sonnet (sonnet/high) takes over from one that runs out of quota" in world.ledger
+    assert "round2: codex ok — by sonnet, sonnet/high: codex runs only round1 and round3" in world.ledger
 
 
 # ── what the judge may write ──
 @pytest.mark.parametrize("decisions, complaint", [
-    ({}, "CC-1: no decision"),
-    ({"CC-1": blocking(), "CC-9": blocking()}, "CC-9: not a finding of this run"),
-    ({"CC-1": blocking("non-blocking")}, "\"as\" is 'non-blocking', but it ended confirmed and blocking"),
-    ({"CC-1": blocking(why="")}, "\"why\" is empty"),
-    ({"CC-1": blocking(comment="")}, "\"comment\" is empty"),
-    ({"CC-1": blocking("dropped-by-judge")}, "\"body\" needs one to three lines"),
-    ({"CC-1": blocking(at="app.txt:30")}, "CC-1: not a changed line"),
-    ({"CC-1": "blocking"}, "CC-1: an entry looks like"),
-    ({"CC-1": blocking(), "body": "Read it."}, "\"body\" is a list of lines"),
-    ({"CC-1": blocking(), "notes": None}, "\"notes\" is a list of lines"),
+    ({}, "A-1: no decision"),
+    ({"A-1": blocking(), "A-9": blocking()}, "A-9: not a finding of this run"),
+    ({"A-1": blocking("non-blocking")}, "\"as\" is 'non-blocking', but it ended confirmed and blocking"),
+    ({"A-1": blocking(why="")}, "\"why\" is empty"),
+    ({"A-1": blocking(comment="")}, "\"comment\" is empty"),
+    ({"A-1": blocking("dropped-by-judge")}, "\"body\" needs one to three lines"),
+    ({"A-1": blocking(at="app.txt:30")}, "A-1: not a changed line"),
+    ({"A-1": "blocking"}, "A-1: an entry looks like"),
+    ({"A-1": blocking(), "body": "Read it."}, "\"body\" is a list of lines"),
+    ({"A-1": blocking(), "notes": None}, "\"notes\" is a list of lines"),
 ])
 def test_finish_refuses(decided, decisions, complaint):
     decided.decide(**decisions)
@@ -484,18 +494,18 @@ def test_finish_refuses(decided, decisions, complaint):
 
 
 def test_pairs_must_name_findings_of_the_run(world):
-    world.found([finding("CC-1")], [finding("SN-1")])
+    world.found([finding("A-1")], [finding("B-1")])
     world.call("start", URL)
     assert "You may write" not in world.call("show", world.run), "nothing was argued yet"
-    world.pairs(["CC-1", "SN-7"])
-    assert "not a finding of this run, or named twice: SN-7" in world.call("next", world.run, rc=1)
-    world.pairs(["CC-1", "SN-1"], carried=[{"id": "CC-1", "file": "app.txt", "line": 1, "title": "old", "claim": "c"}])
+    world.pairs(["A-1", "B-7"])
+    assert "not a finding of this run, or named twice: B-7" in world.call("next", world.run, rc=1)
+    world.pairs(["A-1", "B-1"], carried=[{"id": "A-1", "file": "app.txt", "line": 1, "title": "old", "claim": "c"}])
     assert "a carried finding needs an id OLD-<n>" in world.call("next", world.run, rc=1)
 
 
 @pytest.mark.parametrize("line, file, spot", [(6, "app.txt", 4), (30, "app.txt", 37), (1, "other.txt", None)])
 def test_a_finding_off_the_diff_goes_on_the_nearest_changed_line_and_says_so(decided, line, file, spot):
-    (decided.run / "round1/claude.json").write_text(json.dumps({"summary": "s", "findings": [finding("CC-1", line=line, file=file, posting_line=0)]}))
+    (decided.run / "round1/opus.json").write_text(json.dumps({"summary": "s", "findings": [finding("A-1", line=line, file=file, posting_line=0)]}))
     if spot is None:
         assert "add \"at\"" in decided.call("finish", decided.run, rc=1)
         return
@@ -518,43 +528,43 @@ def test_the_users_own_pr_gets_a_fix_list(decided):
     pr = json.loads((decided.run / "pr.json").read_text())
     (decided.run / "pr.json").write_text(json.dumps({**pr, "author": {"login": "me"}}))
     assert "The PR is the user's own" in decided.call("next", decided.run)
-    decided.decide(**{"CC-1": blocking(comment="")})
+    decided.decide(**{"A-1": blocking(comment="")})
     out = decided.call("finish", decided.run)
-    assert "Offer the user this fix list" in out and "- **Blocking** app.txt:1: title CC-1\n  undo it" in out
+    assert "Offer the user this fix list" in out and "- **Blocking** app.txt:1: title A-1\n  undo it" in out
     assert decided.posted is None and "Posted: nothing: it is the user's own PR" in decided.ledger
 
 
 def test_the_fix_list_holds_what_a_comment_says_already(decided):
     decided.pull(author={"login": "me"})
     shutil.copy(decided.root / "gh/pr.json", decided.run / "pr.json")
-    decided.decide(**{"CC-1": blocking(thread="https://example.test/c1")})
+    decided.decide(**{"A-1": blocking(thread="https://example.test/c1")})
     out = decided.call("finish", decided.run)
-    assert "- **Blocking** app.txt:1: title CC-1" in out and "Nothing to fix" not in out
+    assert "- **Blocking** app.txt:1: title A-1" in out and "Nothing to fix" not in out
 
 
 def test_the_fix_list_leaves_out_what_the_user_did(world):
     world.pull(author={"login": "me"})
-    world.found([finding("CC-1"), finding("CC-2", line=2)])
-    world.argue(2, "peer", verdict("CC-1", "CONFIRM", "blocking"), verdict("CC-2", "CONFIRM", "blocking"))
+    world.found([finding("A-1"), finding("A-2", line=2)])
+    world.argue(2, "sonnet", verdict("A-1", "CONFIRM", "blocking"), verdict("A-2", "CONFIRM", "blocking"))
     world.call("start", URL)
-    world.decide(**{"CC-1": blocking(), "CC-2": blocking()})
-    fixes = world.call("finish", world.run, "--post", "CC-1").partition("Offer the user")[2]
-    assert "title CC-1" in fixes and "title CC-2" not in fixes and "Not posted: the user left it out." in world.ledger
+    world.decide(**{"A-1": blocking(), "A-2": blocking()})
+    fixes = world.call("finish", world.run, "--post", "A-1").partition("Offer the user")[2]
+    assert "title A-1" in fixes and "title A-2" not in fixes and "Not posted: the user left it out." in world.ledger
 
 
 def test_no_post_shows_the_draft_until_the_user_asks_for_it(world):
-    world.found([finding("CC-1"), finding("CC-2", line=2)])
-    world.argue(2, "peer", verdict("CC-1", "CONFIRM", "blocking"), verdict("CC-2", "CONFIRM", "blocking"))
+    world.found([finding("A-1"), finding("A-2", line=2)])
+    world.argue(2, "sonnet", verdict("A-1", "CONFIRM", "blocking"), verdict("A-2", "CONFIRM", "blocking"))
     assert "posts nothing: the user said so" in world.call("start", URL, "--no-post")
-    world.decide(**{"CC-1": blocking(), "CC-2": blocking()})
+    world.decide(**{"A-1": blocking(), "A-2": blocking()})
     out = world.call("finish", world.run)
     assert "The draft:\n2 blocking." in out and "app.txt:2\n[AI-Review]" in out
     assert world.posted is None and "Posted: nothing: the user asked for no post" in world.ledger
-    assert "not a finding that goes on the PR: CC-7" in world.call("finish", world.run, "--post", "CC-7", rc=1)
+    assert "not a finding that goes on the PR: A-7" in world.call("finish", world.run, "--post", "A-7", rc=1)
     assert world.posted is None, "a typo must not post a clean bill"
-    world.call("finish", world.run, "--post", "CC-2")
+    world.call("finish", world.run, "--post", "A-2")
     assert [c["line"] for c in world.posted["comments"]] == [2]
-    assert "CC-1 · app.txt:1 · blocking · fix-before-merge · blocking · claude only, confirmed — title CC-1. read app.txt:1 Not posted: the user left it out." in world.ledger
+    assert "A-1 · app.txt:1 · blocking · fix-before-merge · blocking · opus only, confirmed — title A-1. read app.txt:1 Not posted: the user left it out." in world.ledger
 
 
 def test_finish_can_be_told_to_post_nothing_and_remembers_it(decided):
@@ -658,21 +668,21 @@ def test_other_reviews_do_not(decided, review):
 
 
 def test_unread_comments_hold_the_draft_back(world):
-    world.found([finding("CC-1")])
-    world.argue(2, "peer", verdict("CC-1", "CONFIRM", "blocking"))
+    world.found([finding("A-1")])
+    world.argue(2, "sonnet", verdict("A-1", "CONFIRM", "blocking"))
     (world.root / "gh/refuse").touch()
     fast = world.root / "bin/sleep"  # between two tries of the comments
     fast.write_text("#!/bin/sh\n")
     fast.chmod(0o755)
     world.call("start", URL)
-    world.decide(**{"CC-1": blocking()})
+    world.decide(**{"A-1": blocking()})
     assert "GitHub did not give the PR's comments" in world.call("finish", world.run, rc=1)
     assert world.posted is None and world.ledger is None
     (world.root / "gh/refuse").unlink()
-    world.answer("comments", assessments=[{"comment_id": "PC-1", "verdict": "VALID", "severity": "blocking", "overlaps_finding": "CC-1",
+    world.answer("comments", assessments=[{"comment_id": "PC-1", "verdict": "VALID", "severity": "blocking", "overlaps_finding": "A-1",
                                            "reasoning": "true", "evidence": "app.txt:1"}], notes="")
     out = world.call("next", world.run)
-    assert "comments_round claude: ok" in out and "claude: VALID blocking, the same as CC-1" in out, "the decisions were written without them"
+    assert "comments_round opus: ok" in out and "opus: VALID blocking, the same as A-1" in out, "the decisions were written without them"
     world.call("finish", world.run)
     assert world.posted
 
@@ -682,7 +692,7 @@ def test_a_push_to_a_file_with_a_finding_is_looked_at_first(decided):
     out = decided.call("finish", decided.run, rc=1)
     assert "files with findings changed" in out and decided.posted is None and decided.ledger is None
     head = re.search(r'"head": "(\w+)"', out)[1]
-    decided.decide(**{"CC-1": blocking()}, head=head)
+    decided.decide(**{"A-1": blocking()}, head=head)
     decided.call("finish", decided.run)
     assert decided.posted["commit_id"] == decided.git("-C", str(decided.root / "origin"), "rev-parse", "HEAD~1")
 
@@ -737,8 +747,8 @@ def test_an_unfinished_run_is_found_and_taken_over(decided):
     assert listed == f"open  {URL}  {decided.run.name}\n"
     assert "Your step: run `dual-review finish" in decided.call("next", decided.run.name)
     assert "open step: finish" in decided.call("show", decided.run)
-    out = decided.call("show", decided.run, "CC-1")
-    assert "claim CC-1" in out and "You may write: blocking" in out
+    out = decided.call("show", decided.run, "A-1")
+    assert "claim A-1" in out and "You may write: blocking" in out
     decided.call("finish", decided.run)
     assert decided.call("runs", "--open") == ""
     assert decided.call("runs").startswith("closed  ")
@@ -748,13 +758,13 @@ def test_an_unfinished_run_is_found_and_taken_over(decided):
 
 
 def test_a_checkout_that_was_tidied_away_is_made_again(world):
-    world.found([finding("CC-1")], [finding("SN-1", line=2)])
+    world.found([finding("A-1")], [finding("B-1", line=2)])
     world.call("start", URL)
     checkout = world.checkout(world.run)
     shutil.rmtree(checkout)
     world.pairs()
-    world.argue(2, "claude", verdict("SN-1", "CONFIRM", "blocking"))
-    world.argue(2, "peer", verdict("CC-1", "CONFIRM", "blocking"))
+    world.argue(2, "opus", verdict("B-1", "CONFIRM", "blocking"))
+    world.argue(2, "sonnet", verdict("A-1", "CONFIRM", "blocking"))
     assert "Your step: decide" in world.call("next", world.run)
     assert (checkout / "app.txt").read_text().startswith("one\n")
 
@@ -762,11 +772,11 @@ def test_a_checkout_that_was_tidied_away_is_made_again(world):
 def test_a_review_outlives_the_worktree_it_was_started_in(world):
     work, aside = str(world.root / "work"), str(world.root / "aside")
     world.git("-C", work, "worktree", "add", "-q", "--detach", aside)
-    world.found([finding("CC-1")])
-    world.argue(2, "peer", verdict("CC-1", "CONFIRM", "blocking"))
+    world.found([finding("A-1")])
+    world.argue(2, "sonnet", verdict("A-1", "CONFIRM", "blocking"))
     world.call("start", URL, cwd="aside")
     world.git("-C", work, "worktree", "remove", "--force", aside)
-    world.decide(**{"CC-1": blocking()})
+    world.decide(**{"A-1": blocking()})
     world.push("x\n", "other.txt")
     world.call("finish", world.run)
     assert world.posted and not world.checkout(world.run).exists()
@@ -774,10 +784,10 @@ def test_a_review_outlives_the_worktree_it_was_started_in(world):
 
 def test_a_finding_goes_on_a_file_whose_name_is_not_ascii(world):
     world.push("a\nb\n", 'caf\u00e9 "1".md')
-    world.found([finding("CC-1", file='caf\u00e9 "1".md', line=2)])
-    world.argue(2, "peer", verdict("CC-1", "CONFIRM", "blocking"))
+    world.found([finding("A-1", file='caf\u00e9 "1".md', line=2)])
+    world.argue(2, "sonnet", verdict("A-1", "CONFIRM", "blocking"))
     world.call("start", URL)
-    world.decide(**{"CC-1": blocking()})
+    world.decide(**{"A-1": blocking()})
     world.call("finish", world.run)
     assert [(c["path"], c["line"]) for c in world.posted["comments"]] == [('caf\u00e9 "1".md', 2)]
 
@@ -837,11 +847,11 @@ def test_so_does_a_folder_a_locked_worktree_and_one_on_a_branch(decided):
 
 
 def test_an_old_run_that_goes_on_keeps_its_checkout(world):
-    world.found([finding("CC-1")])
+    world.found([finding("A-1")])
     world.call("start", URL, rc=1)  # nobody answers round 2 yet
     first, checkout = world.run, world.checkout(world.run)
     os.utime(checkout, (0, 0))
-    world.argue(2, "peer", verdict("CC-1", "CONFIRM", "blocking"))
+    world.argue(2, "sonnet", verdict("A-1", "CONFIRM", "blocking"))
     world.call("next", first)
     world.call("start", URL, "--force")
     assert (checkout / "app.txt").exists()
