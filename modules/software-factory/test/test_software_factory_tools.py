@@ -326,6 +326,14 @@ def test_without_ps_it_says_what_to_install(tools, load, monkeypatch):
 
 @pytest.mark.parametrize("clock, seconds", [("00:05", 5), ("01:02:03", 3723), ("07-17:52:28", 669148)])
 def test_how_long_a_process_has_run(tools, monkeypatch, clock, seconds):
-    line = f"  42     1 ??       {clock} sleep 1000000\n"
+    line = f"  42     1 S+   ??       {clock} sleep 1000000\n"
     monkeypatch.setattr(tools.subprocess, "run", lambda *args, **more: SimpleNamespace(stdout=line))
     assert tools.processes() == {42: {"parent": 1, "terminal": False, "age": seconds, "command": "sleep 1000000"}}
+
+
+def test_an_ended_process_that_its_parent_has_not_cleared_does_not_count(tools):
+    with subprocess.Popen(["true"]) as ended, subprocess.Popen(["sleep", "60"]) as runs:
+        os.waitid(os.P_PID, ended.pid, os.WEXITED | os.WNOWAIT)   # it has ended, and `ps` still lists it
+        every = tools.processes()
+        runs.kill()
+    assert runs.pid in every and ended.pid not in every
