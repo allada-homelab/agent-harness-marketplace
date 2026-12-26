@@ -3,8 +3,8 @@
 Which task archetypes are safe to hand to the local model, which need a hard gate, and which stay
 with you. pi-run runs `large-default:agent` (thinking on); the ratings are for that tier. They come
 from the local-llm plugin's evals and replays on this homelab (2026-06/07, on that era's large tier)
-plus published benchmarks for the model families llama-swap serves. Re-check a rating with
-`/local-workers:replay-eval` when the model behind `large-default` changes.
+plus published benchmarks for the model families llama-swap serves. Re-check a rating
+when the model behind `large-default` changes.
 
 `Reliable` = delegate, light verification. `Marginal` = delegate only behind a hard gate (diff,
 compile, exit code); escalate on doubt. `Avoid` = keep it — confidently wrong output is the risk.
