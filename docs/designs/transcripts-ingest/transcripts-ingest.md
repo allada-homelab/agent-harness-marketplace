@@ -1,7 +1,7 @@
 # agent-transcripts: an ingest that writes only what changed
 
 *   **Author:** davidallada
-*   **Status:** Proposed, waiting for a decision
+*   **Status:** Accepted on 2026-12-26, not built yet
 *   **Date:** 2026-12-26
 *   **Predecessor:** [transcripts-redesign.md](../transcripts-redesign/transcripts-redesign.md) (2026-10-31)
 
@@ -28,10 +28,14 @@ A new file is built only when there is nothing to compare with: the first index,
 | Volume part of the hourly export, nothing new | 68 s | 1.2 to 1.6 s |
 | Whole hourly run | 151 s (median of 59) | 9 to 21 s (5 runs on the live logs) |
 
-**To decide:** which design gets built (recommended: the proposed one), and whether a parser update
-should build a new file after all. The second costs about 100 s more and 6.6 GB for each of three or
-four updates a month, and would heal any damage and any mistake of the comparison (recommended: no,
-and one condition switches it on later).
+**Decided on 2026-12-26:**
+
+*   The proposed design gets built, in the four pull requests of the [rollout](#rollout).
+*   A parser update builds no new file. That would cost about 100 s more and 6.6 GB for each of three
+    or four updates a month, and would heal any damage and any mistake of the comparison. One
+    condition switches it on later.
+*   The three visible changes of the exporter are accepted (step 3 of the rollout).
+*   The faults of `search.py` listed at the end get a pull request of their own after the ingest.
 
 ## The problem
 
