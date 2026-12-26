@@ -83,9 +83,12 @@ def test_allows_what_is_not_a_fixed_wait(command):
     "./app > app.log 2>&1 &\np=$!\nsleep 12\nkill -TERM \"$p\"\ncat app.log",
     "./app & sleep 1m && kill -9 $!; wait",
     "(cd app && ./serve) & p=$!; sleep 12; kill $p",                    # a group in the background
-    "(./serve > serve.log 2>&1 &); sleep 20; kill $(cat pid)",
+    "(./serve > serve.log 2>&1 & echo $! > pid); sleep 20; kill $(cat pid)",
     "while :; do curl -s localhost; done & p=$!; sleep 30; kill $p",    # a loop in the background
     "for i in 1 2 3; do ./load $i & done; sleep 30; kill $(jobs -p)",   # a loop that starts them
+    'for i in 1 2 3; do ./load $i & pids="$pids $!"; done; sleep 30; kill $pids',
+    './app & sleep 12; kill "$!"',
+    "./app & sleep 12; kill -9 %1",
     "./app & p=$!; for i in $(seq 30); do sleep 1; done; kill $p",
 ])
 def test_allows_running_a_program_for_a_set_time(command):
@@ -96,7 +99,11 @@ def test_allows_running_a_program_for_a_set_time(command):
     "sleep 60; kill $p",                                                # this call started nothing
     "make > log 2>&1 && sleep 60; kill $p",                             # nor did a redirect or `&&`
     "make &> log; sleep 60; kill $p",
-    "sleep 60; kill $p; ./app &",                                       # started after the wait
+    'x="$(curl -s "http://h/?a=1&b=2")"; sleep 60; kill $p',            # nor did an `&` in quotes, a sum or a `${}`
+    'echo "$(grep "a & b" f)"; sleep 60; kill $p',
+    "echo $((a & b)); sleep 60; kill $p",
+    "echo ${x//&/ and }; sleep 60; kill $p",
+    "sleep 60; kill $p; ./app & p=$!",                                      # started after the wait
     "./app & p=$!; sleep 60; kill -0 $p",                               # a check, not a stop
     "./app & p=$!; sleep 60; kill  -s 0 $p && echo up",
     "./app & p=$!; sleep 60; curl localhost; kill $p",                  # a guess that the app is up
@@ -128,6 +135,7 @@ def test_a_sleep_alone_is_blocked_where_agents_poll_with_it(harness):
     "until ready; do for i in 1 2 3; do sleep 5; done; done",           # the inner loop ends, the outer does not
     'until ready; do echo "$(date +%s) not yet"; sleep 5; done',        # tells the time, compares nothing
     "until ready; do echo $(date +%T) not yet; sleep 5; done",
+    "until (ready) & do sleep 5; done",
 ])
 def test_blocks_a_poll_loop_without_a_limit(command):
     p = run(command)
@@ -199,7 +207,7 @@ def test_a_run_of_redirects_does_not_stall_the_hook():
     assert passes("(x) " + ">" * 60 + " sleep 60")
 
 
-@pytest.mark.parametrize("part", [" ", "\n", "&", "& ", "a & ", "a & sleep 9; ", "kill ", "; kill -"])
+@pytest.mark.parametrize("part", [" ", "\n", "&", "& ", "a & ", "a & sleep 9; ", "kill ", "; kill -", "$!"])
 def test_a_long_command_does_not_stall_the_run_time_check(part):
     command = "a & sleep 12" + part * 4000 + " x"
     assert run(command).returncode in (0, 2)  # an answer, within the timeout in hooks.json

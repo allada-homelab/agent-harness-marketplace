@@ -17,8 +17,9 @@ Not blocked:
 
 - sleeps under 10 s: a block costs a model call, which takes about as long;
 - calls with `run_in_background`, `sleep N &`, `(…) &`, and Claude Code's `Monitor`;
-- a program that runs for a set time: a `sleep` with `kill` as the next command, after something was started in the
-  background in the same call (`./app & p=$!; sleep 12; kill $p`). `kill -0` only looks, so it does not count;
+- a program that runs for a set time: a `sleep` with `kill` as the next command, of something that the same call
+  started in the background (`./app & p=$!; sleep 12; kill $p`; it must use `$!`, `jobs -p` or `%1`).
+  `kill -0` only looks, so it does not count;
 - a `sleep` that holds a server's input open: `(cmd; sleep 60) | server`;
 - a loop with a counter, a clock (`$SECONDS`, `date +%s`) or a `for` list, and `while read`. Only a `for` loop over a
   list that ends in a number, with nothing but a `sleep` in it, counts as one sleep: that number times its length;
