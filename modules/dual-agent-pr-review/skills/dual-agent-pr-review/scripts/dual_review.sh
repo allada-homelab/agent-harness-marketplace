@@ -314,10 +314,10 @@ cause_agy() {
   [[ -z "$status" || "$status" == SUCCESS ]] || echo "agy ended its turn with status $status; see $who.log"
 }
 
-# pi's last word. It ends with 0 whatever happened, and tells a failure there.
+# pi's last word, of its second try when there was one. It ends with 0 whatever happened, and tells a failure there.
 PI_LAST='select(.type == "message_end") | .message | select(.role == "assistant")'
 cause_pi() {
-  local said; said=$(jq -r "$PI_LAST"' | if .stopReason == "stop" then "" else .errorMessage // "it stopped at: \(.stopReason)" end' "$1/$2.stream.jsonl" 2>/dev/null | tail -1) || true
+  local said; said=$(jq -r "$PI_LAST"' | if .stopReason == "stop" then "" else .errorMessage // "it stopped at: \(.stopReason)" end' "$1/$2"{,.again}.stream.jsonl 2>/dev/null | tail -1) || true
   if grep -qiE '^429|quota|rate limit' <<<"$said"; then echo "$OUT: pi says ${said:0:300}"
   elif [[ -n "$said" ]]; then echo "pi says ${said:0:300}"; fi
 }
@@ -335,16 +335,16 @@ cause_claude() {
 reads_claude() { jq '.num_turns - (.permission_denials // [] | length) - 2 | if . < 0 then 0 else . end' "$1/$2.raw.json" 2>/dev/null || echo 0; }
 reads_codex() { codex_worktree_execs "$1/$2.log" "$RUN_DIR"; }
 reads_pi() {
-  jq -nR --arg rd "$RUN_DIR" '[inputs | fromjson?] | (map(select(.type == "tool_execution_start") | {(.toolCallId): (.args | tostring)}) | add) as $asked
-    | map(select(.type == "tool_execution_end" and (.isError | not) and ($asked[.toolCallId] | contains($rd) | not))) | length' "$1/$2.stream.jsonl"
+  jq -nR --arg rd "$RUN_DIR" '[inputs | fromjson?] | map(select(.type == "tool_execution_start" and (.args | tostring | contains($rd) | not)).toolCallId) as $code
+    | map(select(.type == "tool_execution_end" and (.isError | not) and IN(.toolCallId; $code[]))) | length' "$1/$2.stream.jsonl"
 }
 reads_agy() { agy_worktree_execs "$1/$2.stream.jsonl" "$RUN_DIR"; }
 
-# A reviewer's answer, out of what its tool wrote. codex writes the bare message; agy's last stream event
-# carries it, only when the turn succeeded.
+# A reviewer's answer, out of what its tool wrote. codex writes the bare message, and launch_pi pi's; agy's last
+# stream event carries it, only when the turn succeeded.
 answer_claude() { jq -e '.structured_output // (.result | fromjson) | objects' "$1/$2.raw.json"; }
 answer_codex() { jq -e objects "$1/$2.raw.json"; }
-answer_pi() { python3 -B "$SKILL_DIR/scripts/answer.py" "$schema_file" "$1/$2.stream.jsonl" || python3 -B "$SKILL_DIR/scripts/answer.py" "$schema_file" "$1/$2.again.stream.jsonl"; }
+answer_pi() { answer_codex "$@"; }
 answer_agy() { jq -se 'map(select(.event == "result")) | last | .result | select(.status == "SUCCESS") | .structured_output | objects' "$1/$2.stream.jsonl"; }
 
 # ── existing PR discussion ───────────────────────────────────────────────────
@@ -1048,18 +1048,27 @@ Every other shell command (ls, cat, grep, find, rg, sed) is denied — read and 
       --output-format stream-json --json-schema "$schema_file"
   }
 
+  # The answer in one of pi's event streams, or with 1 what is wrong with it. One that was cut off is none.
+  pi_answer() {
+    jq -nrR "[inputs | fromjson? | $PI_LAST] | last | select(.stopReason == \"stop\") | [.content[].text // empty] | add // empty" "$1" \
+      | python3 -B "$SKILL_DIR/scripts/answer.py" "$schema_file"
+  }
   launch_pi() {
-    local who="$1" bin form mistakes
+    local who="$1" bin form said
     bin=$(resolve_pi 2>"$dir/$who.log") || { echo 1 > "$dir/$who.exit"; return; }
     form="Your last message is one JSON object that fits this schema, and nothing else:"$'\n'"$(cat "$schema_file")"
     launch_side "$dir" "$who" "$dir/$who.stream.jsonl" \
       "$bin" "${PI_BARE[@]}" --tools read,grep,find,ls --model "$2" ${3:+--thinking "$3"} \
       -- "**Tools in this run:** read, grep, find and ls. There is no shell, so no git."$'\n\n'"$(cat "$dir/$who.prompt.md")"$'\n\n'"$form"
     # Nothing holds the model to the schema, so an answer that does not fit goes back once, with what is wrong.
-    mistakes=$(python3 -B "$SKILL_DIR/scripts/answer.py" "$schema_file" "$dir/$who.stream.jsonl" --mistakes) || return 0
-    launch_side "$dir" "$who.again" "$dir/$who.again.stream.jsonl" \
-      "$bin" "${PI_BARE[@]}" --no-tools --thinking off --model "$2" \
-      -- "Another run gave the answer below, whose form is wrong. Write the same content in the right form. Add nothing and leave nothing out."$'\n\n'"$mistakes"$'\n\n'"$form"
+    if ! said=$(pi_answer "$dir/$who.stream.jsonl"); then
+      [[ -n "$said" ]] || return 0
+      launch_side "$dir" "$who" "$dir/$who.again.stream.jsonl" \
+        "$bin" "${PI_BARE[@]}" --no-tools --thinking off --model "$2" \
+        -- "Another run gave the answer below, whose form is wrong. Write the same content in the right form. Add nothing and leave nothing out."$'\n\n'"$said"$'\n\n'"$form"
+      said=$(pi_answer "$dir/$who.again.stream.jsonl") || return 0
+    fi
+    echo "$said" > "$dir/$who.raw.json"
   }
 
   # Has reviewer <by> answer <side>'s prompt under <side>'s file names, so that later rounds read it as

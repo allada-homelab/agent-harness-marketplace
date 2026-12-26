@@ -173,7 +173,7 @@ def test_codex_opened_what_it_was_given_not_what_a_command_printed(big, record):
 # a/1.py and a/2.py: agy asks for all of it and gets 800 lines, and its events never say what a read gave back.
 STREAMS = r'''#!/usr/bin/env python3
 import json, os, re, sys
-def say(**event): print(json.dumps(event))
+def say(**event): print(json.dumps(event, ensure_ascii=False))
 def end(role, text): say(type="message_end", message={"role": role, "content": [{"type": "text", "text": text}], "stopReason": "stop"})
 def pi(path, given):
     say(type="tool_execution_start", toolCallId=path, toolName="read", args={"path": path})
@@ -189,7 +189,7 @@ area = re.search(r"You read area (\d).*?`(\S+/diff\.patch)`", prompt, re.S)
 if tool == "pi":
     end("user", prompt)  # it names every file, and that opens none
     pi("a/1.py", "x")
-    if area: pi(area[2], "+++ b/a/2.py\n+x") if area[1] == "1" else pi("b/1.py", "x")
+    if area: pi(area[2], "\u2028+++ b/a/2.py\n+x") if area[1] == "1" else pi("b/1.py", "x")
     end("assistant", answer if answer == "OK" else json.dumps(answer))
 else:
     agy(f"{os.getcwd()}/README.md", "3 lines, 9 bytes")

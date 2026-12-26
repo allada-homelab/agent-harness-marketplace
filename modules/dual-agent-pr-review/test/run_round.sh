@@ -299,13 +299,15 @@ cat > "$BIN/pi" <<'STUB'
 [[ -z "${PI_ARGS_OUT:-}" ]] || printf '%s\n' "$@" >> "$PI_ARGS_OUT"
 end() { jq -nc --arg text "$1" --arg stop "$2" --arg error "$3" '{type: "message_end", message: ({role: "assistant", content: [{type: "text", text: $text}], stopReason: $stop} + if $error == "" then {} else {errorMessage: $error} end)}'; }
 read_() { jq -nc --arg path "$1" '{type: "tool_execution_start", toolCallId: $path, toolName: "read", args: {path: $path}}, {type: "tool_execution_end", toolCallId: $path, isError: ($path == "gone.py")}'; }
-good='{"summary": "s", "findings": []}'
+good=$'{"summary": "one\342\200\250two", "findings": []}'  # with a line separator, U+2028, which JSON leaves as it is
 case "${PI_MODE:-ok} $*" in
   *"Reply with the single word OK"*) if [[ ${PI_MODE:-ok} == ok ]]; then end OK stop ""; else end "" error "$PI_MODE"; fi ;;
-  *"Another run gave the answer below"*) if [[ $PI_MODE == mended ]]; then end "$good" stop ""; else end "Sorry." stop ""; fi ;;
-  ok*)     read_ src/app.py; end "In \`f() {}\` I found nothing: $good" stop "" ;;
+  *"Another run gave the answer below"*)
+    case $PI_MODE in mended) end "$good" stop "" ;; worse) end "Sorry." stop "" ;; empty) end "" error "429: wait" ;; esac ;;
+  ok*)     read_ src/app.py; end '{}' stop ""; end "In \`f() {}\` I found nothing: $good" stop ""; printf '{"type": "mess' ;;
+  cut*)    read_ src/app.py; end "$good" stop ""; end "$good" length "" ;;
   rundir*) read_ "$RUN_DIR_UNDER_TEST/diff.patch"; read_ gone.py; end "$good" stop "" ;;
-  mended*|worse*) read_ src/app.py; end '{"findings": []}' stop "" ;;
+  mended*|worse*|empty*) read_ src/app.py; end '{"findings": []}' stop "" ;;
   *)       end "" error "$PI_MODE" ;;
 esac
 STUB
@@ -314,7 +316,7 @@ new_pi_run() { new_run "$1" '{"name": "local", "tool": "pi", "model": "server/m"
 
 RD=$(new_pi_run 40); PI_ARGS_OUT="$RD/args" run_ "$RD" >/dev/null 2>&1; rc=$?
 [[ $rc -eq 0 ]] && check "pi reading the worktree → ok" "ok" "$(status "$RD" local)"
-check "its answer is taken out of the sentence around it" '"findings": []' "$(cat "$RD/round1/local.json" 2>/dev/null)"
+check "its answer is taken out of the sentence around it, whole" "one"$'\342\200\250'"two" "$(jq -r .summary "$RD/round1/local.json" 2>/dev/null)"
 grep -A1 -x -- --tools "$RD/args" | grep -qx "read,grep,find,ls" && grep -qx -- --no-extensions "$RD/args" && grep -qx -- --no-approve "$RD/args" \
   && pass "pi gets the reading tools only, and nothing of the PR's own set-up" || fail "pi launch flags" "$(tr '\n' ' ' < "$RD/args")"
 
@@ -328,6 +330,12 @@ check "and what was wrong is said" "the answer.summary is missing" "$(cat "$RD/a
 RD=$(new_pi_run 43); PI_ARGS_OUT="$RD/args" PI_MODE=worse run_ "$RD" >/dev/null 2>&1
 check "it goes back once" "1" "$(grep -c "^Another run gave" "$RD/args")"
 check "and then the side has failed" "failed (exit 0): pi gave no valid answer" "$(status "$RD" local)"
+
+RD=$(new_pi_run 45); PI_MODE=empty run_ "$RD" >/dev/null 2>&1
+check "a server that gives no more at the second try is out of quota too" "ok — by sonnet, sonnet/high: local is out of quota" "$(status "$RD" local)"
+
+RD=$(new_pi_run 46); PI_ARGS_OUT="$RD/args" PI_MODE=cut run_ "$RD" >/dev/null 2>&1
+check "an answer that was cut off is none, and does not go back" "pi says it stopped at: length; 0" "$(status "$RD" local | sed 's/.*: pi/pi/'); $(grep -c "^Another run gave" "$RD/args")"
 
 RD=$(new_pi_run 44); PI_MODE='429: {"message":"wait"}' run_ "$RD" >/dev/null 2>&1
 check "a pi whose server gives no more is out of quota, and the reserve takes over" "ok — by sonnet, sonnet/high: local is out of quota" "$(status "$RD" local)"

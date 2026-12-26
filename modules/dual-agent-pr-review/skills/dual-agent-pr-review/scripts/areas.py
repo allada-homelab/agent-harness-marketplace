@@ -10,7 +10,6 @@ import re
 from itertools import accumulate
 from pathlib import Path
 
-from answer import events
 from base import dump
 
 # Changed lines that one reviewer still reads. Over 8,000 of them, one opened 14 to 31 of the 52 to 99 files.
@@ -141,14 +140,23 @@ def gather(run):
         (run.dir / f"round1/{side}.status").write_text(run.status(max((part for part, _ in answers), key=lambda part: run.stood_in(part, side)), side) + "\n")
 
 
+def events(text):
+    """The JSON lines of a tool's record. One that was killed leaves half a line."""
+    for line in text.split("\n"):  # splitlines() also cuts at a U+2028 that somebody quoted
+        try:
+            yield json.loads(line)
+        except ValueError:
+            continue
+
+
 def agy_gave(call):
     """What a call gave agy's model. Of a file, its events tell only the size, so a diff is read again here."""
     asked = call["parameters"]
     path, first = Path(asked.get("Path") or "/"), asked.get("StartLine") or 1
     if path.name != "diff.patch" or not path.exists():
         return call.get("output")
-    most = first + AGY_LINES - 1
-    return "\n".join(path.read_text(errors="replace").split("\n")[first - 1:min(asked.get("EndLine") or most, most)])
+    lines = path.read_text(errors="replace").split("\n")
+    return "\n".join(lines[first - 1:asked.get("EndLine")][:AGY_LINES])
 
 
 def calls(folder, side):
@@ -156,14 +164,12 @@ def calls(folder, side):
     the events they wrote. <side>.log is no such record: it has all that a command printed, and the model gets only the two ends of a long output."""
     raw, log, stream, home = folder / f"{side}.raw.json", folder / f"{side}.log", folder / f"{side}.stream.jsonl", Path.home()
     session = json.loads(raw.read_text()).get("session_id") if raw.exists() else None
-    if stream.exists():
-        records = iter([stream])
-    elif session:
+    if session:
         records = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude").glob(f"projects/*/{session}.jsonl")
     else:
         found = re.search(r"^session id: (\S+)", log.read_text(errors="replace"), re.M) if log.exists() else None
         records = Path(os.environ.get("CODEX_HOME") or home / ".codex").glob(f"sessions/*/*/*/*{found[1]}.jsonl") if found else iter(())
-    record = next(records, None)
+    record = stream if stream.exists() else next(records, None)
     if not record:
         return None
     asked, given = [], []
@@ -175,7 +181,7 @@ def calls(folder, side):
         elif entry.get("type") == "tool_execution_start":  # pi's, and the next one
             asked.append(entry["args"])
         elif entry.get("type") == "tool_execution_end":
-            given.append(entry["result"])
+            given.append(entry["result"]["content"])
         content = (entry.get("message") or {}).get("content")
         for block in content if isinstance(content, list) else [entry.get("payload") or {}]:
             kind = block.get("type") or ""

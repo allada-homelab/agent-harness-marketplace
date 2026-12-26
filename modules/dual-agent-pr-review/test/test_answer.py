@@ -41,17 +41,3 @@ def test_what_does_not_fit_is_named_with_its_place(change, mistake):
 def test_what_nobody_asked_for_is_left_out():
     given = {"summary": "s", "findings": [], "mood": "good"}
     assert answer.wrong(given, SCHEMA) == [] and given == {"summary": "s", "findings": []}
-
-
-@pytest.mark.parametrize("stop, text", [("stop", "last"), ("length", ""), ("error", "")])
-def test_only_a_finished_last_message_counts(stop, text):
-    """An answer that was cut off may still hold some small object."""
-    events = [{"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": said}], "stopReason": stop}} for said in ("first", "last")]
-    assert answer.last_words("\n".join(map(json.dumps, events)) + '\n{"type": "mess') == text
-
-
-def test_a_line_separator_in_the_answer_does_not_cut_it():
-    """JSON leaves U+2028 and U+0085 as they are, and Python's splitlines() cuts at both."""
-    said = '{"summary": "one\u2028two\x85three", "findings": []}'
-    event = {"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": said}], "stopReason": "stop"}}
-    assert answer.last_words(json.dumps(event, ensure_ascii=False)) == said

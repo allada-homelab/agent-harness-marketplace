@@ -1,8 +1,6 @@
-"""The answer of a tool that holds its model to no form: takes the JSON out of its last words and checks it.
+"""The answer of a tool that holds its model to no form: takes the JSON out of its last words, on stdin, and checks it.
 
-    answer.py <schema> <pi's event stream>               prints the answer; 1 when there is none that fits
-    answer.py <schema> <pi's event stream> --mistakes    prints what is wrong and the words themselves; 1 when nothing is
-                                                         wrong, or when there are no last words to mend"""
+    answer.py <schema>      prints the answer; or ends with 1 and prints what is wrong and the words themselves, if there are any"""
 
 import json
 import sys
@@ -27,24 +25,6 @@ def wrong(value, schema, place="the answer"):
     return []
 
 
-def events(text):
-    """The JSON lines of a tool's record. One that was killed leaves half a line."""
-    for line in text.split("\n"):  # splitlines() also cuts at a U+2028 that somebody quoted
-        try:
-            yield json.loads(line)
-        except ValueError:
-            continue
-
-
-def last_words(stream):
-    """The text of the last message, or nothing when that is no finished answer."""
-    last = {}
-    for event in events(stream):
-        if event["type"] == "message_end" and event["message"]["role"] == "assistant":
-            last = event["message"]
-    return "".join(block.get("text", "") for block in last["content"]) if last.get("stopReason") == "stop" else ""
-
-
 def found(text):
     """The longest JSON object in a text, or None: a model likes to wrap it in sentences, which may hold a `{}` too."""
     longest, value, end = 0, None, 0
@@ -61,13 +41,11 @@ def found(text):
 
 
 if __name__ == "__main__":
-    schema, stream = json.loads(Path(sys.argv[1]).read_text()), Path(sys.argv[2])
-    text = last_words(stream.read_text(errors="replace")) if stream.exists() else ""
+    schema, text = json.loads(Path(sys.argv[1]).read_text()), sys.stdin.read()
     answer = found(text)
     mistakes = ["There is no JSON object in it."] if answer is None else wrong(answer, schema)
-    if "--mistakes" in sys.argv:
-        if mistakes and text:
-            sys.exit(print("What is wrong:", *mistakes, "", "The answer:", text, sep="\n"))
-    elif not mistakes:
-        sys.exit(print(json.dumps(answer, indent=2, ensure_ascii=False)))
+    if not mistakes:
+        sys.exit(print(json.dumps(answer)))
+    if text.strip():
+        print("What is wrong:", *mistakes, "", "The answer:", text, sep="\n")
     sys.exit(1)
