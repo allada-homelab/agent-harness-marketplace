@@ -463,15 +463,17 @@ def held_back(run, state, login, asked):
     """Why nothing may be posted, or None."""
     if state != "OPEN":
         return f"the PR is {state.lower()}"
+    if asked:
+        return None
     reviews = gh("api", "--paginate", f"repos/{run.owner_repo}/pulls/{run.number}/reviews", "--jq",
                  ".[] | {state, html_url, submitted_at, commit_id, login: .user.login}")
     mine = [review for review in map(json.loads, reviews.splitlines()) if review["login"] == login and review["state"] != "PENDING"]
     approved = [review["commit_id"] for review in mine if review["state"] == "APPROVED"]  # GitHub gives the oldest first
     if approved and approved[-1] == run.pr["headRefOid"]:
-        return "the user already approved this commit"
+        return "the user already approved this commit: ask them, and add --post if they want the draft all the same"
     since = datetime.strptime(start_time(run.dir), "%Y%m%d-%H%M%S").timestamp()
     later = [r["html_url"] for r in mine if datetime.strptime(r["submitted_at"], "%Y-%m-%dT%H:%M:%S%z").timestamp() > since]
-    if later and not asked:
+    if later:
         return f"the user posted another review since this one started, {later[0]}: ask them, and add --post if they want this one too"
     return None
 

@@ -584,9 +584,10 @@ def test_a_run_cut_off_after_the_post_gets_its_ledger(decided):
 
 
 @pytest.mark.parametrize("state", ["MERGED", "CLOSED"])
-def test_a_pr_that_is_over_gets_nothing(decided, state):
+@pytest.mark.parametrize("post", [[], ["--post"]], ids=["", "also when asked for"])
+def test_a_pr_that_is_over_gets_nothing(decided, state, post):
     decided.pull(state=state)
-    decided.call("finish", decided.run)
+    decided.call("finish", decided.run, *post)
     assert decided.posted is None and f"the PR is {state.lower()}" in decided.ledger
 
 
@@ -630,10 +631,11 @@ def test_an_approval_before_the_latest_does_not_count(decided):
     assert decided.posted
 
 
-def test_an_approval_of_the_same_commit_holds_even_a_draft_that_was_asked_for(decided):
+def test_the_user_may_want_the_draft_after_an_approval_of_the_same_commit(decided):
     decided.reviews([("me", "APPROVED", "2020-01-01T00:00:00Z")])
-    assert "already approved this commit" in decided.call("finish", decided.run, "--post")
-    assert decided.posted is None
+    assert "ask them, and add --post if they want the draft" in decided.call("finish", decided.run)
+    decided.call("finish", decided.run, "--post")
+    assert decided.posted
 
 
 def test_the_user_may_want_a_second_review_but_never_a_second_draft(decided):
