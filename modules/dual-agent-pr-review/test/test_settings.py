@@ -141,7 +141,7 @@ def test_every_command_finds_the_runs_where_the_file_says(world):
     ('[reviewer.opus]\norder = ["opus"]', "a line for everything stands above the first [table]"),
     ('[reviewer.opus]\neffort = "hihg"', "[reviewer.opus] effort: one of none, off, minimal, low, medium, high, xhigh, max, ultra"),
     ('[reviewer.opus]\nmodell = "x"', "[reviewer.opus] modell: no such setting. There are tool, model, effort"),
-    ('[reviewer.opus]\ntool = "cloud"', "[reviewer.opus] tool: one of claude, codex, agy"),
+    ('[reviewer.opus]\ntool = "cloud"', "[reviewer.opus] tool: one of claude, codex, agy, pi"),
     ('[reviewer.codex]\nmin_lines = "300"', "[reviewer.codex] min_lines: it is a number"),
     ('[reviewer.codex]\nfirst_review_only = 1', "[reviewer.codex] first_review_only: it is true or false"),
     ('[reviewer."../x"]\ntool = "claude"', "a name has only small letters, digits, - and _"),

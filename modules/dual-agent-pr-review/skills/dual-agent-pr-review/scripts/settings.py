@@ -32,7 +32,7 @@ REVIEWERS = {
     "codex": {"tool": "codex", "model": "gpt-6.2-sol", "effort": "medium", "min_lines": 300, "first_review_only": True},
     "agy": {"tool": "agy", "model": "gemini-4-neon-medium"},  # its effort is part of the name
 }
-TOOLS = ("claude", "codex", "agy")
+TOOLS = ("claude", "codex", "agy", "pi")
 EFFORTS = ("none", "off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")  # each tool and model knows some of them
 KINDS = {"tool": str, "model": str, "effort": str, "min_lines": int, "first_review_only": bool}
 SAID = {str: "a text", int: "a number", bool: "true or false"}

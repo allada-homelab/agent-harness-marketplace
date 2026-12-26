@@ -28,7 +28,7 @@ word in the chat, or you delete it; the plugin never sends it by itself. On your
 ## Who reviews
 
 The first two on your list that can work on this computer now. `dual-review check` asks each: is it installed, signed in,
-and is there room in its account? It calls no model for that, except one short question to Antigravity, which has no other way.
+and is there room in its account? It calls no model for that, except one short question through Antigravity and pi, which have no other way.
 
 - **The next one is the reserve.** It takes over when one of the two runs out of quota halfway.
 - **Only one can work:** it reviews alone, and the report and the public note say so. Nobody argues with its findings, so the judge checks
@@ -79,7 +79,7 @@ order = ["opus", "codex"]
 | Line | What it is |
 |---|---|
 | `order` | who reviews, the best first; two entries can be the same tool with different models |
-| `[reviewer.<name>]` | `tool` (`claude`, `codex`, or `agy`, which is Antigravity), `model`, and `effort`. `opus`, `sonnet`, `codex` and `agy` are there already, so for those write only what differs |
+| `[reviewer.<name>]` | `tool` (`claude`, `codex`, `agy`, which is Antigravity, or `pi`), `model`, and `effort`. `opus`, `sonnet`, `codex` and `agy` are there already, so for those write only what differs |
 | `min_lines`, `first_review_only` | in a reviewer: it reads only PRs from that many changed lines, and only the first review of a PR, whose later rounds go to the reserve |
 | `[repo."<owner>/<name>"]` | another `order` for a repository, or for all of an owner's with `*` |
 | `label` | stands in front of every comment on a line |
@@ -91,7 +91,20 @@ over the files, and `DUAL_REVIEW_CONFIG` names another folder for them. The sett
 `DUAL_REVIEW_PEER`) hold until one of the two files exists; the skill moves them over.
 
 **What each tool can do on your computer.** Claude runs on an allow-list and can only read. Codex runs in its own read-only sandbox. Antigravity has
-none: it runs with your own rights on code that somebody else wrote. Put it on the list only where that is fine.
+none: it runs with your own rights on code that somebody else wrote. Put it on the list only where that is fine. pi gets four tools, to
+read and to search, and no shell; it can read every file that you can.
+
+**A model on your own server** reviews through the [pi](https://github.com/earendil-works/pi) CLI. Once `pi --list-models` shows the model, add:
+
+```toml
+[reviewer.local]
+tool = "pi"
+model = "my-server/my-model"             # pi's provider/model
+effort = "high"                          # pi's thinking level
+```
+
+Such a server may not hold its model to the form of an answer. One that does not fit goes back once, with what is wrong; if the second is wrong too,
+the reviewer has no result. A server that is off counts as a reviewer that cannot work.
 
 ## The `dual-review` command
 
