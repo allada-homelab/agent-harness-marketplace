@@ -5,7 +5,7 @@ PreToolUse (Bash): blocks (exit 2) a git command that changes that checkout's br
 or history — other sessions and every new worktree read it. Fails open whenever the target
 can't be resolved (a `cd $VAR`), since the hint and the skill still cover that case.
 In any checkout it also blocks `git worktree add` (worktrees come from `pr-flow start`, which
-applies the setup rules) and a stash command that can take another session's entry from the
+applies the setup rules; without an `origin` it can make none, so there the command passes) and a stash command that can take another session's entry from the
 one stash stack every worktree shares.
 PostToolUse (Edit/Write): hints, once per session per repo, after a tracked file is edited
 there. PostToolUse (Bash): after any `git push`, says a push is not a result until `pr-flow
@@ -340,7 +340,7 @@ def block(ev):
     cmd = (ev.get("tool_input") or {}).get("command") or ""
     initial_cwd = ev.get("cwd") or os.getcwd()
     for target, verb, rest in _iter_git_commands(cmd, initial_cwd):
-        if verb == "worktree" and rest and rest[0] == "add":
+        if verb == "worktree" and rest and rest[0] == "add" and not (target and no_origin(target)):
             return ("pr-flow: make worktrees with `pr-flow start <slug>` (`--base <branch>` for one off "
                     "another branch), not `git worktree add`: start applies the setup rules (no copied "
                     "virtualenvs, .worktreeinclude, a recorded base) that a bare add skips.")
