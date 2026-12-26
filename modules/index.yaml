@@ -709,7 +709,7 @@ modules:
     command, or a polling loop without a limit) and name the better way to wait.
   skills: []
 - name: software-factory
-  version: 0.6.5
+  version: 0.6.6
   kinds:
   - skills
   - dsh-plugin
@@ -747,7 +747,7 @@ modules:
     command: true
     summary: Keeps the user's tickets moving until each one needs them.
 - name: switchboard
-  version: 0.18.2
+  version: 0.18.3
   kinds:
   - skills
   - dsh-plugin
