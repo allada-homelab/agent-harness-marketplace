@@ -303,7 +303,7 @@ reports `teardown ok`. `teardown` run from a shell inside the worktree it would 
   `--work-tree`, a preceding `cd`/`pushd`), the session cwd only when it names none; a
   target it cannot resolve (`cd $VAR`, `--git-dir`, `GIT_DIR=`) fails open (`fetch`, `pull --ff-only`, and read-only commands are
   allowed; a repo can opt out via `git config pr-flow.allowMainCheckout true`, and one without an `origin` remote
-  passes, since it has nowhere to push a branch), bare
+  passes, since pr-flow works only with `origin`), bare
   `git worktree add` anywhere, and shared-stack `git stash` commands (`list`, `show`,
   `create`, and `apply <sha>` are allowed).
 - **`PostToolUse` (Edit/Write/NotebookEdit, Bash)**: hints once per session per repo when a

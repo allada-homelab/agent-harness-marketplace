@@ -13,8 +13,8 @@ watch` returns; after a `pr-flow start` in a repo the session did not begin in, 
 repo's agent files. Neither ever blocks.
 
 A repo whose convention is to change the protected branch directly opts out with
-`git config pr-flow.allowMainCheckout true`. A repo without an `origin` remote is left alone
-there: it has nowhere to push a branch or open a PR. Runs on Claude natively and on pi/dsh through
+`git config pr-flow.allowMainCheckout true`. In a repo without an `origin` remote
+that guard and both hints are off: pr-flow works only with `origin`. Runs on Claude natively and on pi/dsh through
 their hook runners (same stdin shape).
 """
 import json
@@ -50,7 +50,10 @@ def git(d, *args):
 
 def no_origin(d):
     """True when `d` is in a repo without an `origin` remote; False when it has one or git cannot say."""
-    p = git(d, "remote")
+    try:
+        p = git(d, "remote")
+    except Exception:  # a timeout must not switch the guard off
+        return False
     return p.returncode == 0 and "origin" not in p.stdout.split()
 
 

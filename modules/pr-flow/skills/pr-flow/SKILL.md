@@ -228,7 +228,8 @@ Allowed only when the user says so for that task, or for untracked local files
 that never go through a PR. A PostToolUse hint reminds you to run `pr-flow
 start --carry`; a PreToolUse guard **blocks** mutating git commands on a
 protected main checkout (`fetch`, `pull --ff-only`, and read-only commands are
-allowed). A repo without an `origin` remote is not guarded: commit there directly.
+allowed). In a repo without an `origin` remote this guard is off, since pr-flow
+works only with `origin`: commit there directly. `git stash` and `git worktree add` stay blocked there.
 Only the user opts a repo out with
 `git config pr-flow.allowMainCheckout true`.
 
