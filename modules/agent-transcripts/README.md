@@ -1,7 +1,7 @@
 # agent-transcripts
 
 Export Claude Code, pi and dsh transcripts into one on-device cache and index them in a
-derived sqlite database. Eight portable skills: `transcript-ingest` does a read-only,
+derived sqlite database. Seven portable skills: `transcript-ingest` does a read-only,
 incremental export of every harness's raw session files (host directories plus
 dev-container docker volumes for claude and dsh) into a cache root outside any git worktree
 and builds the derived sqlite index over them (`transcripts.py refresh` does both),
@@ -10,9 +10,8 @@ questions about tool use, sessions and activity across harnesses, `transcript-sw
 scans it for sessions worth a closer look, `transcript-review` judges those sessions one
 at a time, `transcript-analyze` reads one whole session and writes an analysis of it,
 `transcript-mine` reads every session that was not read before, once, newest first, and
-reports what to change,
-`transcript-learn` turns what sessions taught into changes to each repo's agent knowledge,
-and the optional `transcript-decide` labels turns and sessions with a decision model.
+reports what to change, and
+`transcript-learn` turns what sessions taught into changes to each repo's agent knowledge.
 The raw files are
 canonical; the database is rebuildable and safe to delete.
 
@@ -145,19 +144,7 @@ branch, writes the ones that still hold, opens one pull request with lesson stat
 applied again unless it comes back: `lessons --repeated` lists those a later session still
 showed, which need a stronger home. Its commands live in `transcript-review`'s script.
 
-## The decision labels
-
-`transcript-decide` is optional: it runs only when `DECISION_URL` points at a gateway serving
-a decision model (`decision-default`), and nothing else here depends on it. `run` sends
-excerpts of your sessions to that gateway, so without `--yes` it sends nothing and only says
-how many would go to which host. It asks fixed
-batteries of yes/no and choice questions — one state per human turn, one per session's
-first request and final report — and stores the raw probabilities. States never include tool
-results and are capped, so none comes near the model's token limit. `calibrate` scores a
-battery's signals against the review's labels, because a decision model is only reliable on
-questions the text answers outright; its answers rank and label sessions, never exclude them.
-
-The sweep, the review, the analysis, the learning pass and the decision labels all write
+The sweep, the review, the analysis and the learning pass all write
 `findings.db`, a small sqlite database beside the index in the cache root,
 keyed by `(harness, native_id)` so findings survive rebuilding the index. Like the index it
 is derived from private transcripts and never enters a git repo.

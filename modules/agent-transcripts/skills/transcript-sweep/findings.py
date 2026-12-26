@@ -97,25 +97,6 @@ CREATE TABLE IF NOT EXISTS analysis_access (
     at          TEXT NOT NULL
 );
 
--- One row per question per unit (a turn `ord:N` or a session `ord:A-B`); `value` is P(yes)
--- for a noul and the confidence for a choice, whose full split is in `probabilities`.
-CREATE TABLE IF NOT EXISTS decision_answers (
-    id            INTEGER PRIMARY KEY,
-    run_id        INTEGER NOT NULL REFERENCES runs(id),
-    harness       TEXT NOT NULL,
-    native_id     TEXT NOT NULL,
-    battery       TEXT NOT NULL,
-    battery_hash  TEXT NOT NULL,
-    unit          TEXT NOT NULL,
-    qid           TEXT NOT NULL,
-    value         REAL,
-    label         TEXT,
-    probabilities TEXT,
-    revision      TEXT NOT NULL,
-    created_at    TEXT NOT NULL,
-    UNIQUE(harness, native_id, battery, unit, qid)
-);
-
 -- One row per mined session (transcript-learn); `body` is its JSON list of lessons, empty
 -- when the session taught nothing durable — the row still marks it mined.
 CREATE TABLE IF NOT EXISTS session_lessons (
@@ -158,7 +139,6 @@ CREATE TABLE IF NOT EXISTS mine_queue (
 );
 
 CREATE INDEX IF NOT EXISTS sweep_flags_session ON sweep_flags(harness, native_id);
-CREATE INDEX IF NOT EXISTS decision_answers_question ON decision_answers(battery, battery_hash, qid);
 CREATE INDEX IF NOT EXISTS analysis_access_session
     ON analysis_access(run_id, harness, native_id);
 CREATE INDEX IF NOT EXISTS review_flags_session ON review_flags(harness, native_id);

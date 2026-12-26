@@ -15,13 +15,6 @@
       "source": "./modules/plan-for-dummies"
     },
     {
-      "name": "ste-writing",
-      "description": "Write prose in a controlled style modeled on ASD-STE100 (Simplified Technical English) at about 80% strictness, only when the user asks for it.",
-      "category": "development",
-      "version": "0.1.1",
-      "source": "./modules/ste-writing"
-    },
-    {
       "name": "dual-agent-pr-review",
       "description": "Review a GitHub PR with Claude Code and a second reviewer (Codex, Claude Sonnet or Antigravity) in parallel, then reconcile their findings into one consensus set.",
       "category": "development",
@@ -44,9 +37,9 @@
     },
     {
       "name": "local-workers",
-      "description": "Explicitly requested delegation to self-hosted models: the pi agent through the pi-run script (resumable, forkable sessions), the d3-ultra decision model for batched yes/no, choice and score questions, a mixed local+cloud fleet skill, and a replay benchmark against merged fixes",
+      "description": "Explicitly requested delegation to self-hosted models: the pi agent through the pi-run script (resumable, forkable sessions), and the d3-ultra decision model for batched yes/no, choice and score questions",
       "category": "development",
-      "version": "0.2.3",
+      "version": "0.3.0",
       "source": "./modules/local-workers"
     },
     {

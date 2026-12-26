@@ -52,8 +52,6 @@ importers:
 
   modules/software-factory: {}
 
-  modules/ste-writing: {}
-
   modules/switchboard: {}
 
 packages:
