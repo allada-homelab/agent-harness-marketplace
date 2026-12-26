@@ -23,8 +23,7 @@ Work that fits neither stays with you.
 
 Route work here only when David asked for it (see the description for the phrasings and the
 near-misses). Without that, do the work yourself even when it looks batchable — the local models are
-his homelab, and routing there is his call. For a multi-part job that should also use Sonnet or Opus
-workers where local can't cope, use the `complete-tasks-mixed-tier` skill instead.
+his homelab, and routing there is his call.
 
 ## Pick the mode, and say which
 
