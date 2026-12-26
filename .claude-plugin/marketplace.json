@@ -102,7 +102,7 @@
       "name": "sleep-guard",
       "description": "Block a foreground Bash call that waits by guessing (a sleep of 10s or more before another command, or a polling loop without a limit) and name the better way to wait.",
       "category": "development",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "source": "./modules/sleep-guard"
     },
     {

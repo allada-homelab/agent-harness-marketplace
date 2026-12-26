@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """PreToolUse: block a foreground Bash call that waits by guessing, and name the better way to wait.
 
-Two shapes: a fixed `sleep` of 10 s or more before another command, and an `until`/`while` loop that
+Two shapes: a fixed `sleep` of 10 s or more before another command (but not the run time of a program that
+the call started in the background and stops right after the sleep), and an `until`/`while` loop that
 sleeps and that nothing ends if its condition never comes true. Exit 2 blocks with the reason on
 stderr; every other path (bad stdin included) exits 0."""
 import json
@@ -28,6 +29,11 @@ ONLY_SLEEP = re.compile(r"\s+\w+\s+in\b[^;\n]*?\b(\d+)\s*[)}]?\s*" + DO + r"\s+s
 LIMIT = re.compile(r"\(\(|SECONDS|date (?:-u )?\+%s|^\s*(?:IFS=\S*\s+)?read\b")
 # A sleep that feeds a pipe, as in `(cmd; sleep 60) | server`, holds the server's input open.
 SLEEP = re.compile(r"(?:^|[;&|{\n])\s*sleep\s+(\d+(?:\.\d+)?)([smhd]?)(?=[\s;&|)]|$)(?!\s*\)?\s*\|(?!\|))" + BACKGROUND)
+# `app & p=$!; sleep 12; kill $p` runs a program for a set time. Each call is a shell of its own, so `$!`, `jobs -p`
+# and `%1` can only name a program that this call started. The limit of 80 keeps `kill kill kill` linear.
+OWN_JOB = re.compile(r"\bkill\b[^;&|\n]{0,80}?(?:\$!|\bjobs -p|\s%\d)")
+# Signal 0 and `-l` stop nothing: `kill -0 $p` asks if the program still runs.
+STOP = re.compile(r"\s*(?:(?:;|&&)\s*)?kill(?![ \t]+-(?:0|[lL]|[sn][ \t]*0)\b)[ \t]")
 
 
 def shell_only(cmd):
@@ -51,7 +57,10 @@ def blocked_wait(cmd, alone_ok):
         if polls and text[m.end(3)] != "&" and (only := ONLY_SLEEP.fullmatch(m[3])):
             left = f" sleep {int(only[1]) * float(only[2]) * UNITS[only[3]]:.0f}"
         text = text[:m.start()] + m[1] + left + "\n" + text[m.end():]
+    own_job = "$!" in cmd[:cmd.rfind("kill")] or OWN_JOB.search(cmd)
     for m in SLEEP.finditer(text):
+        if own_job and STOP.match(text, m.end()):
+            continue
         last = not text[m.end():].strip(" \n;)}")
         if float(m[1]) * UNITS[m[2]] >= THRESHOLD and not m[3] and not (last and alone_ok):
             return m[1] + m[2]
