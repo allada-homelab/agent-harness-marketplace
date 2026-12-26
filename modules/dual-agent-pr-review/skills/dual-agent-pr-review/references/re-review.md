@@ -1,6 +1,6 @@
 # A PR reviewed before
 
-`start` finds the PR's newest finished run by itself. Both reviewers always read the whole PR again; a look at the change since
+`start` finds the PR's newest finished run by itself. Every reviewer always reads the whole PR again; a look at the change since
 is not a review.
 
 **ALREADY REVIEWED** (exit 3): this commit, or the same change before a rebase, has a finished review. Show the ledger it prints and

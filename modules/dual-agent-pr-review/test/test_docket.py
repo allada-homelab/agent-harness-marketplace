@@ -24,9 +24,9 @@ def verdict(i, word, severity, evidence="CONFIRMED (app.py:3): x"):
 
 
 class Review:
-    def __init__(self, claude=(), peer=(), same=(), carried=()):
+    def __init__(self, claude=(), peer=(), same=(), carried=(), alone=False):
         self.sides = ["claude", "codex"]
-        self.rows = docket.make_rows({"claude": list(claude), "codex": list(peer)}, list(same), list(carried))
+        self.rows = docket.make_rows({"claude": list(claude), "codex": list(peer)}, list(same), list(carried), alone)
 
     def asked(self, number):
         """{side: [ids it is asked about]}, without the sides that are asked nothing."""
@@ -93,7 +93,7 @@ def test_a_carried_over_blocker_goes_to_both():
     review.hear(2, "codex", verdict("OLD-1", "CONFIRM", BLOCKER))
     assert review.asked(3) == {"codex": ["OLD-1"]}
     review.hear(3, "codex", verdict("OLD-1", "REJECT", "none"))
-    assert review.ending == ("rejected by both", "none")
+    assert review.ending == ("rejected", "none")
 
 
 @pytest.mark.parametrize("answer", [verdict("CC-1", "REJECT", "none"), verdict("CC-1", "REVISE", MINOR)])
@@ -180,6 +180,20 @@ def test_a_judge_who_finds_a_minor_finding_blocking_overrules_one_reviewer_but_n
     assert "blocking" in Review([finding("CC-1", MINOR)]).allowed
     both = Review([finding("CC-1", MINOR)], [finding("CX-1", MINOR)], same=[["CC-1", "CX-1"]])
     assert "blocking" not in both.allowed and "unresolved" in both.allowed
+
+
+def test_nobody_argues_with_a_lone_reviewer_so_the_judges_own_read_settles_its_blocker():
+    review = Review([finding("A-1")], alone=True)
+    assert review.ending == ("not cross-checked", BLOCKER)
+    assert {"blocking", "unresolved", "dropped-by-judge"} <= set(review.allowed)
+
+
+@pytest.mark.parametrize("answer, ending", [
+    (verdict("OLD-1", "CONFIRM", BLOCKER), ("confirmed", BLOCKER)),
+    (verdict("OLD-1", "REJECT", "none"), ("rejected", "none")),
+])
+def test_a_lone_reviewer_settles_a_carried_over_blocker(answer, ending):
+    assert Review(carried=[{"id": "OLD-1"}], alone=True).hear(2, "claude", answer).ending == ending
 
 
 def test_a_verdict_can_only_confirm_reject_or_revise():

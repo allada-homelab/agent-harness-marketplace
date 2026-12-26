@@ -16,9 +16,9 @@
     },
     {
       "name": "dual-agent-pr-review",
-      "description": "Review a GitHub PR with Claude Code and a second reviewer (Codex, Claude Sonnet or Antigravity) in parallel, then reconcile their findings into one consensus set.",
+      "description": "Review a GitHub PR with two AI reviewers from your own list in parallel, then reconcile their findings into one consensus set.",
       "category": "development",
-      "version": "0.12.3",
+      "version": "0.13.0",
       "source": "./modules/dual-agent-pr-review"
     },
     {
@@ -137,7 +137,7 @@
       "name": "software-factory",
       "description": "Every open pull request of yours in one list, with what each one lacks, and one answer lands the ones you pick. It also takes your tickets from an idea to a merged change, with a Claude Code session for each, and comes back only for what needs you. What is special about a repo, an account or a computer is a settings file, and you change it by saying what you want.",
       "category": "development",
-      "version": "0.6.4",
+      "version": "0.6.5",
       "source": "./modules/software-factory"
     }
   ]

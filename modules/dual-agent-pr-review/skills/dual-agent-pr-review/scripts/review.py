@@ -21,18 +21,15 @@ from pathlib import Path
 import areas
 import docket
 import drafts
+import reviewers
 import settings
-from base import RUNS, SETTINGS, dump, gh, start_time, stop
+from base import RUNS, SCRIPT, SETTINGS, dump, gh, script, start_time, stop
 
 SKILL = Path(__file__).resolve().parents[1]
-SCRIPT = str(SKILL / "scripts" / "dual_review.sh")
 SCHEMAS = {"round1": "findings", "comments_round": "comment-verdicts", "round2": "verdicts", "round3": "verdicts"}
 # What the judge writes for a finding that goes on the PR, worst first, and the label it gets there.
 LABELS = {"blocking": "Blocking", "unresolved": "Open question", "needs-check": "Non-blocking", "non-blocking": "Non-blocking"}
-
-
-def script(*args, **kwargs):
-    return subprocess.run(["bash", SCRIPT, *map(str, args)], check=False, text=True, **kwargs)
+EMPTY = ": out of quota: "  # in the status of a side whose account is empty, as dual_review.sh writes it
 
 
 def me():
@@ -46,19 +43,31 @@ class Run:
             stop(f"{self.dir} is not a run folder; `dual-review runs --open` lists the unfinished runs")
         self.pr = json.loads((self.dir / "pr.json").read_text())
         # config.env quotes its values for bash, so bash reads them.
-        read = 'source "$1"; printf "%s\\0" "$PEER" "$SRC_REPO" "$OWNER_REPO" "$PR_NUM" "$PRIOR_RUN" "$WORKTREE"'
+        read = 'source "$1"; printf "%s\\0" "$SRC_REPO" "$OWNER_REPO" "$PR_NUM" "$PRIOR_RUN" "$WORKTREE"'
         values = subprocess.run(["bash", "-c", read, "_", str(self.dir / "config.env")], capture_output=True, text=True, check=True)
-        self.peer, self.repo, self.owner_repo, self.number, self.prior, self.worktree, _ = values.stdout.split("\0")
-        self.sides = ["claude", self.peer]
+        self.repo, self.owner_repo, self.number, self.prior, self.worktree, _ = values.stdout.split("\0")
+        self.reviewers = reviewers.of(self.dir)
+        self.sides = [one["name"] for one in self.reviewers["sides"]]
 
     @property
-    def single(self):
-        """True when the user chose to go on without the peer. What it said before still counts."""
-        return (self.dir / "single-reviewer").exists()
+    def dropped(self):
+        """{name, why} of a reviewer that the run goes on without, or None. What it said before still counts."""
+        old = (self.dir / "single-reviewer").exists()  # how a run from before the list says it
+        return {"name": self.sides[1], "why": "the user chose so"} if old else self.read("dropped.json")
 
     @property
     def able(self):
-        return ["claude"] if self.single else self.sides
+        return [side for side in self.sides if side != (self.dropped or {}).get("name")]
+
+    def drop(self, side, why):
+        if len(self.able) < 2 or side not in self.able:
+            stop(f"{side} is not one of two reviewers that are at work: {' and '.join(self.able)}")
+        (self.dir / "dropped.json").write_text(dump({"name": side, "why": why}))
+        print(f"going on without {side}: {why}", flush=True)
+
+    def prefix(self, side):
+        """What the ids of a side's findings begin with. The other side sees them, and they don't say which model it is."""
+        return "AB"[self.sides.index(side)] + "-"
 
     def read(self, name):
         """A JSON file of the run folder, or None when it is not there."""
@@ -76,12 +85,26 @@ class Run:
         """A side's answer to a round, or None when it has no good one."""
         return self.read(f"{name}/{side}.json") if self.status(name, side).startswith("ok") else None
 
-    def stood_in(self, name):
-        """True when Claude Sonnet answered this round in the peer's place."""
-        return "ok — peer: " in self.status(name, self.peer)
+    def stood_in(self, name, side):
+        """True when the reserve answered this round in a side's place."""
+        return self.status(name, side).startswith(reviewers.IN_PLACE)
 
-    def second_reviewer(self):
-        return script("status", self.dir, "round1", capture_output=True).stdout.splitlines()[0]
+    def only_stood_in(self, side):
+        """True when the reserve found all that a side raised. Of a big PR it may have read some parts only."""
+        return all(self.stood_in(part, side) for part in self.read("areas.json") or ["round1"])
+
+    def who(self):
+        """Who reviews, and what became of that, as lines for the user and the ledger."""
+        reserve = [f"{name}: {side} {self.status(name, side)}" for name in SCHEMAS for side in self.sides if self.stood_in(name, side)]
+        gone = self.dropped
+        answered = [name for name in SCHEMAS if gone and self.answer(name, gone["name"])]
+        return [reviewers.told(self.reviewers), *reserve,
+                *([f"WITHOUT {gone['name']}: {gone['why']}. It answered {', '.join(answered) or 'nothing'}."] if gone else [])]
+
+    @property
+    def readers(self):
+        """The sides that read the PR."""
+        return [side for side in self.sides if self.answer("round1", side)]
 
     def findings(self):
         return {side: (self.answer("round1", side) or {}).get("findings", []) for side in self.sides}
@@ -101,13 +124,13 @@ class Run:
         # An id of this run's kind would count as raised by one of its reviewers.
         if any(not {"file", "line", "title", "claim"} <= set(f) or not re.fullmatch(r"OLD-\d+", f.get("id", "")) for f in carried):
             stop(f"{self.dir}/pairs.json: a carried finding needs an id OLD-<n>, a file, a line, a title and a claim")
-        rows = docket.make_rows(findings, same, carried)
+        rows = docket.make_rows(findings, same, carried, alone=len(self.able) == 1)
         for number in range(2, heard + 1):
             name = f"round{number}"
             for side in self.sides:
                 answer = self.answer(name, side)
                 if answer:
-                    stand_in = side == self.peer and self.stood_in(name) and not self.stood_in("round1")
+                    stand_in = self.stood_in(name, side) and not self.only_stood_in(side)
                     docket.hear(rows, number, side, answer, stand_in)
         return rows
 
@@ -123,7 +146,7 @@ class Run:
             missing = {name: [side for side in able if self.answer(name, side) is None] for name in names}
             if any(missing.values()):
                 return {name: sides for name, sides in missing.items() if sides}
-        if (all(self.findings().values()) or self.prior) and self.read("pairs.json") is None:
+        if (sum(map(bool, self.findings().values())) > 1 or self.prior) and self.read("pairs.json") is None:
             return "pair"
         # The comment round only adds to the review, so a side that failed there does not hold it up.
         unheard = [side for side in able if not self.status("comments_round", side)] if self.comments() else []
@@ -143,12 +166,12 @@ class Run:
             comments = (self.dir / ("comments.md" if self.prior else "comments.live.md")).read_text()
             values = {"SELF_FINDINGS": dump(findings[side]), "COMMENTS": comments}
         else:
-            template, number, labels = "reconciliation-brief.md", int(name[-1]), ["Reviewer A", "Reviewer B"]
+            template, number, letter = "reconciliation-brief.md", int(name[-1]), self.prefix(side)[0]
             asked = self.docket(number)[side]
             ids = {i for row, _ in asked for i in row.ids}
             answers = [answer for row, _ in asked for answer in exchange(row, side)]
             values = {
-                "SELF_LABEL": labels[side != "claude"], "OTHER_LABEL": labels[side == "claude"],
+                "SELF_LABEL": f"Reviewer {letter}", "OTHER_LABEL": f"Reviewer {'B' if letter == 'A' else 'A'}",
                 "ROUND": str(number), "MAX_ROUNDS": "3", "SELF_FINDINGS": dump(findings[side]),
                 "OTHER_FINDINGS": dump([f for other in self.sides if other != side for f in findings[other] if f["id"] in ids]),
                 "DOCKET": "\n".join(question(row, finding, side, number) for row, finding in asked),
@@ -173,15 +196,15 @@ class Run:
         gone = [path for path in (others.read_text().splitlines() if others.exists() else []) if path and not Path(path).is_dir()]
         if gone:
             print(f"WARNING: tidied away since the start, so the reviewers go on without it: {', '.join(gone)}", flush=True)
+        if not (self.dir / "reviewers.json").exists():  # a run from before the list, which dual_review.sh can't read
+            (self.dir / "reviewers.json").write_text(dump(self.reviewers))
         print(f"running {' and '.join(rounds)}: usually 1 to 6 minutes", flush=True)
         processes = []
         for name, sides in rounds.items():
             for side in sides:
                 if not name.startswith("round1"):
                     self.write_prompt(name, side)
-            # A side that has its answer keeps it, and one the user went on without stays out.
-            alone = len(sides) == 1 and (self.single or any(self.answer(name, side) for side in self.sides))
-            command = ["bash", SCRIPT, "run", *(["--only", sides[0]] if alone else []), str(self.dir), name, SCHEMAS.get(name, "findings")]
+            command = ["bash", SCRIPT, "run", str(self.dir), name, SCHEMAS.get(name, "findings"), *sides]
             processes.append((name, subprocess.Popen(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)))
         for name, process in processes:
             output = process.communicate()[0]
@@ -204,7 +227,7 @@ def question(row, finding, side, number):
     if number == 3:
         return name + f"you rated it {row.last[side]}, the other reviewer {next(r for s, r in row.last.items() if s != side)}. Answer the argument below." + text
     if row.carried:
-        return name + "a blocking finding of the last review that neither of you reported this time. Is it still there?" + text
+        return name + "a blocking finding of the last review that nobody reported this time. Is it still there?" + text
     if side in row.raised:
         return name + (f"the same defect as your {row.lead(side)['id']}. The other reviewer rated it {finding['severity']}, "
                        f"you rated yours {row.raised[side]}: settle the severity.")
@@ -216,11 +239,11 @@ def place(finding):
     return f"{finding['file']}:{finding['line']}"
 
 
-def venn(rows):
+def venn(rows, sides):
     """Who found what, before anything was argued."""
-    parts = {"AGREED": [], "CLAUDE ONLY": [], "PEER ONLY": [], "CARRIED OVER": []}
+    parts = {"AGREED": [], **{f"{side.upper()} ONLY": [] for side in sides}, "CARRIED OVER": []}
     for row in rows:
-        part = "CARRIED OVER" if row.carried else "AGREED" if len(row.raised) > 1 else "CLAUDE ONLY" if "claude" in row.raised else "PEER ONLY"
+        part = "CARRIED OVER" if row.carried else "AGREED" if len(row.raised) > 1 else f"{next(iter(row.raised)).upper()} ONLY"
         ratings = " / ".join(f"{side} {rating}" for side, rating in row.raised.items()) or "blocking"
         parts[part].append(f"- {' = '.join(row.ids)} · {place(row.lead())} · {ratings} · {row.lead()['title']}")
     return "\n".join(f"## {part}\n" + ("\n".join(lines) or "none") for part, lines in parts.items() if lines or part != "CARRIED OVER") + "\n"
@@ -238,7 +261,7 @@ def describe(row):
             *(["withdrew it"] if withdrew else []),
             *([f"{verdict['verdict']} {verdict['severity']}. {verdict['reasoning']}", f"Evidence: {verdict['evidence']}"] if verdict else [])]))
     if row.doubt:
-        lines.append("Sonnet gave this up in Codex's place; Codex itself never answered, so it stays open.")
+        lines.append(f"The reserve gave this up in the place of {' and '.join(row.doubt)}, which itself never answered, so it stays open.")
     return "\n".join(lines)
 
 
@@ -261,7 +284,7 @@ def describe_comments(run):
             continue
         lines.append(f"### {comment['id']} · {comment['author']} · {comment['url']}\n{comment['body'][:400]}")
         lines += [f"{side}: {a['verdict']} {a['severity']}{', the same as ' + a['overlaps_finding'] if a['overlaps_finding'] else ''}. {a['reasoning']}"
-                  for side, a in verdicts.items()] or ["Neither reviewer judged it."]
+                  for side, a in verdicts.items()] or ["No reviewer judged it."]
     return "\n".join(["\n## Comments on the PR that still claim something", *lines]) if lines else ""
 
 
@@ -269,20 +292,20 @@ PAIR = """
 ## Your step: which findings are the same?
 Two are the same when one edit would fix both, whatever the wording, the line or the rating.
 Write {dir}/pairs.json, then run `dual-review next {dir}` in the background:
-{{"same": [["CC-1", "{peer}1"]]}}      ({{"same": []}} when none are)"""
+{{"same": [["A-1", "B-2"]]}}      ({{"same": []}} when none are)"""
 CARRIED = """
 This is a re-review: follow {skill}/references/re-review.md. Read {dir}/prior.md and the author's answers in {dir}/comments.md. A blocking finding of the last
-review that nobody reported again, that the author did not defer and that you cannot show fixed goes to both reviewers:
+review that nobody reported again, that the author did not defer and that you cannot show fixed goes to every reviewer:
 {{"same": [], "carried": [{{"id": "OLD-1", "file": "a.py", "line": 3, "title": "…", "claim": "…"}}]}}"""
 CLEAN = """
 ## Your step: finish
-Neither reviewer found anything. On the PR of someone else, first write one to three lines on what you verified to
+No reviewer found anything. On the PR of someone else, first write one to three lines on what you verified to
 {dir}/decisions.json: {{"body": ["…"]}}. Then run `dual-review finish {dir}`{no_post}."""
 DECIDE = """
 ## Your step: decide
 Open the cited code for every finding above, then write {dir}/decisions.json, one entry per finding (any id of it;
 one that nobody holds on to needs none, and `dual-review show {dir} <id>` prints it):
-{{"CC-1": {{"as": "blocking", "why": "what you checked, with file:line", "comment": "the text for the author"}},
+{{"A-1": {{"as": "blocking", "why": "what you checked, with file:line", "comment": "the text for the author"}},
  "notes": ["for the ledger: what became of old findings, what you saw yourself"], "body": ["lines for the top of the review"]}}
 "comment" is needed for what goes on the PR of someone else ({posted}); its label is added for you.
 "needs-check" is only for a claim about something outside this repository that nobody confirmed, never for an authorization gap.
@@ -297,9 +320,9 @@ def tell(run, step):
     if step == "done":
         print((run.dir / "final.md").read_text())
         return
-    values = {"dir": run.dir, "skill": SKILL, "peer": docket.PREFIX[run.peer], "posted": ", ".join(LABELS),
+    values = {"dir": run.dir, "skill": SKILL, "posted": ", ".join(LABELS),
               "no_post": ", which posts nothing: the user said so" if (run.dir / "no-post").exists() else ""}
-    print(f"\n{run.pr['url']} at {run.pr['headRefOid'][:9]}\nrun folder: {run.dir}\n{run.second_reviewer()}")
+    print(f"\n{run.pr['url']} at {run.pr['headRefOid'][:9]}\nrun folder: {run.dir}\n" + "\n".join(run.who()))
     print("\n".join(f"{name} {side}: {run.status(name, side)}" for name in SCHEMAS for side in run.sides if run.status(name, side)))
     reach = areas.coverage(run)
     if reach:
@@ -331,19 +354,26 @@ def advance(run):
     step, tried = run.step(), set()
     while isinstance(step, dict):
         if tried & set(step):
+            empty = [side for side in run.able if any(EMPTY in run.status(name, side) for name in step)]
+            if len(empty) == 1 and len(run.able) == 2:
+                run.drop(empty[0], "its account ran out of quota, and nobody else on the list could take over")
+                areas.gather(run)
+                step = run.step()
+                continue
             again = f"run `dual-review next {run.dir}`"
             if any(": running" in script("status", run.dir, name, capture_output=True).stdout for name in step):
                 stop(f"\nAnother session is running this round. When it has ended, {again}.")
             message = f"\nA reviewer has no result, see above; {SKILL}/references/failures.md says what to do. Fix the cause, then {again}: it runs only what is missing."
-            if not any("claude" in sides for sides in step.values()):
-                message += f"\nOnly when the user chooses to go on without {run.peer}: `dual-review next {run.dir} --single-reviewer`"
+            missing = {side for sides in step.values() for side in sides}
+            if len(missing) == 1 and len(run.able) == 2:
+                message += f"\nOnly when the user chooses to go on without {(gone := missing.pop())}: `dual-review next {run.dir} --without {gone}`"
             stop(message)
         tried |= set(step)
         run.launch(step)
         areas.gather(run)
         step = run.step()
     if step != "pair":
-        (run.dir / "venn.md").write_text(venn(run.rows(heard=1)))
+        (run.dir / "venn.md").write_text(venn(run.rows(heard=1), run.sides))
     tell(run, step)
 
 
@@ -409,15 +439,16 @@ def anchor(ranges, finding, at):
 
 def disclosure(run, login, index):
     """Who really reviewed; it goes public with the review."""
-    text = "two Claude models" if run.peer == "sonnet" or run.stood_in("round1") else "two AI reviewers of different model families"
-    if "weaker evidence" in run.second_reviewer():
-        text += ", which is weaker evidence than two model families"
-    later = [name for name in ("round2", "round3") if any(run.answer(name, side) for side in run.sides)]
-    if not run.answer("round1", run.peer):
+    read = run.readers
+    families = {reviewers.family(reviewers.read_by(run.dir, run.reviewers, one)) for one in run.reviewers["sides"] if one["name"] in read}
+    later = [(name, side) for name in ("round2", "round3") for side in run.sides if run.answer(name, side)]
+    if len(read) == 1:
         text = "one AI reviewer"
-    elif later and not run.single:
-        text += "; what should be fixed before the merge was argued " + (
-            "with a second Claude model" if any(map(run.stood_in, later)) and not run.stood_in("round1") else "between them")
+    else:
+        text = f"two AI reviewers of {'different model families' if len(families) > 1 else reviewers.KIN}"
+        if later and not run.dropped:
+            third = any(run.stood_in(name, side) and not run.stood_in("round1", side) for name, side in later)
+            text += f"; what should be fixed before the merge was argued {'with the help of a third model' if third else 'between them'}"
     text = f"> This review was drafted automatically by [@{login}](https://github.com/{login})'s `/dual-agent-pr-review` — {text}"
     return text + (", and every finding was checked against the code." + (f"\n> {SETTINGS['closing']}" if SETTINGS["closing"] else "") if index else ".")
 
@@ -453,7 +484,8 @@ def draft(run, decided, body, login):
     if index:
         top = [", ".join(f"{n} {label.lower()}" for label, n in Counter(labels).items()) + ". Details are in the inline comments.", *body, "", *index, *raised]
     else:
-        clean = "Dual review found no issues in the files that were opened." if areas.MISSED in (reach or "") else "LGTM. Dual review found no issues."
+        name = "Dual review" if len(run.readers) > 1 else "The review"
+        clean = f"{name} found no issues in the files that were opened." if areas.MISSED in (reach or "") else f"LGTM. {name} found no issues."
         first = "Nothing new, but not settled yet:" if raised else clean
         top = [first, "", *raised, *(f"- {line}" for line in body)]
     return {"body": "\n".join([*top, "", *([reach, ""] if reach else []), disclosure(run, login, index)]), "comments": comments}
@@ -499,12 +531,8 @@ def commit_for(run, new, decided, checked):
 
 def ledger(run, decided, notes):
     """final.md without its last line: what the user, and a later review of this PR, read about this one."""
-    lines = [run.second_reviewer(), *(f"{name}: {run.status(name, run.peer)}" for name in SCHEMAS if run.stood_in(name))]
-    if run.single:
-        said = [name for name in SCHEMAS if run.answer(name, run.peer)]
-        lines.append(f"SINGLE-REVIEWER: the user chose to go on without {run.peer}, which answered {', '.join(said) or 'nothing'}.")
     reach = areas.coverage(run)
-    lines += [*([reach] if reach else []), "", f"# {run.pr['url']} at {run.pr['headRefOid']}", ""]
+    lines = [*run.who(), *([reach] if reach else []), "", f"# {run.pr['url']} at {run.pr['headRefOid']}", ""]
     for row, d in decided:
         f = row.lead()
         rated = " / ".join(f"{side} {rating}" for side, rating in row.raised.items()) if len(set(row.raised.values())) > 1 else f["severity"]
@@ -615,10 +643,10 @@ def start(pr, flags, no_post, stacked):
     advance(run)
 
 
-def go_on(name, single):
+def go_on(name, without):
     run = Run(name)
-    if single:
-        (run.dir / "single-reviewer").touch()
+    if without:
+        run.drop(without, "the user chose so")
     advance(run)
 
 
@@ -645,14 +673,14 @@ def runs(only_open):
 def main():
     parser = argparse.ArgumentParser(prog="dual-review", description="Runs a dual review of a pull request.")
     commands = parser.add_subparsers(dest="command", required=True)
-    p = commands.add_parser("start", allow_abbrev=False, help="snapshot a PR and run both reviewers",
-                            epilog="Every other flag goes to `dual_review.sh prepare`: --task, --peer, --force, --context-repo and so on.")
+    p = commands.add_parser("start", allow_abbrev=False, help="snapshot a PR and run its reviewers",
+                            epilog="Every other flag goes to `dual_review.sh prepare`: --task, --reviewers, --force, --context-repo and so on.")
     p.add_argument("pr", help="URL or number")
     p.add_argument("--no-post", action="store_true", help="the user wants nothing posted")
     p.add_argument("--stack", action="store_true", help="the PRs this one is stacked on too, one a call: the lowest that has no review yet")
     p = commands.add_parser("next", help="go on with a run, up to the next step that needs a judgment")
     p.add_argument("run", help="run folder, or its name")
-    p.add_argument("--single-reviewer", action="store_true", help="the user chose to go on without the peer")
+    p.add_argument("--without", metavar="NAME", help="the user chose to go on without this reviewer")
     p = commands.add_parser("show", help="print the findings of a run and its open step")
     p.add_argument("run")
     p.add_argument("id", nargs="?", help="only this finding")
@@ -663,7 +691,9 @@ def main():
     choice.add_argument("--no-post", dest="post", action="store_false", help="the user wants nothing posted")
     p = commands.add_parser("runs", help="list the runs, newest first")
     p.add_argument("--open", action="store_true", help="only the unfinished ones of the last 14 days")
-    commands.add_parser("settings", help="print the settings in force, and the file that changes them")
+    commands.add_parser("settings", help="print the settings in force, and the folder of the files that change them")
+    p = commands.add_parser("check", help="ask every reviewer whether it can work on this computer now, in the order of the list")
+    p.add_argument("repo", metavar="owner/repo", nargs="?", default="", help="for the order of this repository")
     for name, text in (("score", "what became of the comments that were posted, by month, model and category"),
                        ("misses", "what others found beside a review, and an answer confirmed")):
         p = commands.add_parser(name, help=text)
@@ -671,7 +701,7 @@ def main():
     p = commands.add_parser("lessons", help="what the reviewers are told about a repository, and what waits for approval")
     p.add_argument("repo", metavar="owner/repo")
     p = commands.add_parser("replay", help="old PRs with known answers for another model or brief; says the price first")
-    p.add_argument("side", choices=["claude", "codex"])
+    p.add_argument("reviewer", help="its name in the settings, or its tool")
     p.add_argument("--model")
     p.add_argument("--effort")
     p.add_argument("--brief", metavar="FILE", help="a changed copy of references/review-brief.md")
@@ -688,13 +718,15 @@ def main():
     if args.command == "start":
         start(args.pr, flags, args.no_post, args.stack)
     elif args.command == "next":
-        go_on(args.run, args.single_reviewer)
+        go_on(args.run, args.without)
     elif args.command == "show":
         show(args.run, args.id)
     elif args.command == "finish":
         finish(Run(args.run), args.post)
     elif args.command == "settings":
-        print(f"{settings.FILE}{'' if settings.FILE.exists() else ' (there is none)'}\n{dump(SETTINGS)}")
+        print(f"{settings.FOLDER}/{{{','.join(settings.FILES)}}}\n{dump(SETTINGS)}")
+    elif args.command == "check":
+        reviewers.check(SETTINGS, args.repo)
     elif args.command == "drafts":
         drafts.show()
     elif args.command == "submit":
@@ -706,12 +738,9 @@ def main():
         import replay
         import score
         if args.command == "replay":
-            replay.replay(args.side, args.model, args.effort, args.brief, args.days, args.last, args.go)
+            replay.replay(args.reviewer, args.model, args.effort, args.brief, args.days, args.last, args.go)
         elif args.command == "lessons":
             lessons.show(args.repo)
         else:
             getattr(score, args.command)(args.days)
 
-
-if __name__ == "__main__":
-    main()

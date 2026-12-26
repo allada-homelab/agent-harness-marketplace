@@ -24,7 +24,7 @@ def review_again(world):
     world.call("start", URL, "--force")
     world.pairs()
     world.call("next", world.run)
-    world.decide(**{"CC-1": blocking(comment="This breaks for everyone.")})
+    world.decide(**{"A-1": blocking(comment="This breaks for everyone.")})
 
 
 def edit(world, change):
@@ -100,7 +100,7 @@ def test_no_text_is_lost_when_github_fails_between_the_two(left, trouble, calls)
 
 
 def test_a_run_may_replace_its_own_draft_even_when_the_first_try_failed(left):
-    left.decide(**{"CC-1": blocking(comment="Said better.")})
+    left.decide(**{"A-1": blocking(comment="Said better.")})
     (left.root / "gh/keep").touch()
     left.call("finish", left.run, "--post", rc=1)
     (left.root / "gh/keep").unlink()

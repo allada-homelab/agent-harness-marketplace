@@ -9,6 +9,7 @@ import shutil
 import sqlite3
 import subprocess
 import time
+import tomllib
 from contextlib import closing
 from pathlib import Path
 
@@ -176,30 +177,53 @@ def no_review(pr, facts):
 
 
 def runs(pr):
-    """Each review of the PR, oldest first: its `folder`, the `sha` it read, whether it is `finished`, and its `peer`,
-    the second reviewer, "" when it does not say."""
-    home = Path("~/.claude/dual-review").expanduser()
-    own = home / "settings.json"
-    place = os.environ.get("DUAL_REVIEW_RUNS") or own.exists() and _json(own).get("runs") or home / "runs"
+    """Each review of the PR, oldest first: its `folder`, the `sha` it read, and whether it is `finished`."""
     found = []
-    for about in Path(place).expanduser().glob(f"*-pr{pr['number']}-????????-??????/pr.json"):
-        said, folder = _json(about), about.parent
+    for about in _runs_folder().glob(f"*-pr{pr['number']}-????????-??????/pr.json"):
+        said, folder = _read(about), about.parent
         if said["url"] == pr["url"]:
-            config = folder / "config.env"
-            peer = re.search(r"^PEER=(\w+)", config.read_text(), re.M) if config.exists() else None
             # final.md is written last.
-            found.append({"folder": folder, "sha": said["headRefOid"], "finished": (folder / "final.md").exists(),
-                          "peer": peer[1] if peer else ""})
+            found.append({"folder": folder, "sha": said["headRefOid"], "finished": (folder / "final.md").exists()})
     return sorted(found, key=lambda run: run["folder"].name[-15:])
+
+
+def _runs_folder():
+    """Where the dual review keeps its runs: as its environment says, or its settings, or in its usual place."""
+    own = Path(os.environ.get("DUAL_REVIEW_CONFIG") or "~/.config/dual-review").expanduser()
+    home = Path("~/.claude/dual-review").expanduser()
+    files = [file for file in (own / "account.toml", own / "user.toml") if file.exists()]   # the first one wins
+    if not files and (home / "settings.json").exists():   # from before 0.13; the others end it
+        files = [home / "settings.json"]
+    said = [os.environ.get("DUAL_REVIEW_RUNS"), *(_read(file).get("runs") for file in files)]
+    return Path(next(filter(None, said), home / "runs")).expanduser()
+
+
+def _sides(folder):
+    """The names of a run's reviewers, one or two, as its files spell them."""
+    about = folder / "reviewers.json"
+    # Before 0.13 the first was always Claude.
+    return [one["name"] for one in _read(about)["sides"]] if about.exists() else ["claude", "codex", "agy", "sonnet"]
+
+
+def readers(folder):
+    """The names of those who read the PR in a run: a reviewer, or the one that took over from it."""
+    names = []
+    for side in _sides(folder):
+        if (folder / "round1" / f"{side}.json").exists():
+            status = folder / "round1" / f"{side}.status"
+            # Before 0.13 only Sonnet took over, and the status named its model.
+            other = re.match(r"ok — (?:by ([\w-]+),|peer: )", status.read_text(encoding="utf-8")) if status.exists() else None
+            names.append(other[1] or "sonnet" if other else side)
+    return names
 
 
 def findings(folder):
     """What the reviewers of a run found, then the blockers of the review before it that nobody reported again: dicts with
     `id`, `severity`, `file`, `line`, `title`."""
-    files = [folder / "round1" / f"{side}.json" for side in ("claude", "codex", "agy", "sonnet")]
+    files = [folder / "round1" / f"{side}.json" for side in _sides(folder)]
     pairs = folder / "pairs.json"
-    carried = _json(pairs).get("carried", []) if pairs.exists() else []
-    return [*(finding for file in files if file.exists() for finding in _json(file)["findings"]),
+    carried = _read(pairs).get("carried", []) if pairs.exists() else []
+    return [*(finding for file in files if file.exists() for finding in _read(file)["findings"]),
             *({"severity": "blocking", **finding} for finding in carried)]
 
 
@@ -241,7 +265,7 @@ def still_open(folder):
     decisions = folder / "decisions.json"
     if not decisions.exists():
         return list(raised.values())   # nothing says what became of them
-    return [raised.get(name, {"id": name}) for name, said in _json(decisions).items()
+    return [raised.get(name, {"id": name}) for name, said in _read(decisions).items()
             if isinstance(said, dict) and said.get("as") in STAYS_OPEN]
 
 
@@ -271,8 +295,9 @@ def _edits(lines):
     return [line for line in lines if line.startswith(("+", "-", "new mode ", "new file mode "))]
 
 
-def _json(file):
+def _read(file):
+    """A file of the dual review."""
     try:
-        return json.loads(file.read_text(encoding="utf-8"))
+        return (tomllib if file.suffix == ".toml" else json).loads(file.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
-        raise ship.Fail(f"{file} can't be read ({e}): the dual review wrote it, so mend it or move it away") from e
+        raise ship.Fail(f"{file} can't be read ({e}): the dual review uses it, so mend it or move it away") from e

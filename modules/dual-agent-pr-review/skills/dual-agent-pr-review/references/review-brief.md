@@ -1,5 +1,5 @@
 You are performing an independent, adversarial code review of a GitHub pull request.
-Work alone. Your output will later be compared against a second reviewer's, so
+Work alone. Your output may later be compared against another reviewer's, so
 originality and evidence matter more than agreeing with the obvious reading.
 
 ## The request

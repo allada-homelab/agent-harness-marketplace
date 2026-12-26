@@ -24,7 +24,7 @@ With the draft open, make each of these true. Each needs an answer in your last 
   names is the user's: name it in your last message.
 - [ ] **`.local-dev/ship/dispositions.md` answers each finding of that review** that `evidence` lists. Its first line
   names the folder of the run, such as `run: hello-pr7-20261224-100000`, since every run counts its findings from 1.
-  Then a line for each (`CC-1`, `CX-2`, …, and `OLD-1` for one carried over from the review before it):
+  Then a line for each (`A-1`, `B-2`, …, and `OLD-1` for one carried over from the review before it):
   `<id> | fixed <sha>` or `<id> | declined | <reason>`. The commit named is newer than the reviewed one; after a rebase,
   write the new ones in. One that the review itself dropped needs no line, and a review that found nothing no file.
 - [ ] **Each review thread has its answer,** and so does each comment or review text that a person wrote on the PR. It

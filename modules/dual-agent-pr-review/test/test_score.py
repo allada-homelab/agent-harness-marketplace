@@ -30,12 +30,12 @@ def github(world, *threads):
 def reviewed(world):
     """A posted review with a blocker of Claude's and a minor finding of the peer's."""
     (world.root / "bin/gh").write_text(GH_COMMENTS)
-    world.found([finding("CC-1")], [finding("SN-1", "non-blocking", line=40, category="performance")])
-    world.argue(2, "peer", verdict("CC-1", "CONFIRM", "blocking"))
+    world.found([finding("A-1")], [finding("B-1", "non-blocking", line=40, category="performance")])
+    world.argue(2, "sonnet", verdict("A-1", "CONFIRM", "blocking"))
     world.call("start", URL)
     world.pairs()
     world.call("next", world.run)
-    world.decide(**{"CC-1": blocking(comment="It breaks here."), "SN-1": blocking("non-blocking", comment="It is slow here.")})
+    world.decide(**{"A-1": blocking(comment="It breaks here."), "B-1": blocking("non-blocking", comment="It is slow here.")})
     world.call("finish", world.run)
     mine = [comment["body"] for comment in world.posted["comments"]]
     assert ["[Blocking" in mine[0], "[Non-blocking" in mine[1]] == [True, True]
@@ -58,7 +58,7 @@ def test_the_score_counts_answers_per_model_finder_and_category(reviewed):
     assert row(out, "opus")["declined"] == "1" and row(out, "opus")["fixed"] == "0"
     assert row(out, "sonnet")["fixed"] == "1" and row(out, "sonnet")["missed"] == "1"
     names = {line[10:34].strip() for line in out.splitlines()}
-    assert {"Claude only", "the peer only", "Blocking", "Non-blocking", "correctness", "performance"} <= names and "both reviewers" not in names
+    assert {"opus only", "sonnet only", "Blocking", "Non-blocking", "correctness", "performance"} <= names and "both reviewers" not in names
     declined = out[out.index("## Declined blockers: 1"):out.index("## Other declined")]
     assert "#discussion_r1 " in declined and "Not a bug: nobody calls it." in declined
 
@@ -89,9 +89,11 @@ def test_the_author_may_answer_a_review_of_their_own_pr(reviewed):
 
 
 def test_a_run_of_an_old_version_counts(reviewed):
-    """Runs before 0.4 name no PEER, but a CODEX_MODEL, and have no decisions.json and no posted.json."""
-    config = [line for line in (reviewed.run / "config.env").read_text().splitlines() if not line.startswith(("PEER", "CODEX"))]
-    (reviewed.run / "config.env").write_text("\n".join([*config, "CODEX_MODEL=gpt-old", "CODEX_EFFORT=high"]) + "\n")
+    """Runs before 0.4 name no PEER, but a CODEX_MODEL, and have no reviewers.json, decisions.json or posted.json."""
+    with (reviewed.run / "config.env").open("a") as config:
+        config.write("CLAUDE_MODEL=opus\nCLAUDE_EFFORT=medium\nCODEX_MODEL=gpt-old\nCODEX_EFFORT=high\n")
+    (reviewed.run / "reviewers.json").unlink()
+    (reviewed.run / "round1/opus.json").rename(reviewed.run / "round1/claude.json")
     (reviewed.run / "round1/sonnet.json").rename(reviewed.run / "round1/codex.json")
     (reviewed.run / "decisions.json").unlink()
     posted = json.loads((reviewed.run / "posted.json").read_text())
@@ -100,7 +102,7 @@ def test_a_run_of_an_old_version_counts(reviewed):
     github(reviewed, thread(1, reviewed.mine[0], "Fixed."), thread(2, reviewed.mine[1], "Not a bug.", line=40))
     out = reviewed.call("score")
     assert row(out, "gpt-old")["declined"] == "1" and row(out, "opus")["fixed"] == "1"
-    assert "Claude only" in out and "the peer only" in out and "not known" not in out
+    assert "claude only" in out and "codex only" in out and "not known" not in out
 
 
 @pytest.fixture(scope="module")
@@ -148,12 +150,12 @@ def test_a_miss_is_code_we_read_that_the_author_confirmed_and_we_did_not_find(re
 def test_only_an_approved_lesson_reaches_the_reviewers(world):
     world.found()
     world.call("start", URL)
-    assert "earlier reviews of this repository taught" not in (world.run / "round1/claude.prompt.md").read_text()
+    assert "earlier reviews of this repository taught" not in (world.run / "round1/opus.prompt.md").read_text()
     path = world.root / "home/.claude/dual-review/lessons/acme/shop.md"
     path.parent.mkdir(parents=True)
     path.write_text("# notes\n- [x] Ask: who closes the file?\n- [ ] Do not raise: missing tests.\n")
     world.call("start", URL, "--force")
-    for side in ("claude", "sonnet"):
+    for side in ("opus", "sonnet"):
         prompt = (world.run / f"round1/{side}.prompt.md").read_text()
         assert "- Ask: who closes the file?" in prompt and "missing tests" not in prompt
     out = world.call("lessons", "Acme/Shop")
@@ -170,7 +172,7 @@ def answered(reviewed):
         '"num_turns": 9', '"total_cost_usd": 1.0, "num_turns": 9'))
     reviewed.env.pop("CODEX_BIN", None)  # no Codex here: a replay of Claude must not need it
     reviewed.env["PATH"] = ":".join(folder for folder in reviewed.env["PATH"].split(":") if not (Path(folder) / "codex").exists())
-    raw = reviewed.run / "round1/claude.raw.json"
+    raw = reviewed.run / "round1/opus.raw.json"
     raw.write_text(json.dumps({**json.loads(raw.read_text()), "total_cost_usd": 0.75, "modelUsage": {"big-1": {"costUSD": 0.75}}}))
     return reviewed
 
@@ -183,22 +185,22 @@ def copy_of(run, name, **pr):
 
 def test_a_replay_says_its_price_and_starts_nothing(answered):
     copy_of(answered.run, "other-pr7", url=URL.replace("/shop/", "/other/"))
-    out = answered.call("replay", "claude", "--model", "big-1")
-    assert "1 old reviews of acme/shop, once more by big-1/medium. Price: about $0.75, going by 2 old reviews." in out and "Nothing was started" in out
-    assert "Price: not known" in answered.call("replay", "claude", "--model", "new-2")
-    assert "Price: not known" in answered.call("replay", "claude", "--model", "big-1", "--effort", "max")
+    out = answered.call("replay", "opus", "--model", "big-1")
+    assert "1 old reviews of acme/shop, once more by opus (big-1/medium). Price: about $0.75, going by 2 old reviews." in out and "Nothing was started" in out
+    assert "Price: not known" in answered.call("replay", "opus", "--model", "new-2")
+    assert "Price: not known" in answered.call("replay", "opus", "--model", "big-1", "--effort", "max")
     raw = answered.run / "round1/sonnet.raw.json"  # the second reviewer was that model
     raw.write_text(json.dumps({**json.loads(raw.read_text()), "total_cost_usd": 0.25}))
-    assert "Price: about $0.25" in answered.call("replay", "claude", "--model", "sonnet", "--effort", "high")
-    assert "can be run again" in answered.call("replay", "claude", "--last", "0", rc=1)
+    assert "Price: about $0.25" in answered.call("replay", "opus", "--model", "sonnet", "--effort", "high")
+    assert "can be run again" in answered.call("replay", "opus", "--last", "0", rc=1)
     assert not (answered.root / "gh/asked").exists() and not (answered.root / "replays").exists()
 
 
 def test_a_replay_counts_what_the_new_model_finds_again(answered):
-    answered.found([finding("CC-1", line=2), finding("CC-2", line=21), finding("CC-3", line=30)])
-    out = answered.call("replay", "claude", "--model", "new-2", "--effort", "low", "--go")
+    answered.found([finding("A-1", line=2), finding("A-2", line=21), finding("A-3", line=30)])
+    out = answered.call("replay", "opus", "--model", "new-2", "--effort", "low", "--go")
     lines = {line[:34].strip(): line[34:].split() for line in out.splitlines()}
-    assert lines["now: new-2/low"] == ["1", "of", "1", "0", "of", "1", "1", "of", "1", "1"]
+    assert lines["now: opus (new-2/low)"] == ["1", "of", "1", "0", "of", "1", "1", "of", "1", "1"]
     assert lines["then: big-1"] == ["1", "of", "1", "0", "of", "1", "0", "of", "1", "0"]
     assert lines["then: sonnet"] == ["0", "of", "1", "1", "of", "1", "0", "of", "1", "0"]
     assert "It cost $1.00." in out
@@ -214,10 +216,10 @@ def test_a_replay_with_another_brief(answered):
     answered.found()
     brief = answered.root / "brief.md"
     brief.write_text("Only look at {{PR_URL}} in {{RUN_DIR}}. {{TASK}}")
-    answered.call("replay", "claude", "--brief", brief, "--go")
+    answered.call("replay", "opus", "--brief", brief, "--go")
     assert f"Only look at {URL} in {next((answered.root / 'replays').iterdir())}. Do a thorough review." in (answered.root / "gh/asked").read_text()
     (answered.run / "round1/values.json").unlink()
-    assert "can be run again" in answered.call("replay", "claude", "--brief", brief, "--go", rc=1)
+    assert "can be run again" in answered.call("replay", "opus", "--brief", brief, "--go", rc=1)
 
 
 def test_a_replay_stops_when_another_model_answers_for_codex(answered):
@@ -234,22 +236,22 @@ def codex(world, body):
 
 def test_codex_read_the_code_of_a_replay(answered):
     """Its log names the folder of every command. In a batch with a failed read, commands that name the run folder do not count."""
-    codex(answered, f"""open(sys.argv[sys.argv.index('--output-last-message') + 1], 'w').write({json.dumps(json.dumps({"summary": "s", "findings": [finding("CX-1", line=2)]}))})
+    codex(answered, f"""open(sys.argv[sys.argv.index('--output-last-message') + 1], 'w').write({json.dumps(json.dumps({"summary": "s", "findings": [finding("B-1", line=2)]}))})
 for name in ('app.txt', 'gone.txt'):
     print(f"exec\\n/bin/zsh -lc 'cat {{name}}' in {{os.getcwd()}}", file=sys.stderr)
 print(" succeeded in 0ms:\\none\\n exited 1 in 0ms:\\ncat: gone.txt: No such file or directory\\ntokens used\\n1,200", file=sys.stderr)
 """)
     out = answered.call("replay", "codex", "--go")
-    assert "now: gpt-6.2-sol/medium" in out and "gave no result" not in out
+    assert "now: codex (gpt-6.2-sol/medium)" in out and "gave no result" not in out
 
 
 def test_a_replay_leaves_out_a_pr_whose_commit_is_gone(answered):
     answered.found()
     copy_of(answered.run, "shop-pr8", headRefOid="0" * 40)
-    out = answered.call("replay", "claude", "--go")
-    assert "left out, its commit is gone" in out and "now: opus/medium" in out
+    out = answered.call("replay", "opus", "--go")
+    assert "left out, its commit is gone" in out and "now: opus (opus/medium)" in out
 
 
 def test_a_replay_says_why_it_could_not_start(answered):
-    assert "codex CLI not found" in answered.call("replay", "codex", "--go", rc=1)
+    assert "codex CLI not found" in answered.call("replay", "codex", "--go")
     assert "/replay/" not in answered.git("-C", str(answered.root / "work"), "worktree", "list")

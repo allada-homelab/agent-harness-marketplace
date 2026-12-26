@@ -8,7 +8,7 @@ import settings
 
 
 def place(owner_repo):
-    return settings.FILE.parent / "lessons" / f"{owner_repo.lower()}.md"
+    return settings.HOME / "lessons" / f"{owner_repo.lower()}.md"
 
 
 def lines(owner_repo, approved):

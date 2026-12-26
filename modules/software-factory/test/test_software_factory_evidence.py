@@ -55,7 +55,8 @@ def review(world):
         (folder / "round1").mkdir(parents=True)
         found = [{"id": name, "severity": "blocking", "file": "a.py", "line": 3, "title": f"title of {name}"}
                  for name in ids]
-        (folder / "round1/claude.json").write_text(json.dumps({"findings": found}))
+        (folder / "reviewers.json").write_text('{"sides": [{"name": "opus"}]}')
+        (folder / "round1/opus.json").write_text(json.dumps({"findings": found}))
         (folder / "pr.json").write_text(json.dumps({"url": link(number), "headRefOid": sha}))
         (folder / "diff.patch").write_text(PATCH.format(change))
         if finished:
@@ -271,7 +272,7 @@ def lists(told, load, world, monkeypatch, tmp_path):
 
 @pytest.fixture
 def dispositions(tmp_path):
-    """dispositions(folder, "CC-1 | fixed b700000000"): the worker's answers to that review, in the test's folder."""
+    """dispositions(folder, "A-1 | fixed b700000000"): the worker's answers to that review, in the test's folder."""
     def write(folder, *lines):
         file = tmp_path / ".local-dev/ship/dispositions.md"
         file.parent.mkdir(parents=True)
@@ -281,7 +282,7 @@ def dispositions(tmp_path):
 
 def test_all_answers_on_a_pull_request_come_from_one_command(lists, review, world):
     world.settings(account=BOTS)
-    folder = review(7, "b700000000", ids=["CC-1", "CC-2"])
+    folder = review(7, "b700000000", ids=["A-1", "A-2"])
     thread = {"isResolved": False, "isOutdated": False, "comments": {"nodes": [
         {"author": {"login": "scribe"}, "body": "a typo", "url": link(7) + "#t1"}]}}
     github = on_it(job("docs"), job("test", "FAILURE"), job("e2e", None, "IN_PROGRESS"),
@@ -301,8 +302,8 @@ To fix or to answer (5):
 - test is red · https://ci.example/test
 - no answer in the review thread {link(7)}#t1
 - no answer to what @mona wrote on the pull request
-- CC-1 (blocking) a.py:3 title of CC-1: no answer yet
-- CC-2 (blocking) a.py:3 title of CC-2: no answer yet
+- A-1 (blocking) a.py:3 title of A-1: no answer yet
+- A-2 (blocking) a.py:3 title of A-2: no answer yet
 """
 
 
@@ -370,14 +371,14 @@ def test_an_author_whose_account_is_gone(lists):
 
 def test_a_finding_is_to_fix_until_it_has_its_answer(lists, review, dispositions):
     """Also after a push. A line without a commit or a reason is no answer."""
-    dispositions(review(7, "a700000000", ids=["CC-1", "CC-2", "CC-3", "CC-4"]),
-                 "CC-1 | fixed b700000000", "CC-2 | declined | by design", "CC-3 | todo", "CC-4 | declined |")
+    dispositions(review(7, "a700000000", ids=["A-1", "A-2", "A-3", "A-4"]),
+                 "A-1 | fixed b700000000", "A-2 | declined | by design", "A-3 | todo", "A-4 | declined |")
     left = lists(on_it(), now="+y").partition("To fix or to answer (2):\n")[2]
-    assert [line[:6] for line in left.splitlines()] == ["- CC-3", "- CC-4"]
+    assert [line[:5] for line in left.splitlines()] == ["- A-3", "- A-4"]
 
 
 def test_after_a_push_nobody_can_say_elsewhere_which_findings_are_left(lists, review):
-    review(7, "a700000000", ids=["CC-1"])
+    review(7, "a700000000", ids=["A-1"])
     found = lists(on_it(), now="+y")
     assert "To fix or to answer (1):\n- 1 finding(s) of your review, and the code has changed since: only in" in found
 

@@ -1,5 +1,5 @@
-You previously reviewed a pull request. A second, independent reviewer reviewed
-the same PR at the same commit. Your job now is to **adjudicate the disagreements
+You previously reviewed a pull request, by yourself or beside a second, independent
+reviewer of the same commit. Your job now is to **adjudicate the ids on the docket
 with evidence** — not to be agreeable, and not to defend your earlier position
 out of consistency.
 

@@ -1,4 +1,4 @@
-"""A pull request that is too big for one reading: which files go to which pair of reviewers, how their
+"""A pull request that is too big for one reading: which files are read together, how the
 answers become one round 1, and which files nobody opened.
 
 areas.json in the run folder names the parts of round 1, each a round folder of its own with its files. The
@@ -7,25 +7,23 @@ last part has none: it reads only the borders between the others."""
 import json
 import os
 import re
-import sys
 from itertools import accumulate
 from pathlib import Path
 
-import docket
 from base import dump
 
 # Changed lines that one reviewer still reads. Over 8,000 of them, one opened 14 to 31 of the 52 to 99 files.
 BIG = 1500
-MOST = 4  # areas; with the borders that is ten reviewers at once
+MOST = 4  # areas; with the borders, two reviewers each, that is ten at once
 BORDERS = "round1-borders"
 NOT_WRITTEN = re.compile(r"(^|/)([\w.-]+\.lockb?|go\.sum|package-lock\.json|pnpm-lock\.yaml|npm-shrinkwrap\.json)$"
                          r"|(^|/)(generated|__generated__|__snapshots__|node_modules|dist)/|\.(snap|map|min\.js|min\.css)$|_pb2?(_grpc)?\.pyi?$|\.pb\.\w+$")
 HEADER = re.compile(r"@generated\b|DO NOT EDIT")
 MISSED = "Nobody opened"
 
-AREA = """> **This pull request is too big for one reading, so {count} pairs of reviewers share it.** You read area {number}. Its part of the diff is
+AREA = """> **This pull request is too big for one reading, so it is split into {count} areas.** You read area {number}. Its part of the diff is
 > `{folder}/diff.patch`: read that one to the end, not the complete diff. Open the other files of the pull request when you need them to
-> judge yours. Another pair reads those, so leave out a defect that sits only there. The files of your area:
+> judge yours. Others read those, so leave out a defect that sits only there. The files of your area:
 {files}"""
 BETWEEN = """> **This pull request is too big for one reading, so other reviewers read the inside of each area below.** You read only the borders:
 > what one area adds, changes or removes and another area uses, such as a function, a route, a type, a table, an event or a setting.
@@ -34,9 +32,14 @@ BETWEEN = """> **This pull request is too big for one reading, so other reviewer
 {files}"""
 
 
-def pairs(lines):
-    """How many pairs of reviewers a PR of so many written lines gets."""
+def parts_for(lines):
+    """How many times each reviewer is started for a PR of so many written lines."""
     return 1 if lines <= BIG else min(MOST, -(-lines // BIG)) + 1
+
+
+def written_lines(pr):
+    """The changed lines a person wrote of a PR as `gh pr view` gives it, before there is a diff. GitHub names 100 files at most."""
+    return pr["additions"] + pr["deletions"] - sum(f["additions"] + f["deletions"] for f in pr["files"] if NOT_WRITTEN.search(f["path"]))
 
 
 def sections(patch):
@@ -63,7 +66,7 @@ def written(path, worktree):
 def split(files):
     """The files, as [(path, lines)] in the order of the diff, cut into areas of about the same size, at a change of folder where one is near."""
     before = list(accumulate([0] + [lines for _, lines in files]))
-    count, cuts = min(len(files), pairs(before[-1]) - 1), {0, len(files)}
+    count, cuts = min(len(files), parts_for(before[-1]) - 1), {0, len(files)}
     size = before[-1] / count
     for goal in range(1, count):
         def cost(i, goal=goal):
@@ -86,7 +89,7 @@ def some(files, most):
 def plan(run):
     """Before round 1: names its parts when the PR is big, and writes their prompts and diffs. After a review of the
     PR, only a big change since is split again; without a delta.patch, as for the same commit by force, all of it is new."""
-    if (run.dir / "areas.json").exists() or run.status("round1", "claude") or run.status("round1", run.peer):
+    if (run.dir / "areas.json").exists() or any(run.status("round1", side) for side in run.sides):
         return
     # The same files in the same order as the diff, whose own header quotes a name that is not ASCII.
     names, texts = (run.dir / "changed_files.txt").read_text().splitlines(), sections(run.dir / "diff.patch")
@@ -114,8 +117,8 @@ def plan(run):
             prompt = (run.dir / f"round1/{side}.prompt.md").read_text()
             (folder / f"{side}.prompt.md").write_text(prompt.replace("## Your materials", f"{note}\n\n## Your materials", 1))
     (run.dir / "areas.json").write_text(dump({**parts, BORDERS: []}))
-    print(f"{total} changed lines are too many for one reading: a pair of reviewers for each of {len(areas)} areas and one for the borders between them, "
-          f"{2 * len(areas) + 2} reviewers in all", flush=True)
+    print(f"{total} changed lines are too many for one reading: {' and '.join(run.sides)} for each of {len(areas)} areas and for the borders between them, "
+          f"{len(run.sides) * (len(areas) + 1)} reviewers in all", flush=True)
 
 
 def gather(run):
@@ -129,22 +132,22 @@ def gather(run):
             continue
         findings = [finding for _, answer in answers for finding in answer["findings"]]
         for n, finding in enumerate(findings, 1):
-            finding["id"] = f"{docket.PREFIX[side]}{n}"
+            finding["id"] = f"{run.prefix(side)}{n}"
         said = "\n".join(f"{part}: {answer['summary']}" for part, answer in answers)
         (run.dir / f"round1/{side}.json").write_text(dump({"summary": said, "findings": findings}))
-        # A part that Sonnet answered in Codex's place says so, and later steps look for that.
-        (run.dir / f"round1/{side}.status").write_text(max((run.status(part, side) for part, _ in answers), key=lambda status: "ok — peer: " in status) + "\n")
+        # A part that the reserve answered says so, and later steps look for that.
+        (run.dir / f"round1/{side}.status").write_text(run.status(max((part for part, _ in answers), key=lambda part: run.stood_in(part, side)), side) + "\n")
 
 
 def calls(folder, side):
     """(what a reviewer asked for, what it was given), as text, from the record that its CLI keeps, or None without one.
-    codex.log is no such record: it has all that a command printed, and the model gets only the two ends of a long output."""
+    <side>.log is no such record: it has all that a command printed, and the model gets only the two ends of a long output."""
     raw, log, home = folder / f"{side}.raw.json", folder / f"{side}.log", Path.home()
     session = json.loads(raw.read_text()).get("session_id") if raw.exists() else None
     if session:
         records = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude").glob(f"projects/*/{session}.jsonl")
     else:
-        found = re.search(r"^session id: (\S+)", log.read_text(errors="replace"), re.M) if side == "codex" and log.exists() else None
+        found = re.search(r"^session id: (\S+)", log.read_text(errors="replace"), re.M) if log.exists() else None
         records = Path(os.environ.get("CODEX_HOME") or home / ".codex").glob(f"sessions/*/*/*/*{found[1]}.jsonl") if found else iter(())
     record = next(records, None)
     if not record:
@@ -186,8 +189,3 @@ def coverage(run):
         text += f" Each of its {len(mine)} files was opened."
     rest = [path for path in (run.dir / "changed_files.txt").read_text().splitlines() if path not in mine]
     return text + (f" Left out, as generated or without changed lines: {len(rest)} files, {some(rest, 5)}." if rest else "")
-
-
-if __name__ == "__main__":  # a PR as `gh pr view` gives it: the pairs it will get. GitHub names 100 files at most.
-    pr = json.load(sys.stdin)
-    print(pairs(pr["additions"] + pr["deletions"] - sum(f["additions"] + f["deletions"] for f in pr["files"] if NOT_WRITTEN.search(f["path"]))))

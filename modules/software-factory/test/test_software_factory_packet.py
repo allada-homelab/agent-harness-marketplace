@@ -65,7 +65,7 @@ def finding(name, line=3):
 
 @pytest.fixture
 def draft(load, world, node, monkeypatch, capsys):
-    """A draft of hello#7 whose review found CC-1, fixed by the commit after it, and CX-1, declined. `run()`: the exit
+    """A draft of hello#7 whose review found A-1, fixed by the commit after it, and B-1, declined. `run()`: the exit
     code and what `software-factory packet` prints in its folder; then `left()`: what `evidence` still lists there."""
     repo, folder = world.tmp / "repo", world.tmp / "runs" / RUN
     world.settings(user=SETTINGS)
@@ -103,13 +103,14 @@ def draft(load, world, node, monkeypatch, capsys):
     (folder / "round1").mkdir(parents=True)
     (folder / "pr.json").write_text(json.dumps({"url": URL, "headRefOid": read}))
     (folder / "diff.patch").write_text(diff())
-    (folder / "round1/claude.json").write_text(json.dumps({"findings": [finding("CC-1")]}))
-    (folder / "round1/codex.json").write_text(json.dumps({"findings": [finding("CX-1")]}))
+    (folder / "reviewers.json").write_text('{"sides": [{"name": "opus"}, {"name": "codex"}]}')
+    (folder / "round1/opus.json").write_text(json.dumps({"findings": [finding("A-1")]}))
+    (folder / "round1/codex.json").write_text(json.dumps({"findings": [finding("B-1")]}))
     (folder / "final.md").touch()
     kept = repo / ".local-dev/ship"
     kept.mkdir(parents=True)
     (kept / "spec.md").write_text(SPEC)
-    (kept / "dispositions.md").write_text(f"run: {RUN}\nCC-1 | fixed {fix}\nCX-1 | declined | the caller checks it\n")
+    (kept / "dispositions.md").write_text(f"run: {RUN}\nA-1 | fixed {fix}\nB-1 | declined | the caller checks it\n")
 
     # What people wrote has its answer; what a bot or the author wrote, and an approval, needs none.
     pr = node(isDraft=True, body="## Why\r\n\r\nFixes EX-7\r\n",
@@ -159,7 +160,7 @@ def only(draft, *files):
 
 def rebase(draft, lines=60, also=("status",)):
     """The base has moved, and the reviewed commit stands on it under a new name: `lines` long, and with what the git
-    command `also` does. After it come the code that fixes CC-1, and a text."""
+    command `also` does. After it come the code that fixes A-1, and a text."""
     draft.git("reset", "-q", "--hard", draft.base)
     draft.git("update-ref", "refs/remotes/origin/main", draft.commit("base moved", "other.py"))
     draft.commit("reviewed", "big.py", lines=lines)
@@ -204,7 +205,6 @@ def refused(draft, gate):
 
 
 def test_a_finished_draft(draft):
-    (draft.folder / "config.env").write_text("PEER=codex\n")
     code, out = draft.run()
     assert code == 0
     assert out == f"""# Packet: {URL}
@@ -220,17 +220,17 @@ Head: `{draft.fix}`
 | draft-pr | an open draft |
 | pushed | {draft.fix[:12]} is the newest commit of the pull request |
 | ci | 1 passed, 1 skipped; left to people: owners (pending) |
-| review | {draft.folder} (read {draft.read[:12]}, second reviewer: codex): 1 fixed, 1 declined |
+| review | {draft.folder} (read {draft.read[:12]} by opus and codex): 1 fixed, 1 declined |
 | threads | 2 of 3 threads are open, and each has its answer; so has what people wrote outside them |
 | bots | called: reviewer |
 
 ## Declined findings
 
-- CX-1 (blocking) a.py:3 title of CX-1: the caller checks it
+- B-1 (blocking) a.py:3 title of B-1: the caller checks it
 
 ## Fixed findings
 
-- CC-1 (blocking) a.py:3 title of CC-1 → {draft.fix}
+- A-1 (blocking) a.py:3 title of A-1 → {draft.fix}
 
 ## Commits after the review that no fix line names
 
@@ -435,16 +435,22 @@ def test_a_review_without_findings_needs_no_answers(draft):
     assert draft.run()[0] == 0
 
 
+def test_a_review_by_one_reviewer_says_so(draft):
+    (draft.folder / "reviewers.json").write_text('{"sides": [{"name": "opus"}]}')
+    draft.answers.write_text(f"run: {RUN}\nA-1 | fixed {draft.fix}\n")
+    assert f"(read {draft.read[:12]} by opus, ONE reviewer only): 1 fixed, 0 declined |" in draft.run()[1]
+
+
 def test_a_finding_that_the_judge_dropped_needs_no_answer(draft):
-    (draft.folder / "decisions.json").write_text(json.dumps({"CC-1": {"as": "blocking"}, "CX-1": {"as": "rejected"}}))
-    draft.answers.write_text(f"run: {RUN}\nCC-1 | fixed {draft.fix}\n")
+    (draft.folder / "decisions.json").write_text(json.dumps({"A-1": {"as": "blocking"}, "B-1": {"as": "rejected"}}))
+    draft.answers.write_text(f"run: {RUN}\nA-1 | fixed {draft.fix}\n")
     code, out = draft.run()
     assert code == 0 and "): 1 fixed, 0 declined |" in out
 
 
 def test_a_finding_without_an_answer(draft):
-    draft.answers.write_text(f"run: {RUN}\nCC-1 | fixed {draft.fix}\nCX-1 | declined\n")
-    assert "review: CX-1 (blocking) a.py:3 title of CX-1: no answer yet. Fix: write a line" in refused(draft, "review")
+    draft.answers.write_text(f"run: {RUN}\nA-1 | fixed {draft.fix}\nB-1 | declined\n")
+    assert "review: B-1 (blocking) a.py:3 title of B-1: no answer yet. Fix: write a line" in refused(draft, "review")
 
 
 def test_a_blocker_of_the_review_before_that_nobody_reported_again(draft):
@@ -457,7 +463,7 @@ def test_a_blocker_of_the_review_before_that_nobody_reported_again(draft):
 
 def test_fixed_by_the_commit_that_was_reviewed(draft):
     draft.answers.write_text(draft.answers.read_text().replace(draft.fix, draft.read))
-    assert f"title of CC-1: {draft.read} is no commit of this branch after the reviewed" in refused(draft, "review")
+    assert f"title of A-1: {draft.read} is no commit of this branch after the reviewed" in refused(draft, "review")
 
 
 def test_fixed_by_a_commit_of_another_branch(draft):
@@ -465,23 +471,23 @@ def test_fixed_by_a_commit_of_another_branch(draft):
     elsewhere = draft.commit("elsewhere", "other.py")
     draft.git("checkout", "-q", "--detach", draft.fix)
     draft.answers.write_text(draft.answers.read_text().replace(draft.fix, elsewhere))
-    assert f"title of CC-1: {elsewhere} is no commit of this branch" in refused(draft, "review")
+    assert f"title of A-1: {elsewhere} is no commit of this branch" in refused(draft, "review")
 
 
 def test_fixed_by_what_the_base_brought_in(draft):
     merged = merge_the_base(draft)
     for sha in (merged, draft.git("rev-parse", "origin/main")):
-        draft.answers.write_text(f"run: {RUN}\nCC-1 | fixed {sha}\nCX-1 | declined | the caller checks it\n")
+        draft.answers.write_text(f"run: {RUN}\nA-1 | fixed {sha}\nB-1 | declined | the caller checks it\n")
         code, out = draft.run()
-        assert code == 0 and f"title of CC-1 → {sha}\n" in out
+        assert code == 0 and f"title of A-1 → {sha}\n" in out
 
 
 def test_two_findings_fixed_by_one_commit(draft):
-    draft.answers.write_text(f"run: {RUN}\nCC-1 | fixed {draft.fix[:9]}\nCX-1 | fixed {draft.fix[:9]}\n")
+    draft.answers.write_text(f"run: {RUN}\nA-1 | fixed {draft.fix[:9]}\nB-1 | fixed {draft.fix[:9]}\n")
     code, out = draft.run()
     assert code == 0
-    assert (f"- CC-1 (blocking) a.py:3 title of CC-1 → {draft.fix[:9]}\n"
-            f"- CX-1 (blocking) a.py:3 title of CX-1 → {draft.fix[:9]}\n") in out
+    assert (f"- A-1 (blocking) a.py:3 title of A-1 → {draft.fix[:9]}\n"
+            f"- B-1 (blocking) a.py:3 title of B-1 → {draft.fix[:9]}\n") in out
 
 
 def test_commits_after_the_review(draft):
@@ -499,7 +505,7 @@ def test_a_rebase_after_the_fixes_needs_no_new_review(draft):
     code, out = draft.run()
     assert code == 0
     again = draft.git("rev-parse", "HEAD~2")
-    assert f"(read {again[:12]}, second reviewer: not recorded): 1 fixed, 1 declined |" in out
+    assert f"(read {again[:12]} by opus and codex): 1 fixed, 1 declined |" in out
     assert f"no fix line names\n\n- {draft.git('rev-parse', 'HEAD')[:12]} describe it\n\n## Review bots" in out
 
 
@@ -520,7 +526,7 @@ def test_a_rebase_that_put_a_reviewed_line_elsewhere(draft):
     guard(draft, 5)
     (draft.folder / "diff.patch").write_text(draft.diff())
     guard(draft, 50)
-    draft.answers.write_text(f"run: {RUN}\nCC-1 | declined | by design\nCX-1 | declined | by design\n")
+    draft.answers.write_text(f"run: {RUN}\nA-1 | declined | by design\nB-1 | declined | by design\n")
     assert "or a rebase changed the code that one had read" in refused(draft, "review")
 
 
@@ -529,7 +535,7 @@ def test_a_rebase_that_put_another_binary_in_place_of_the_reviewed_one(draft):
     binary(draft, b"\0good")
     (draft.folder / "diff.patch").write_text(draft.diff())
     binary(draft, b"\0evil")
-    draft.answers.write_text(f"run: {RUN}\nCC-1 | declined | by design\nCX-1 | declined | by design\n")
+    draft.answers.write_text(f"run: {RUN}\nA-1 | declined | by design\nB-1 | declined | by design\n")
     assert "or a rebase changed the code that one had read" in refused(draft, "review")
 
 
@@ -543,8 +549,8 @@ def test_a_rebase_with_git_settings_of_the_users_own(draft, name, value):
 def test_fixed_by_the_reviewed_commit_under_its_new_name(draft):
     rebase(draft)
     again = draft.git("rev-parse", "HEAD~2")
-    draft.answers.write_text(f"run: {RUN}\nCC-1 | fixed {again}\nCX-1 | declined | the caller checks it\n")
-    assert f"title of CC-1: {again} is no commit of this branch after the reviewed" in refused(draft, "review")
+    draft.answers.write_text(f"run: {RUN}\nA-1 | fixed {again}\nB-1 | declined | the caller checks it\n")
+    assert f"title of A-1: {again} is no commit of this branch after the reviewed" in refused(draft, "review")
 
 
 # what people and bots wrote
@@ -603,9 +609,9 @@ NOTHING = ": nothing\nTo fix or to answer: nothing"
     ("no review has read this branch", lambda draft: only(draft, "small.py")),
     ("a rebase changed the code", lambda draft: rebase(draft, lines=61)),
     ("- your review in /", lambda draft: (draft.folder / "final.md").unlink()),
-    ("title of CC-1: no answer yet", lambda draft: draft.answers.unlink()),
+    ("title of A-1: no answer yet", lambda draft: draft.answers.unlink()),
     ("is no commit of this branch", lambda draft: draft.answers.write_text(
-        f"run: {RUN}\nCC-1 | fixed {draft.read}\nCX-1 | declined | by design\n")),
+        f"run: {RUN}\nA-1 | fixed {draft.read}\nB-1 | declined | by design\n")),
     ("no answer in the review thread", lambda draft: draft.pr["reviewThreads"]["nodes"].append(thread("hm", 4))),
     ("no answer to what @ben wrote", lambda draft: draft.comments.append(comment("ben", "why?", day=26))),
     ("nobody has called reviewer", lambda draft: draft.comments[0].update(body="thanks")),

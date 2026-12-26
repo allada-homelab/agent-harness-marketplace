@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# The dual-review preflight must know whether codex can start its sandbox.
+# dual-review must know whether codex can start its sandbox, before it picks codex.
 #
 # codex 0.162 dropped its landlock backend: features.use_legacy_landlock, which
 # this script used to pass where `unshare -Ur` failed, now panics, and codex
 # then "reviews" without reading a file. The probe is codex itself, forced
 # read-only. Where it cannot start inside a container, codex runs
-# danger-full-access (the container is the boundary) and preflight says so;
-# on a host preflight fails instead of running the PR's code unsandboxed.
+# danger-full-access (the container is the boundary) and `ready` says so;
+# on a host codex is not ready, instead of running the PR's code unsandboxed.
 #
 # The functions are EXTRACTED from the real script; `uname` and `codex` are
 # stubs on PATH so the Linux branch runs on any host, and REMOTE_CONTAINERS
@@ -37,10 +37,10 @@ grep -q -- '--enable use_legacy_landlock' "$REPO_ROOT/$SCRIPT" \
     && fail "the launch still passes --enable use_legacy_landlock (codex 0.162+ panics on it)" \
     || pass "no launch passes --enable use_legacy_landlock"
 
-grep -q 'codex_sandbox_mode >/dev/null$' "$REPO_ROOT/$SCRIPT" \
-    && pass "require_peer calls the probe, so preflight, prepare and run all gate on it" \
-    || fail "require_peer does not call codex_sandbox_mode"
-grep -qE -- '--sandbox "\$codex_sandbox"' "$REPO_ROOT/$SCRIPT" \
+[[ $(grep -c 'mode=$(codex_sandbox_mode' "$REPO_ROOT/$SCRIPT") -eq 2 ]] \
+    && pass "the check and the launch both ask the probe" \
+    || fail "the check or the launch does not call codex_sandbox_mode"
+grep -qE -- '--sandbox "\$mode"' "$REPO_ROOT/$SCRIPT" \
     && pass "the launch passes the probed mode, not a hard-coded one" \
     || fail "launch does not use the probed sandbox mode"
 
@@ -79,7 +79,7 @@ mode=$(probe env CODEX_STUB=fail); rc=$?
 if [[ $rc -eq 99 ]]; then
     pass "host case skipped: this test is itself running in a container"
 else
-    [[ $rc -ne 0 && -z "$mode" ]] && pass "on a host, a sandbox that cannot start fails preflight (rc=$rc)" || fail "expected failure, got '$mode' rc=$rc"
+    [[ $rc -ne 0 && -z "$mode" ]] && pass "on a host, a sandbox that cannot start is refused (rc=$rc)" || fail "expected failure, got '$mode' rc=$rc"
     grep -q "danger-full-access outside a container" "$SANDBOX/err" \
         && pass "the host failure explains why it does not fall back" \
         || fail "host failure message wrong" "$(cat "$SANDBOX/err")"
