@@ -34,14 +34,13 @@ def test_schema_applies_and_is_idempotent(tmp_path):
     conn.close()
 
     assert {"runs", "sweep_flags", "review_flags", "session_analyses", "analysis_access",
-            "decision_answers", "session_lessons", "lesson_outcomes"} <= tables
+            "session_lessons", "lesson_outcomes"} <= tables
     assert indexes == {
         "sweep_flags_session",
         "review_flags_session",
         "review_flags_category",
         "review_flags_run",
         "analysis_access_session",
-        "decision_answers_question",
     }
 
     again = fi.open_findings(tmp_path)  # reopening an existing store must not raise
