@@ -2032,6 +2032,37 @@ def test_a_full_build_is_annotated_before_it_goes_live(cache, monkeypatch):
     assert Path(os.readlink(live)).name == annotated
 
 
+def test_a_full_build_never_scans_a_table_to_delete_a_message(cache, monkeypatch):
+    """A resumed session replaces its shorter copy during the build. SQLite looks up every
+    foreign key that points at a deleted row: without an index, one whole scan per row."""
+    unindexed = []
+    real = tr._ingest_files
+
+    def spy(conn, *args, **kw):
+        for (table,) in _rows(conn, "SELECT name FROM sqlite_master WHERE type = 'table'"):
+            indexed = {col[1] for col in _rows(conn, f"PRAGMA table_info({table})") if col[5] == 1}
+            for index in _rows(conn, f"PRAGMA index_list({table})"):
+                indexed.add(_rows(conn, f"PRAGMA index_info({index[1]})")[0][2])
+            keys = {fk[3] for fk in _rows(conn, f"PRAGMA foreign_key_list({table})")}
+            unindexed.extend((table, key) for key in keys - indexed)
+        return real(conn, *args, **kw)
+
+    monkeypatch.setattr(tr, "_ingest_files", spy)
+    tr.ingest(cache, rebuild=True)
+    assert unindexed == []
+
+
+def test_the_full_text_build_searches_its_own_index_instead_of_scanning_it(cache):
+    """FTS5 deletes each segment it merges away by a range of ids. Statistics taken while the
+    table was empty made SQLite scan all of it each time: 28 minutes instead of 2."""
+    tr.ingest(cache, rebuild=True)
+    conn = sqlite3.connect(cache / "transcripts.db")  # not open_db: it renews the statistics
+    plan = _rows(conn, "EXPLAIN QUERY PLAN DELETE FROM messages_fts_data WHERE id >= ? AND id <= ?",
+                 1, 2)
+    conn.close()
+    assert [step[3].split()[0] for step in plan] == ["SEARCH"]
+
+
 def test_a_reader_opened_before_a_rebuild_keeps_reading_the_old_generation(cache):
     tr.ingest(cache, rebuild=False)
     old = _reader(cache)

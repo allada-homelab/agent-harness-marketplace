@@ -2175,10 +2175,12 @@ def full_build(dest_root: Path) -> IngestResult:
         name = f"transcripts-{stamp}-{n}.db"
     conn = _connect(gens / name)
     # The big tables load without their secondary indexes, which are built once at the
-    # end; the sessions indexes stay, the duplicate check looks sessions up by them.
+    # end; the sessions indexes stay, the duplicate check looks sessions up by them. So do those
+    # of the foreign keys: without them, dropping a superseded copy scans a table per message.
     secondary = conn.execute(
         "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL"
-        " AND tbl_name IN ('messages', 'tool_calls')"
+        " AND tbl_name IN ('messages', 'tool_calls') AND name NOT IN"
+        " ('messages_session_id', 'tool_calls_message_id', 'tool_calls_result_message_id')"
     ).fetchall()
     for index_name, _ in secondary:
         conn.execute(f"DROP INDEX {index_name}")
@@ -2247,6 +2249,11 @@ def build_fts(dest_root: Path) -> None:
     record the highest message id it covers. The caller holds the ingest lock."""
     t0 = time.monotonic()
     conn = open_db(dest_root)
+    # `PRAGMA optimize` counted the empty full-text table as two rows, and with that number FTS5
+    # scans its whole index for each segment it merges away. Not a DELETE: this connection would
+    # go on planning with the old number.
+    conn.execute("UPDATE sqlite_stat1 SET stat = '1000000' WHERE tbl = 'messages_fts_data'")
+    conn.execute("ANALYZE sqlite_schema")
     with conn:
         conn.execute("INSERT INTO messages_fts(messages_fts) VALUES('rebuild')")
         conn.execute(
