@@ -65,13 +65,14 @@ leave both as they are.
    nameWithOwner` in such a repository) or ask. The exact name of a repository wins over a pattern, whichever file it
    is in, so an entry for one of them under `repo` has to change too. When their words fit two of these and the result
    would differ, ask one question that says what each would do. Take the exact name of a model from the tool itself,
-   where it has a list (`codex debug models`), or from them; a wrong letter ends in a failed review.
+   where it has a list (`codex debug models`, `agy models`, `pi --list-models`), or from them; a wrong letter ends in a failed review.
 3. **Choose the file.** They said where it holds: "on this computer" is `account.toml`, "everywhere" is `user.toml`,
    and then the same line in `account.toml` has to go, for it would win: that is one change in two files. It stands
    somewhere already: there. Else who reviews and in what order goes into `account.toml`; how a review is signed
    (`label`, `closing`) and a reviewer that is the same everywhere go into `user.toml`. An `order` in `account.toml`
    takes the place of the whole one in `user.toml`.
-4. **Someone new gets to see code?** A reviewer whose tool was on no list so far sends the code to another company. One
+4. **Someone new gets to see code?** A reviewer whose tool was on no list so far sends the code to another company, and `pi`
+   to whoever runs its model, which may be the user's own server. One
    of which `check` says NOTHING CONFINES IT runs with the user's own rights on code that somebody else wrote. When they
    didn't name that reviewer themselves, or nothing confines it, say so and wait for their yes. Every other change you
    make at once.

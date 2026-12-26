@@ -20,6 +20,7 @@ NOT_WRITTEN = re.compile(r"(^|/)([\w.-]+\.lockb?|go\.sum|package-lock\.json|pnpm
                          r"|(^|/)(generated|__generated__|__snapshots__|node_modules|dist)/|\.(snap|map|min\.js|min\.css)$|_pb2?(_grpc)?\.pyi?$|\.pb\.\w+$")
 HEADER = re.compile(r"@generated\b|DO NOT EDIT")
 MISSED = "Nobody opened"
+AGY_LINES = 800  # that agy 1.6.4 gives its model of a file, whatever it asked for
 
 AREA = """> **This pull request is too big for one reading, so it is split into {count} areas.** You read area {number}. Its part of the diff is
 > `{folder}/diff.patch`: read that one to the end, not the complete diff. Open the other files of the pull request when you need them to
@@ -139,21 +140,48 @@ def gather(run):
         (run.dir / f"round1/{side}.status").write_text(run.status(max((part for part, _ in answers), key=lambda part: run.stood_in(part, side)), side) + "\n")
 
 
+def events(text):
+    """The JSON lines of a tool's record. One that was killed leaves half a line."""
+    for line in text.split("\n"):  # splitlines() also cuts at a U+2028 that somebody quoted
+        try:
+            yield json.loads(line)
+        except ValueError:
+            continue
+
+
+def agy_gave(call):
+    """What a call gave agy's model. Of a file, its events tell only the size, so a diff is read again here."""
+    asked = call["parameters"]
+    path, first = Path(asked.get("Path") or "/"), asked.get("StartLine") or 1
+    if path.name != "diff.patch" or not path.exists():
+        return call.get("output")
+    lines = path.read_text(errors="replace").split("\n")
+    return "\n".join(lines[first - 1:asked.get("EndLine")][:AGY_LINES])
+
+
 def calls(folder, side):
-    """(what a reviewer asked for, what it was given), as text, from the record that its CLI keeps, or None without one.
-    <side>.log is no such record: it has all that a command printed, and the model gets only the two ends of a long output."""
-    raw, log, home = folder / f"{side}.raw.json", folder / f"{side}.log", Path.home()
+    """(what a reviewer asked for, what it was given), as text, from the record that its CLI keeps, or None without one: for agy and pi
+    the events they wrote. <side>.log is no such record: it has all that a command printed, and the model gets only the two ends of a long output."""
+    raw, log, stream, home = folder / f"{side}.raw.json", folder / f"{side}.log", folder / f"{side}.stream.jsonl", Path.home()
     session = json.loads(raw.read_text()).get("session_id") if raw.exists() else None
     if session:
         records = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude").glob(f"projects/*/{session}.jsonl")
     else:
         found = re.search(r"^session id: (\S+)", log.read_text(errors="replace"), re.M) if log.exists() else None
         records = Path(os.environ.get("CODEX_HOME") or home / ".codex").glob(f"sessions/*/*/*/*{found[1]}.jsonl") if found else iter(())
-    record = next(records, None)
+    record = stream if stream.exists() else next(records, None)
     if not record:
         return None
     asked, given = [], []
-    for entry in map(json.loads, record.read_text(errors="replace").splitlines()):
+    for entry in events(record.read_text(errors="replace")):
+        step = entry.get("step_update") or {}  # agy's
+        if step.get("step_type") == "tool" and step["state"] == "DONE":
+            asked.append(step["tool_info"]["parameters"])
+            given.append(agy_gave(step["tool_info"]))
+        elif entry.get("type") == "tool_execution_start":  # pi's, and the next one
+            asked.append(entry["args"])
+        elif entry.get("type") == "tool_execution_end":
+            given.append(entry["result"]["content"])
         content = (entry.get("message") or {}).get("content")
         for block in content if isinstance(content, list) else [entry.get("payload") or {}]:
             kind = block.get("type") or ""

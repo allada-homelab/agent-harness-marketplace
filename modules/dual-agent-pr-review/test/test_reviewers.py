@@ -144,7 +144,7 @@ def test_a_tool_stands_for_the_entry_on_the_list_before_the_built_in_one(three):
 
 
 @pytest.mark.parametrize("named, complaint", [
-    ("codex", "the user named codex, which cannot review: codex ("), ("gemini", "'gemini' is no reviewer. There are opus, sonnet, codex, agy, and the tools claude, codex, agy"),
+    ("codex", "the user named codex, which cannot review: codex ("), ("gemini", "'gemini' is no reviewer. There are opus, sonnet, codex, agy, and the tools claude, codex, agy, pi"),
     ("opus,sonnet:opus", "the user named sonnet, which cannot review: the same model as opus"),
 ])
 def test_one_that_the_user_names_and_that_cannot_review_stops_it(three, named, complaint):
