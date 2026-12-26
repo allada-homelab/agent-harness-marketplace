@@ -9,8 +9,8 @@ Export is read-only and incremental: raw session files from host directories and
 from docker named volumes used by dev containers are copied under
 `<root>/raw/<harness>/<source>/<subdir>/…` with a merged `manifest.json`.
 
-Sources are never mutated: volume reads run in a throwaway `alpine` container with
-the volume mounted `:ro`. The output root must never be inside a git worktree.
+Sources are never mutated: one throwaway `alpine` container reads every volume, mounted
+`:ro`. The output root must never be inside a git worktree.
 
     uv run --script transcripts.py refresh [--dry-run] [--dest DIR]   # export every harness, then ingest
     uv run --script transcripts.py export claude|pi|dsh [--dry-run] [--dest DIR] [--json]
@@ -33,9 +33,12 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
+import threading
 import time
 from collections import Counter
 from dataclasses import dataclass, field
@@ -47,14 +50,32 @@ import signals  # sibling, stdlib only: the review rules review.py renders with
 HARNESSES = ("claude", "pi", "dsh")
 DEFAULT_DEST_NAME = "agent-transcripts"
 
-# Tier-3 name-pattern sweeps for orphaned volumes whose containers were deleted.
-CLAUDE_VOLUME_PATTERNS = ("claude-code-config-*", "*-claude-*")
-DSH_VOLUME_PATTERNS = ("*deepseek*",)
+# Harnesses that also run in dev containers: the variable that moves the config directory, its
+# default name, the subdirectory with the logs, and the names of volumes whose container is gone.
+CONFIG_DIRS = {
+    "claude": ("CLAUDE_CONFIG_DIR", ".claude", "projects", ("claude-code-config-*", "*-claude-*")),
+    "dsh": ("DSH_HOME", ".dsh", "sessions", ("*deepseek*",)),
+}
+# What export leaves out, as manifest.json says it.
+SKIPPED = {
+    "claude": [],
+    "pi": ["docker volumes (not scanned in v0.1)", "spill/"],
+    "dsh": ["attachments/", "spill/", "session.lock", "query.sqlite", "*.decompressed.jsonl"],
+}
+DOCKER_LOOKUP_S = 60  # a wedged docker daemon must not hold the hourly run
+DOCKER_EXPORT_S = 1800  # a first export streams gigabytes
 
 # ingest diagnostics on stderr: a progress line this often, and a line for any
 # single file slower than this, so a long rebuild shows where its time goes.
 PROGRESS_EVERY_S = 30.0
 SLOW_FILE_S = 2.0
+
+
+@contextlib.contextmanager
+def _timed(step: str):
+    t0 = time.monotonic()
+    yield
+    print(f"timing: {step}={time.monotonic() - t0:.1f}s", file=sys.stderr)
 
 
 # ---------------------------------------------------------------- destination
@@ -98,93 +119,45 @@ def assert_outside_worktree(path: Path) -> None:
 # ------------------------------------------------------------------ discovery
 
 
-def _docker_volumes(docker: str, dest_suffix: str, patterns: tuple[str, ...]) -> dict:
-    """Volumes mounted at `dest_suffix` in any container, plus a name-pattern sweep."""
-    volumes: dict[str, dict] = {}
-    if shutil.which(docker) is None:
-        print(
-            f"warning: {docker} not found; exporting host source only", file=sys.stderr
-        )
-        return volumes
+def _source(harness: str, subdir: str, origin, name: str = "host", kind: str = "host") -> dict:
+    return {"harness": harness, "kind": kind, "name": name, "origin": str(origin),
+            "subdir": subdir, "skipped": SKIPPED[harness]}
 
-    # Tier 2: containers (running or stopped) with a mount destination ending in dest_suffix.
+
+def _docker_volumes(harnesses: list[str]) -> list[dict]:
+    """Volumes mounted at a harness's config directory in any container, running or not, then
+    volumes named like one whose container is gone. The names are read last, just before the
+    mount: mounting a volume that was deleted meanwhile would create it again, empty."""
+    if not harnesses:
+        return []
+    if shutil.which("docker") is None:
+        print("warning: docker not found; exporting host sources only", file=sys.stderr)
+        return []
+
+    def output(*args: str, check: bool = True, stderr=None) -> str:
+        return subprocess.run(["docker", *args], stdout=subprocess.PIPE, stderr=stderr, text=True,
+                              timeout=DOCKER_LOOKUP_S, check=check).stdout
+
     try:
-        ps = subprocess.run([docker, "ps", "-a", "-q"], capture_output=True, text=True)
-        ids = ps.stdout.split() if ps.returncode == 0 else []
-        if ids:
-            insp = subprocess.run(
-                [docker, "inspect", *ids], capture_output=True, text=True
-            )
-            if insp.returncode == 0:
-                for cont in json.loads(insp.stdout or "[]"):
-                    cname = cont.get("Name", "").lstrip("/")
-                    for m in cont.get("Mounts") or []:
-                        if m.get("Type") == "volume" and str(
-                            m.get("Destination", "")
-                        ).rstrip("/").endswith(dest_suffix):
-                            name = m.get("Name")
-                            if name and name not in volumes:
-                                volumes[name] = {
-                                    "kind": "volume",
-                                    "name": name,
-                                    "origin": f"container:{cname}",
-                                }
-    except (FileNotFoundError, json.JSONDecodeError) as e:
-        print(
-            f"warning: docker container inspect failed ({e}); continuing",
-            file=sys.stderr,
-        )
-
-    # Tier 3: name-pattern sweep for orphaned volumes.
-    try:
-        vls = subprocess.run(
-            [docker, "volume", "ls", "--format", "{{.Name}}"],
-            capture_output=True,
-            text=True,
-        )
-        if vls.returncode == 0:
-            for name in vls.stdout.split():
-                if name in volumes:
-                    continue
-                if any(fnmatch.fnmatch(name, p) for p in patterns):
-                    volumes[name] = {
-                        "kind": "volume",
-                        "name": name,
-                        "origin": "volume-sweep",
-                    }
-    except FileNotFoundError as e:
-        print(f"warning: docker volume ls failed ({e}); continuing", file=sys.stderr)
-
-    return volumes
-
-
-def discover_claude(docker: str = "docker") -> list[dict]:
-    """Host projects dir plus dev-container volumes. Docker absent → host only."""
-    sources: list[dict] = []
-    base = os.environ.get("CLAUDE_CONFIG_DIR")
-    root = Path(base).expanduser() if base else Path.home() / ".claude"
-    projects = root / "projects"
-    if projects.is_dir():
-        sources.append(
-            {
-                "harness": "claude",
-                "kind": "host",
-                "name": "host",
-                "origin": str(projects),
-                "subdir": "projects",
-                "skipped": [],
-            }
-        )
-    for vol in _docker_volumes(docker, "/.claude", CLAUDE_VOLUME_PATTERNS).values():
-        sources.append(
-            {
-                "harness": "claude",
-                **vol,
-                "subdir": "projects",
-                "skipped": [],
-            }
-        )
-    return sources
+        ids = output("ps", "-a", "-q").split()
+        # A container that is gone by now gives exit 1 and a line on stderr; the others are printed.
+        containers = json.loads(output("inspect", *ids, check=False, stderr=subprocess.DEVNULL) or "[]") if ids else []
+        names = output("volume", "ls", "--format", "{{.Name}}").split()
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        print(f"warning: no docker volumes this time: {e}", file=sys.stderr)
+        return []
+    found: dict[tuple[str, str], str] = {}  # (harness, volume) -> origin
+    for harness in harnesses:
+        _, home, _, patterns = CONFIG_DIRS[harness]
+        for c in containers:
+            for m in c.get("Mounts") or []:
+                if m.get("Type") == "volume" and m["Destination"].rstrip("/").endswith(f"/{home}"):
+                    found.setdefault((harness, m["Name"]), f"container:{c['Name'].lstrip('/')}")
+        for name in names:
+            if any(fnmatch.fnmatch(name, p) for p in patterns):
+                found.setdefault((harness, name), "volume-sweep")
+    return [_source(harness, CONFIG_DIRS[harness][2], origin, name, "volume")
+            for (harness, name), origin in found.items() if name in names]
 
 
 def discover_pi() -> list[dict]:
@@ -207,68 +180,25 @@ def discover_pi() -> list[dict]:
             if session_dir:
                 settings_root = Path(session_dir).expanduser()
 
-    skipped = ["docker volumes (not scanned in v0.1)", "spill/"]
-    sources: list[dict] = []
-    if settings_root is not None:
-        sources.append(
-            {
-                "harness": "pi",
-                "kind": "host",
-                "name": "host",
-                "origin": str(settings_root),
-                "subdir": "settings",
-                "skipped": list(skipped),
-            }
-        )
     default_root = agent_dir / "sessions"
+    sources = [_source("pi", "settings", settings_root)] if settings_root is not None else []
     if settings_root is None or default_root.resolve() != settings_root.resolve():
-        sources.append(
-            {
-                "harness": "pi",
-                "kind": "host",
-                "name": "host",
-                "origin": str(default_root),
-                "subdir": "default",
-                "skipped": list(skipped),
-            }
-        )
+        sources.append(_source("pi", "default", default_root))
     return sources
 
 
-def discover_dsh(docker: str = "docker") -> list[dict]:
-    """Host sessions dir plus dev-container volumes. Files stay zstd-compressed."""
-    base = os.environ.get("DSH_HOME")
-    root = Path(base).expanduser() if base else Path.home() / ".dsh"
-    sessions = root / "sessions"
-    skipped = [
-        "attachments/",
-        "spill/",
-        "session.lock",
-        "query.sqlite",
-        "*.decompressed.jsonl",
-    ]
+def discover(harnesses) -> list[dict]:
+    """Every place these harnesses keep logs: directories of this host, then docker volumes."""
     sources: list[dict] = []
-    if sessions.is_dir():
-        sources.append(
-            {
-                "harness": "dsh",
-                "kind": "host",
-                "name": "host",
-                "origin": str(sessions),
-                "subdir": "sessions",
-                "skipped": list(skipped),
-            }
-        )
-    for vol in _docker_volumes(docker, "/.dsh", DSH_VOLUME_PATTERNS).values():
-        sources.append(
-            {
-                "harness": "dsh",
-                **vol,
-                "subdir": "sessions",
-                "skipped": list(skipped),
-            }
-        )
-    return sources
+    for harness in harnesses:
+        if harness == "pi":
+            sources += discover_pi()
+            continue
+        env, home, subdir, _ = CONFIG_DIRS[harness]
+        origin = Path(os.environ.get(env) or f"~/{home}").expanduser() / subdir
+        if origin.is_dir():
+            sources.append(_source(harness, subdir, origin))
+    return sources + _docker_volumes([h for h in harnesses if h in CONFIG_DIRS])
 
 
 # --------------------------------------------------------------------- export
@@ -280,46 +210,46 @@ def _is_safe_member(name: str) -> bool:
     return not (Path(name).is_absolute() or ".." in parts)
 
 
-def should_copy(size: int, mtime: int, dest_path: Path) -> bool:
+def should_copy(size: int, mtime: int, dest_path) -> bool:
     """True unless dest exists with identical size and (integer) mtime."""
-    if not dest_path.exists():
+    try:
+        st = os.stat(dest_path)
+    except OSError:
         return True
-    st = dest_path.stat()
     return size != st.st_size or mtime != int(st.st_mtime)
 
 
-def _tmp_path(dest: Path) -> Path:
-    """Same-directory temp name, so os.replace is an atomic rename and ingest never
-    reads a half-copied file; the suffix keeps it out of iter_raw_files' globs."""
-    return dest.with_name(f"{dest.name}.{os.getpid()}.tmp")
+@contextlib.contextmanager
+def _replacing(dest: Path):
+    """A temp path in dest's directory that is renamed onto `dest` once the block has filled it:
+    ingest never reads a half-copied file, and the suffix keeps it out of `iter_raw_files`."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(f"{dest.name}.{os.getpid()}.tmp")
+    try:
+        yield tmp
+        os.replace(tmp, dest)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _write_member(dest: Path, data: bytes, mtime: int) -> None:
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = _tmp_path(dest)
-    tmp.write_bytes(data)
-    os.utime(tmp, (mtime, mtime))  # preserve source mtime so incremental skip works
-    os.replace(tmp, dest)
+    with _replacing(dest) as tmp:
+        tmp.write_bytes(data)
+        os.utime(tmp, (mtime, mtime))  # preserve source mtime so incremental skip works
 
 
-def _source_root(dest_root: Path, src: dict) -> Path:
-    return dest_root / "raw" / src["harness"] / src["name"] / src["subdir"]
-
-
-def _skipped_member(harness: str, rel: Path) -> bool:
+def _skipped_member(harness: str, rel: str) -> bool:
     """Side files that sit beside the logs but are not session data.
 
-    pi's third-party `spill/` payloads and dsh's `session.lock` / `query.sqlite`
+    pi's third-party `spill/` payloads and dsh's `session.lock` / `query.sqlite*`
     / `*.decompressed.jsonl` files are not transcripts; copying them only
     bloats the cache and the manifest counts. The ingest ignores them anyway.
     """
     if harness == "pi":
-        return bool(rel.parts) and rel.parts[0] == "spill"
-    if harness == "dsh":
-        return rel.name in ("session.lock", "query.sqlite") or rel.name.endswith(
-            ".decompressed.jsonl"
-        )
-    return False
+        return rel.startswith("spill/")
+    name = rel.rsplit("/", 1)[-1]
+    return harness == "dsh" and (
+        name == "session.lock" or name.startswith("query.sqlite") or name.endswith(".decompressed.jsonl"))
 
 
 # A Claude background task writes its output to `<tmp>/claude-<uid>/<project>/<session>/tasks/
@@ -356,154 +286,185 @@ def _capped_tail(src: Path) -> bytes:
     return body
 
 
-def _copy_task_outputs(log: Path, dest_root: Path, start: int) -> int:
-    """Copy the task output files `log` names past byte `start` (a log only grows, so what an
-    earlier export scanned is skipped) into `task-outputs/`; returns how many."""
+def _copy_task_outputs(log: Path, old: Path, dest_root: Path) -> int:
+    """Copy the task output files `log` names into `task-outputs/`; returns how many. A log only
+    grows, so what its `old` copy held is skipped, but for a little before its end: that copy may
+    have cut a line mid-tag."""
+    scanned = old.stat().st_size if old.exists() else 0
     with log.open("rb") as fh:
-        fh.seek(start)
+        fh.seek(max(0, scanned - 4096) if scanned <= log.stat().st_size else 0)
         text = fh.read().decode(errors="replace")
     copied = 0
     for name in set(OUTPUT_FILE.findall(text)):
         key = _task_output_key(name.strip())
         src = Path(name.strip())
-        if key is None or src.is_symlink() or not src.is_file():
+        try:
+            if key is None or src.is_symlink() or not src.is_file():
+                continue
+            mtime, body = int(src.stat().st_mtime), _capped_tail(src)
+        except OSError:  # gone by now, or another user's file
             continue
-        st = src.stat()
-        body = _capped_tail(src)
         dest = dest_root / TASK_OUTPUTS / key
-        if should_copy(len(body), int(st.st_mtime), dest):
-            _write_member(dest, body, int(st.st_mtime))
+        if should_copy(len(body), mtime, dest):
+            _write_member(dest, body, mtime)
             copied += 1
     return copied
 
 
-def _export_host(src: dict, dest_root: Path, dry_run: bool) -> dict:
-    origin = Path(src["origin"])
-    base = _source_root(dest_root, src)
-    copied = skipped = 0
-    if not origin.is_dir():
-        return {"copied": copied, "skipped": skipped}
-    outputs = 0
-    for f in sorted(origin.rglob("*")):
-        if not f.is_file():
-            continue
-        rel = f.relative_to(origin)
+def _walk(top: Path, errors: list[OSError]):
+    """(path, stat) of every file below the folder `top`, not following linked directories. What
+    vanishes meanwhile is skipped; any other error goes to `errors` and the walk goes on."""
+    def note(e: OSError) -> None:
+        if not isinstance(e, (FileNotFoundError, NotADirectoryError)):
+            errors.append(e)
+
+    for folder, _, names in os.walk(top, onerror=note):
+        for name in names:
+            path = f"{folder}/{name}"
+            try:
+                st = os.stat(path)
+            except OSError as e:
+                note(e)
+                continue
+            if stat.S_ISREG(st.st_mode):
+                yield path, st
+
+
+def _changed_files(src: dict, listing, dest_root: Path) -> tuple[Counter, dict[str, Path]]:
+    """Compare a source's files, each (path below its subdirectory, size, integer mtime), with
+    the cache: the source's totals, and where each new or changed file goes. Logs come last: a
+    log without its side files would be indexed without them until it changes again."""
+    base = dest_root / "raw" / src["harness"] / src["name"] / src["subdir"]
+    counts, todo = Counter(), []
+    for rel, size, mtime in listing:
         if _skipped_member(src["harness"], rel):
             continue
-        dest = base / rel
-        st = f.stat()
-        if should_copy(st.st_size, int(st.st_mtime), dest):
-            if not dry_run:
-                old = dest.stat().st_size if dest.exists() else 0
-                # rescan a little before the old end: the earlier copy may have cut a line mid-tag
-                scanned = max(0, old - 4096) if old <= st.st_size else 0
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                tmp = _tmp_path(dest)
-                shutil.copy2(f, tmp)  # copy2 preserves mtime
-                os.replace(tmp, dest)
-                if src["harness"] == "claude" and f.suffix == ".jsonl":
-                    outputs += _copy_task_outputs(f, dest_root, scanned)
-            copied += 1
+        counts["files"] += 1
+        counts["bytes"] += size
+        counts["newest_mtime"] = max(counts["newest_mtime"], mtime)
+        if should_copy(size, mtime, f"{base}/{rel}"):
+            todo.append(rel)
         else:
-            skipped += 1
-    return {"copied": copied, "skipped": skipped, "task_outputs": outputs}
+            counts["unchanged"] += 1
+    return counts, {rel: base / rel for rel in sorted(todo, key=lambda r: r.endswith(".jsonl"))}
 
 
-def _in_volume(docker: str, name: str, *command: str) -> list[str]:
-    """A command in a throwaway container that sees the volume read-only at /v."""
-    return [docker, "run", "--rm", "-v", f"{name}:/v:ro", "alpine", *command]
-
-
-# Size, integer mtime and path of every file under a volume's subdirectory.
-VOLUME_LIST = 'cd /v && find "$1" -type f -exec stat -c "%s %Y %n" {} +'
-
-
-def _unchanged_volume(src: dict, base: Path, docker: str) -> int | None:
-    """How many files the volume holds when the cache already has every one of them, else None.
-    The tar stream reads every byte of a volume to learn the same: on two volumes of 0.8 and
-    0.6 GB the list took 0.2 s and the stream 5 s (2026-12-23)."""
-    listed = subprocess.run(
-        _in_volume(docker, src["name"], "sh", "-c", VOLUME_LIST, "sh", src["subdir"]),
-        capture_output=True, text=True, errors="replace")
-    if listed.returncode != 0:
-        return None
-    unchanged = 0
-    for line in filter(None, listed.stdout.split("\n")):
-        found = re.fullmatch(r"(\d+) (\d+) (.+)", line)
-        if not found:
-            return None
-        size, mtime, member = int(found[1]), int(found[2]), found[3]
-        if _skipped_member(src["harness"], Path(member)):
+def _export_host(src: dict, dest_root: Path, dry_run: bool) -> Counter:
+    """Copy the new and changed files of one directory tree. What cannot be read is reported,
+    counted and tried again by the next run; everything else goes on."""
+    origin, errors = Path(src["origin"]), []
+    cut = len(str(origin)) + 1
+    counts, todo = _changed_files(src, ((path[cut:], st.st_size, int(st.st_mtime))
+                               for path, st in _walk(origin, errors)), dest_root)
+    for rel, dest in todo.items():
+        try:
+            if not dry_run:
+                with _replacing(dest) as tmp:
+                    shutil.copy2(origin / rel, tmp)  # copy2 preserves mtime
+                    if src["harness"] == "claude" and rel.endswith(".jsonl"):
+                        # before the log is in place, so that a killed run scans it again
+                        counts["task_outputs"] += _copy_task_outputs(tmp, dest, dest_root)
+            counts["copied"] += 1
+        except FileNotFoundError:  # deleted since it was listed
             continue
-        if should_copy(size, mtime, base / member):
-            return None
-        unchanged += 1
-    return unchanged
+        except OSError as e:
+            errors.append(e)
+    for e in errors:
+        print(f"error: {e}", file=sys.stderr)
+    counts["failed"] = len(errors)
+    return counts
 
 
-def _export_volume(src: dict, dest_root: Path, dry_run: bool, docker: str) -> dict:
-    name = src["name"]
-    base = dest_root / "raw" / src["harness"] / name
-    unchanged = _unchanged_volume(src, base, docker)
-    if unchanged is not None:
-        return {"copied": 0, "skipped": unchanged}
-    copied = skipped = 0
-    proc = subprocess.Popen(
-        _in_volume(docker, name, "tar", "-C", "/v", "-cf", "-", src["subdir"]),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    try:
-        with tarfile.open(fileobj=proc.stdout, mode="r|") as tar:
-            for member in tar:
-                if not member.isfile():
-                    continue
-                if not _is_safe_member(member.name):
-                    skipped += 1
-                    continue
-                if _skipped_member(src["harness"], Path(member.name)):
-                    continue
-                dest = base / member.name
-                if should_copy(member.size, int(member.mtime), dest):
-                    if dry_run:
-                        copied += 1
-                        continue
-                    fobj = tar.extractfile(member)
-                    if fobj is None:
-                        continue
-                    _write_member(dest, fobj.read(), int(member.mtime))
-                    copied += 1
+# What the one container runs, with each volume read-only at /v/<volume> and the log directories as
+# arguments: print size, integer mtime and path of every file below them, an empty line, then
+# a tar of the files named on stdin. A volume without the directory has no logs, which is normal.
+VOLUME_SCRIPT = """cd /v; rc=0
+for dir; do
+  [ ! -d "$dir" ] || find "$dir" -type f ! -path '*
+*' -exec stat -c '%s %Y %n' {} + || rc=1
+done
+echo
+cat >/names
+[ ! -s /names ] || tar -cf - -T /names || rc=1
+exit $rc"""
+
+
+def _unpack(stream, wanted: dict[str, tuple[Path, Counter]]) -> None:
+    """Write each wanted file of a tar stream to its place; what stays in `wanted` was not copied."""
+    with tarfile.open(fileobj=stream, mode="r|") as tar:
+        for member in tar:
+            if not member.isfile() or member.name not in wanted:
+                continue
+            dest, counts = wanted[member.name]
+            data = tar.extractfile(member).read()
+            try:
+                _write_member(dest, data, int(member.mtime))
+            except OSError as e:  # this file only
+                print(f"error: {e}", file=sys.stderr)
+                continue
+            counts["copied"] += 1
+            del wanted[member.name]
+
+
+def _export_volumes(sources: list[dict], dest_root: Path, dry_run: bool, docker: str) -> list[Counter]:
+    """Copy the new and changed files of every volume through one container; one per volume took
+    81 s of each hourly run, nearly all of it for volumes without logs (2026-12-25)."""
+    names = list(dict.fromkeys(s["name"] for s in sources))
+    tops = [f"{s['name']}/{s['subdir']}" for s in sources]
+    listing: dict[str, list] = {top: [] for top in tops}
+    plans: list[Counter] = []
+    wanted: dict[str, tuple[Path, Counter]] = {}  # path in the container -> where it goes
+    problem = ""
+    with tempfile.TemporaryFile() as err:
+        # no log driver: the default one also writes the whole stream to the daemon's disk
+        proc = subprocess.Popen(
+            [docker, "run", "--rm", "-i", "--network=none", "--log-driver=none",
+             *(f"-v={n}:/v/{n}:ro" for n in names), "alpine", "sh", "-c", VOLUME_SCRIPT, "sh", *tops],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err)
+        timer = threading.Timer(DOCKER_EXPORT_S, proc.kill)
+        timer.start()
+        try:
+            for line in proc.stdout:
+                if line == b"\n":
+                    break
+                size, mtime, path = os.fsdecode(line[:-1]).split(" ", 2)
+                volume, subdir, rel = path.split("/", 2)
+                if _is_safe_member(rel):
+                    listing[f"{volume}/{subdir}"].append((rel, int(size), int(mtime)))
+            else:
+                raise EOFError("the container ended before its file list did")
+            for src, top in zip(sources, tops):
+                counts, todo = _changed_files(src, listing[top], dest_root)
+                plans.append(counts)
+                if dry_run:
+                    counts["copied"] = len(todo)
                 else:
-                    skipped += 1
-    except tarfile.TarError as e:
-        print(
-            f"warning: could not read tar from volume {name} ({e}); skipping",
-            file=sys.stderr,
-        )
-    finally:
-        err = proc.stderr.read().decode(errors="replace") if proc.stderr else ""
-        rc = proc.wait()
-    if rc != 0 and copied == 0 and skipped == 0:
-        print(
-            f"warning: volume {name} export failed (rc={rc}): {err.strip()}",
-            file=sys.stderr,
-        )
-    return {"copied": copied, "skipped": skipped}
-
-
-def _source_stats(dest_root: Path, src: dict) -> dict:
-    """Aggregate the exported tree for one source: file count, bytes, newest mtime."""
-    base = _source_root(dest_root, src)
-    files = 0
-    total = 0
-    newest = 0
-    for f in base.rglob("*"):
-        if f.is_file():
-            st = f.stat()
-            files += 1
-            total += st.st_size
-            newest = max(newest, int(st.st_mtime))
-    return {"files": files, "bytes": total, "newest_mtime": newest}
+                    wanted |= {f"{top}/{rel}": (dest, counts) for rel, dest in todo.items()}
+            if wanted:
+                proc.stdin.write(b"".join(os.fsencode(path) + b"\n" for path in wanted))
+                proc.stdin.close()
+                _unpack(proc.stdout, wanted)
+        except (OSError, EOFError, ValueError, tarfile.TarError) as e:
+            problem = str(e)
+        finally:
+            with contextlib.suppress(OSError):
+                proc.stdin.close()
+            proc.stdout.close()
+            rc = proc.wait()
+            timer.cancel()
+        err.seek(0)
+        said = err.read().decode(errors="replace").strip()
+    if rc or problem:
+        print(f"error: docker volumes: exit {rc}: {problem} {said}", file=sys.stderr)
+    if not plans and len(sources) > 1 and any(n in said for n in names):
+        # A volume that cannot be mounted keeps the container from starting: then each has its own.
+        return [counts for s in sources for counts in _export_volumes([s], dest_root, dry_run, docker)]
+    for _, counts in wanted.values():
+        counts["failed"] += 1
+    for top, counts in zip(tops, plans):
+        # A folder that find cannot read: "find: <volume>/<subdir>[/...]: Permission denied"
+        counts["failed"] = counts["failed"] or int(f" {top}/" in said or f" {top}:" in said)
+    return plans or [Counter(failed=1) for _ in sources]
 
 
 def _load_manifest(dest_root: Path) -> dict:
@@ -521,40 +482,29 @@ def _load_manifest(dest_root: Path) -> dict:
 def export_sources(
     dest_root: Path, sources: list[dict], dry_run: bool, docker: str = "docker"
 ) -> dict:
-    """Copy every source, then merge its row into the manifest (other harnesses untouched)."""
+    """Copy every source, then merge its row into the manifest (other harnesses untouched). A
+    volume without logs has no row and prints nothing."""
+    volumes = [s for s in sources if s["kind"] == "volume"]
+    hosts = [s for s in sources if s["kind"] == "host"]
+    done = list(zip(volumes, _export_volumes(volumes, dest_root, dry_run, docker))) if volumes else []
+    done += [(s, _export_host(s, dest_root, dry_run)) for s in hosts]
     manifest = _load_manifest(dest_root)
-    harnesses = manifest.setdefault("harnesses", {})
-    for src in sources:
-        if src["kind"] == "host":
-            counts = _export_host(src, dest_root, dry_run)
-        else:
-            counts = _export_volume(src, dest_root, dry_run, docker)
-        suffix = " (dry run)" if dry_run else ""
-        outputs = f" task_outputs={counts['task_outputs']}" if counts.get("task_outputs") else ""
-        print(
-            f"{src['harness']}/{src['name']}/{src['subdir']} <- {src['origin']} "
-            f"copied={counts['copied']} unchanged={counts['skipped']}{outputs}{suffix}"
-        )
-        if dry_run:
-            continue
-        bucket = harnesses.setdefault(src["harness"], {"sources": []})
-        rows = [
-            r
-            for r in bucket.get("sources", [])
-            if (r.get("name"), r.get("subdir")) != (src["name"], src["subdir"])
-        ]
-        rows.append(
-            {
-                "name": src["name"],
-                "kind": src["kind"],
-                "origin": src["origin"],
-                "subdir": src["subdir"],
-                **_source_stats(dest_root, src),
-                "skipped": src["skipped"],
-            }
-        )
-        bucket["sources"] = sorted(rows, key=lambda r: (r["name"], r["subdir"]))
+    for src, n in done:
+        keep = src["kind"] == "host" or n["files"] > 0
+        if keep or n["failed"]:
+            print(f"{src['harness']}/{src['name']}/{src['subdir']} <- {src['origin']}"
+                  f" copied={n['copied']} unchanged={n['unchanged']}"
+                  + "".join(f" {k}={n[k]}" for k in ("task_outputs", "failed") if n[k])
+                  + (" (dry run)" if dry_run else ""), flush=True)
+        if keep and not dry_run:
+            bucket = manifest["harnesses"].setdefault(src["harness"], {"sources": []})
+            rows = [r for r in bucket["sources"] if (r["name"], r["subdir"]) != (src["name"], src["subdir"])
+                    and (r["files"] or r["kind"] == "host")]
+            rows.append({k: src[k] for k in ("name", "kind", "origin", "subdir", "skipped")}
+                        | {k: n[k] for k in ("files", "bytes", "newest_mtime")})
+            bucket["sources"] = sorted(rows, key=lambda r: (r["name"], r["subdir"]))
     manifest["exported_at"] = datetime.now(timezone.utc).isoformat()
+    manifest["failed"] = sum(n["failed"] for _, n in done)
     return manifest
 
 
@@ -2639,25 +2589,26 @@ def stats(conn) -> str:
 # ------------------------------------------------------------------- commands
 
 
-def cmd_export(args) -> int:
+def _export(harnesses, args) -> dict:
     dest_root = resolve_dest(args.dest)
-    docker = "docker"
-    if args.harness == "claude":
-        sources = discover_claude(docker)
-    elif args.harness == "pi":
-        sources = discover_pi()
-    else:
-        sources = discover_dsh(docker)
-    if not sources:
-        print(f"no {args.harness} transcript sources found", file=sys.stderr)
-    if not args.dry_run:
-        dest_root.mkdir(parents=True, exist_ok=True)
-    manifest = export_sources(dest_root, sources, args.dry_run, docker)
-    if not args.dry_run:
-        (dest_root / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    with _timed("export"):
+        sources = discover(harnesses)
+        for harness in harnesses:
+            if not any(s["harness"] == harness for s in sources):
+                print(f"no {harness} transcript sources found", file=sys.stderr)
+        manifest = export_sources(dest_root, sources, args.dry_run)
+        if not args.dry_run:
+            with _replacing(dest_root / "manifest.json") as tmp:
+                tmp.write_text(json.dumps(manifest, indent=2) + "\n")
+    return manifest
+
+
+def cmd_export(args) -> int:
+    """1 when a file or a volume could not be exported; the rest was."""
+    manifest = _export([args.harness], args)
     if args.json:
         print(json.dumps(manifest, indent=2))
-    return 0
+    return int(manifest["failed"] > 0)
 
 
 def cmd_ingest(args) -> int:
@@ -2677,11 +2628,10 @@ def cmd_ingest(args) -> int:
 
 
 def cmd_refresh(args) -> int:
-    """Export every harness, then ingest; a dry run only plans the exports."""
-    dest = ["--dest", args.dest] if args.dest else []
-    for harness in HARNESSES:
-        main(["export", harness, *dest, *(["--dry-run"] if args.dry_run else [])])
-    return 0 if args.dry_run else main(["ingest", *dest])
+    """Export every harness, then ingest; a dry run only plans the exports. Exits as ingest does:
+    what could not be exported is printed, and the next run tries it again."""
+    _export(HARNESSES, args)
+    return 0 if args.dry_run else cmd_ingest(args)
 
 
 def cmd_stats(args) -> int:
@@ -2783,7 +2733,7 @@ def main(argv: list[str] | None = None) -> int:
     p_refresh.add_argument(
         "--dry-run", action="store_true", help="plan the exports only, write nothing"
     )
-    p_refresh.set_defaults(func=cmd_refresh)
+    p_refresh.set_defaults(func=cmd_refresh, rebuild=False)
 
     p_stats = sub.add_parser("stats", help="summarize the cache and the index")
     p_stats.add_argument("--dest", help="cache root")

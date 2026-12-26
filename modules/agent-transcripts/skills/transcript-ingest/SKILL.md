@@ -27,7 +27,8 @@ uv run --script ./transcripts.py refresh
 
 This is the step every recipe that says "refresh the index" means. A re-run copies only
 files whose size or integer mtime changed. A harness with no sessions, or a machine without
-docker, gets a warning, not an error. `refresh` exits as `ingest` does (below). Where each
+docker, gets a warning, not an error. A file that cannot be read is reported and tried again
+by the next run; the rest is exported. `refresh` exits as `ingest` does (below). Where each
 harness's files come from, the `raw/` layout, the manifest and the single-harness
 `export <harness>` command are in `./references/export.md`.
 
@@ -201,9 +202,9 @@ noticed rather than indexed twice.
 - **Transcripts and anything derived from them never enter a git repo** — the database is as
   sensitive as the raw files. The worktree guard aborts when the resolved cache root's nearest
   existing ancestor is inside a git worktree (`git rev-parse --is-inside-work-tree`).
-- **Sources are read-only.** Host files are copied out, never written to or pruned. A docker
-  volume is read by a throwaway `alpine` container with the volume mounted `:ro`, which lists
-  its files and, when one is new or changed, streams a `tar`; nothing execs into a work
-  container.
+- **Sources are read-only.** Host files are copied out, never written to or pruned. Docker
+  volumes are read by one throwaway `alpine` container without a network, each mounted `:ro`.
+  It lists their files and streams a `tar` of the new and changed ones; nothing execs into a
+  work container.
 - Raw files in the cache are read, never rewritten; the exports stay the source of truth.
 - Fixtures in this repo are synthetic; real transcript text is never copied into it.
