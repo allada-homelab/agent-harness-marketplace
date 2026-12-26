@@ -1,9 +1,17 @@
 # Export: where each harness's transcripts come from
 
-`refresh` runs this export for each harness. To run one harness alone, from the skill
+`refresh` exports every harness in one go. To run one harness alone, from the skill
 directory: `uv run --script ./transcripts.py export claude|pi|dsh [--dry-run] [--json]
-[--dest DIR]` (`--json` also prints the manifest). A missing or failing docker leaves that
-harness with its host source only.
+[--dest DIR]` (`--json` also prints the manifest). Without docker, or when it does not answer
+within a minute, only the host sources are exported, with a warning.
+
+One throwaway container reads all volumes: it lists their files, export compares the list
+with the cache, and the container sends only the new and changed files. A volume without the
+log directory is normal and prints nothing.
+
+A file or a volume that cannot be read is an `error:` line on stderr, counts as `failed=N` in
+its source's line and is tried again by the next run; everything else is copied. `export`
+then exits **1**. `refresh` goes on to the ingest and exits as `ingest` does.
 
 ## Discovery
 
@@ -65,11 +73,13 @@ Skipped at copy time: pi's `spill/`; dsh's `attachments/`, `spill/`, `session.lo
 
 ## manifest.json
 
-Each export merges its harness's rows and leaves the other harnesses' entries untouched:
+Each export merges the rows of its harnesses and leaves the others' untouched. A volume
+without logs has no row:
 
 ```json
 {
   "exported_at": "<iso8601 UTC>",
+  "failed": 0,
   "harnesses": {
     "<claude|pi|dsh>": {"sources": [
       {"name": "host|<volume-name>", "kind": "host|volume", "origin": "...",
@@ -80,4 +90,6 @@ Each export merges its harness's rows and leaves the other harnesses' entries un
 }
 ```
 
-`newest_mtime` is in integer epoch seconds.
+`files`, `bytes` and `newest_mtime` (integer epoch seconds) say what the source held at that
+export; the cache also keeps files that are gone from their source. The top-level `failed`
+counts what the last run could not export.
