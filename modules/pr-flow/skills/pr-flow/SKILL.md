@@ -229,13 +229,14 @@ that never go through a PR. A PostToolUse hint reminds you to run `pr-flow
 start --carry`; a PreToolUse guard **blocks** mutating git commands on a
 protected main checkout (`fetch`, `pull --ff-only`, and read-only commands are
 allowed). In a repo without an `origin` remote this guard is off, since pr-flow
-works only with `origin`: commit there directly. `git stash` and `git worktree add` stay blocked there.
+works only with `origin`: commit there directly, and make
+worktrees with `git worktree add`. `git stash` stays blocked there.
 Only the user opts a repo out with
 `git config pr-flow.allowMainCheckout true`.
 
 ## Worktree rules & traps
 
-- Make worktrees only with `pr-flow start` (`git worktree add` is blocked) and
+- Make worktrees only with `pr-flow start` (`git worktree add` is blocked where there is an `origin`) and
   remove them only with `pr-flow teardown` / `pr-flow gc` (never `rm -rf`,
   `git worktree remove --force`, or `git worktree prune` without `-n`, which
   drops metadata for worktrees visible only on another side such as a dev

@@ -213,6 +213,11 @@ def test_guard_still_blocks_when_git_remote_times_out(repo, hook_with_a_hanging_
     assert "pr-flow start" in hook_with_a_hanging_git_remote.block(ev)
 
 
+def test_guard_still_blocks_a_bare_worktree_add_when_git_remote_times_out(repo, hook_with_a_hanging_git_remote):
+    ev = {"tool_name": "Bash", "cwd": str(repo[0]), "tool_input": {"command": "git worktree add ../q"}}
+    assert "pr-flow start" in hook_with_a_hanging_git_remote.block(ev)
+
+
 def test_push_hint_stays_when_git_remote_times_out(repo, hook_with_a_hanging_git_remote):
     ev = {"cwd": str(repo[0]), "tool_name": "Bash", "tool_input": {"command": "git push"}}
     assert "pr-flow -C <worktree> watch" in hook_with_a_hanging_git_remote.push_hint(ev)
@@ -257,6 +262,20 @@ def test_guard_blocks_bare_worktree_add_anywhere(repo, tmp_path, cwd_is_main):
     rc, err = guard(root if cwd_is_main else wt, f"git worktree add -b feat/q {tmp_path / 'q'}")
     assert rc == 2 and "pr-flow start" in err
     assert guard(root, "git worktree list")[0] == 0
+
+
+def test_guard_passes_a_bare_worktree_add_in_a_repo_without_origin(local_only, tmp_path):
+    """`pr-flow start` fetches from origin, so it can make no worktree there."""
+    assert guard(local_only, f"git worktree add -b feat/q {tmp_path / 'q'}")[0] == 0
+
+
+def test_guard_blocks_a_bare_worktree_add_in_another_repo_with_origin(repo, tmp_path):
+    git("init", "-q", "-b", "main", "beside", cwd=tmp_path)
+    assert guard(tmp_path / "beside", f"git -C {repo[0]} worktree add ../q")[0] == 2
+
+
+def test_guard_blocks_a_bare_worktree_add_in_a_repo_it_cannot_resolve(local_only):
+    assert guard(local_only, "cd $REPO && git worktree add ../q")[0] == 2
 
 
 def after_bash(cwd, command):
