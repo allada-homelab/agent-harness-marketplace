@@ -28,7 +28,10 @@ import contextlib
 import fcntl
 import fnmatch
 import hashlib
+import itertools
 import json
+import multiprocessing
+import multiprocessing.connection
 import os
 import re
 import shutil
@@ -40,10 +43,12 @@ import tarfile
 import tempfile
 import threading
 import time
-from collections import Counter
-from dataclasses import dataclass, field
+from collections import Counter, defaultdict, deque, namedtuple
+from dataclasses import dataclass, field, fields
 from datetime import datetime, timezone
+from operator import attrgetter
 from pathlib import Path
+from typing import NamedTuple
 
 import signals  # sibling, stdlib only: the review rules review.py renders with
 
@@ -69,6 +74,11 @@ DOCKER_EXPORT_S = 1800  # a first export streams gigabytes
 # single file slower than this, so a long rebuild shows where its time goes.
 PROGRESS_EVERY_S = 30.0
 SLOW_FILE_S = 2.0
+
+# Logs are read by this many processes when more than POOL_BYTES are due besides the largest
+# session: a parser update, the first index. Below that, starting them costs more than it saves.
+WORKERS = 6
+POOL_BYTES = 32 << 20
 
 
 @contextlib.contextmanager
@@ -528,147 +538,15 @@ def export_sources(
 # 17: a Claude session a script started, with no message a person wrote, is `scripted`.
 # 18: the title Claude gives a session is kept, and so is a mid-turn prompt whose words the
 #     user also typed at another time. A session that ends on an API error keeps its model.
-PARSER_VERSION = 18
+# 19: all copies of a session are read together; the kept one takes the parent link of a dropped
+#     one. `norm_key` is shorter, and that of a tool result starts with `t`.
+PARSER_VERSION = 19
 
-# Migrations keyed on PRAGMA user_version (SQLITE-008). MIGRATIONS[0] is the
-# schema as of 0.6.3, idempotent for a database that already has it.
-MIGRATIONS: list[list[str]] = [
-    [
-        "CREATE TABLE IF NOT EXISTS files ("
-        " id INTEGER PRIMARY KEY, harness TEXT NOT NULL,"
-        " relpath TEXT NOT NULL UNIQUE, size INTEGER NOT NULL,"
-        " mtime INTEGER NOT NULL, parser_version INTEGER NOT NULL,"
-        " status TEXT NOT NULL, error TEXT, parsed_at TEXT NOT NULL)",
-        "CREATE TABLE IF NOT EXISTS sessions ("
-        " id INTEGER PRIMARY KEY, harness TEXT NOT NULL, native_id TEXT NOT NULL,"
-        " file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,"
-        " cwd TEXT, project_key TEXT, kind TEXT NOT NULL, parent_native_id TEXT,"
-        " started_at TEXT, ended_at TEXT, model TEXT, title TEXT)",
-        "CREATE TABLE IF NOT EXISTS messages ("
-        " id INTEGER PRIMARY KEY, session_id INTEGER NOT NULL"
-        " REFERENCES sessions(id) ON DELETE CASCADE, ord INTEGER NOT NULL,"
-        " native_id TEXT, parent_native_id TEXT, on_main_path INTEGER NOT NULL,"
-        " role TEXT NOT NULL, ts TEXT, text TEXT NOT NULL, model TEXT,"
-        " stop_reason TEXT, input_tokens INTEGER, output_tokens INTEGER,"
-        " raw TEXT NOT NULL, injected INTEGER NOT NULL DEFAULT 0)",
-        "CREATE TABLE IF NOT EXISTS tool_calls ("
-        " id INTEGER PRIMARY KEY, message_id INTEGER NOT NULL"
-        " REFERENCES messages(id) ON DELETE CASCADE, call_id TEXT NOT NULL,"
-        " name TEXT, arguments TEXT, result_message_id INTEGER"
-        " REFERENCES messages(id) ON DELETE CASCADE, is_error INTEGER)",
-        "CREATE INDEX IF NOT EXISTS sessions_file_id ON sessions(file_id)",
-        "CREATE INDEX IF NOT EXISTS messages_session_id ON messages(session_id)",
-        "CREATE INDEX IF NOT EXISTS tool_calls_message_id ON tool_calls(message_id)",
-        "CREATE INDEX IF NOT EXISTS tool_calls_call_id ON tool_calls(call_id)",
-        "CREATE INDEX IF NOT EXISTS tool_calls_result_message_id"
-        " ON tool_calls(result_message_id)",
-        "CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts"
-        " USING fts5(text, content='messages', content_rowid='id')",
-        "CREATE TRIGGER IF NOT EXISTS messages_fts_ai AFTER INSERT ON messages BEGIN"
-        " INSERT INTO messages_fts(rowid, text) VALUES (new.id, new.text); END",
-        "CREATE TRIGGER IF NOT EXISTS messages_fts_ad AFTER DELETE ON messages BEGIN"
-        " INSERT INTO messages_fts(messages_fts, rowid, text) VALUES"
-        " ('delete', old.id, old.text); END",
-        "CREATE TRIGGER IF NOT EXISTS messages_fts_au AFTER UPDATE ON messages BEGIN"
-        " INSERT INTO messages_fts(messages_fts, rowid, text) VALUES"
-        " ('delete', old.id, old.text);"
-        " INSERT INTO messages_fts(rowid, text) VALUES (new.id, new.text); END",
-    ],
-    # v2: denormalized columns + annotate/stats covering indexes. norm_key is
-    # populated at insert; a pre-existing database must be rebuilt
-    # (`ingest --rebuild`) or annotate() raises its guard.
-    [
-        "ALTER TABLE messages ADD COLUMN norm_key TEXT NOT NULL DEFAULT ''",
-        "ALTER TABLE messages ADD COLUMN harness TEXT NOT NULL DEFAULT ''",
-        "ALTER TABLE tool_calls ADD COLUMN harness TEXT NOT NULL DEFAULT ''",
-        "CREATE INDEX IF NOT EXISTS messages_norm_session"
-        " ON messages(norm_key, session_id)",
-        "CREATE INDEX IF NOT EXISTS messages_role ON messages(role)",
-        "CREATE INDEX IF NOT EXISTS messages_injected ON messages(injected)",
-        "CREATE INDEX IF NOT EXISTS messages_harness ON messages(harness)",
-        "CREATE INDEX IF NOT EXISTS tool_calls_harness ON tool_calls(harness)",
-    ],
-    # v3: prompt-cache token counts. Every harness reports input_tokens exclusive
-    # of the cache; PARSER_VERSION 5 re-parses old rows so these fill in place.
-    [
-        "ALTER TABLE messages ADD COLUMN cache_read_tokens INTEGER",
-        "ALTER TABLE messages ADD COLUMN cache_write_tokens INTEGER",
-    ],
-    # v4: what a generation was built with (schema_version, parser_version,
-    # built_at); a mismatch makes the next ingest a full build.
-    [
-        "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
-    ],
-    # v5: the original record is no longer copied into the index (the raw cache
-    # holds it); the duplicate check compares a per-session fingerprint instead.
-    [
-        "ALTER TABLE messages DROP COLUMN raw",
-        "ALTER TABLE sessions ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''",
-        "CREATE INDEX sessions_harness_native ON sessions(harness, native_id)",
-    ],
-    # v6: per-row FTS triggers made a large insert crawl; `fts` builds the index in
-    # one pass and an incremental ingest updates it in one batch (meta fts_max_id).
-    [
-        "DROP TRIGGER messages_fts_ai",
-        "DROP TRIGGER messages_fts_ad",
-        "DROP TRIGGER messages_fts_au",
-    ],
-    # v7: what `review.py queue` needs per main session, stored once by ingest so the
-    # queue reads one row per session instead of every message (see _update_signals).
-    [
-        "CREATE TABLE session_signals ("
-        " session_id INTEGER PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,"
-        " signals_version INTEGER NOT NULL, message_count INTEGER NOT NULL,"
-        " ends_on_user INTEGER NOT NULL, correction TEXT)",
-    ],
-    # v8: how long each tool call and each turn took (PARSER_VERSION 14 fills them).
-    [
-        "ALTER TABLE tool_calls ADD COLUMN duration_ms INTEGER",
-        "ALTER TABLE tool_calls ADD COLUMN background INTEGER NOT NULL DEFAULT 0",
-        "ALTER TABLE messages ADD COLUMN turn_ms INTEGER",
-    ],
-    # v9: what happened beside the conversation (API requests, PR links, hook runs, …).
-    [
-        "CREATE TABLE events ("
-        " id INTEGER PRIMARY KEY, session_id INTEGER NOT NULL"
-        " REFERENCES sessions(id) ON DELETE CASCADE, ts TEXT, kind TEXT NOT NULL,"
-        " name TEXT, value TEXT, duration_ms INTEGER)",
-        "CREATE INDEX events_session_id ON events(session_id)",
-        "CREATE INDEX events_kind ON events(kind)",
-    ],
-    # v10: the tool call that spawned a subagent, from Claude's `<agent>.meta.json`.
-    [
-        "ALTER TABLE sessions ADD COLUMN parent_call_id TEXT",
-    ],
-    # v11: sessions.kind can be `scripted`; no table changes. Copies of the module older than
-    # PARSER_VERSION 17 compare parser versions for equality, so without a newer schema to
-    # refuse they would re-parse the whole index back.
-    [],
-]
-
-
-def _migrate(conn: sqlite3.Connection) -> None:
-    """Apply pending MIGRATIONS steps; each step and its version bump commit together."""
-    while True:
-        version = conn.execute("PRAGMA user_version").fetchone()[0]
-        if version > len(MIGRATIONS):
-            raise RuntimeError(
-                f"transcripts.db is at schema {version}, newer than this code"
-            )
-        if version == len(MIGRATIONS):
-            return
-        conn.execute("BEGIN IMMEDIATE")
-        try:
-            for statement in MIGRATIONS[version]:
-                conn.execute(statement)
-            conn.execute(f"PRAGMA user_version = {version + 1:d}")
-            conn.execute("COMMIT")
-        except BaseException:
-            conn.execute("ROLLBACK")
-            raise
-
-
-SCHEMA = """
+# The number goes up with every change below. An index of an older schema is built anew in a new
+# file: only the parser can fill a new column. A copy with a lower number refuses a newer index.
+SCHEMA_VERSION = 12
+SCHEMA = f"""
+PRAGMA user_version = {SCHEMA_VERSION};
 CREATE TABLE IF NOT EXISTS files (
     id             INTEGER PRIMARY KEY,
     harness        TEXT NOT NULL,
@@ -739,7 +617,7 @@ CREATE INDEX IF NOT EXISTS tool_calls_call_id ON tool_calls(call_id);
 CREATE INDEX IF NOT EXISTS tool_calls_result_message_id ON tool_calls(result_message_id);
 -- annotate groups by (norm_key, session_id) and stats counts by harness; these
 -- covering indexes keep both off the big text column.
-CREATE INDEX IF NOT EXISTS messages_norm_session ON messages(norm_key, session_id);
+CREATE INDEX IF NOT EXISTS messages_norm_session ON messages(norm_key, session_id, role);
 CREATE INDEX IF NOT EXISTS messages_role ON messages(role);
 CREATE INDEX IF NOT EXISTS messages_injected ON messages(injected);
 CREATE INDEX IF NOT EXISTS messages_harness ON messages(harness);
@@ -799,6 +677,7 @@ class Message:
     cache_read_tokens: int | None = None
     cache_write_tokens: int | None = None
     turn_ms: int | None = None  # on a turn's last message: the harness's own turn duration
+    norm_key: str = ""  # set by parse_unit
     tool_calls: list[ToolCall] = field(default_factory=list)  # assistant only
     results: list[tuple[str, bool]] = field(default_factory=list)  # tool_result only
 
@@ -850,70 +729,98 @@ class ParsedFile:
 
 
 def open_db(dest_root: Path) -> sqlite3.Connection:
-    """Open the live index (`transcripts.db`, a symlink to the current generation)."""
-    return _connect(dest_root / "transcripts.db")
+    """Open the live index."""
+    return _connect(dest_root / "transcripts.db", "wal")
 
 
-def _connect(db_path: Path) -> sqlite3.Connection:
-    """Open a database, migrate it to the current schema, and set per-connection pragmas.
+def _connect(db_path: Path, journal: str) -> sqlite3.Connection:
+    """Open a database, create the tables in a new one, and set per-connection pragmas.
 
-    The pragmas (SQLITE-001..004, 012) are per-connection and do not persist in
-    the file, so every connection sets them. WAL and the migration steps come
-    first: the old schema was created without a user_version, so _migrate also
-    builds a fresh database (MIGRATIONS[0] then [1]).
+    `PRAGMA optimize` must not run here: it recorded the empty full-text index as two rows, and
+    FTS5 then scanned the whole index for each segment it merged away: 1,696 s instead of 106 s
+    per build (measured 2026-12-26). `ingest` runs it at its end.
     """
     conn = sqlite3.connect(db_path, timeout=5.0)
-    # WAL is a property of the file and persists, but the returned mode must be
-    # checked: SQLite silently keeps the old mode where WAL can't work.
-    mode = conn.execute("PRAGMA journal_mode=WAL").fetchone()[0]
-    if mode != "wal":
+    # SQLite silently keeps the old mode where WAL can't work.
+    mode = conn.execute(f"PRAGMA journal_mode={journal}").fetchone()[0]
+    if mode != journal:
         conn.close()
-        raise RuntimeError(f"transcripts.db journal_mode is {mode!r}, not 'wal'")
+        raise RuntimeError(f"transcripts.db journal_mode is {mode!r}, not {journal!r}")
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA cache_size=-65536")
     conn.execute("PRAGMA temp_store=MEMORY")
-    _migrate(conn)
-    # The documented first-open call; 0x10000 checks every table, and running it
-    # after a migration also covers the schema change's new indexes.
-    conn.execute("PRAGMA optimize = 0x10002")
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version == 0:  # a new file
+        conn.executescript(f"BEGIN;{SCHEMA}COMMIT;")
+    elif version != SCHEMA_VERSION:
+        conn.close()
+        raise RuntimeError(f"transcripts.db is at schema {version}, "
+                           + ("newer than this code" if version > SCHEMA_VERSION else "older: run `ingest`"))
     return conn
 
 
-def _is_remote_control_copy(path: Path) -> bool:
+def _is_remote_control_copy(parts: list[str]) -> bool:
     """Claude Remote Control mirrors a session into `<id>/remote-control/<id>.jsonl` beside
     the main `<id>.jsonl`; every record in it is also in the main log, so indexing it would
     make a second main session with the same id. Its `subagents/` are not copies."""
-    return path.parent.name == "remote-control" and path.parent.parent.name == path.stem
+    return parts[-2] == "remote-control" and f"{parts[-3]}.jsonl" == parts[-1]
 
 
 _DSH_LOG_NAME = re.compile(r"session(?:\.v(\d+))?\.jsonl\.zstd")
 
 
-def iter_raw_files(dest_root: Path) -> list[tuple[str, Path]]:
-    """Every raw transcript file under the cache root, as (harness, path), sorted."""
-    raw = dest_root / "raw"
-    found: list[tuple[str, Path]] = []
-    for harness, pattern in (
-        ("claude", "*/**/*.jsonl"),
-        ("pi", "*/**/*.jsonl"),
-    ):
-        found += [(harness, p) for p in (raw / harness).glob(pattern)
-                  if p.is_file() and not _is_remote_control_copy(p)]
+@dataclass(frozen=True)
+class RawFile:
+    harness: str
+    relpath: str  # below the cache root
+    size: int
+    mtime: int
+
+    @property
+    def unit(self) -> str:
+        """What names a session on disk: every copy of one session has the same unit, and copies
+        are parsed, judged and stored together, so the result never depends on what came first."""
+        parts = self.relpath.rsplit("/", 2)
+        return f"{self.harness}:{parts[-2] if self.harness == 'dsh' else parts[-1]}"
+
+
+def iter_raw_files(dest_root: Path) -> list[RawFile]:
+    """Every raw transcript file under the cache root, sorted by harness and path."""
+    prefix = len(str(dest_root)) + 1
+    found: list[RawFile] = []
     # Each dsh format upgrade rewrites a session's whole history into a new
     # session.vN.jsonl.zstd beside the older logs; only the newest is indexed.
-    newest: dict[Path, tuple[int, Path]] = {}
-    for p in (raw / "dsh").glob("*/sessions/*/*/session*.jsonl.zstd"):
-        if not p.is_file():
+    newest: dict[str, tuple[int, RawFile]] = {}
+    errors: list[OSError] = []
+    for harness in HARNESSES:
+        top = dest_root / "raw" / harness
+        try:
+            sources = [top / name for name in os.listdir(top)]  # each may be a link to another disk
+        except FileNotFoundError:  # never exported
             continue
-        m = _DSH_LOG_NAME.fullmatch(p.name)
-        if m is None:
-            raise ValueError(f"unknown dsh session log name: {p}")
-        version = int(m.group(1) or 0)  # the legacy session.jsonl.zstd is version 0
-        if p.parent not in newest or version > newest[p.parent][0]:
-            newest[p.parent] = (version, p)
-    found += [("dsh", p) for _, p in newest.values()]
-    return sorted(found, key=lambda row: (row[0], str(row[1])))
+        for path, st in itertools.chain.from_iterable(_walk(source, errors) for source in sources):
+            f = RawFile(harness, path[prefix:], st.st_size, int(st.st_mtime))
+            parts = f.relpath.split("/")[2:]
+            if harness != "dsh":
+                if path.endswith(".jsonl") and len(parts) > 1 and not _is_remote_control_copy(parts):
+                    found.append(f)
+            elif len(parts) == 5 and parts[1] == "sessions" and fnmatch.fnmatch(parts[4], "session*.jsonl.zstd"):
+                m = _DSH_LOG_NAME.fullmatch(parts[4])
+                if m is None:
+                    raise ValueError(f"unknown dsh session log name: {path}")
+                version = int(m.group(1) or 0)  # the legacy session.jsonl.zstd is version 0
+                folder = path.rsplit("/", 1)[0]
+                if folder not in newest or version > newest[folder][0]:
+                    newest[folder] = (version, f)
+    if errors:  # with a part of the files missing, their sessions would be dropped
+        raise errors[0]
+    found += [f for _, f in newest.values()]
+    for f in [f for f in found if f.relpath != f.relpath.encode(errors="replace").decode()]:
+        # The index cannot store such a name, and the copy stays in the cache for good.
+        print(f"error: {f.relpath!r}: the name is not UTF-8, so it is not indexed", file=sys.stderr)
+        found.remove(f)
+    return sorted(found, key=lambda f: (f.harness, f.relpath))
 
 
 def to_iso(ms: int) -> str:
@@ -1005,44 +912,56 @@ def _finalize(session: Session, messages: list[Message], shapes: Counter,
     return ParsedFile(session=session, messages=messages, shapes=shapes, events=events)
 
 
-def _json_lines(path: Path) -> list[str]:
-    """Non-empty lines split on newline only — never str.splitlines(), which also
-    breaks on U+2028 and friends that appear inside JSON strings. A final line that
-    is not valid JSON is a write torn by a crash and is dropped, as for dsh.
+def _decode(raw: bytes):
+    """One record. A lone surrogate escape (`\\ud83d` without its pair) is valid JSON but not
+    valid UTF-8, and SQLite refuses it: it becomes `?`."""
+    rec = json.loads(raw)
+    if b"\\ud" in raw or b"\\uD" in raw:
+        rec = json.loads(json.dumps(rec, ensure_ascii=False).encode("utf-8", "replace"))
+    return rec
+
+
+def _json_records(path: Path):
+    """The records of a JSONL file, split on newline only, because U+2028 and friends appear
+    inside JSON strings. A final line that is not valid JSON is a write torn by a crash and is
+    dropped, as for dsh.
 
     A torn write mid-file (the disk filled, so a record landed without its tail or
     newline) leaves the next append glued to the fragment on one line. The fragment
     is dropped and the intact record after it kept, with a `torn:` warning, so one
     lost record never costs the whole session."""
-    lines = [line for line in path.read_text().split("\n") if line.strip()]
-    if lines:
-        try:
-            json.loads(lines[-1])
-        except json.JSONDecodeError:
-            lines.pop()
-    kept = []
-    for n, line in enumerate(lines, 1):
-        try:
-            json.loads(line)
-            kept.append(line)
-            continue
-        except json.JSONDecodeError:
-            pass
-        rest = None
-        for i in range(1, len(line)):
-            if line[i] != "{":
+    torn = None  # the last line that did not parse: only a line after it makes it a mid-file one
+    n = 0
+    with path.open("rb") as fh:
+        for raw in fh:
+            if raw.isspace():
                 continue
+            n += 1
+            if torn:
+                yield from _after_fragment(path, *torn)
+                torn = None
             try:
-                json.loads(line[i:])
-            except json.JSONDecodeError:
+                rec = _decode(raw)
+            except ValueError:
+                torn = (n, raw)
                 continue
-            rest = line[i:]
-            break
-        print(f"torn: {path} line {n}: dropped a {len(line) - len(rest or '')}-char"
-              f" fragment{', kept the record after it' if rest else ''}", file=sys.stderr)
-        if rest:
-            kept.append(rest)
-    return kept
+            yield rec
+
+
+def _after_fragment(path: Path, n: int, raw: bytes):
+    """The record glued after a torn fragment on line `n`, if there is one."""
+    line = raw.rstrip(b"\n").decode(errors="replace")
+    found, rest = [], ""
+    for i in range(1, len(line)):
+        if line[i] == "{":
+            try:
+                found, rest = [_decode(line[i:].encode())], line[i:]
+                break
+            except ValueError:
+                pass
+    print(f"torn: {path} line {n}: dropped a {len(line) - len(rest)}-char"
+          f" fragment{', kept the record after it' if found else ''}", file=sys.stderr)
+    return found
 
 
 # Hooks whose additionalContext is indexed. A strict allowlist: PostToolUse context can repeat
@@ -1085,7 +1004,7 @@ def _context_strings(att: dict) -> list[str]:
         # content is a list of strings (one per hook); a lone string is one entry
         for value in (att.get("additionalContext"), att.get("content")):
             found += value if isinstance(value, list) else [value]
-    return [s for s in found if isinstance(s, str) and s.strip()]
+    return [s.encode("utf-8", "replace").decode() for s in found if isinstance(s, str) and s.strip()]
 
 
 def _output_style_text(att) -> list[str]:
@@ -1267,8 +1186,7 @@ def parse_claude(path: Path, relpath: str) -> ParsedFile:
     entrypoint, typed = "", False  # what started the session; whether a person wrote in it
     mode = None  # the permission mode in effect
     last_ts = None  # a permission-mode record carries no timestamp: it takes the last one seen
-    for line in _json_lines(path):
-        rec = json.loads(line)
+    for rec in _json_records(path):
         rtype = rec.get("type")
         att = rec.get("attachment") if rtype == "attachment" else None
         sub = (att or {}).get("type") if rtype == "attachment" else rec.get("subtype") if rtype == "system" else None
@@ -1445,8 +1363,8 @@ def parse_claude(path: Path, relpath: str) -> ParsedFile:
 
 def parse_pi(path: Path, relpath: str) -> ParsedFile:
     """Header line plus `message` entries; non-message entries are skipped."""
-    lines = _json_lines(path)
-    header = json.loads(lines[0]) if lines else {}
+    records = _json_records(path)
+    header = next(records, {})
     if header.get("type") != "session":
         raise ValueError("pi session file does not start with a session header")
     if header.get("version") == 1:
@@ -1467,8 +1385,7 @@ def parse_pi(path: Path, relpath: str) -> ParsedFile:
     messages: list[Message] = []
     shapes: Counter = Counter({"rec:session": 1})
     parent_of: dict[str, str | None] = {}
-    for line in lines[1:]:
-        rec = json.loads(line)
+    for rec in records:
         rtype = rec.get("type")
         shapes[f"rec:{rtype}"] += 1
         if rec.get("id"):
@@ -1592,11 +1509,11 @@ def parse_dsh(path: Path, relpath: str) -> ParsedFile:
         if m:
             rtype = m.group(1)
         else:
-            rec = json.loads(line)
+            rec = _decode(line.encode())
             rtype = rec.get("type") if isinstance(rec, dict) else None
         shapes[f"rec:{rtype}"] += 1
         if rtype in _DSH_KEPT:
-            rows.append((line, rec if rec is not None else json.loads(line)))
+            rows.append((line, rec if rec is not None else _decode(line.encode())))
     if not rows or rows[0][1].get("type") != "session":
         raise ValueError("dsh session file does not start with a session header")
     header = rows[0][1]
@@ -1866,186 +1783,233 @@ COVERAGE: dict[str, dict[str, str]] = {
 # --------------------------------------------------------------- ingest: write
 
 
-def _record_file(conn, harness: str, relpath: str, st, status: str, error) -> int:
-    """Replace the file's row; the cascade drops the sessions parsed from it before."""
-    _fts_forget(conn, [relpath])
-    conn.execute("DELETE FROM files WHERE relpath = ?", (relpath,))
-    cur = conn.execute(
-        "INSERT INTO files (harness, relpath, size, mtime, parser_version, status,"
-        " error, parsed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        (
-            harness,
-            relpath,
-            st.st_size,
-            int(st.st_mtime),
-            PARSER_VERSION,
-            status,
-            error,
-            datetime.now(timezone.utc).isoformat(),
-        ),
-    )
-    return cur.lastrowid
+def _is_prefix_copy(a: ParsedFile, b: ParsedFile) -> bool:
+    """Whether two sessions share their first message and the last message the shorter one
+    holds, i.e. one is the other cut short. Claude leaves that when a session is resumed from
+    another project directory (a renamed checkout): the old directory keeps the log up to the
+    resume, the new one gets all of it."""
+    k = min(len(a.messages), len(b.messages))
+    return k > 0 and all(
+        a.messages[o].native_id is not None
+        and (a.messages[o].native_id, a.messages[o].role, a.messages[o].text)
+        == (b.messages[o].native_id, b.messages[o].role, b.messages[o].text)
+        for o in (0, k - 1))
 
 
-def _duplicate_session_id(conn, harness: str, native_id: str, parsed: ParsedFile) -> int | None:
-    """The id of an existing (harness, native_id) session whose CONTENT matches
-    `parsed`, if any — the same fingerprint (message count and first/last original
-    record).
-
-    A bare native_id match is not enough to call two sessions duplicates: a
-    subagent tool can give its own log a generic filename (e.g. a workflow's
-    `journal.jsonl`), and that filename becomes its native_id too, so unrelated
-    workflow runs collide on it. Treating that collision as a duplicate would
-    silently drop real, distinct content — the opposite of what this function
-    exists to prevent. A byte-identical alias copy (two host project
-    directories aliasing the same repo checkout) matches on all of these; a
-    coincidental id collision between different real content will not.
-    """
-    row = conn.execute(
-        "SELECT id FROM sessions WHERE harness = ? AND native_id = ? AND fingerprint = ?"
-        " LIMIT 1",
-        (harness, native_id, parsed.session.fingerprint),
-    ).fetchone()
-    return row[0] if row else None
+@dataclass
+class ReadFile:
+    """What one file of a unit became: a session to store, a dropped copy (`parsed` is None),
+    a parse error, or `unread`: the system's error, which says nothing about the content."""
+    raw: RawFile
+    parsed: ParsedFile | None = None
+    error: str | None = None
+    unread: str | None = None
+    shapes: Counter = field(default_factory=Counter)
 
 
-def _is_prefix_copy(conn, old_id: int, n_old: int, parsed: ParsedFile) -> bool:
-    """Whether the stored session and `parsed` share their first message and the last
-    message the shorter one holds, i.e. one is the other cut short. Claude leaves that
-    when a session is resumed from another project directory (a renamed checkout): the
-    old directory keeps the log up to the resume, the new one gets all of it."""
-    k = min(n_old, len(parsed.messages))
-    if k == 0:
-        return False
-    stored = {ord_: tuple(rest) for ord_, *rest in conn.execute(
-        "SELECT ord, native_id, role, text FROM messages WHERE session_id = ? AND ord IN (0, ?)",
-        (old_id, k - 1),
-    )}
-    new = parsed.messages
-    return all(new[o].native_id is not None
-               and stored.get(o) == (new[o].native_id, new[o].role, new[o].text)
-               for o in (0, k - 1))
+def parse_unit(dest_root: Path, files: list[RawFile]) -> list[ReadFile]:
+    """Parse every copy of one session, in path order, and keep one session per content.
 
-
-def _insert_parsed(conn, file_id: int, harness: str, parsed: ParsedFile) -> bool:
-    """Insert the parsed session, its messages and tool calls. Returns False (and
-    inserts nothing) when a session with matching CONTENT for (harness, native_id)
-    already exists under a different file — see `_duplicate_session_id` — or when this
-    file is a shorter prefix copy of a stored one (`_is_prefix_copy`); a shorter stored
-    copy is replaced instead.
-
-    Two host project directories can alias the same repo checkout — e.g. a plain
-    symlink and a dotted one both pointing at the same clone — each holding a
-    byte-identical copy of the same session file, and export has no way to tell
-    they are the same repo. `_record_file` has already dropped this file's own
-    prior session via cascade, so a matching row still present here belongs to
-    another file. Keeping exactly one row per (harness, native_id) for TRUE
-    duplicates is what lets an already-duplicated database heal on the next
-    `ingest` (no `--rebuild` needed): bumping PARSER_VERSION forces every
-    duplicate file to be re-parsed, and whichever one is processed last in this
-    run keeps its session — the two copies are identical content, so which
-    survives does not matter, only that exactly one does.
-    """
-    s = parsed.session
-    if _duplicate_session_id(conn, harness, s.native_id, parsed) is not None:
-        return False
-    # A resumed session's stale prefix copy: only the longest copy is kept, whichever
-    # file is parsed first, or every reader of that id meets two sessions.
-    for old_id, n_old, old_relpath in conn.execute(
-        "SELECT s.id, count(m.id), f.relpath FROM sessions s JOIN files f ON f.id = s.file_id"
-        " LEFT JOIN messages m ON m.session_id = s.id"
-        " WHERE s.harness = ? AND s.native_id = ? GROUP BY s.id",
-        (harness, s.native_id),
-    ).fetchall():
-        if not _is_prefix_copy(conn, old_id, n_old, parsed):
+    Equal fingerprints are one session: two host directories can alias one checkout, and
+    export cannot tell. A stale prefix copy loses to the longer one. Other sessions that share
+    the name stay (every workflow run has its `journal.jsonl`). The kept copy takes the parent
+    link from a dropped one, because only some directories hold the `.meta.json` beside the log."""
+    out: list[ReadFile] = []
+    for raw in files:
+        r = ReadFile(raw)
+        out.append(r)
+        try:
+            new = PARSERS[raw.harness](dest_root / raw.relpath, raw.relpath)
+            for m in new.messages:
+                m.norm_key = _norm_key(m.text, m.role)
+        except ImportError:  # a missing package is not the file's content either: end the run
+            raise
+        except OSError as e:
+            r.unread = str(e)
             continue
-        if n_old >= len(parsed.messages):
-            return False
-        _fts_forget(conn, [old_relpath])
-        conn.execute("DELETE FROM sessions WHERE id = ?", (old_id,))
-    cur = conn.execute(
-        "INSERT INTO sessions (harness, native_id, file_id, cwd, project_key, kind,"
-        " parent_native_id, started_at, ended_at, model, title, fingerprint, parent_call_id)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (
-            harness,
-            s.native_id,
-            file_id,
-            s.cwd,
-            s.project_key,
-            s.kind,
-            s.parent_native_id,
-            s.started_at,
-            s.ended_at,
-            s.model,
-            s.title,
-            s.fingerprint,
-            s.parent_call_id,
-        ),
-    )
-    session_id = cur.lastrowid
-    # SQLite would reuse the ids of a re-parsed file's deleted rows, which sit at the
-    # top; ids at or below fts_max_id must never be reused, or the next FTS batch
-    # (`id > fts_max_id`) misses the new rows.
-    first_id = max(
-        conn.execute("SELECT coalesce(max(id), 0) FROM messages").fetchone()[0],
-        _fts_max_id(conn) or 0,
-    ) + 1
-    # Ids are assigned here, so each result's message id is known before any insert
-    # and a tool call goes in already linked. As the per-result UPDATE did, a call
-    # takes the last result naming its call id, anywhere in the session.
-    results: dict[str, tuple[int, int]] = {}
-    for i, m in enumerate(parsed.messages):
-        for call_id, is_error in m.results:
-            results[call_id] = (first_id + i, int(is_error))
-    conn.executemany(
-        "INSERT INTO messages (id, session_id, ord, native_id, parent_native_id,"
-        " on_main_path, role, ts, text, model, stop_reason, input_tokens,"
-        " output_tokens, injected, norm_key, harness, cache_read_tokens,"
-        " cache_write_tokens, turn_ms)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        [
-            (
-                first_id + i,
-                session_id,
-                m.ord,
-                m.native_id,
-                m.parent_native_id,
-                int(m.on_main_path),
-                m.role,
-                m.ts,
-                m.text,
-                m.model,
-                m.stop_reason,
-                m.input_tokens,
-                m.output_tokens,
-                int(m.injected),
-                _norm_key(m.text),
-                harness,
-                m.cache_read_tokens,
-                m.cache_write_tokens,
-                m.turn_ms,
-            )
-            for i, m in enumerate(parsed.messages)
-        ],
-    )
-    conn.executemany(
-        "INSERT INTO tool_calls (message_id, call_id, name, arguments, harness,"
-        " result_message_id, is_error, duration_ms, background)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        [
-            (first_id + i, c.call_id, c.name, c.arguments, harness,
-             *results.get(c.call_id, (None, None)), c.duration_ms, int(c.background))
-            for i, m in enumerate(parsed.messages)
-            for c in m.tool_calls
-        ],
-    )
-    conn.executemany(
-        "INSERT INTO events (session_id, ts, kind, name, value, duration_ms)"
-        " VALUES (?, ?, ?, ?, ?, ?)",
-        [(session_id, e.ts, e.kind, e.name, e.value, e.duration_ms) for e in parsed.events],
-    )
-    return True
+        except Exception as e:  # one bad file is recorded, never stops the run
+            r.error = repr(e)
+            continue
+        r.shapes = new.shapes
+        r.parsed = new
+        for old in out[:-1]:
+            if old.parsed is None or old.parsed.session.native_id != new.session.native_id:
+                continue
+            same = old.parsed.session.fingerprint == new.session.fingerprint
+            if not same and not _is_prefix_copy(old.parsed, new):
+                continue
+            keep, lose = (old, r) if same or len(old.parsed.messages) >= len(new.messages) else (r, old)
+            keep.parsed.session.parent_call_id = (
+                keep.parsed.session.parent_call_id or lose.parsed.session.parent_call_id)
+            lose.parsed = None
+            if lose is r:
+                break
+    return out
+
+
+def _parse_worker(dest_root: Path, pipe) -> None:
+    """A worker process: units in, `parse_unit` out. It holds one result at most, because `send`
+    waits for the writer, and it ends when the writer is gone, because both calls then raise."""
+    with contextlib.suppress(EOFError, OSError):
+        while True:
+            pipe.send(parse_unit(dest_root, pipe.recv()))
+
+
+def parse_units(dest_root: Path, work: list[list[RawFile]]):
+    """(unit, its `parse_unit`) for every unit: in order, or as worker processes finish them. Not an
+    executor: its workers outlive a killed run, and it keeps every result that is not stored yet."""
+    todo = iter(work)
+    busy = {}  # pipe -> the unit its worker has
+    sizes = [sum(f.size for f in unit) for unit in work]
+    if sum(sizes) - max(sizes, default=0) > POOL_BYTES:
+        ctx = multiprocessing.get_context("spawn")  # a forked worker would share the ingest lock
+        for unit in itertools.islice(todo, WORKERS):
+            pipe, end = ctx.Pipe()
+            ctx.Process(target=_parse_worker, args=(dest_root, end), daemon=True).start()
+            end.close()
+            pipe.send(unit)
+            busy[pipe] = unit
+    while busy:
+        for pipe in multiprocessing.connection.wait(busy):
+            unit, read = busy.pop(pipe), pipe.recv()  # EOFError: the worker was killed; run again
+            if more := next(todo, None):
+                pipe.send(more)
+                busy[pipe] = more
+            yield unit, read
+    for unit in todo:
+        yield unit, parse_unit(dest_root, unit)
+
+
+def _columns(model: type, *not_stored: str) -> tuple[str, ...]:
+    """The fields of a model class are the columns of its table: a new one is stored, compared and
+    updated without another list. The writer adds the ids, `harness` and a call's result."""
+    return tuple(f.name for f in fields(model) if f.name not in not_stored)
+
+
+SESSION = _columns(Session)
+MESSAGE = _columns(Message, "injected", "tool_calls", "results")  # `annotate` owns `injected`
+CALL = _columns(ToolCall, "started_at", "ended_at")
+EVENT = _columns(Event)
+StoredMessage = namedtuple("StoredMessage", ("id", *MESSAGE))
+
+
+def _insert(conn, table: str, columns: tuple[str, ...], rows: list[tuple]) -> None:
+    conn.executemany(f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({', '.join('?' * len(columns))})", rows)
+
+
+def _update(conn, table: str, columns: tuple[str, ...], stored: tuple, new: tuple) -> None:
+    """Write the columns in which a stored row (its id, then `columns`) differs. Only those: SQLite
+    rewrites the index entries of every column that an UPDATE names."""
+    if stored[1:] != new:
+        differ = [(c, value) for c, old, value in zip(columns, stored[1:], new) if old != value]
+        conn.execute(f"UPDATE {table} SET {', '.join(f'{c} = ?' for c, _ in differ)} WHERE id = ?",
+                     (*(value for _, value in differ), stored[0]))
+
+
+def _store_session(conn, file_id: int, harness: str, new: ParsedFile) -> int:
+    """Make the rows stored for this file those of `new`, writing only what differs.
+
+    A message is the stored one with the same native id and role (the n-th of them, where a harness
+    repeats an id): it keeps its row, and with it its index entries and full text. Nothing refers to
+    a call or an event, so when one of them differs the session's are all written again."""
+    before = conn.total_changes
+    session = attrgetter(*SESSION)(new.session)
+    stored = conn.execute(
+        f"SELECT id, {', '.join(SESSION)} FROM sessions WHERE file_id = ?", (file_id,)).fetchone()
+    if stored:
+        _update(conn, "sessions", SESSION, stored, session)
+    else:
+        _insert(conn, "sessions", ("file_id", "harness", *SESSION), [(file_id, harness, *session)])
+        stored = conn.execute("SELECT last_insert_rowid()").fetchone()
+    sid = stored[0]
+
+    unmatched = defaultdict(deque)
+    for row in map(StoredMessage._make, conn.execute(
+            f"SELECT id, {', '.join(MESSAGE)} FROM messages WHERE session_id = ? ORDER BY ord", (sid,))):
+        unmatched[row.native_id, row.role].append(row)
+    free = itertools.count(conn.execute("SELECT coalesce(max(id), 0) + 1 FROM messages").fetchone()[0])
+    values = attrgetter(*MESSAGE)
+    ids, added = [], []
+    for m in new.messages:
+        same = unmatched.get((m.native_id, m.role))
+        if not same:
+            ids.append(next(free))
+            added.append((ids[-1], sid, harness, m.injected, *values(m)))
+            continue
+        row = same.popleft()
+        ids.append(row.id)
+        if row.text != m.text:  # the full-text index needs the old text to forget it
+            _fts(conn, FTS_FORGET, f"id = ? AND {COVERED}", [row.id])
+        _update(conn, "messages", MESSAGE, row, values(m))
+        if row.text != m.text:
+            _fts(conn, FTS_ADD, f"id = ? AND {COVERED}", [row.id])
+    _insert(conn, "messages", ("id", "session_id", "harness", "injected", *MESSAGE), added)
+
+    # A call takes the last result naming its call id, anywhere in the session.
+    results = {call_id: (i, is_error) for i, m in zip(ids, new.messages) for call_id, is_error in m.results}
+    calls = [(i, *results.get(c.call_id, (None, None)), harness, *attrgetter(*CALL)(c))
+             for i, m in zip(ids, new.messages) for c in m.tool_calls]
+    events = [(sid, *attrgetter(*EVENT)(e)) for e in new.events]
+    for table, columns, of_session, rows in (
+            ("tool_calls", ("message_id", "result_message_id", "is_error", "harness", *CALL),
+             "message_id IN (SELECT id FROM messages WHERE session_id = ?)", calls),
+            ("events", ("session_id", *EVENT), "session_id = ?", events)):
+        if rows != conn.execute(f"SELECT {', '.join(columns)} FROM {table} WHERE {of_session}"
+                                " ORDER BY id", (sid,)).fetchall():
+            conn.execute(f"DELETE FROM {table} WHERE {of_session}", (sid,))
+            _insert(conn, table, columns, rows)
+
+    # Last, when no call points at them any more: a deleted result takes its call with it.
+    gone = [row.id for rows in unmatched.values() for row in rows]
+    _fts(conn, FTS_FORGET, f"id = ? AND {COVERED}", gone)
+    conn.executemany("DELETE FROM messages WHERE id = ?", [(i,) for i in gone])
+    if conn.total_changes > before:
+        conn.execute("DELETE FROM session_signals WHERE session_id = ?", (sid,))  # computed again
+    return sid
+
+
+def _drop_session(conn, relpath: str) -> None:
+    """Drop what is stored of a file: the cascade takes the rows, but not their full text."""
+    sessions = "(SELECT s.id FROM sessions s JOIN files f ON f.id = s.file_id WHERE f.relpath = ?)"
+    _fts(conn, FTS_FORGET, f"session_id IN {sessions} AND {COVERED}", [relpath])
+    conn.execute(f"DELETE FROM sessions WHERE id IN {sessions}", (relpath,))
+
+
+def _store_file(conn, r: ReadFile) -> int | None:
+    """Returns the id of its session, if it holds one."""
+    file_id = conn.execute(
+        "INSERT INTO files (harness, relpath, size, mtime, parser_version, status, error, parsed_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (relpath) DO UPDATE SET size = excluded.size,"
+        " mtime = excluded.mtime, parser_version = excluded.parser_version, status = excluded.status,"
+        " error = excluded.error, parsed_at = excluded.parsed_at RETURNING id",
+        (r.raw.harness, r.raw.relpath, r.raw.size, r.raw.mtime, PARSER_VERSION,
+         "error" if r.error else "ok", r.error, datetime.now(timezone.utc).isoformat()),
+    ).fetchone()[0]
+    if r.parsed:
+        return _store_session(conn, file_id, r.raw.harness, r.parsed)
+    _drop_session(conn, r.raw.relpath)
+
+
+def _store_unit(conn, unit: list[ReadFile]) -> None:
+    """Store what each file became. A value SQLite refuses is recorded as that file's error.
+
+    Of sessions that share a native id, readers take the one with the lowest id: that of the first
+    path, also when its log came last, because a session that is out of this order is stored anew."""
+    last = {}  # native id -> the id of the latest session stored here
+    for r in unit:
+        conn.execute("SAVEPOINT file")
+        try:
+            sid = _store_file(conn, r)
+            if r.parsed and sid < last.get(r.parsed.session.native_id, 0):
+                _drop_session(conn, r.raw.relpath)
+                sid = _store_file(conn, r)
+        except (TypeError, ValueError, OverflowError, sqlite3.ProgrammingError, sqlite3.IntegrityError) as e:
+            conn.execute("ROLLBACK TO file")
+            r.error, r.parsed = repr(e), None
+            _store_file(conn, r)
+        conn.execute("RELEASE file")
+        if r.parsed:
+            last[r.parsed.session.native_id] = sid
 
 
 class LockBusy(Exception):
@@ -2074,382 +2038,213 @@ def ingest_lock(dest_root: Path):
         os.close(fd)
 
 
-@dataclass
-class IngestResult:
+class IngestResult(NamedTuple):
     parsed: int
-    unchanged: int
     errors: int
-    duplicates: int
-    removed: int
 
 
-def needs_full_build(dest_root: Path) -> bool:
-    """True when there is no index, its schema is older than this code, or it was
-    built by an older PARSER_VERSION (every file would be re-parsed anyway). A newer
-    schema or parser raises: copies of the module at different versions must never
-    rebuild over each other."""
-    db_path = dest_root / "transcripts.db"
-    if not db_path.exists():
+def _needs_new_file(link: Path) -> bool:
+    """True unless a run was completed there with this schema."""
+    if not link.exists():
         return True
-    conn = sqlite3.connect(db_path, timeout=5.0)
-    try:
-        version = conn.execute("PRAGMA user_version").fetchone()[0]
-        if version > len(MIGRATIONS):
-            raise RuntimeError(
-                f"transcripts.db is at schema {version}, newer than this code"
-            )
-        if version < len(MIGRATIONS):
-            return True
-        row = conn.execute(
-            "SELECT value FROM meta WHERE key = 'parser_version'"
-        ).fetchone()
-    finally:
-        conn.close()
-    built = int(row[0]) if row else 0
-    if built > PARSER_VERSION:
-        raise RuntimeError(f"transcripts.db was built by parser {built}, newer than this code")
-    return built < PARSER_VERSION
-
-
-def full_build(dest_root: Path) -> IngestResult:
-    """Build a new generation under `gens/`, then swap the `transcripts.db` symlink onto
-    it in one rename. Readers that opened the old generation keep reading it; readers
-    opened after the swap see the new one. The live file is never written."""
-    gens = dest_root / "gens"
-    gens.mkdir(exist_ok=True)
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    name = f"transcripts-{stamp}.db"
-    n = 0
-    while (gens / name).exists():  # a second build within the same second
-        n += 1
-        name = f"transcripts-{stamp}-{n}.db"
-    conn = _connect(gens / name)
-    # The big tables load without their secondary indexes, which are built once at the
-    # end; the sessions indexes stay, the duplicate check looks sessions up by them. So do those
-    # of the foreign keys: without them, dropping a superseded copy scans a table per message.
-    secondary = conn.execute(
-        "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL"
-        " AND tbl_name IN ('messages', 'tool_calls') AND name NOT IN"
-        " ('messages_session_id', 'tool_calls_message_id', 'tool_calls_result_message_id')"
-    ).fetchall()
-    for index_name, _ in secondary:
-        conn.execute(f"DROP INDEX {index_name}")
-    result = _ingest_files(conn, dest_root, files_per_commit=200)
-    t0 = time.monotonic()
-    for _, sql in secondary:
-        conn.execute(sql)
-    conn.commit()
-    print(f"timing: indexes={time.monotonic() - t0:.1f}s", file=sys.stderr)
-    conn.close()
-    # Finish the generation before it goes live, so no reader sees it un-annotated.
-    _post_ingest(dest_root, gens / name, result)
-    conn = _connect(gens / name)
-    with conn:
-        conn.executemany(
-            "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
-            [
-                ("schema_version", str(len(MIGRATIONS))),
-                ("parser_version", str(PARSER_VERSION)),
-                ("built_at", datetime.now(timezone.utc).isoformat()),
-            ],
-        )
-    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-    conn.close()
-
-    live = dest_root / "transcripts.db"
-    was_plain_file = live.exists() and not live.is_symlink()
-    link = dest_root / "transcripts.db.tmp-link"
-    link.unlink(missing_ok=True)  # left by a run that crashed between these two lines
-    link.symlink_to(Path("gens") / name)
-    os.replace(link, live)
-    keep = {name, f"{name}-wal", f"{name}-shm"}
-    for f in gens.iterdir():
-        if f.name not in keep:
-            f.unlink()  # a reader still holding an old generation keeps it until it closes
-    if was_plain_file:
-        for suffix in ("-wal", "-shm"):
-            (dest_root / f"transcripts.db{suffix}").unlink(missing_ok=True)
-    # After the swap, so review never waits for it; searches refuse until it is done.
-    print("parsed; building the full-text index, which prints nothing until it is done",
-          file=sys.stderr, flush=True)
-    build_fts(dest_root)
-    return result
+    with contextlib.closing(sqlite3.connect(link, timeout=5.0)) as conn:
+        return conn.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION or not conn.execute(
+            "SELECT 1 FROM meta WHERE key = 'parser_version'").fetchone()
 
 
 def ingest(dest_root: Path, rebuild: bool) -> IngestResult:
-    """Under the lock: a full build into a new generation when `rebuild` or
-    `needs_full_build`, else an incremental pass over the live one; then annotate.
-    Raises LockBusy when another run holds the lock."""
+    """Under the lock, one transaction that brings the index in line with `raw/` and with this
+    parser: a reader sees it as it was before the run or after it, search included, and a killed
+    run changes nothing. The first index, one for a new schema and any with `rebuild` is built from
+    nothing in a new file under `gens/`; readers keep the old one until the `transcripts.db` symlink
+    moves. An index built by a newer copy of this module is refused, except with `rebuild`, the way
+    back to an older version. Raises LockBusy when another run holds the lock."""
+    link, gens = dest_root / "transcripts.db", dest_root / "gens"
     with ingest_lock(dest_root):
-        if rebuild or needs_full_build(dest_root):
-            print("full build: parsing every file in the cache, not only the changed ones, then"
-                  " building the full-text index; several minutes on a large cache",
-                  file=sys.stderr, flush=True)
-            return full_build(dest_root)
-        conn = open_db(dest_root)
-        result = _ingest_files(conn, dest_root, files_per_commit=1)
-        _fts_add_new(conn)
+        # Old generations and failed builds go now, not when the link moves: a reader that has
+        # resolved the link still finds its file.
+        live = link.resolve().name
+        for f in gens.glob("*"):
+            if not f.name.startswith(live):  # its -wal and -shm stay, too
+                f.unlink()
+        path = link
+        if fresh := rebuild or _needs_new_file(link):
+            gens.mkdir(exist_ok=True)
+            path = gens / f"transcripts-{datetime.now(timezone.utc):%Y%m%dT%H%M%S.%f}.db"
+        # A new file has no readers and is deleted after a crash: no write-ahead log until it is full.
+        conn = _connect(path, "memory" if fresh else "wal")
+        built = conn.execute("SELECT value FROM meta WHERE key = 'parser_version'").fetchone()
+        if built and int(built[0]) > PARSER_VERSION:
+            conn.close()
+            raise RuntimeError(f"transcripts.db was built by parser {built[0]}, newer than this code")
+        before = conn.total_changes
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            with _timed("files"):
+                result = _ingest_files(conn, dest_root)
+            if fresh:  # not the full-text tables: reading them takes 15 s and FTS5 plans well without
+                for table in ("files", "sessions", "messages", "tool_calls", "events"):
+                    conn.execute(f"ANALYZE {table}")
+            with _timed("signals"):
+                _update_signals(conn)
+            if conn.total_changes > before:
+                with _timed("annotate"):
+                    _annotate(conn)
+            with _timed("fts"):
+                _fts_finish(conn)
+            conn.executemany("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [
+                ("schema_version", str(SCHEMA_VERSION)),
+                ("parser_version", str(PARSER_VERSION)),
+                ("built_at", datetime.now(timezone.utc).isoformat()),
+            ])
+        if fresh:
+            conn.execute("PRAGMA journal_mode=WAL")
+        # New statistics when a table has grown tenfold. 0x2: the default reads only a sample, and then
+        # the planner takes `role` for something rare (corpus.py: 7.1 instead of 2.4 CPU s).
+        conn.execute("PRAGMA optimize = 0x2")
         conn.close()
-        _post_ingest(dest_root, dest_root / "transcripts.db", result)
+        if fresh:
+            tmp = gens / "link"  # what a killed run leaves of it goes with the failed builds
+            tmp.symlink_to(Path("gens") / path.name)
+            tmp.replace(link)
+            for suffix in ("-wal", "-shm"):  # of the plain file that the first versions wrote
+                (dest_root / f"transcripts.db{suffix}").unlink(missing_ok=True)
     return result
 
 
 def build_fts(dest_root: Path) -> None:
-    """Rebuild `messages_fts` over every message of the live index in one pass and
-    record the highest message id it covers. The caller holds the ingest lock."""
-    t0 = time.monotonic()
+    """Build the full-text index of the live index anew. The caller holds the ingest lock."""
     conn = open_db(dest_root)
-    # `PRAGMA optimize` counted the empty full-text table as two rows, and with that number FTS5
-    # scans its whole index for each segment it merges away. Not a DELETE: this connection would
-    # go on planning with the old number.
-    conn.execute("UPDATE sqlite_stat1 SET stat = '1000000' WHERE tbl = 'messages_fts_data'")
-    conn.execute("ANALYZE sqlite_schema")
     with conn:
-        conn.execute("INSERT INTO messages_fts(messages_fts) VALUES('rebuild')")
-        conn.execute(
-            "INSERT OR REPLACE INTO meta (key, value)"
-            " SELECT 'fts_max_id', coalesce(max(id), 0) FROM messages"
-        )
-        conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('fts_dirty', '0')")
+        conn.execute("INSERT INTO messages_fts(messages_fts) VALUES('delete-all')")
+        _fts_finish(conn)
     conn.close()
-    print(f"timing: fts={time.monotonic() - t0:.1f}s", file=sys.stderr)
 
 
-def _fts_max_id(conn) -> int | None:
-    """The highest message id `messages_fts` covers, or None when the index has not
-    been built or is marked dirty (then only `fts` can make it current)."""
-    meta = dict(
-        conn.execute("SELECT key, value FROM meta WHERE key IN ('fts_max_id', 'fts_dirty')")
-    )
-    if meta.get("fts_dirty") != "0" or "fts_max_id" not in meta:
-        return None
-    return int(meta["fts_max_id"])
+# The full-text index changes in the transaction that changes the messages. It covers every message
+# up to the highest id in its docsize table; newer ones wait for `_fts_finish`.
+FTS_END = "SELECT max(id) FROM messages_fts_docsize"
+COVERED = f"id <= ({FTS_END})"
+FTS_FORGET = "INSERT INTO messages_fts(messages_fts, rowid, text) SELECT 'delete', id, text"
+FTS_ADD = "INSERT INTO messages_fts(rowid, text) SELECT id, text"
 
 
-def _mark_fts_dirty(conn, err: Exception) -> None:
-    """A failed FTS update leaves the run successful; searches refuse until `fts` runs."""
-    print(f"warning: full-text index update failed ({err!r}); run `fts`", file=sys.stderr)
-    conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('fts_dirty', '1')")
-
-
-def _fts_forget(conn, relpaths: list[str]) -> None:
-    """Remove these files' indexed text before their rows are deleted: an
-    external-content index needs the old text to remove it. Runs in the caller's
-    transaction."""
-    max_id = _fts_max_id(conn)
-    if max_id is None or not relpaths:
-        return
+def _fts(conn, change: str, which: str, values) -> None:
+    """Forget the text of messages, before it changes, or add it. An index that FTS5 refuses to
+    change is emptied: it then covers nothing, and `_fts_finish` builds it again."""
     try:
-        conn.executemany(
-            "INSERT INTO messages_fts(messages_fts, rowid, text)"
-            " SELECT 'delete', m.id, m.text FROM messages m"
-            " JOIN sessions s ON s.id = m.session_id JOIN files f ON f.id = s.file_id"
-            " WHERE f.relpath = ? AND m.id <= ?",
-            [(r, max_id) for r in relpaths],
-        )
+        for value in values:
+            conn.execute(f"{change} FROM messages WHERE {which}", (value,))
     except sqlite3.Error as e:
-        _mark_fts_dirty(conn, e)
+        if not conn.in_transaction:  # disk full or an I/O error: SQLite has taken the whole run back
+            raise
+        print(f"warning: full-text index update failed ({e!r}); rebuilding it", file=sys.stderr)
+        conn.execute("INSERT INTO messages_fts(messages_fts) VALUES('delete-all')")
 
 
-def _fts_add_new(conn) -> None:
-    """Index the messages this run inserted (every id above fts_max_id) in one batch."""
-    max_id = _fts_max_id(conn)
-    if max_id is None:
-        return
-    t0 = time.monotonic()
-    try:
-        with conn:
-            conn.execute(
-                "INSERT INTO messages_fts(rowid, text) SELECT id, text FROM messages"
-                " WHERE id > ?",
-                (max_id,),
-            )
-            conn.execute(
-                "INSERT OR REPLACE INTO meta (key, value)"
-                " SELECT 'fts_max_id', max(?, coalesce(max(id), 0)) FROM messages",
-                (max_id,),
-            )
-    except sqlite3.Error as e:
-        with conn:
-            _mark_fts_dirty(conn, e)
-    print(f"timing: fts_batch={time.monotonic() - t0:.1f}s", file=sys.stderr)
+def _fts_finish(conn) -> None:
+    """Add the messages the index does not cover yet: this run's new ones, or all of them."""
+    if end := conn.execute(FTS_END).fetchone()[0]:
+        _fts(conn, FTS_ADD, "id > ?", [end])
+    if not conn.execute(FTS_END).fetchone()[0]:
+        print("building the full-text index, which prints nothing until it is done", file=sys.stderr, flush=True)
+        conn.execute("INSERT INTO messages_fts(messages_fts) VALUES('rebuild')")
+    # What search.py and excerpt.py check, also those of older installs, before they trust the index.
+    conn.execute("INSERT OR REPLACE INTO meta (key, value)"
+                 " SELECT 'fts_max_id', coalesce(max(id), 0) FROM messages UNION ALL SELECT 'fts_dirty', 0")
 
 
-def _update_signals(conn) -> int:
-    """Store `session_signals` for every main session without a current row; returns how
-    many were computed.
-
-    One path for a full build, an incremental run and a SIGNALS_VERSION change: a re-parsed
-    or removed file's sessions lose their rows through the cascade, a stale version's rows
-    are deleted here, and whatever main session is left without a row is computed from its
-    stored messages.
-    """
-    with conn:
-        conn.execute(
-            "DELETE FROM session_signals WHERE signals_version != ?", (signals.SIGNALS_VERSION,)
-        )
-        conn.execute(
-            "CREATE TEMP TABLE signal_targets (id INTEGER PRIMARY KEY, harness TEXT NOT NULL)"
-        )
-        conn.execute(
-            "INSERT INTO signal_targets SELECT s.id, s.harness FROM sessions s"
-            " LEFT JOIN session_signals g ON g.session_id = s.id"
-            " WHERE s.kind = 'main' AND g.session_id IS NULL"
-        )
-        harness = dict(conn.execute("SELECT id, harness FROM signal_targets"))
-        counts = dict(conn.execute(
-            "SELECT m.session_id, count(*) FROM messages m"
-            " JOIN signal_targets t ON t.id = m.session_id GROUP BY m.session_id"
-        ))
+def _update_signals(conn) -> None:
+    """Store `session_signals` for every main session that has none of this SIGNALS_VERSION: a new
+    or changed session, or all of them after the rules changed. It reads only stored messages."""
+    conn.execute("DELETE FROM session_signals WHERE signals_version != ?", (signals.SIGNALS_VERSION,))
+    due = conn.execute(
+        "SELECT s.id, s.harness FROM sessions s LEFT JOIN session_signals g ON g.session_id = s.id"
+        " WHERE s.kind = 'main' AND g.session_id IS NULL").fetchall()
+    for sid, harness in due:
+        turns = conn.execute("SELECT role, CASE role WHEN 'user' THEN text END FROM messages"
+                             " WHERE session_id = ? ORDER BY ord", (sid,)).fetchall()
         # "Ends on the user" means the user said something last, not that the harness
         # appended a system-reminder to the session; strip first and require a remainder.
-        ends_on_user: set[int] = set()
-        for session_id, role, text in conn.execute(
-            "SELECT m.session_id, m.role, m.text FROM messages m"
-            " JOIN (SELECT m.session_id, max(m.ord) AS mo FROM messages m"
-            "       JOIN signal_targets t ON t.id = m.session_id GROUP BY m.session_id) x"
-            "   ON x.session_id = m.session_id AND x.mo = m.ord"
-        ):
-            if role == "user" and signals.human_text(text or "", harness[session_id]):
-                ends_on_user.add(session_id)
-        # Short user turns only: a correction is a sentence, not a briefing. The length
-        # bound keeps whole transcripts out of memory; boilerplate is stripped first
-        # because a two-word correction can arrive glued to a 4 KB system-reminder.
-        corrections: dict[int, str] = {}
-        for session_id, text in conn.execute(
-            "SELECT m.session_id, m.text FROM messages m"
-            " JOIN signal_targets t ON t.id = m.session_id"
-            " WHERE m.role = 'user' AND length(m.text) <= ? ORDER BY m.id",
-            (signals.SIGNAL_TEXT_MAX,),
-        ):
-            if session_id in corrections:
-                continue
-            clean = signals.correction_text(text or "", harness[session_id])
-            if clean:
-                corrections[session_id] = clean
-        conn.executemany(
+        role, text = turns[-1] if turns else (None, None)
+        ends_on_user = role == "user" and bool(signals.human_text(text, harness))
+        # Short user turns only: a correction is a sentence, not a briefing.
+        corrections = (signals.correction_text(text, harness) for role, text in turns
+                       if role == "user" and len(text) <= signals.SIGNAL_TEXT_MAX)
+        conn.execute(
             "INSERT INTO session_signals (session_id, signals_version, message_count,"
             " ends_on_user, correction) VALUES (?, ?, ?, ?, ?)",
-            [
-                (sid, signals.SIGNALS_VERSION, counts.get(sid, 0),
-                 int(sid in ends_on_user), corrections.get(sid))
-                for sid in harness
-            ],
-        )
-        conn.execute("DROP TABLE signal_targets")
-    return len(harness)
+            (sid, signals.SIGNALS_VERSION, len(turns), ends_on_user, next(filter(None, corrections), None)))
 
 
-def _post_ingest(dest_root: Path, db_path: Path, result: IngestResult) -> None:
-    """Session signals after every run (a SIGNALS_VERSION change parses no file); FTS
-    merge and `injected` annotation for the database at `db_path` after a run that
-    parsed files."""
-    t0 = time.monotonic()
-    conn = _connect(db_path)
-    computed = _update_signals(conn)
-    conn.close()
-    print(f"timing: signals={time.monotonic() - t0:.1f}s sessions={computed}", file=sys.stderr)
-    if not result.parsed:
-        return
-    # Each incremental FTS batch adds a segment; a merge keeps searches fast.
-    t0 = time.monotonic()
-    conn = _connect(db_path)
-    conn.execute("INSERT INTO messages_fts(messages_fts) VALUES('optimize')")
-    conn.commit()
-    conn.close()
-    t1 = time.monotonic()
-    annotate(dest_root, db_path=db_path)
-    print(
-        f"timing: fts_optimize={t1 - t0:.1f}s annotate={time.monotonic() - t1:.1f}s",
-        file=sys.stderr,
-    )
-
-
-def _ingest_files(
-    conn: sqlite3.Connection, dest_root: Path, *, files_per_commit: int
-) -> IngestResult:
-    """Parse every new or changed raw file into `conn`'s database, committing after
-    every `files_per_commit` files (an uncommitted batch is lost if the run fails)."""
-    known = {
-        row[0]: (row[1], row[2], row[3])
-        for row in conn.execute(
-            "SELECT relpath, size, mtime, parser_version FROM files"
-        )
-    }
-    parsed_count = unchanged = errors = duplicates = 0
+def _ingest_files(conn: sqlite3.Connection, dest_root: Path) -> IngestResult:
+    """Bring the rows in line with `raw/`, in the caller's transaction. Due is every unit with a
+    new, changed or removed file or one read by an older parser: it is parsed whole, compared
+    with what is stored, and what differs is written."""
+    known = {RawFile(*row[:4]): row[4] for row in conn.execute(
+        "SELECT harness, relpath, size, mtime, parser_version FROM files")}
+    files = iter_raw_files(dest_root)
+    changed = {f for f in files if known.get(f) != PARSER_VERSION}
+    # A file left the indexed set: deleted, or a dsh log superseded by a newer session.vN sibling.
+    there = {f.relpath for f in files}
+    stale = [f for f in known if f.relpath not in there]
+    due = {f.unit for f in (*changed, *stale)}
+    units = defaultdict(list)
+    for f in files:
+        if f.unit in due:
+            units[f.unit].append(f)
+    if len(changed) == len(files):
+        print("parsing every file in the cache, not only the changed ones;"
+              " a few minutes on a large cache", file=sys.stderr, flush=True)
+    parsed = errors = duplicates = 0
+    unread = set()
     unknown: dict[tuple[str, str], list] = {}  # (harness, shape) -> [count, first relpath]
-    raw_files = iter_raw_files(dest_root)
-    # A row whose file left the indexed set (deleted, or a dsh log superseded by
-    # a newer session.vN sibling) is stale; the cascade drops its sessions, so an
-    # incremental run ends where --rebuild would.
-    current = {path.relative_to(dest_root).as_posix() for _, path in raw_files}
-    stale = [relpath for relpath in known if relpath not in current]
-    with conn:
-        _fts_forget(conn, stale)
-        conn.executemany("DELETE FROM files WHERE relpath = ?", [(r,) for r in stale])
-    start = last_progress = time.monotonic()
-    parse_s = insert_s = 0.0
-    pending = 0  # files written since the last commit
-    for done, (harness, path) in enumerate(raw_files, 1):
-        if pending >= files_per_commit:
-            conn.commit()
-            pending = 0
-        now = time.monotonic()
-        if now - last_progress >= PROGRESS_EVERY_S:
-            last_progress = now
-            elapsed = now - start
-            print(
-                f"progress: {done - 1}/{len(raw_files)} files"
-                f" ({(done - 1) / elapsed:.1f}/s) elapsed={elapsed:.0f}s"
-                f" parse={parse_s:.0f}s insert={insert_s:.0f}s",
-                file=sys.stderr,
-            )
-        relpath = path.relative_to(dest_root).as_posix()
-        st = path.stat()
-        if known.get(relpath) == (st.st_size, int(st.st_mtime), PARSER_VERSION):
-            unchanged += 1
-            continue
-        t0 = time.monotonic()
-        try:
-            parsed = PARSERS[harness](path, relpath)
-        except Exception as e:  # one bad file is recorded, never stops the run
-            _record_file(conn, harness, relpath, st, "error", repr(e))
-            pending += 1
-            errors += 1
-            print(f"error: {relpath}: {e!r}", file=sys.stderr)
-            continue
-        t1 = time.monotonic()
-        for shape, n in parsed.shapes.items():
-            if shape not in COVERAGE[harness]:
-                unknown.setdefault((harness, shape), [0, relpath])[0] += n
-        file_id = _record_file(conn, harness, relpath, st, "ok", None)
-        pending += 1
-        if not _insert_parsed(conn, file_id, harness, parsed):
-            duplicates += 1
+    t2 = start = last_progress = time.monotonic()
+    for done, (unit, read) in enumerate(parse_units(dest_root, list(units.values())), 1):
+        if lost := [r.raw.relpath for r in read if r.unread]:
+            errors += len(lost)
+            unread.add(unit[0].unit)
+            for r in read:
+                if r.unread:
+                    print(f"error: {r.raw.relpath}: {r.unread}", file=sys.stderr)
+            # Due again by its size, not by an older parser version: sweep.py refuses an index that has one.
+            conn.executemany("UPDATE files SET size = -1, parser_version = ? WHERE relpath = ?",
+                             [(PARSER_VERSION, f.relpath) for f in unit])
+            # Where the stored session is that of a file not read now, all stays as it is stored: the
+            # other files may be shorter copies of it.
+            lost += [f.relpath for f in stale if f.unit == unit[0].unit]
+            if conn.execute("SELECT 1 FROM sessions s JOIN files f ON f.id = s.file_id"
+                            f" WHERE f.relpath IN ({', '.join('?' * len(lost))})", lost).fetchone():
+                continue
+            read = [r for r in read if not r.unread]
+        t0, t1 = t2, time.monotonic()
+        _store_unit(conn, read)
         t2 = time.monotonic()
-        parse_s += t1 - t0
-        insert_s += t2 - t1
-        if t2 - t0 >= SLOW_FILE_S:
-            print(
-                f"slow: {relpath} parse={t1 - t0:.1f}s insert={t2 - t1:.1f}s"
-                f" bytes={st.st_size} messages={len(parsed.messages)}"
-                f" tool_calls={sum(len(m.tool_calls) for m in parsed.messages)}",
-                file=sys.stderr,
-            )
-        parsed_count += 1
-    conn.commit()
+        for r in read:
+            if r.error:
+                errors += 1
+                print(f"error: {r.raw.relpath}: {r.error}", file=sys.stderr)
+            elif r.raw in changed:
+                parsed += 1
+                duplicates += r.parsed is None
+            for shape, n in r.shapes.items():
+                if shape not in COVERAGE[r.raw.harness]:
+                    unknown.setdefault((r.raw.harness, shape), [0, r.raw.relpath])[0] += n
+        if t2 - t0 >= SLOW_FILE_S:  # `parse`: what the writer waited for it
+            print(f"slow: {unit[0].relpath} parse={t1 - t0:.1f}s insert={t2 - t1:.1f}s"
+                  f" bytes={sum(f.size for f in unit)}", file=sys.stderr)
+        if t2 - last_progress >= PROGRESS_EVERY_S:
+            last_progress = t2
+            print(f"progress: {done}/{len(units)} sessions elapsed={t2 - start:.0f}s", file=sys.stderr)
+    removed = [f.relpath for f in stale if f.unit not in unread]
+    for relpath in removed:
+        _drop_session(conn, relpath)
+        conn.execute("DELETE FROM files WHERE relpath = ?", (relpath,))
     for (harness, shape), (n, relpath) in sorted(unknown.items()):
         print(f"coverage: {harness} {shape} unknown x{n} (e.g. {relpath})", file=sys.stderr)
-    print(
-        f"ingest: parsed={parsed_count} unchanged={unchanged} errors={errors}"
-        f" duplicates={duplicates} removed={len(stale)}"
-    )
-    print(
-        f"timing: files={time.monotonic() - start:.1f}s parse={parse_s:.1f}s"
-        f" insert={insert_s:.1f}s",
-        file=sys.stderr,
-    )
-    return IngestResult(parsed_count, unchanged, errors, duplicates, len(stale))
+    print(f"ingest: parsed={parsed} unchanged={len(files) - len(changed)} errors={errors}"
+          f" duplicates={duplicates} removed={len(removed)}")
+    return IngestResult(parsed, errors)
 
 
 def _norm_text(text: str) -> str:
@@ -2457,16 +2252,17 @@ def _norm_text(text: str) -> str:
     return " ".join(text.split()).lower()
 
 
-def _norm_key(text: str) -> str:
-    """A fixed-size digest of the normalized text; identical text ⇒ identical key.
+def _norm_key(text: str, role: str = "") -> str:
+    """A short digest of the normalized text; identical text ⇒ identical key.
 
-    The normalized text of a large tool result can run to hundreds of KB, and
-    storing it in the (norm_key, session_id) index made a rebuild crawl. A
-    SHA-256 digest keeps the index at 64 bytes per row with the same grouping
-    semantics (collisions are astronomically unlikely).
-    """
-    key = _norm_text(text)
-    return hashlib.sha256(key.encode()).hexdigest() if key else ""
+    The normalized text itself can run to hundreds of KB, and storing it made a rebuild crawl. 64
+    bits are enough: two of a million texts share a key with a chance of 1 in 30 million. A tool
+    result is never grouped, only matched to its own copy in a continued session (review.py). So it
+    is hashed as it is, because normalizing those 2.2 GB took most of the time spent here, and its
+    `t` puts it behind all other keys: `annotate` then reads a small part of the index."""
+    tool = role == "tool_result"
+    key = text if tool else _norm_text(text)
+    return "t" * tool + hashlib.sha256(key.encode()).hexdigest()[:16] if key else ""
 
 
 # A repeated user row shorter than this is a human reply or command ("yes", "go", "commit and
@@ -2474,14 +2270,14 @@ def _norm_key(text: str) -> str:
 # parser v11, and repeated instruction text is long. 770 short human rows were flagged
 # before this bound (seen 2026-11-16).
 INJECTED_USER_MIN_CHARS = 200
+MIN_SESSIONS = 3
+EXCLUDE_ROLES = ("tool_result",)
 
 
 def annotate(
     dest_root: Path,
-    min_sessions: int = 3,
-    exclude_roles: tuple[str, ...] = ("tool_result",),
-    *,
-    db_path: Path | None = None,
+    min_sessions: int = MIN_SESSIONS,
+    exclude_roles: tuple[str, ...] = EXCLUDE_ROLES,
 ) -> int:
     """Flag standing-instruction boilerplate as `injected` so a query can exclude it.
 
@@ -2496,94 +2292,45 @@ def annotate(
     not mistaken for boilerplate and hidden from issue hunts.
 
     Idempotent: it recomputes from the index and writes only rows whose flag changed,
-    so it can be re-run after any ingest. Returns the number of messages flagged. `db_path`
-    defaults to the live index; a full build passes its new generation.
+    so it can be re-run after any ingest. Returns the number of messages flagged.
     """
-    conn = _connect(db_path or dest_root / "transcripts.db")
-    total = conn.execute("SELECT count(*) FROM messages").fetchone()[0]
-    if total:
-        populated = conn.execute(
-            "SELECT count(*) FROM messages WHERE norm_key != ''"
-        ).fetchone()[0]
-        if populated == 0:
-            conn.close()
-            raise RuntimeError("run 'ingest --rebuild' to populate norm_key")
-    role_clause = ""
-    params: tuple = (min_sessions,)
-    if exclude_roles:
-        role_placeholders = ",".join("?" * len(exclude_roles))
-        role_clause = f" AND role NOT IN ({role_placeholders})"
-        # Placeholder order: inner group roles, HAVING min_sessions, outer roles.
-        params = (*exclude_roles, min_sessions, *exclude_roles)
-    # The norm_key / role / injected covering indexes keep every statement off
-    # the big text column. Only rows whose flag changes are written.
-    conn.execute("CREATE TEMP TABLE annotate_target (id INTEGER PRIMARY KEY)")
-    conn.execute(
-        f"INSERT INTO annotate_target SELECT id FROM messages WHERE norm_key IN ("
-        f" SELECT norm_key FROM messages WHERE norm_key != ''{role_clause}"
-        f" GROUP BY norm_key HAVING COUNT(DISTINCT session_id) >= ?)"
-        f"{role_clause} AND NOT (role = 'user' AND length(text) < ?)",
-        (*params, INJECTED_USER_MIN_CHARS),
-    )
-    flagged = conn.execute("SELECT count(*) FROM annotate_target").fetchone()[0]
-    conn.execute(
-        "INSERT OR IGNORE INTO annotate_target SELECT id FROM messages WHERE role = 'system'"
-    )
-    conn.execute(
-        "UPDATE messages SET injected = 0 WHERE injected = 1"
-        " AND id NOT IN (SELECT id FROM annotate_target)"
-    )
-    conn.execute(
-        "UPDATE messages SET injected = 1 WHERE injected = 0"
-        " AND id IN (SELECT id FROM annotate_target)"
-    )
-    conn.commit()
+    conn = open_db(dest_root)
+    with conn:
+        flagged = _annotate(conn, min_sessions, exclude_roles)
     conn.close()
-    print(
-        f"annotate: injected={flagged}"
-        f" (min_sessions={min_sessions}, exclude_roles={','.join(exclude_roles)})"
-    )
     return flagged
+
+
+def _annotate(conn, min_sessions: int = MIN_SESSIONS, exclude_roles: tuple[str, ...] = EXCLUDE_ROLES) -> int:
+    """`annotate` in the caller's transaction. Only rows whose flag changes are written."""
+    outside = f"role NOT IN ({', '.join('?' * len(exclude_roles))})"
+    if "tool_result" in exclude_roles:
+        outside += " AND norm_key < 't'"
+    repeated = {i for i, in conn.execute(
+        f"SELECT id FROM messages WHERE {outside} AND NOT (role = 'user' AND length(text) < ?)"
+        f" AND norm_key IN (SELECT norm_key FROM messages WHERE norm_key > '' AND {outside}"
+        " GROUP BY norm_key HAVING count(DISTINCT session_id) >= ?)",
+        (*exclude_roles, INJECTED_USER_MIN_CHARS, *exclude_roles, min_sessions))}
+    wanted = repeated | {i for i, in conn.execute("SELECT id FROM messages WHERE role = 'system'")}
+    flagged = {i for i, in conn.execute("SELECT id FROM messages WHERE injected = 1")}
+    conn.executemany("UPDATE messages SET injected = ? WHERE id = ?",
+                     [(i in wanted, i) for i in sorted(wanted ^ flagged)])
+    print(f"annotate: injected={len(repeated)}"
+          f" (min_sessions={min_sessions}, exclude_roles={','.join(exclude_roles)})")
+    return len(repeated)
 
 
 def stats(conn) -> str:
     """One table: files by status, sessions, messages and tool calls per harness."""
     header = ("harness", "files", "ok", "error", "sessions", "messages", "tool_calls")
-    rows: list[tuple] = []
-    for harness in HARNESSES:
-        counts = dict(
-            conn.execute(
-                "SELECT status, count(*) FROM files WHERE harness = ? GROUP BY status",
-                (harness,),
-            )
-        )
-        rows.append(
-            (
-                harness,
-                sum(counts.values()),
-                counts.get("ok", 0),
-                counts.get("error", 0),
-                conn.execute(
-                    "SELECT count(*) FROM sessions WHERE harness = ?", (harness,)
-                ).fetchone()[0],
-                # The denormalized harness columns make these covering-index
-                # counts instead of per-row joins against the big tables.
-                conn.execute(
-                    "SELECT count(*) FROM messages WHERE harness = ?", (harness,)
-                ).fetchone()[0],
-                conn.execute(
-                    "SELECT count(*) FROM tool_calls WHERE harness = ?", (harness,)
-                ).fetchone()[0],
-            )
-        )
-    rows.append(("total", *(sum(r[i] for r in rows) for i in range(1, len(header)))))
-    widths = [max(len(str(r[i])) for r in (header, *rows)) for i in range(len(header))]
-    out = []
-    for row in (header, *rows):
-        cells = [str(row[0]).ljust(widths[0])]
-        cells += [str(c).rjust(widths[i + 1]) for i, c in enumerate(row[1:])]
-        out.append("  ".join(cells).rstrip())
-    return "\n".join(out)
+    count = "(SELECT count(*) FROM {} WHERE harness = ?1{})"
+    columns = [count.format("files", more) for more in ("", " AND status = 'ok'", " AND status = 'error'")]
+    columns += [count.format(table, "") for table in ("sessions", "messages", "tool_calls")]
+    rows = [conn.execute(f"SELECT ?1, {', '.join(columns)}", (harness,)).fetchone() for harness in HARNESSES]
+    rows.append(("total", *map(sum, list(zip(*rows))[1:])))
+    widths = [max(len(str(cell)) for cell in column) for column in zip(header, *rows)]
+    return "\n".join("  ".join([str(row[0]).ljust(widths[0]), *(str(c).rjust(w) for c, w in zip(row[1:], widths[1:]))])
+                     for row in (header, *rows))
 
 
 # ------------------------------------------------------------------- commands
@@ -2612,18 +2359,21 @@ def cmd_export(args) -> int:
 
 
 def cmd_ingest(args) -> int:
-    """0 when the run completed, even with parse errors (recorded in `files`); 75
-    when another run holds the lock; any other failure raises (exit 1)."""
-    try:
-        result = ingest(resolve_dest(args.dest), args.rebuild)
-    except LockBusy as e:
-        print(e, file=sys.stderr)
-        return 75
+    """0 when the run completed, even with parse errors (recorded in `files`). An index that SQLite
+    calls damaged is built anew at once, or every hourly run would fail until a person looks."""
+    dest_root = resolve_dest(args.dest)
+    for rebuild in (args.rebuild, True):
+        try:
+            result = ingest(dest_root, rebuild)
+            break
+        except sqlite3.DatabaseError as e:
+            code = getattr(e, "sqlite_errorcode", 0) & 0xFF  # without the extended part
+            if rebuild or code not in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+                raise
+            print(f"error: {e}: building a new index", file=sys.stderr)
     if result.errors:
-        print(
-            f"errors: {result.errors} files failed to parse (see files.status='error')",
-            file=sys.stderr,
-        )
+        print(f"errors: {result.errors} files failed to parse or to be read (the `error:` lines name them)",
+              file=sys.stderr)
     return 0
 
 
@@ -2635,46 +2385,28 @@ def cmd_refresh(args) -> int:
 
 
 def cmd_stats(args) -> int:
-    conn = open_db(resolve_dest(args.dest))
-    print(stats(conn))
-    conn.close()
+    db = resolve_dest(args.dest) / "transcripts.db"  # read-only: never creates an empty index
+    with contextlib.closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)) as conn:
+        print(stats(conn))
     return 0
 
 
 def cmd_annotate(args) -> int:
-    roles = tuple(args.exclude_role) if args.exclude_role else ("tool_result",)
     dest_root = resolve_dest(args.dest)
-    try:
-        with ingest_lock(dest_root):
-            annotate(dest_root, args.min_sessions, roles)
-            return 0  # never the flagged count: 75 means "lock busy"
-    except LockBusy as e:
-        print(e, file=sys.stderr)
-        return 75
+    with ingest_lock(dest_root):
+        annotate(dest_root, args.min_sessions, tuple(args.exclude_role or EXCLUDE_ROLES))
+    return 0  # never the flagged count: 75 means "lock busy"
 
 
 def cmd_fts(args) -> int:
-    """Rebuild the full-text index of the live generation; 75 when the lock is held."""
+    """Rebuild the full-text index."""
     dest_root = resolve_dest(args.dest)
-    try:
-        with ingest_lock(dest_root):
-            db_path = dest_root / "transcripts.db"
-            version = 0
-            if db_path.exists():
-                conn = sqlite3.connect(db_path, timeout=5.0)
-                version = conn.execute("PRAGMA user_version").fetchone()[0]
-                conn.close()
-            if version < len(MIGRATIONS):
-                # Opening would create or migrate the live file in place; ingest
-                # builds a new generation instead.
-                print("the index needs a full build first; run: transcripts.py ingest",
-                      file=sys.stderr)
-                return 1
-            build_fts(dest_root)
-            return 0
-    except LockBusy as e:
-        print(e, file=sys.stderr)
-        return 75
+    with ingest_lock(dest_root):
+        if not (dest_root / "transcripts.db").exists():
+            print("there is no index yet; run: transcripts.py ingest", file=sys.stderr)
+            return 1
+        build_fts(dest_root)
+    return 0
 
 
 def cmd_coverage(args) -> int:
@@ -2682,9 +2414,10 @@ def cmd_coverage(args) -> int:
     COVERAGE status; 1 when a shape is unknown."""
     dest_root = resolve_dest(args.dest)
     totals: Counter = Counter()
-    for harness, path in iter_raw_files(dest_root):
+    for f in iter_raw_files(dest_root):
+        harness, path = f.harness, dest_root / f.relpath
         try:
-            parsed = PARSERS[harness](path, path.relative_to(dest_root).as_posix())
+            parsed = PARSERS[harness](path, f.relpath)
         except Exception as e:  # the same files ingest records as errors
             print(f"error: {path}: {e!r}", file=sys.stderr)
             continue
@@ -2722,7 +2455,7 @@ def main(argv: list[str] | None = None) -> int:
     p_ingest.add_argument(
         "--rebuild",
         action="store_true",
-        help="reparse everything into a new generation, then swap it in",
+        help="build a new index from nothing, then swap it in",
     )
     p_ingest.set_defaults(func=cmd_ingest)
 
@@ -2746,7 +2479,7 @@ def main(argv: list[str] | None = None) -> int:
     p_annotate.add_argument(
         "--min-sessions",
         type=int,
-        default=3,
+        default=MIN_SESSIONS,
         help="distinct sessions a normalized text must appear in to be flagged (default 3)",
     )
     p_annotate.add_argument(
@@ -2768,7 +2501,11 @@ def main(argv: list[str] | None = None) -> int:
     p_coverage.set_defaults(func=cmd_coverage)
 
     args = ap.parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except LockBusy as e:
+        print(e, file=sys.stderr)
+        return 75
 
 
 if __name__ == "__main__":

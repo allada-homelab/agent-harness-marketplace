@@ -3,10 +3,11 @@ type: gotcha
 title: Concurrent transcript ingest --rebuild orphans the database
 description: "transcripts.py ingest exits 75 'another ingest is running' since 0.9.0: an ingest.lock flock refuses a second run. Before 0.9.0 a concurrent --rebuild unlinked the live db and lost work."
 tags: [sqlite]
-generated: {by: okf-wiki/claude-haiku-5-5, at: 2026-10-31T23:35:58Z}
+generated: {by: okf-wiki/claude, at: 2026-12-26T14:10:35Z}
 verified:
   - {by: okf-wiki/claude-haiku-5-5, at: 2026-10-31T19:04:35Z, commit: c6fd7b12cc95}
   - {by: okf-wiki/claude-haiku-5-5, at: 2026-10-31T23:35:58Z, commit: c755d6570ebb}
+  - {by: okf-wiki/claude, at: 2026-12-26T14:10:35Z, commit: 5720bcb07a17}
 sources:
   - {id: incident-2026-10-31, resource: "local incident 2026-10-31: two concurrent ingest runs, /proc/<pid>/fd and sqlite3 errors captured"}
   - {id: pr-134, resource: "https://github.com/allada-homelab/agent-harness-marketplace/pull/134 (redesign step 1, merged 2026-10-31): ingest_lock/LockBusy, gens/ generation swap"}
@@ -24,9 +25,9 @@ Before 0.9.0, a second `transcripts.py ingest --rebuild` failed with `sqlite3.Op
 
 ## What works (0.9.0+)
 
-`ingest()` runs under `ingest_lock`, a non-blocking flock on `<dest>/ingest.lock` [^pr-134]. A refused run raises `LockBusy` and exits 75; the dotfiles runner treats 75 as a skipped tick. A full build writes `gens/transcripts-<UTC>.db` and then swaps the `transcripts.db` symlink with `os.replace`, so the live file is never unlinked under a reader. Readers that opened the old generation keep reading it.
+`ingest()` runs under `ingest_lock`, a non-blocking flock on `<dest>/ingest.lock` [^pr-134]. A refused run raises `LockBusy` and exits 75; the dotfiles runner treats 75 as a skipped tick. The first index, a new schema and `--rebuild` write `gens/transcripts-<UTC>.db` and then move the `transcripts.db` symlink onto it, so the live file is never unlinked under a reader. Every other run is one transaction in the live file.
 
-If a crashed build leaves a partial file in `gens/`, the next successful swap deletes it. Never edit `gens/` by hand.
+What a crashed build leaves in `gens/`, and the old index after a swap, the next run deletes at its start. Never edit `gens/` by hand.
 
 ## Recovery (copies before 0.9.0 only)
 

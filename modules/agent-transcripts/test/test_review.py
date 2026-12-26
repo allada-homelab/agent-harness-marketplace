@@ -26,8 +26,6 @@ class Index:
     def __init__(self, root: Path):
         self.conn = sqlite3.connect(root / "transcripts.db")
         self.conn.executescript(tr.SCHEMA)
-        # SCHEMA is the migrated shape; say so, or open_db (build_fts) replays the migrations.
-        self.conn.execute(f"PRAGMA user_version = {len(tr.MIGRATIONS)}")
         self.conn.execute(
             "INSERT INTO files (id, harness, relpath, size, mtime, parser_version,"
             " status, parsed_at) VALUES (1, 'claude', 'a.jsonl', 1, 1, ?, 'ok', 'now')",
@@ -78,8 +76,8 @@ class Index:
 
     def close(self):
         if self.conn is not None:
-            self.conn.commit()
-            tr._update_signals(self.conn)  # what ingest does after inserting sessions
+            with self.conn:
+                tr._update_signals(self.conn)  # what ingest does after inserting sessions
             self.conn.close()
             self.conn = None
 

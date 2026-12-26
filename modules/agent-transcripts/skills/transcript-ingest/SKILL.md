@@ -38,13 +38,13 @@ harness's files come from, the `raw/` layout, the manifest and the single-harnes
 # Index everything new or changed since the last run, without exporting.
 uv run --script ./transcripts.py ingest
 
-# Re-parse everything into a fresh database (a parser change does this on its own).
+# Build the index anew in a new file (a schema change does this on its own).
 uv run --script ./transcripts.py ingest --rebuild
 
 # Flag standing-instruction boilerplate as `injected` (also auto-run at the end of ingest).
 uv run --script ./transcripts.py annotate [--min-sessions N] [--exclude-role R]
 
-# Rebuild the full-text index in one pass (a full build runs it on its own, after the swap).
+# Rebuild the full-text index in one pass.
 uv run --script ./transcripts.py fts
 
 # What is in the cache and the index.
@@ -57,32 +57,35 @@ uv run --script ./transcripts.py coverage
 Options: `--dest DIR` overrides the cache root (default `$AGENT_TRANSCRIPT_DIR`, else an
 `agent-transcripts` directory inside the user's cache directory) on every command.
 
-## One run at a time, and a live index that is never rebuilt in place
+## One run at a time, and one transaction per run
 
 - **Lock.** `ingest`, `annotate` and `fts` take an exclusive lock on `<cache>/ingest.lock`. A
   second run started while one holds it prints `another ingest is running (pid N)`, changes
   nothing and exits **75**. The lock dies with its process, so a crash never leaves a stale
   one behind.
-- **Full builds.** `--rebuild`, a schema change or a parser-version change makes ingest
-  build a new database under `<cache>/gens/` and then swap the `transcripts.db` symlink
-  onto it in one rename. Readers keep seeing the previous complete index until the swap;
-  older generations are deleted after it. Every other run updates the current generation
-  in place. Never edit or delete files under `gens/` by hand; `ingest --rebuild` is the
-  way to start over.
-- **Full-text index.** `messages_fts` is not updated per row. A full build runs `fts` after
-  the swap (minutes on a large corpus); until it finishes, `search.py` and `excerpt.py`
-  refuse with `full-text index is stale` and exit 2, while every other reader works. An
-  incremental run removes a re-parsed or deleted file's old text from the index and adds
-  the new messages in one batch at the end. If that update fails, the run still succeeds
-  but marks the index dirty (`meta.fts_dirty = 1`), and searches refuse until `fts` runs.
-  `fts` refuses (exit 1) an index whose schema is older than this code: run `ingest`.
+- **Only what changed is written.** Ingest parses the new and changed files, or every file
+  after a parser update, compares the result with the stored rows and writes the
+  differences, search included, in one transaction. Readers see the index as it was before
+  the run or after it. A run that is killed changes nothing, and the next one starts over.
+  A parser update takes a few minutes on a large cache.
+- **New file.** The first index, a new schema, `--rebuild` and an index that SQLite reports
+  as damaged are built from nothing under `<cache>/gens/`; then the `transcripts.db` symlink
+  moves onto the new file in one rename. Readers keep the old index until then, and the next
+  run deletes it. This needs room for a second index. Never edit or delete files under
+  `gens/` by hand; `ingest --rebuild` is the way to start over.
+- **Full-text index.** It always matches the messages. When FTS5 refuses a change, the run
+  builds the index anew. `search.py` and `excerpt.py` still refuse a stale one
+  (`full-text index is stale`, exit 2), which only an older version of this module leaves
+  behind; the next `ingest` repairs it. `fts` refuses an index of an older schema.
 - **Newer index.** An index built by a newer version of this module is refused, never
   rebuilt over: each harness installs its own copy, and two versions rebuilding over each
-  other would never settle.
+  other would never settle. Only `ingest --rebuild` replaces it: that is the way back to an
+  older version, once every harness has that one.
 - **Exit codes.** `ingest` exits **0** when the run completed, even when some files failed
   to parse: those are recorded with `files.status = 'error'`, listed on stderr, and
-  counted in an `errors: N files failed to parse` line. It exits **1** when the run
-  itself failed and **75** when another run holds the lock.
+  counted in an `errors: N files failed to parse or to be read` line. A file that cannot be
+  read keeps the session that is stored of it, and the next run tries it again. `ingest`
+  exits **1** when the run itself failed and **75** when another run holds the lock.
 - **Torn records.** A write cut short by a full disk or a crash leaves a record without its
   tail; the harness's next append then lands on the same line. Ingest drops that fragment,
   keeps the record glued after it and the rest of the file, and prints a
@@ -101,7 +104,9 @@ Options: `--dest DIR` overrides the cache root (default `$AGENT_TRANSCRIPT_DIR`,
 
 - `files` — one row per raw file: `harness`, `relpath` (unique), `size`, `mtime`,
   `parser_version`, `status`, `error`, `parsed_at`. A file is re-parsed when it is new, its
-  size or mtime changed, or its recorded parser version is older than the current one.
+  size or mtime changed, or its recorded parser version is older than the current one. All
+  copies of a session (files of the same name, for dsh session directories of the same name)
+  are read together, so the order in which they arrived does not matter.
 - `sessions` — `harness`, `native_id`, the owning file, `cwd`, `project_key`, `kind`
   (`main`, `subagent` or `scripted`), `parent_native_id`, `started_at`, `ended_at`, `model`, `title`,
   and `fingerprint` — a SHA-256 over the message count and the first and last messages'
@@ -176,20 +181,19 @@ Options: `--dest DIR` overrides the cache root (default `$AGENT_TRANSCRIPT_DIR`,
   change), `pr_link` (once per PR), `stop_hook` (each Stop hook's run time; Claude names hooks
   only `command hook N`), `model_fallback` and `api_error`; dsh's `approval` (tool, outcome and
   wait) and `api_error` (each `llm/retry`).
-- `messages_fts` — an FTS5 external-content index over `messages.text`, built by `fts` and
-  extended by each incremental ingest (no triggers).
-- `meta` — `key`/`value` pairs recording what the generation was built with:
-  `schema_version`, `parser_version`, `built_at`; and the full-text index's state:
-  `fts_max_id` (the highest message id it covers) and `fts_dirty` (`1` after a failed
-  update).
+- `messages_fts` — an FTS5 external-content index over `messages.text`, changed in the
+  transaction that changes the messages (no triggers).
+- `meta` — `key`/`value` pairs: `schema_version` and `parser_version` of the last run,
+  `built_at` (when it was), and `fts_max_id` and `fts_dirty`, by which `search.py` and
+  `excerpt.py`, older installs included, tell a stale full-text index.
 - `session_signals` — one row per main session, what `transcript-review`'s `queue` ranks
   by: `message_count`, `ends_on_user`, and `correction` (the first short correcting user
   turn, boilerplate stripped). Every `ingest` fills the rows its new sessions lack; the
   rules and their `signals_version` live in `signals.py`, and a version change recomputes
   every row from the stored messages without re-parsing a file.
 
-`text` holds text blocks only (no tool arguments, no thinking). Re-parsing a file deletes
-its sessions first, so rows never duplicate. A file that is no longer in the raw set loses
+`text` holds text blocks only (no tool arguments, no thinking). A message that is still there
+when its file is parsed again keeps its row and its `id`. A file that is no longer in the raw set loses
 its rows on the next `ingest`. Each dsh session directory is indexed from its
 highest-numbered `session.vN.jsonl.zstd` only (the legacy `session.jsonl.zstd` counts as
 version 0), since each dsh format upgrade rewrites the whole history into the new file; an
