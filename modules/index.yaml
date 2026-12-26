@@ -4,7 +4,7 @@
 # `tags` are for client-side exclusion. Regenerate: bin/render-index.py --write
 modules:
 - name: agent-transcripts
-  version: 0.33.0
+  version: 0.34.0
   kinds:
   - skills
   - dsh-plugin
@@ -27,19 +27,6 @@ modules:
     summary: Read one agent session end to end — every page, tool results hidden until a judgment needs
       them, its subagent transcripts and long page ranges split across child agents — and record what
       went well and badly, why, and what to change.
-  - name: transcript-decide
-    path: modules/agent-transcripts/skills/transcript-decide/SKILL.md
-    harness:
-    - claude
-    - dsh
-    - pi
-    tags:
-    - observability
-    command: false
-    summary: Label agent sessions with an optional decision model — fixed batteries of yes/no and choice
-      questions about every human turn (correction, approval, frustration) and every session's request
-      and final report (claimed outcome, tests claimed, shipped, open items, task kind) — and store the
-      probabilities in the findings database.
   - name: transcript-ingest
     path: modules/agent-transcripts/skills/transcript-ingest/SKILL.md
     harness:
