@@ -20,7 +20,8 @@ here, args = Path(__file__).parent, sys.argv[1:]
 rows = json.loads((here / "rows.json").read_text())
 with open(here / "ran.jsonl", "a") as f: f.write(json.dumps([os.getcwd(), *args]) + "\\n")
 def keep(rows): (here / "rows.json").write_text(json.dumps(rows))
-def runs(pid): return pid and subprocess.run(["kill", "-0", str(pid)], capture_output=True).returncode == 0
+def runs(pid):   # Z: it has ended, and nobody has cleared it away yet
+    return pid and subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout[:1] not in ("", "Z")
 its = lambda row: args[1] in (row["id"], row["sessionId"])
 if args[0] == "agents":
     if (here / "down").exists(): sys.exit("no daemon\\nis there")
@@ -510,7 +511,9 @@ def child(pid):
 
 
 def runs(pid):
-    return subprocess.run(["kill", "-0", str(pid)], capture_output=True).returncode == 0
+    """A process that has ended stays listed, as Z, until it is cleared away. `kill -0` still finds it."""
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout
+    return state[:1] not in ("", "Z")
 
 
 def test_a_worker_in_the_middle_of_its_work_is_stopped_with_what_it_left_running(desk, leaves, stop_all):
