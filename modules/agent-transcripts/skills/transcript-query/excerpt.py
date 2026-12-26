@@ -92,62 +92,53 @@ def cap(s: str | None, n: int) -> str:
     return s if len(s) <= n else s[:n] + f" …[+{len(s) - n}]"
 
 
-def session_ids(conn, args) -> list[int]:
-    """Resolve the session set from --term (FTS match) or --ids."""
-    if args.ids:
-        return [int(x) for x in args.ids.split(",") if x.strip()]
-    conds = ["messages_fts MATCH ?"]
-    params: list = [quote_term(args.term)]
-    if args.exclude_injected:
-        conds.append("m.injected = 0")
-    if args.harness:
-        h = [x.strip() for x in args.harness.split(",") if x.strip()]
-        conds.append(f"s.harness IN ({','.join('?' * len(h))})")
-        params.extend(h)
-    if args.roles:
-        r = [x.strip() for x in args.roles.split(",") if x.strip()]
-        conds.append(f"m.role IN ({','.join('?' * len(r))})")
-        params.extend(r)
-    sql = (
-        "SELECT DISTINCT s.id FROM messages_fts"
-        " JOIN messages m ON m.id = messages_fts.rowid"
-        " JOIN sessions s ON s.id = m.session_id"
-        f" WHERE {' AND '.join(conds)} ORDER BY s.id"
-    )
-    return [row[0] for row in conn.execute(sql, tuple(params))]
+def csv(value: str) -> list[str]:
+    return [x.strip() for x in value.split(",") if x.strip()]
 
 
-def matching_rows(conn, sid: int, term: str | None, args):
-    """All matching (ord, role, ts, text) for a session, ordered, honoring filters."""
-    if term is None:
-        # `--ids` without `--term`: excerpt the session's (filtered) conversation.
-        conds = ["m.session_id = ?"]
-        params: list = [sid]
-        if args.exclude_injected:
-            conds.append("m.injected = 0")
-        if args.roles:
-            r = [x.strip() for x in args.roles.split(",") if x.strip()]
-            conds.append(f"m.role IN ({','.join('?' * len(r))})")
-            params.extend(r)
-        sql = (
-            "SELECT m.ord, m.role, m.ts, m.text FROM messages m"
-            f" WHERE {' AND '.join(conds)} ORDER BY m.ord"
-        )
-        return conn.execute(sql, tuple(params)).fetchall()
-    conds = ["messages_fts MATCH ?", "m.session_id = ?"]
-    params: list = [quote_term(term), sid]
+def matches(conn, args) -> dict[int, list[int]]:
+    """{session: the ids of its messages to excerpt, in order}: those that match --term, or the
+    whole conversation of the sessions in --ids or --next. One query for all of them, because a
+    full-text search per session took ten minutes for a term in 7,660 sessions."""
+    wanted = None  # all sessions
+    if args.next is not None:
+        wanted = [args.next]
+    elif args.ids:
+        wanted = [int(x) for x in csv(args.ids)]
+    source, conds, params = "messages m", [], []
+
+    def among(column: str, values: list) -> None:
+        conds.append(f"{column} IN ({','.join('?' * len(values))})")
+        params.extend(values)
+
+    if args.term:
+        source = "messages_fts JOIN messages m ON m.id = messages_fts.rowid"
+        conds.append("messages_fts MATCH ?")
+        params.append(quote_term(args.term))
+    if wanted is not None:
+        among("m.session_id", wanted)
+    elif args.harness:
+        source += " JOIN sessions s ON s.id = m.session_id"
+        among("s.harness", csv(args.harness))
     if args.exclude_injected:
         conds.append("m.injected = 0")
     if args.roles:
-        r = [x.strip() for x in args.roles.split(",") if x.strip()]
-        conds.append(f"m.role IN ({','.join('?' * len(r))})")
-        params.extend(r)
-    sql = (
-        "SELECT m.ord, m.role, m.ts, m.text FROM messages_fts"
-        " JOIN messages m ON m.id = messages_fts.rowid"
-        f" WHERE {' AND '.join(conds)} ORDER BY m.ord"
-    )
-    return conn.execute(sql, tuple(params)).fetchall()
+        among("m.role", csv(args.roles))
+    found: dict[int, list[int]] = {sid: [] for sid in wanted or ()}
+    for sid, message in conn.execute(
+        f"SELECT m.session_id, m.id FROM {source} WHERE {' AND '.join(conds)}"
+        " ORDER BY m.session_id, m.ord", params
+    ):
+        found.setdefault(sid, []).append(message)
+    return found
+
+
+def read(conn, ids: list[int]) -> list[tuple]:
+    """(ord, role, ts, text) of these messages of one session, in order."""
+    return conn.execute(
+        "SELECT ord, role, ts, text FROM messages WHERE id IN (SELECT value FROM json_each(?))"
+        " ORDER BY ord", (json.dumps(ids),)
+    ).fetchall()
 
 
 def first_user_message(conn, sid: int) -> tuple | None:
@@ -158,13 +149,12 @@ def first_user_message(conn, sid: int) -> tuple | None:
     ).fetchone()
 
 
-def write_excerpt(conn, sid: int, args, meta: dict) -> tuple[Path, int, int, bool]:
+def write_excerpt(conn, sid: int, ids: list[int], args, meta: dict) -> tuple[Path, int, int, bool]:
     """Write one excerpt file; return (path, total_matches, written, truncated)."""
-    rows = matching_rows(conn, sid, args.term, args)
-    total = len(rows)
-    head = rows[: args.head]
-    tail = rows[-args.tail :] if total > args.head + args.tail else []
+    total = len(ids)
     truncated = total > args.head + args.tail
+    head = read(conn, ids[: args.head])
+    tail = read(conn, ids[-args.tail :]) if truncated else []
     written = len(head) + len(tail)
 
     lines = [
@@ -203,12 +193,12 @@ def write_excerpt(conn, sid: int, args, meta: dict) -> tuple[Path, int, int, boo
 
 def cmd_next(conn, args) -> int:
     """Print the next chunk of matching messages for a session after an offset."""
-    rows = matching_rows(conn, args.next, args.term, args)
-    window = rows[args.offset : args.offset + args.count]
+    ids = matches(conn, args)[args.next]
+    window = read(conn, ids[args.offset : args.offset + args.count])
     if not window:
         print(f"no matching messages for session {args.next} at offset {args.offset}")
         return 0
-    print(f"# session {args.next} matching messages {args.offset}–{args.offset + len(window)} of {len(rows)}")
+    print(f"# session {args.next} matching messages {args.offset}–{args.offset + len(window)} of {len(ids)}")
     for ord_, role, ts, text in window:
         print(f"[{role} {cap(ts, 30)}]")
         print(cap(text, args.width))
@@ -257,7 +247,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.next is not None:
         return cmd_next(conn, args)
 
-    ids = session_ids(conn, args)
+    found = matches(conn, args)
     manifest = {
         "run": args.run,
         "created_at": datetime.now(timezone.utc).isoformat(),
@@ -270,10 +260,10 @@ def main(argv: list[str] | None = None) -> int:
         "tail": args.tail,
         "width": args.width,
         "user_width": args.user_width,
-        "session_count": len(ids),
+        "session_count": len(found),
         "sessions": [],
     }
-    for sid in ids:
+    for sid, ids in found.items():
         meta_row = conn.execute(
             "SELECT native_id, title, project_key, started_at FROM sessions WHERE id = ?",
             (sid,),
@@ -284,7 +274,7 @@ def main(argv: list[str] | None = None) -> int:
             "project_key": meta_row[2] if meta_row else None,
             "started_at": meta_row[3] if meta_row else None,
         }
-        path, total, written, truncated = write_excerpt(conn, sid, args, meta)
+        path, total, written, truncated = write_excerpt(conn, sid, ids, args, meta)
         manifest["sessions"].append({
             "id": sid,
             "file": str(path),
@@ -299,7 +289,7 @@ def main(argv: list[str] | None = None) -> int:
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
     conn.close()
     n_trunc = sum(1 for s in manifest["sessions"] if s["truncated"])
-    print(f"excerpt: run={args.run} sessions={len(ids)} files={len(ids)} truncated={n_trunc} work={args.work}")
+    print(f"excerpt: run={args.run} sessions={len(found)} files={len(found)} truncated={n_trunc} work={args.work}")
     if args.json:
         print(json.dumps(manifest, indent=2))
     return 0

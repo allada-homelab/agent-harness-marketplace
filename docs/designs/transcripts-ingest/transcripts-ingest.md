@@ -1,7 +1,7 @@
 # agent-transcripts: an ingest that writes only what changed
 
 *   **Author:** davidallada
-*   **Status:** Accepted on 2026-12-26, not built yet
+*   **Status:** Accepted and built on 2026-12-26: [repair](https://github.com/allada-homelab/agent-harness-marketplace/pull/420), [exporter](https://github.com/allada-homelab/agent-harness-marketplace/pull/421), [ingest](https://github.com/allada-homelab/agent-harness-marketplace/pull/422), [search](https://github.com/allada-homelab/agent-harness-marketplace/pull/423)
 *   **Date:** 2026-12-26
 *   **Predecessor:** [transcripts-redesign.md](../transcripts-redesign/transcripts-redesign.md) (2026-10-31)
 
