@@ -241,7 +241,7 @@ def alone(world):
 
 def test_a_lone_reviewer_is_asked_once_and_the_judge_settles_the_rest(alone):
     out = alone.call("start", URL)
-    assert "ONE REVIEWER: opus (opus/medium), because nobody else on the list can take part" in out
+    assert "ONE REVIEWER: opus (opus/medium), because nobody else can take part" in out
     assert "### A-1 · blocking, not cross-checked" in out and "You may write: blocking, unresolved" in out
     assert not (alone.run / "round2").exists() and not (alone.run / "pairs.json").exists()
 

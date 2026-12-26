@@ -6,11 +6,11 @@ import pytest
 from test_dual_review_command import URL, blocking, finding, saved, verdict, world  # noqa: F401
 
 
-def review(world):
+def review(world, *flags):
     """One blocker of the first reviewer that the second confirmed, up to the draft."""
     world.found([finding("A-1")])
     world.argue(2, "sonnet", verdict("A-1", "CONFIRM", "blocking"))
-    out = world.call("start", URL)
+    out = world.call("start", URL, *flags)
     world.decide(**{"A-1": blocking()})
     return out + world.call("finish", world.run)
 
@@ -176,9 +176,45 @@ def no_files(world):
     return world
 
 
-def test_without_settings_the_built_in_list_holds_and_the_report_says_so(no_files, without_codex):
-    out = review(no_files)
-    assert "no settings yet" in out and "reviewers: opus (opus/medium) and sonnet (sonnet/high)" in out
+def test_without_settings_nobody_sees_the_code_before_the_user_was_asked(no_files):
+    out = no_files.call("start", URL, rc=1)
+    assert "no list of reviewers for this repository yet" in out and "skill `dual-agent-pr-review:settings`" in out
+    assert not list((no_files.root / "runs").glob("*"))
+
+
+@pytest.mark.parametrize("text", ["", 'closing = "Bye."', '[repo."else/*"]\norder = ["sonnet"]'])
+def test_a_file_that_names_no_reviewers_is_no_choice_of_reviewers(world, text):
+    world.settings(text)
+    assert "no list of reviewers for this repository yet" in world.call("start", URL, rc=1)
+
+
+def test_a_list_for_the_repository_of_the_pr_is_a_choice(world):
+    world.settings('[repo."Acme/*"]\norder = ["sonnet"]')
+    world.found()
+    out = world.call("check", "acme/shop")
+    assert "1. sonnet" in out and "nobody has chosen" not in out
+    assert "nobody has chosen a list, so this is the built-in one" in world.call("check", "else/shop")
+    assert "ONE REVIEWER: sonnet (sonnet/high), because nobody else can take part\n" in world.call("start", URL)
+
+
+@pytest.mark.parametrize("named, line", [
+    ("opus", "ONE REVIEWER: opus (opus/medium), because nobody else can take part\n"), ("sonnet,opus", "reviewers: sonnet (sonnet/high) and opus (opus/medium), both of one"),
+])
+def test_without_a_list_only_those_whom_the_user_names_see_the_code(no_files, named, line):
+    """Codex could work, and is on the built-in list, which nobody chose."""
+    no_files.pull(additions=299)
+    no_files.found()
+    out = no_files.call("start", URL, "--reviewers", named)
+    assert line in out and "takes over" not in out and "only those they named take part" in out
+
+
+def test_naming_nobody_is_no_choice(no_files):
+    assert "no list of reviewers for this repository yet" in no_files.call("start", URL, "--reviewers", "", rc=1)
+
+
+def test_with_nobody_to_ask_the_built_in_list_holds_and_the_report_says_so(no_files, without_codex):
+    out = review(no_files, "--defaults")
+    assert "there is no list of the user's yet, so the built-in one held" in out and "reviewers: opus (opus/medium) and sonnet (sonnet/high)" in out
     assert "not used: codex: 2 changed lines, and it reads PRs from 300" in no_files.ledger
 
 

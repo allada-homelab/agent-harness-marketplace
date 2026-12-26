@@ -29,9 +29,9 @@ cat > "$BIN/claude" <<'STUB'
 #!/usr/bin/env bash
 [[ "$1" != auth ]] || { echo "{\"loggedIn\": ${CLAUDE_LOGGED_IN:-true}}"; exit 0; }
 [[ -z "${CLAUDE_PROMPT_OUT:-}" ]] || printf '%s' "$2" > "$CLAUDE_PROMPT_OUT"
-if [[ -n "${CLAUDE_ARGS_OUT:-}" ]]; then  # both sides write here at the same time
-  until mkdir "$CLAUDE_ARGS_OUT.lock" 2>/dev/null; do sleep 0.1; done
-  printf '%s\n' "$@" >> "$CLAUDE_ARGS_OUT"; rmdir "$CLAUDE_ARGS_OUT.lock"
+if [[ -n "${CLAUDE_ARGS_OUT:-}" ]]; then  # both sides write here at the same time, and mkdir is no lock on Ubuntu 26.04: two can win it
+  until (set -C; : > "$CLAUDE_ARGS_OUT.lock") 2>/dev/null; do sleep 0.1; done
+  printf '%s\n' "$@" >> "$CLAUDE_ARGS_OUT"; rm "$CLAUDE_ARGS_OUT.lock"
 fi
 if [[ -n "${CLAUDE_SAYS:-}" && " $* " == *" ${CLAUDE_SAYS_ON:---model} "* ]]; then
   printf '{"type":"result","subtype":"success","is_error":true,"num_turns":1,"result":"%s"}\n' "$CLAUDE_SAYS"; exit 1

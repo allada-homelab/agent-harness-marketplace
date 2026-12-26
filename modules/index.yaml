@@ -366,7 +366,7 @@ modules:
     summary: Review a GitHub pull request with parallel reviewers and a confidence scorer, and post one
       comment holding only the high-confidence issues.
 - name: dual-agent-pr-review
-  version: 0.13.0
+  version: 0.14.0
   kinds:
   - skills
   - dsh-plugin
@@ -383,6 +383,16 @@ modules:
     command: true
     summary: Review a GitHub PR with two independent AI reviewers from the user's own list in parallel,
       then reconcile their findings into one evidence-backed consensus set.
+  - name: settings
+    path: modules/dual-agent-pr-review/skills/settings/SKILL.md
+    harness:
+    - claude
+    tags: []
+    command: true
+    summary: Sets up, changes, explains and undoes who reviews pull requests in a dual review, from a
+      plain sentence, such as "set up dual review", "put Codex first at home", "use Sonnet when Codex
+      is empty", "our work repos only get Claude", "review with high effort from now on", "who reviews
+      this repo?" or "undo that".
 - name: edit-lint
   version: 0.3.1
   kinds:

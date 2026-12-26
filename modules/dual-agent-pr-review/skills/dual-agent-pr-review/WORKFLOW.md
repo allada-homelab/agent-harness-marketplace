@@ -27,12 +27,11 @@ dual-review start <url-or-number> [--task "<the user's instruction, verbatim>"] 
 | `--reviewers <name>[:<model>/<effort>],…`: whom the user named (`SKILL.md`) | the user's list: `dual-review check` prints it, with who can work here now |
 | `--context-repo <path>`, repeatable | none |
 | `--timeout <seconds>`, per reviewer and round | `2400` |
+| `--defaults`: the user has no list yet, and nobody is there to ask | it stops, for the skill `dual-agent-pr-review:settings` |
 | `--stack`: the PRs that this one is stacked on too, lowest first, one a call | |
 | `--force`: review a finished commit again · `--since <run>`: name the earlier run | |
 
-Tell the user who reviews, who does not and why, whether the PR is stacked, and every WARNING it prints. "No settings yet" is worth a line too: they can
-put their own reviewers in order (README). On a stacked PR,
-or with commits of other PRs in the diff, a finding in the parent's code is out of scope.
+Tell the user who reviews, who does not and why, whether the PR is stacked, and every WARNING it prints. On a stacked PR, or with commits of other PRs in the diff, a finding in the parent's code is out of scope.
 
 - **Stack:** with `--stack`, `finish` prints the call for the next PR; run it, up to the top. Every PR has its own diff, so a finding goes to the PR
   that brought it in. The reviewers also see the open PRs above. When a claim ends with "Fixed in #N, above", check that with

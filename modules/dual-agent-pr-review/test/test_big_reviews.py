@@ -157,7 +157,7 @@ record.write_text("\n".join(json.dumps({"payload": payload}) for payload in (
 
 @pytest.mark.parametrize("record", [True, False])
 def test_codex_opened_what_it_was_given_not_what_a_command_printed(big, record):
-    big.settings("[reviewer.codex]\nmin_lines = 0")
+    big.settings('order = ["opus", "codex", "sonnet"]\n[reviewer.codex]\nmin_lines = 0')
     big.env["CODEX_BIN"] = str(big.root / "bin/codex")
     big.env.update({} if record else {"NO_RECORD": "1"})
     (big.root / "bin/codex").write_text(CODEX)
@@ -176,7 +176,7 @@ def test_how_often_each_reviewer_is_started(lines, asked):
 
 @pytest.mark.parametrize("lock_lines, why, rc", [(0, "not used: codex: the Codex limit has no room: 5 hours 85% used", 0), (2000, "opus and codex for each of 2 areas", 1)])
 def test_codex_needs_room_for_every_part(big, lock_lines, why, rc):
-    big.settings("")
+    big.settings('order = ["opus", "codex", "sonnet"]')
     big.env["CODEX_BIN"] = str(big.root / "bin/codex")
     (big.root / "bin/codex").write_text(r'''#!/usr/bin/env bash
 [[ "$1" == app-server ]] || exit 0
@@ -374,11 +374,11 @@ def test_a_pr_on_the_top_has_nothing_above(stacked):
 def test_a_stack_is_reviewed_from_the_bottom_up(stacked):
     top = URL.replace("/7", "/9")
     for number in (7, 8, 9):
-        out = stacked.call("start", top, "--stack", "--no-post", "--task", "only the names")
+        out = stacked.call("start", top, "--stack", "--no-post", "--defaults", "--task", "only the names")
         assert json.loads((stacked.run / "pr.json").read_text())["number"] == number
         (stacked.run / "decisions.json").write_text(json.dumps({"body": ["Fine."]}))
         out = stacked.call("finish", stacked.run)
-        assert (f"Next in the stack: `dual-review start {top} --stack --no-post --task 'only the names'`" in out) == (number != 9)
+        assert (f"Next in the stack: `dual-review start {top} --stack --no-post --defaults --task 'only the names'`" in out) == (number != 9)
         shutil.move(stacked.run, stacked.run.with_name(f"shop-pr{number}-20260101-00000{number}"))
     assert "ALREADY REVIEWED" in stacked.call("start", top, "--stack", rc=3)
     assert "--force and --since go with one PR" in stacked.call("start", top, "--stack", "--force", rc=1)

@@ -16,7 +16,9 @@ This module is claude-only.
    `/plugin install dual-agent-pr-review@agent-harness-marketplace`.
 4. **Better, not needed: add Codex:** `npm i -g @openai/codex`, then `codex login`. Without it, two different Claude models
    review. They share more blind spots than two model families do, so their agreement proves less; the public note says so.
-5. **Review a PR** from a checkout of its repository: `/dual-agent-pr-review <PR url> no-post`. It takes a few minutes. The two
+5. **Say who may review,** once per computer: the first review looks at what is ready there, suggests a list and asks for your yes. You can also type
+   `/dual-agent-pr-review:settings` and what you want.
+6. **Review a PR** from a checkout of its repository: `/dual-agent-pr-review <PR url> no-post`. It takes a few minutes. The two
    reviewers use about $1 to $4 of Claude usage; the session that judges comes on top.
 
 `no-post` shows the review and leaves nothing on GitHub. Without it, a review of someone else's PR ends as a **pending
@@ -31,10 +33,10 @@ and is there room in its account? It calls no model for that, except one short q
 - **The next one is the reserve.** It takes over when one of the two runs out of quota halfway.
 - **Only one can work:** it reviews alone, and the report and the public note say so. Nobody argues with its findings, so the judge checks
   each in the code, and asks you about a blocker it cannot settle there.
-- **None can:** nothing starts, and you get the way to mend each. Nobody who is not on the list ever sees your code.
+- **None can:** nothing starts, and you get the way to mend each. Nobody else ever sees your code: only those on the list, and whom you name for one review.
 - **You name reviewers in the request** ("with opus and codex"): they come first, for that review.
 
-Without settings the list is Claude Opus, Codex, Claude Sonnet. To spare its limit, Codex reads only PRs of 300 or more changed
+Without a list of yours a review stops and asks. An agent that has nobody to ask passes `--defaults` and takes the built-in one: Claude Opus, Codex, Claude Sonnet. To spare its limit, Codex reads only PRs of 300 or more changed
 lines and only the first review of each; the reserve takes its later rounds. Both rules are settings. A commit
 that already has a finished review is not reviewed again unless you force it.
 
@@ -54,7 +56,10 @@ other repositories that the text names are checked out at their own commits, exc
 
 ## Settings
 
-Nothing has to be set. Your own lines go into two files in `~/.config/dual-review/`: `user.toml` holds on all of your computers, if you copy
+**Say it in your own words** with `/dual-agent-pr-review:settings`: "put Codex first at home", "our work repos only get Claude", "who reviews this repo?", "undo
+that". It sets you up the first time, changes the file for you and checks it.
+
+The lines are in two files in `~/.config/dual-review/`: `user.toml` holds on all of your computers, if you copy
 it there, and `account.toml` on this one, where it wins line by line. Nothing is ever read from the repository under review.
 
 ```toml
@@ -83,7 +88,7 @@ order = ["opus", "codex"]
 
 `dual-review settings` prints what is in force, and a mistake in a file is named with its place. `DUAL_REVIEW_RUNS` and `DUAL_REVIEW_WORKTREES` win
 over the files, and `DUAL_REVIEW_CONFIG` names another folder for them. The settings from before version 0.13 (`~/.claude/dual-review/settings.json`,
-`DUAL_REVIEW_PEER`) hold until one of the two files exists.
+`DUAL_REVIEW_PEER`) hold until one of the two files exists; the skill moves them over.
 
 **What each tool can do on your computer.** Claude runs on an allow-list and can only read. Codex runs in its own read-only sandbox. Antigravity has
 none: it runs with your own rights on code that somebody else wrote. Put it on the list only where that is fine.
