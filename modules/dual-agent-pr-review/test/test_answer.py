@@ -48,3 +48,10 @@ def test_only_a_finished_last_message_counts(stop, text):
     """An answer that was cut off may still hold some small object."""
     events = [{"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": said}], "stopReason": stop}} for said in ("first", "last")]
     assert answer.last_words("\n".join(map(json.dumps, events)) + '\n{"type": "mess') == text
+
+
+def test_a_line_separator_in_the_answer_does_not_cut_it():
+    """JSON leaves U+2028 and U+0085 as they are, and Python's splitlines() cuts at both."""
+    said = '{"summary": "one\u2028two\x85three", "findings": []}'
+    event = {"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": said}], "stopReason": "stop"}}
+    assert answer.last_words(json.dumps(event, ensure_ascii=False)) == said

@@ -27,14 +27,19 @@ def wrong(value, schema, place="the answer"):
     return []
 
 
+def events(text):
+    """The JSON lines of a tool's record. One that was killed leaves half a line."""
+    for line in text.split("\n"):  # splitlines() also cuts at a U+2028 that somebody quoted
+        try:
+            yield json.loads(line)
+        except ValueError:
+            continue
+
+
 def last_words(stream):
     """The text of the last message, or nothing when that is no finished answer."""
     last = {}
-    for line in stream.splitlines():
-        try:
-            event = json.loads(line)
-        except ValueError:  # a killed pi leaves half a line
-            continue
+    for event in events(stream):
         if event["type"] == "message_end" and event["message"]["role"] == "assistant":
             last = event["message"]
     return "".join(block.get("text", "") for block in last["content"]) if last.get("stopReason") == "stop" else ""
