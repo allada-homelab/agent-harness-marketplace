@@ -317,7 +317,9 @@ cause_agy() {
 # pi's last word, of its second try when there was one. It ends with 0 whatever happened, and tells a failure there.
 PI_LAST='select(.type == "message_end") | .message | select(.role == "assistant")'
 cause_pi() {
-  local said; said=$(jq -r "$PI_LAST"' | if .stopReason == "stop" then "" else .errorMessage // "it stopped at: \(.stopReason)" end' "$1/$2"{,.again}.stream.jsonl 2>/dev/null | tail -1) || true
+  local record="$1/$2.again.stream.jsonl" said; [[ -f "$record" ]] || record="$1/$2.stream.jsonl"
+  # The error of a proxy is a page of several lines.
+  said=$(jq -nrR "[inputs | fromjson? | $PI_LAST] | last | objects"' | select(.stopReason != "stop") | .errorMessage // "it stopped at: \(.stopReason)" | gsub("\\s+"; " ")' "$record" 2>/dev/null) || true
   if grep -qiE '^429|quota|rate limit' <<<"$said"; then echo "$OUT: pi says ${said:0:300}"
   elif [[ -n "$said" ]]; then echo "pi says ${said:0:300}"; fi
 }

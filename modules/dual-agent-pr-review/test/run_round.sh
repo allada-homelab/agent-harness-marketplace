@@ -307,7 +307,7 @@ case "${PI_MODE:-ok} $*" in
   ok*)     read_ src/app.py; end '{}' stop ""; end "In \`f() {}\` I found nothing: $good" stop ""; printf '{"type": "mess' ;;
   cut*)    read_ src/app.py; end "$good" stop ""; end "$good" length "" ;;
   rundir*) read_ "$RUN_DIR_UNDER_TEST/diff.patch"; read_ gone.py; end "$good" stop "" ;;
-  mended*|worse*|empty*) read_ src/app.py; end '{"findings": []}' stop "" ;;
+  mended*|worse*|empty*) read_ src/app.py; end '{"findings": []}' stop ""; printf '{"type": "mess' ;;
   *)       end "" error "$PI_MODE" ;;
 esac
 STUB
@@ -352,6 +352,7 @@ ready codex CODEX_MODE=auth; [[ $rc -eq 1 && "$out" == *"not logged in"* ]] && p
 ready agy AGY_MODE=quota; [[ $rc -eq 2 && "$out" == *"out of quota"* ]] && pass "an agy out of quota" || fail "an agy out of quota" "rc=$rc: $out"
 ready agy AGY_MODE=hello; [[ $rc -eq 0 && "$out" == *"NOTHING CONFINES IT"* ]] && pass "an agy that answers is ready, with the warning that nothing confines it" || fail "an agy that answers is ready" "rc=$rc: $out"
 ready pi; [[ $rc -eq 0 && "$out" == "it can only read"* ]] && pass "a pi whose server answers" || fail "a pi whose server answers" "rc=$rc: $out"
+ready pi PI_MODE=$'429 <html>\n<h1>Too Many Requests</h1>\n</html>\n'; [[ $rc -eq 2 && "$out" == *"out of quota: pi says 429 <html> <h1>Too Many"* ]] && pass "a pi out of quota, told by a page of several lines" || fail "a pi out of quota, told by a page of several lines" "rc=$rc: $out"
 ready pi PI_MODE="Connection error.: connect ECONNREFUSED"; [[ $rc -eq 1 && "$out" == *"pi says Connection error"* ]] && pass "a pi whose server is off, whatever keys it has" || fail "a pi whose server is off" "rc=$rc: $out"
 ready agy AGY_BIN="$SANDBOX/none"; [[ $rc -eq 1 ]] && pass "an agy that is not there" || fail "an agy that is not there" "rc=$rc: $out"
 
