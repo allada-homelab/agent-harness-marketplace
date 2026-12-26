@@ -78,6 +78,35 @@ def test_allows_what_is_not_a_fixed_wait(command):
     assert passes(command)
 
 
+@pytest.mark.parametrize("command", [
+    "python3 app.py & p=$!; sleep 12; kill $p",
+    "./app > app.log 2>&1 &\np=$!\nsleep 12\nkill -TERM \"$p\"\ncat app.log",
+    "./app & sleep 1m && kill -9 $!; wait",
+    "(cd app && ./serve) & p=$!; sleep 12; kill $p",                    # a group in the background
+    "(./serve > serve.log 2>&1 &); sleep 20; kill $(cat pid)",
+    "while :; do curl -s localhost; done & p=$!; sleep 30; kill $p",    # a loop in the background
+    "for i in 1 2 3; do ./load $i & done; sleep 30; kill $(jobs -p)",   # a loop that starts them
+    "./app & p=$!; for i in $(seq 30); do sleep 1; done; kill $p",
+])
+def test_allows_running_a_program_for_a_set_time(command):
+    assert passes(command)
+
+
+@pytest.mark.parametrize("command", [
+    "sleep 60; kill $p",                                                # this call started nothing
+    "make > log 2>&1 && sleep 60; kill $p",                             # nor did a redirect or `&&`
+    "make &> log; sleep 60; kill $p",
+    "sleep 60; kill $p; ./app &",                                       # started after the wait
+    "./app & p=$!; sleep 60; kill -0 $p",                               # a check, not a stop
+    "./app & p=$!; sleep 60; kill  -s 0 $p && echo up",
+    "./app & p=$!; sleep 60; curl localhost; kill $p",                  # a guess that the app is up
+    "./app & p=$!; sleep 60; killport 80",
+    "./app & p=$!; sleep 12; kill $p; sleep 60; gh pr checks 5",        # only the first is a run time
+])
+def test_blocks_a_wait_that_no_stop_ends(command):
+    assert run(command).returncode == 2
+
+
 @pytest.mark.parametrize("command", ["sleep 45", "sleep 14;", "for i in $(seq 9); do sleep 5; done"])
 def test_a_sleep_alone_is_a_deliberate_delay_on_claude_code(command):
     assert passes(command) and passes(command, agent_id="a")
@@ -168,6 +197,12 @@ def test_other_waits_do_not_name_a_pr_watch():
 def test_a_run_of_redirects_does_not_stall_the_hook():
     # Its time must not double with each `>`: the harness waits for the answer.
     assert passes("(x) " + ">" * 60 + " sleep 60")
+
+
+@pytest.mark.parametrize("part", [" ", "\n", "&", "& ", "a & ", "a & sleep 9; ", "kill ", "; kill -"])
+def test_a_long_command_does_not_stall_the_run_time_check(part):
+    command = "a & sleep 12" + part * 4000 + " x"
+    assert run(command).returncode in (0, 2)  # an answer, within the timeout in hooks.json
 
 
 def test_bad_stdin_fails_open():

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """PreToolUse: block a foreground Bash call that waits by guessing, and name the better way to wait.
 
-Two shapes: a fixed `sleep` of 10 s or more before another command, and an `until`/`while` loop that
+Two shapes: a fixed `sleep` of 10 s or more before another command (but not the run time of a program that
+the call started in the background and stops right after the sleep), and an `until`/`while` loop that
 sleeps and that nothing ends if its condition never comes true. Exit 2 blocks with the reason on
 stderr; every other path (bad stdin included) exits 0."""
 import json
@@ -28,13 +29,17 @@ ONLY_SLEEP = re.compile(r"\s+\w+\s+in\b[^;\n]*?\b(\d+)\s*[)}]?\s*" + DO + r"\s+s
 LIMIT = re.compile(r"\(\(|SECONDS|date (?:-u )?\+%s|^\s*(?:IFS=\S*\s+)?read\b")
 # A sleep that feeds a pipe, as in `(cmd; sleep 60) | server`, holds the server's input open.
 SLEEP = re.compile(r"(?:^|[;&|{\n])\s*sleep\s+(\d+(?:\.\d+)?)([smhd]?)(?=[\s;&|)]|$)(?!\s*\)?\s*\|(?!\|))" + BACKGROUND)
+# `app & p=$!; sleep 12; kill $p` runs a program for a set time. The `&` of `&&`, `|&`, `2>&1` and `&>` starts none.
+STARTED = re.compile(r"(?<![&|<>])&(?![&>])")
+# Signal 0 and `-l` stop nothing: `kill -0 $p` asks if the program still runs.
+STOP = re.compile(r"\s*(?:(?:;|&&)\s*)?kill(?![ \t]+-(?:0|[lL]|[sn][ \t]*0)\b)[ \t]")
 
 
 def shell_only(cmd):
     """The command without the text this shell does not run or wait for: heredoc bodies, quotes, comments, `(…) &`."""
     text = CLOCK.sub(r"\1$SECONDS", HEREDOC.sub(r"\3", cmd))
     text = LITERAL.sub(lambda m: " " if m[0][0] == "#" or m[0] == "\\\n" else "x", text)
-    return DETACHED.sub("x;", re.sub(r"\n\s+", "\n", text))
+    return DETACHED.sub("x &", re.sub(r"\n\s+", "\n", text))
 
 
 def blocked_wait(cmd, alone_ok):
@@ -50,8 +55,13 @@ def blocked_wait(cmd, alone_ok):
         left = " sleep $x" if polls else " x"
         if polls and text[m.end(3)] != "&" and (only := ONLY_SLEEP.fullmatch(m[3])):
             left = f" sleep {int(only[1]) * float(only[2]) * UNITS[only[3]]:.0f}"
+        if STARTED.search(m[0], len(m[1])):  # a program that the loop started, or the loop itself, still runs
+            left = " x &" + left
         text = text[:m.start()] + m[1] + left + "\n" + text[m.end():]
+    started = STARTED.search(text)
     for m in SLEEP.finditer(text):
+        if started and started.end() <= m.start(1) and STOP.match(text, m.end()):
+            continue
         last = not text[m.end():].strip(" \n;)}")
         if float(m[1]) * UNITS[m[2]] >= THRESHOLD and not m[3] and not (last and alone_ok):
             return m[1] + m[2]
