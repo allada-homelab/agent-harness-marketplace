@@ -89,8 +89,8 @@ with a review.
 The agent writes two small files into the run folder: `pairs.json` (which findings are the same)
 and `decisions.json` (what becomes of each). A blocker the reviewers did not settle can only become
 an open question, a "needs check" on an outside claim nobody confirmed, or one the author deferred:
-`finish` refuses the rest. It posts nothing when the PR is closed or already approved by the user, and
-it never publishes a review.
+`finish` refuses the rest. It posts nothing when the PR is closed or when your latest approval is
+for the commit it reviewed; an approval of an earlier one does not stop it. It never publishes a review.
 
 GitHub keeps one draft per person and PR. `finish` replaces yours when it still has this tool's words,
 after both texts are saved in the run folder; one you wrote or edited stays, and you are asked. Only

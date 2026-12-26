@@ -93,6 +93,8 @@ elif args[0] == "api" and args[-3].endswith("/reviews"): show(json.loads((root /
 elif args[0] in ("api", "pr"): show([])
 '''
 
+OLDER = "0" * 40  # a commit of the PR before the reviewed one
+
 
 def finding(i, severity="blocking", line=1, action=None, **more):
     return {"id": i, "title": f"title {i}", "severity": severity, "category": "correctness", "file": "app.txt", "line": line,
@@ -177,8 +179,10 @@ class World:
         self.answer(f"round{number}", [side], verdicts=list(verdicts), withdrawn=list(withdrawn), notes="")
 
     def reviews(self, reviews):
-        self.write("gh/reviews.json", [{"state": s, "html_url": f"https://example.test/r{i}", "submitted_at": at, "user": {"login": who}}
-                                       for i, (who, s, at) in enumerate(reviews)])
+        """Each is (login, state, time) and the commit it is for, when that is not the PR's head."""
+        self.write("gh/reviews.json", [{"state": s, "html_url": f"https://example.test/r{i}", "submitted_at": at, "user": {"login": who},
+                                        "commit_id": commit[0] if commit else json.loads((self.root / "gh/pr.json").read_text())["headRefOid"]}
+                                       for i, (who, s, at, *commit) in enumerate(reviews)])
 
     def call(self, *args, rc=0, cwd="work", **env):
         done = subprocess.run(["dual-review", *map(str, args)], env={**self.env, **env}, cwd=self.root / cwd, capture_output=True, text=True, check=False)
@@ -587,13 +591,49 @@ def test_a_pr_that_is_over_gets_nothing(decided, state):
 
 
 @pytest.mark.parametrize("review, reason", [
-    (("me", "APPROVED", "2020-01-01T00:00:00Z"), "already approved this PR"),
+    (("me", "APPROVED", "2020-01-01T00:00:00Z"), "already approved this commit"),
     (("me", "COMMENTED", "2099-01-01T00:00:00Z"), "posted another review since this one started, https://example.test/r0"),
 ])
 def test_a_review_of_the_users_that_stands_in_the_way(decided, review, reason):
     decided.reviews([review])
     assert reason in decided.call("finish", decided.run)
     assert decided.posted is None and reason in decided.ledger
+
+
+def test_an_approval_of_an_older_commit_does_not_hold_the_draft_back(decided):
+    decided.reviews([("me", "APPROVED", "2020-01-01T00:00:00Z", OLDER)])
+    assert "Only the user sees this draft." in decided.call("finish", decided.run)
+    assert decided.calls == ["posted"] and "Posted: PENDING review" in decided.ledger
+
+
+def test_an_approval_of_another_commit_during_the_run_is_asked_about(decided):
+    decided.reviews([("me", "APPROVED", "2099-01-01T00:00:00Z", OLDER)])
+    assert "posted another review since this one started" in decided.call("finish", decided.run)
+    assert decided.posted is None
+
+
+def test_the_user_may_want_the_draft_after_an_approval_of_another_commit(decided):
+    decided.reviews([("me", "APPROVED", "2099-01-01T00:00:00Z", OLDER)])
+    decided.call("finish", decided.run, "--post")
+    assert decided.posted
+
+
+def test_the_latest_approval_counts(decided):
+    decided.reviews([("me", "APPROVED", "2020-01-01T00:00:00Z", OLDER), ("me", "APPROVED", "2020-01-02T00:00:00Z")])
+    assert "already approved this commit" in decided.call("finish", decided.run)
+    assert decided.posted is None
+
+
+def test_an_approval_before_the_latest_does_not_count(decided):
+    decided.reviews([("me", "APPROVED", "2020-01-01T00:00:00Z"), ("me", "APPROVED", "2020-01-02T00:00:00Z", OLDER)])
+    decided.call("finish", decided.run)
+    assert decided.posted
+
+
+def test_an_approval_of_the_same_commit_holds_even_a_draft_that_was_asked_for(decided):
+    decided.reviews([("me", "APPROVED", "2020-01-01T00:00:00Z")])
+    assert "already approved this commit" in decided.call("finish", decided.run, "--post")
+    assert decided.posted is None
 
 
 def test_the_user_may_want_a_second_review_but_never_a_second_draft(decided):
