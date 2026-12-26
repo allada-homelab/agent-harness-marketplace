@@ -623,9 +623,15 @@ def stack(pr):
     return line
 
 
+def nobody_chose(pr):
+    """Whether the user has no list for the repository of a PR. Only a list for some repositories makes it worth asking which one this is."""
+    return SETTINGS["built_in"] and not (SETTINGS["repo"] and not settings.built_in(
+        SETTINGS, "/".join(drafts.parts(json.loads(gh("pr", "view", pr, "--json", "url"))["url"])[:2])))
+
+
 def start(pr, flags, no_post, stacked, defaults):
-    if SETTINGS["built_in"] and not defaults and "--reviewers" not in flags:
-        stop("no list of reviewers yet, so nobody said who may see the code. Set that up with the user first: skill `dual-agent-pr-review:settings`. "
+    if not (defaults or "--reviewers" in flags) and nobody_chose(pr):
+        stop("no list of reviewers for this repository yet, so nobody said who may see the code. Set that up with the user first: skill `dual-agent-pr-review:settings`. "
              "Only where no user is there to ask: `--defaults` takes the built-in list, " + ", ".join(SETTINGS["order"]))
     if sys.argv[2] != pr or not re.fullmatch(r"\d+|https?://\S+/pull/\d+\S*", pr):
         stop("`dual-review start <PR> [flags]`: the PR, a number or a URL, comes first")

@@ -105,7 +105,7 @@ def from_old():
 
 def load():
     """All that holds: the texts, `order`, `reviewer` by name, `repo` with the orders for some repositories, weakest
-    first, `files`, those that say so, and `built_in`, true as long as nobody has chosen an `order`."""
+    first, `files`, those that say so, and `built_in`, true as long as nobody has chosen an `order` for all repositories."""
     given = {}
     for path in (FOLDER / name for name in FILES):
         try:
@@ -142,6 +142,11 @@ def order(found, owner_repo):
     """The names of the reviewers for a repository, the preferred one first."""
     fits = [names for pattern, names in found["repo"] if fnmatchcase(owner_repo.lower(), pattern.lower())]
     return fits[-1] if fits else found["order"]
+
+
+def built_in(found, owner_repo):
+    """Whether nobody has chosen the list that holds for a repository."""
+    return found["built_in"] and order(found, owner_repo) is found["order"]
 
 
 if __name__ == "__main__":  # for dual_review.sh

@@ -83,7 +83,7 @@ def pick(found, owner_repo, pr, again, wish):
     order, lines = settings.order(found, owner_repo), pr["additions"] + pr["deletions"]
     wanted, parts = named(wish, found, order) if wish else [], areas.parts_for(areas.written_lines(pr))
     names = [one["name"] for one in wanted]
-    built_in = found["built_in"] and order is found["order"]
+    built_in = settings.built_in(found, owner_repo)
     alone = built_in and names  # nobody chose the others, and the user named these
     every = [*wanted, *entries(found, [name for name in order if name not in names and not alone])]
 
@@ -135,7 +135,7 @@ def told(chosen):
     """Who reviews, and why nobody else does: for the user and for the ledger."""
     text = "reviewers: " + " and ".join(map(label, chosen["sides"]))
     if len(chosen["sides"]) == 1:
-        text = f"ONE REVIEWER: {label(chosen['sides'][0])}, because nobody else on the list can take part"
+        text = f"ONE REVIEWER: {label(chosen['sides'][0])}, because nobody else can take part"
     elif len({*map(family, chosen["sides"])}) == 1:
         text += f", both of {KIN}"
     if chosen["reserve"]:
@@ -148,7 +148,7 @@ def check(found, owner_repo):
     """Every reviewer there is, whether it can work on this computer now, and its place on the list."""
     order = settings.order(found, owner_repo)
     every, working = entries(found, dict.fromkeys([*order, *found["reviewer"]])), []
-    print(f"settings: {', '.join(found['files']) or 'none yet'}{'; nobody has chosen a list, so this is the built-in one' if found['built_in'] else ''}")
+    print(f"settings: {', '.join(found['files']) or 'none yet'}{'; nobody has chosen a list, so this is the built-in one' if settings.built_in(found, owner_repo) else ''}")
     with ThreadPoolExecutor() as pool:
         for n, (one, (code, said)) in enumerate(zip(every, pool.map(ready, every)), 1):
             rule = [f"only PRs from {one['min_lines']} changed lines"] if one.get("min_lines") else []

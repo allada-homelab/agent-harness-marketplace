@@ -29,7 +29,7 @@ When the user only wants to see or send drafts, go straight to its step 5.
 - Reviewers that the user names go to `--reviewers`, by name or by tool, each with its own model or effort if they said one: `opus codex:/high`
   is `--reviewers opus,codex:/high`, "with gpt-9" is `--reviewers codex:gpt-9`. They come before the list; the rest of the two places is
   filled from it, when the user has one. Never add one yourself, and never start a reviewer that is not on the list: the user decides who may see their code.
-- **"No list of reviewers yet":** `start` stops before anybody sees the code. With the user there, run the skill `dual-agent-pr-review:settings` with them, then
+- **"No list of reviewers for this repository yet":** `start` stops before anybody sees the code. With the user there, run the skill `dual-agent-pr-review:settings` with them, then
   `start` again. As an agent or a worker that cannot ask, add `--defaults` and say in the report that the built-in list was used. A lasting
   wish ("always", "from now on", "at home") is for that skill too, not a flag.
 - "Re-review" needs no flag. "Force" or "review it anyway" is `--force`. A path to a repository the PR depends on is `--context-repo`.
