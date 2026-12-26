@@ -151,7 +151,8 @@ Options: `--dest DIR` overrides the cache root (default `$AGENT_TRANSCRIPT_DIR`,
   records that are not indexed (hook attachments, system lines), so `on_main_path` follows
   the whole conversation.
   The other Claude `system` rows are hook context: only the `additionalContext` string
-  (from a `hook_success` record's JSON stdout, or a `hook_additional_context` record) of a
+  (from the JSON stdout of a `hook_success` record, or of a background hook's
+  `async_hook_response`, or from a `hook_additional_context` record) of a
   SessionStart hook (as it is, one row per distinct text per session), a UserPromptSubmit
   or PreToolUse hook (`<hookName> hook additional context: <text>`, one row per firing), and
   a Stop hook's summary (`Stop hook additional context: <text>`). The allowlist is strict —
@@ -179,7 +180,8 @@ Options: `--dest DIR` overrides the cache root (default `$AGENT_TRANSCRIPT_DIR`,
   `duration_ms`. `EVENT_KINDS` in `transcripts.py` says what each kind holds: Claude's
   `api_request` (query source and requested model, per API request), `permission_mode` (per
   change), `pr_link` (once per PR), `stop_hook` (each Stop hook's run time; Claude names hooks
-  only `command hook N`), `model_fallback` and `api_error`; dsh's `approval` (tool, outcome and
+  only `command hook N`), `model_fallback`, `model_refusal` (an API refusal that no other model
+  answered) and `api_error`; dsh's `approval` (tool, outcome and
   wait) and `api_error` (each `llm/retry`).
 - `messages_fts` — an FTS5 external-content index over `messages.text`, changed in the
   transaction that changes the messages (no triggers).
