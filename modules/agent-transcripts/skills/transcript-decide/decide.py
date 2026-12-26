@@ -279,7 +279,10 @@ def cmd_run(args) -> int:
     if not pending:
         return 0
     if not args.yes:
-        host = urllib.parse.urlsplit(url).netloc.rpartition("@")[2]  # never the credentials
+        parts = urllib.parse.urlsplit(url)
+        # Never the credentials: an "@" after the host means that a / ? or # in them cut it short.
+        cut = "@" in parts.path + parts.query + parts.fragment
+        host = "" if cut else parts.netloc.rpartition("@")[2]
         print(f"Nothing was sent. This run would send {len(pending)} excerpts of your sessions to"
               f" {host or 'the gateway in DECISION_URL'}. Repeat the command with --yes to send them.")
         return 1

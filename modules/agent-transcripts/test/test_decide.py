@@ -78,6 +78,15 @@ def test_run_without_yes_sends_nothing_and_names_the_host_and_the_count(
     assert "secret" not in out
 
 
+def test_run_without_yes_names_no_host_when_the_url_does_not_parse_cleanly(
+        index, tmp_path, asked, capsys, monkeypatch):
+    monkeypatch.setenv("DECISION_URL", "https://name:12/34@decision.test")
+    index.user(index.session("main1"), "first")
+    index.close()
+    assert dc.main(["--dest", str(tmp_path), "run", "--battery", "turn"]) == 1
+    assert "sessions to the gateway in DECISION_URL. " in capsys.readouterr().out
+
+
 def test_run_without_yes_succeeds_when_nothing_is_left_to_send(index, tmp_path, asked):
     index.user(index.session("main1"), "first")
     index.close()
