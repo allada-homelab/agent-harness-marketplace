@@ -217,7 +217,7 @@ def cmd_next(conn, args) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--term", help="FTS match string (hyphenated tokens auto-quoted)")
+    ap.add_argument("--term", help="FTS5 query, as for search.py")
     ap.add_argument("--ids", help="comma list of session ids (mutually exclusive with --term)")
     ap.add_argument("--dest")
     ap.add_argument("--work", help="work dir (default <index root>/work/<run>)")
