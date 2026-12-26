@@ -63,6 +63,6 @@ okf_version: "0.3"
 
 # Runbook
 
-* [Removing a module](./removing-a-module.md) - Deleting modules/<name> leaves refs the gate misses — a stale root pi exclude, smoke tests naming it, lockfile importers — so sweep them; dated records get a note, not a rewrite.
+* [Removing a module](./removing-a-module.md) - Deleting modules/<name> — take it off Hermes' seed list first, then sweep refs the gate misses (pi exclude, smoke tests, lockfile importer); dated records get a note, not a rewrite.
 * [Run a module skill on pi without installing the package](./pi-skill-e2e-without-install.md) - pi -p --skill <checkout>/modules/<m>/skills/<s> runs a module skill on real pi without pi install; delegate_agent is absent there, so agents take the inline fallback.
 * [Sweep only some sources of a domain with a filtered rules-sweep run](./rules-sweep-subset-of-sources.md) - prepare.py --delta skips sources upstream.json never pinned: run it in full, filter args.json, shards and topics to those sources, then launch; omitted rules are judged silent, not wrong.
