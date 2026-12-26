@@ -33,6 +33,13 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
    `$VAR`). Run each `pr-flow` command bare (`pr-flow -C <path> watch --merge`):
    no `cd <path> &&`, no pipes (`| tail`), no `export` or inline `VAR=value`, so
    permission allow rules match and the verdict exit code is preserved.
+   **One step per tool call.** A gate (`pytest`, `just`/`make` test/check/lint,
+   `git commit`) and the step that depends on it (`git add`, `git commit`,
+   `git push`, `pr-flow open`) are separate calls: run the gate alone, read its
+   result, then make the next call. Never join them with `;`, a newline, or
+   `||` — the next step runs even when the gate failed, and the policy guard
+   blocks the whole call. Prefixing with `cd <path>;` does not make a chain
+   safe either; use `git -C <path>` / `pr-flow -C <path>` instead.
    Uncommitted edits to tracked files on main make `start` refuse by default — rerun with
    `--carry` to move all uncommitted work into the worktree, `--carry <path>...` for
    specific paths, or `--leave-dirty` to leave it untouched on main. Untracked files alone
