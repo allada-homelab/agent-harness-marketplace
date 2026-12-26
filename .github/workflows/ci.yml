@@ -107,6 +107,15 @@ jobs:
             exit 0
           fi
 
+          # The CI runs of merges that land together end in any order. When a later merge
+          # was tagged first, its tag holds this one too, and a tag here would be the
+          # newest one while it lacks that later merge.
+          newer="$(git tag -l 'v[0-9]*' --contains HEAD)"
+          if [ -n "$newer" ]; then
+            echo "Already in ${newer//$'\n'/, } — nothing to release."
+            exit 0
+          fi
+
           # sed, not head: head closes the pipe early and SIGPIPEs git once there
           # are enough tags to fill the buffer, which pipefail turns into a failure.
           latest="$(git tag -l 'v[0-9]*' --sort=-v:refname | sed -n 1p)"
