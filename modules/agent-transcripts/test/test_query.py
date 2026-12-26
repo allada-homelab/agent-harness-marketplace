@@ -258,6 +258,72 @@ def test_a_session_names_the_model_its_sum_leaves_out(costed):
     assert _run(costed, top, "2026-01-01")[0][3:] == (25.0, 100.0, "new-model")
 
 
+def _add_priced_session(dest):
+    """A second session, all of it priced and dearer than main-1 without its subagent."""
+    _update(dest,
+            "INSERT INTO sessions (id, harness, native_id, file_id, kind, project_key, started_at)"
+            " VALUES (3, 'claude', 'main-2', 1, 'main', 'proj', '2026-01-01')",
+            "INSERT INTO messages (session_id, ord, on_main_path, role, ts, text, output_tokens,"
+            " model, harness) VALUES (3, 0, 1, 'assistant', '2026-01-02', '', 2000000,"
+            " 'claude-opus-5', 'claude')")
+
+
+def test_a_session_without_a_price_stays_first_beside_a_free_message(costed):
+    _add_priced_session(costed)
+    _update(costed,
+            "UPDATE messages SET model = 'new-model' WHERE model IS NOT NULL AND session_id < 3",
+            "UPDATE messages SET model = '<synthetic>', output_tokens = 0 WHERE id = 2")
+    rows = _run(costed, _cost_recipes()[0], "2026-01-01")
+    assert [(r[0], r[5]) for r in rows] == [("main-1", "new-model"), ("main-2", None)]
+
+
+def test_a_session_with_a_small_priced_part_stays_first(costed):
+    _add_priced_session(costed)
+    _update(costed, "UPDATE messages SET model = 'new-model' WHERE id = 9")
+    rows = _run(costed, _cost_recipes()[0], "2026-01-01")
+    assert [(r[0], r[5]) for r in rows] == [("main-1", "new-model"), ("main-2", None)]
+
+
+def _mix_the_reads(dest):
+    """Read gets a large priced result; Bash gets a small priced one and one without a price."""
+    _update(dest,
+            "UPDATE messages SET model = 'new-model' WHERE id = 8",
+            "INSERT INTO messages (id, session_id, ord, on_main_path, role, text, harness)"
+            " VALUES (20, 1, 8, 1, 'tool_result', 'xxxx', 'claude'),"
+            "        (21, 1, 4, 1, 'tool_result', 'xxxx', 'claude')",
+            "INSERT INTO tool_calls (message_id, call_id, name, arguments, result_message_id,"
+            " is_error, harness) VALUES (8, 'c3', 'Bash', '{\"command\": \"b\"}', 20, 0, 'claude'),"
+            " (4, 'c4', 'Bash', '{\"command\": \"b\"}', 21, 0, 'claude')")
+
+
+def test_a_tool_with_a_result_without_a_price_stays_first(costed):
+    _mix_the_reads(costed)
+    rows = _run(costed, _cost_recipes()[2], "2026-01-01")
+    assert (rows[0][0], rows[0][5]) == ("Bash", 1)
+
+
+def test_a_target_with_a_result_without_a_price_stays_first(costed):
+    _mix_the_reads(costed)
+    _update(costed, "UPDATE tool_calls SET name = 'Bash'")
+    residency, drill = _cost_recipes()[2:4]
+    rows = _run(costed, residency[: residency.index("SELECT name")] + drill, "2026-01-01", "Bash")
+    assert (rows[0][0], rows[0][4]) == ("b", 1)
+
+
+def test_residency_takes_the_prompt_size_from_the_last_row_of_the_response(costed):
+    """The Read call is on row 2; the usage of its response is on row 10, after it."""
+    _update(costed,
+            "UPDATE messages SET output_tokens = NULL WHERE id IN (2, 4, 6)",
+            "UPDATE messages SET ord = ord + 1 WHERE session_id = 1 AND ord >= 2",
+            "INSERT INTO messages (id, session_id, ord, on_main_path, role, text, output_tokens,"
+            " cache_read_tokens, model, harness)"
+            " VALUES (10, 1, 2, 1, 'assistant', '', 10, 200000, '', 'claude')",
+            "UPDATE messages SET model = 'claude-haiku-5-5' WHERE role = 'assistant'")
+    rows = {r[0]: r for r in _run(costed, _cost_recipes()[2], "2026-01-01")}
+    # 1M tokens written at the long-prompt price ($1); no later call before the compaction
+    assert rows["Read"][3:] == (0, 1.0, 0)
+
+
 def test_residency_leaves_out_a_result_that_a_model_without_a_price_read(costed):
     _update(costed, "UPDATE messages SET model = 'new-model' WHERE id = 6")  # after both results
     residency = _cost_recipes()[2]

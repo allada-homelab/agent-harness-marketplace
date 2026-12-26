@@ -150,8 +150,9 @@ time and sum the results: Haiku 5.5 costs more in a call with a prompt over 100,
 
 **A model that is not in the table has no price, not a price of 0.** `dollars` gives `NULL`
 for it, and `sum` skips a `NULL` without a word. So the recipes show `unknown` where nothing in
-a row has a price, and sort that first. Where a row can mix models, its `no_price` column says
-what the sum leaves out. Tell the user about both. For a new Claude model, read the price list
+a row has a price. Where a row can mix models, its `no_price` column says what the sum leaves
+out: read that `usd` as "at least". Both kinds of row sort first, so the row limit cannot hide
+them. Tell the user about both. For a new Claude model, read the price list
 and add a row to the table.
 
 What the dollars are not:
@@ -186,7 +187,7 @@ SELECT u.root, p.project_key, p.started_at, coalesce(round(sum(usd), 2), 'unknow
        round(100.0 * sum(CASE WHEN sub THEN usd END) / sum(usd)) AS pct_subagent,
        group_concat(DISTINCT CASE WHEN usd IS NULL THEN coalesce(u.model, 'unnamed') END) AS no_price
 FROM u LEFT JOIN sessions p ON p.native_id = u.root AND p.harness = u.harness AND p.kind <> 'subagent'
-GROUP BY u.harness, u.root ORDER BY usd DESC
+GROUP BY u.harness, u.root ORDER BY no_price IS NOT NULL DESC, usd DESC
 ```
 
 A session's cost by model, main thread against subagents (the place to see whether
@@ -204,7 +205,7 @@ GROUP BY 1, 2 ORDER BY usd DESC
 **What a tool costs is not its output size.** A tool result enters the context once, as a
 cache write. After that, every API call in the session reads it from the cache again,
 until a compaction removes it. So a 4,000-token result read again by 200 later Opus 5.6 calls
-costs $0.16 for the reads, on top of $0.03 for the write. The next recipe charges each result
+costs 0.16 dollars for the reads, on top of 0.03 for the write. The next recipe charges each result
 the write at the price of the model that made the call, and a cache read at the price of each
 later call. A result with a call in that chain that has no price is not in `usd`; `no_price`
 counts them. The token count is an estimate of
@@ -215,9 +216,8 @@ summary (Claude only; other harnesses mark compaction differently). Each result 
 
 ```sql
 -- recipe: tool-residency
-WITH priced AS (  -- read_usd, write_usd: one token read from, or written to, the cache
-  SELECT *, CASE WHEN output_tokens IS NOT NULL THEN dollars(model, 0, 0, 1, 0, prompt) END AS read_usd,
-         dollars(model, 0, 0, 0, 1, prompt) AS write_usd
+WITH priced AS (  -- read_usd: one token that this call reads from the cache
+  SELECT *, CASE WHEN output_tokens IS NOT NULL THEN dollars(model, 0, 0, 1, 0, prompt) END AS read_usd
   FROM (SELECT *, coalesce(input_tokens, 0) + coalesce(cache_read_tokens, 0)
                   + coalesce(cache_write_tokens, 0) AS prompt
         FROM messages
@@ -225,7 +225,7 @@ WITH priced AS (  -- read_usd, write_usd: one token read from, or written to, th
           AND session_id IN (SELECT session_id FROM messages WHERE ts >= ?))
 ),
 seq AS (
-  SELECT m.id, m.session_id, m.write_usd,
+  SELECT m.id, m.session_id, m.model, m.prompt, m.output_tokens IS NOT NULL AS has_usage,
          coalesce(nullif(instr(m.text, char(10) || char(10) || '<full-output>'), 0) - 1,
                   length(m.text)) AS chars,
          sum(m.output_tokens IS NOT NULL) OVER w AS calls_before,
@@ -242,16 +242,20 @@ span AS (SELECT session_id, epoch, max(calls_before) AS calls_end, max(read_befo
 result AS (
   SELECT t.name, t.arguments, r.chars, sp.calls_end - r.calls_before AS later_calls,
          CASE WHEN sp.unpriced_end = r.unpriced_before
-              THEN r.chars / 4.0 * (c.write_usd + sp.read_end - r.read_before) END AS usd
+              THEN r.chars / 4.0 * (dollars(c.model, 0, 0, 0, 1, u.prompt)
+                                    + sp.read_end - r.read_before) END AS usd
   FROM tool_calls t
   JOIN seq r ON r.id = t.result_message_id
   JOIN seq c ON c.id = t.message_id
+  -- the last row of the same response: ingest stores the usage only there
+  LEFT JOIN seq u ON u.session_id = c.session_id AND u.has_usage
+                 AND u.calls_before = c.calls_before + NOT c.has_usage
   JOIN span sp ON sp.session_id = r.session_id AND sp.epoch = r.epoch
 )
 SELECT name, count(*) AS calls, round(avg(chars) / 4) AS avg_tokens,
        round(avg(later_calls)) AS avg_later_calls,
        coalesce(round(sum(usd), 2), 'unknown') AS usd, sum(usd IS NULL) AS no_price
-FROM result GROUP BY 1 ORDER BY usd DESC
+FROM result GROUP BY 1 ORDER BY no_price > 0 DESC, usd DESC
 ```
 
 To see which targets of one tool cost the most (the files `Read` loads, the commands
@@ -264,7 +268,7 @@ SELECT coalesce(json_extract(arguments, '$.file_path'), json_extract(arguments, 
                 substr(arguments, 1, 60)) AS target,
        count(*) AS calls, round(avg(chars) / 4) AS avg_tokens,
        coalesce(round(sum(usd), 2), 'unknown') AS usd, sum(usd IS NULL) AS no_price
-FROM result WHERE name = ? GROUP BY 1 ORDER BY usd DESC
+FROM result WHERE name = ? GROUP BY 1 ORDER BY no_price > 0 DESC, usd DESC
 ```
 
 Cost by Claude subagent type (`Explore`, `implementer`, …) and model. The type is in the
