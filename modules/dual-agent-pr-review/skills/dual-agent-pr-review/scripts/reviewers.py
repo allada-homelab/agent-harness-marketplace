@@ -83,7 +83,9 @@ def pick(found, owner_repo, pr, again, wish):
     order, lines = settings.order(found, owner_repo), pr["additions"] + pr["deletions"]
     wanted, parts = named(wish, found, order) if wish else [], areas.parts_for(areas.written_lines(pr))
     names = [one["name"] for one in wanted]
-    every = [*wanted, *entries(found, [name for name in order if name not in names])]
+    built_in = found["built_in"] and order is found["order"]
+    alone = built_in and names  # nobody chose the others, and the user named these
+    every = [*wanted, *entries(found, [name for name in order if name not in names and not alone])]
 
     def ask(one):
         out = None if one["name"] in names else spared(one, again, lines)
@@ -91,7 +93,7 @@ def pick(found, owner_repo, pr, again, wish):
 
     with ThreadPoolExecutor() as pool:  # some tools take many seconds to answer
         answers = [*pool.map(ask, every)]
-    chosen, skipped = [], []
+    chosen, skipped = [], ["the built-in list: there is no list of the user's yet, so only those they named take part"] if alone else []
     for one, (code, said) in zip(every, answers):
         if len(chosen) == 3:
             break
@@ -104,8 +106,8 @@ def pick(found, owner_repo, pr, again, wish):
         else:
             skipped.append(f"{one['name']}: {said}")
     if not chosen:
-        sys.exit("\n".join([f"ERROR: nobody on the list can review ({', '.join(found['files']) or 'no settings yet'}):", *(f"- {line}" for line in skipped)]))
-    return {"sides": chosen[:2], "reserve": chosen[2] if len(chosen) > 2 else None, "skipped": skipped, "built_in": not found["files"]}
+        sys.exit("\n".join([f"ERROR: nobody on the list can review ({', '.join(found['files']) or 'the built-in one'}):", *(f"- {line}" for line in skipped)]))
+    return {"sides": chosen[:2], "reserve": chosen[2] if len(chosen) > 2 else None, "skipped": skipped, "built_in": built_in and not alone}
 
 
 def of(folder):
@@ -138,7 +140,7 @@ def told(chosen):
         text += f", both of {KIN}"
     if chosen["reserve"]:
         text += f"; {label(chosen['reserve'])} takes over from one that runs out of quota"
-    built_in = ["no settings yet, so the built-in list held"] if chosen.get("built_in") else []
+    built_in = ["there is no list of the user's yet, so the built-in one held"] if chosen.get("built_in") else []
     return "\n".join([text, *(f"not used: {line}" for line in chosen["skipped"]), *built_in])
 
 
@@ -146,7 +148,7 @@ def check(found, owner_repo):
     """Every reviewer there is, whether it can work on this computer now, and its place on the list."""
     order = settings.order(found, owner_repo)
     every, working = entries(found, dict.fromkeys([*order, *found["reviewer"]])), []
-    print(f"settings: {', '.join(found['files']) or 'none yet, so the built-in list holds'}")
+    print(f"settings: {', '.join(found['files']) or 'none yet'}{'; nobody has chosen a list, so this is the built-in one' if found['built_in'] else ''}")
     with ThreadPoolExecutor() as pool:
         for n, (one, (code, said)) in enumerate(zip(every, pool.map(ready, every)), 1):
             rule = [f"only PRs from {one['min_lines']} changed lines"] if one.get("min_lines") else []

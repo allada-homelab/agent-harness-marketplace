@@ -623,7 +623,10 @@ def stack(pr):
     return line
 
 
-def start(pr, flags, no_post, stacked):
+def start(pr, flags, no_post, stacked, defaults):
+    if SETTINGS["built_in"] and not defaults and "--reviewers" not in flags:
+        stop("no list of reviewers yet, so nobody said who may see the code. Set that up with the user first: skill `dual-agent-pr-review:settings`. "
+             "Only where no user is there to ask: `--defaults` takes the built-in list, " + ", ".join(SETTINGS["order"]))
     if sys.argv[2] != pr or not re.fullmatch(r"\d+|https?://\S+/pull/\d+\S*", pr):
         stop("`dual-review start <PR> [flags]`: the PR, a number or a URL, comes first")
     if stacked and {"--force", "--since"} & set(flags):
@@ -637,7 +640,7 @@ def start(pr, flags, no_post, stacked):
         sys.exit(prepared.returncode)
     run = Run(prepared.stdout.strip())
     if one != line[-1]:
-        (run.dir / "stack").write_text(shlex.join(["dual-review", "start", line[-1], "--stack", *["--no-post"] * no_post, *flags]))
+        (run.dir / "stack").write_text(shlex.join(["dual-review", "start", line[-1], "--stack", *["--no-post"] * no_post, *["--defaults"] * defaults, *flags]))
     if no_post:
         (run.dir / "no-post").touch()
     advance(run)
@@ -674,9 +677,11 @@ def main():
     parser = argparse.ArgumentParser(prog="dual-review", description="Runs a dual review of a pull request.")
     commands = parser.add_subparsers(dest="command", required=True)
     p = commands.add_parser("start", allow_abbrev=False, help="snapshot a PR and run its reviewers",
-                            epilog="Every other flag goes to `dual_review.sh prepare`: --task, --reviewers, --force, --context-repo and so on.")
+                            epilog="Every other flag goes to `dual_review.sh prepare`: --task, --force, --context-repo and so on.")
     p.add_argument("pr", help="URL or number")
     p.add_argument("--no-post", action="store_true", help="the user wants nothing posted")
+    p.add_argument("--reviewers", default="", metavar="NAME[:MODEL/EFFORT],...", help="whom the user named for this review")
+    p.add_argument("--defaults", action="store_true", help="without a list of the user's, take the built-in one: nobody is there to ask")
     p.add_argument("--stack", action="store_true", help="the PRs this one is stacked on too, one a call: the lowest that has no review yet")
     p = commands.add_parser("next", help="go on with a run, up to the next step that needs a judgment")
     p.add_argument("run", help="run folder, or its name")
@@ -716,7 +721,7 @@ def main():
     if flags and args.command != "start":
         parser.error(f"unknown: {' '.join(flags)}")
     if args.command == "start":
-        start(args.pr, flags, args.no_post, args.stack)
+        start(args.pr, [*flags, *["--reviewers", args.reviewers] * bool(args.reviewers.strip())], args.no_post, args.stack, args.defaults)
     elif args.command == "next":
         go_on(args.run, args.without)
     elif args.command == "show":

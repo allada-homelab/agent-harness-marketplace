@@ -105,7 +105,7 @@ def from_old():
 
 def load():
     """All that holds: the texts, `order`, `reviewer` by name, `repo` with the orders for some repositories, weakest
-    first, and `files`, those that say so."""
+    first, `files`, those that say so, and `built_in`, true as long as nobody has chosen an `order`."""
     given = {}
     for path in (FOLDER / name for name in FILES):
         try:
@@ -117,7 +117,8 @@ def load():
             stop(path, f"it can't be read: {error}")
     if not given and (old := from_old()):
         given[OLD] = old
-    found = {**TEXTS, "order": ORDER, "reviewer": {name: dict(one) for name, one in REVIEWERS.items()}, "files": [*map(str, given)]}
+    found = {**TEXTS, "order": ORDER, "reviewer": {name: dict(one) for name, one in REVIEWERS.items()}, "files": [*map(str, given)],
+             "built_in": OLD not in given and not any("order" in file for file in given.values())}
     for file in given.values():
         found.update({key: value for key, value in file.items() if key not in ("reviewer", "repo")})
         for name, table in file.get("reviewer", {}).items():
