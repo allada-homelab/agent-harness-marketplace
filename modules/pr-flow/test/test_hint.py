@@ -1,3 +1,4 @@
+import importlib.util
 import json
 import os
 import subprocess
@@ -159,6 +160,68 @@ def test_guard_silent_off_protected_branch_and_when_opted_out(repo):
     git("switch", "-q", "main", cwd=root)
     git("config", "pr-flow.allowMainCheckout", "true", cwd=root)
     assert guard(root, "git commit -m x")[0] == 0
+
+
+@pytest.fixture
+def local_only(repo):
+    root, _ = repo
+    git("remote", "remove", "origin", cwd=root)
+    return root
+
+
+def test_guard_passes_a_commit_in_a_repo_without_an_origin(local_only):
+    assert guard(local_only, "git commit -m x") == (0, "")
+
+
+def test_guard_passes_a_repo_whose_only_remote_has_another_name(local_only):
+    git("remote", "add", "backup", "/nowhere", cwd=local_only)
+    assert guard(local_only, "git commit -m x") == (0, "")
+
+
+def test_edit_hint_is_silent_in_a_repo_without_an_origin(local_only, tmp_path):
+    assert fire(tmp_path, local_only / "README.md") is None
+
+
+def test_push_hint_is_silent_in_a_repo_without_an_origin(local_only):
+    assert after_bash(local_only, "git push backup main") is None
+
+
+def test_push_hint_stays_for_a_repo_with_an_origin(repo):
+    root, _ = repo
+    assert "pr-flow -C <worktree> watch" in after_bash(root, "git push")
+
+
+@pytest.fixture
+def hook_with_a_hanging_git_remote(monkeypatch):
+    """The hook in this process, where `git remote` times out without the wait and all other git is real."""
+    spec = importlib.util.spec_from_file_location("protected_branch", HOOK)
+    hook = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hook)
+    real = hook.git
+
+    def git_(d, *args):
+        if args == ("remote",):
+            raise subprocess.TimeoutExpired("git remote", 3)
+        return real(d, *args)
+
+    monkeypatch.setattr(hook, "git", git_)
+    return hook
+
+
+def test_guard_still_blocks_when_git_remote_times_out(repo, hook_with_a_hanging_git_remote):
+    ev = {"cwd": str(repo[0]), "tool_name": "Bash", "tool_input": {"command": "git commit -m x"}}
+    assert "pr-flow start" in hook_with_a_hanging_git_remote.block(ev)
+
+
+def test_push_hint_stays_when_git_remote_times_out(repo, hook_with_a_hanging_git_remote):
+    ev = {"cwd": str(repo[0]), "tool_name": "Bash", "tool_input": {"command": "git push"}}
+    assert "pr-flow -C <worktree> watch" in hook_with_a_hanging_git_remote.push_hint(ev)
+
+
+def test_guard_still_blocks_when_origin_head_is_unset(repo):
+    root, _ = repo
+    git("remote", "set-head", "origin", "--delete", cwd=root)
+    assert guard(root, "git commit -m x")[0] == 2
 
 
 def test_guard_ignores_other_tools_and_bad_stdin(repo):

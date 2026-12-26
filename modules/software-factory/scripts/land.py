@@ -13,7 +13,7 @@ import re
 import subprocess
 import tempfile
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import quote
@@ -531,7 +531,11 @@ def land(number):
             if {*ends, *(lower["url"] for lower in its)}.issuperset(one["after"]):
                 repos[repo_of(one["url"])] = [*its, one]
         with ThreadPoolExecutor(len(repos)) as pool:
-            for through in [*pool.map(lambda name: Repo(name, repos[name], ends, number, mine).run(), repos)]:
+            runs = [pool.submit(lambda name: Repo(name, repos[name], ends, number, mine).run(), name) for name in repos]
+            # Woken each second for `stop`: Python calls it in this thread only, and another one may get the signal.
+            while wait(runs, timeout=1).not_done:
+                pass
+            for through in [run.result() for run in runs]:
                 ends |= through
         left = [one for one in left if one["url"] not in ends]
     if said := pauses.everything():

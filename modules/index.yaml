@@ -4,7 +4,7 @@
 # `tags` are for client-side exclusion. Regenerate: bin/render-index.py --write
 modules:
 - name: agent-transcripts
-  version: 0.30.1
+  version: 0.30.2
   kinds:
   - skills
   - dsh-plugin
@@ -608,7 +608,7 @@ modules:
     command: true
     summary: Tunes up an installed plugin or skill, again and again.
 - name: pr-flow
-  version: 0.8.4
+  version: 0.8.5
   kinds:
   - skills
   - dsh-plugin
@@ -719,7 +719,7 @@ modules:
     summary: Review changed code for reuse, simplification, efficiency and altitude (code at the wrong
       layer) cleanups, then apply the fixes.
 - name: sleep-guard
-  version: 0.2.1
+  version: 0.2.2
   kinds:
   - dsh-plugin
   - hooks
@@ -730,7 +730,7 @@ modules:
     command, or a polling loop without a limit) and name the better way to wait.
   skills: []
 - name: software-factory
-  version: 0.6.1
+  version: 0.6.2
   kinds:
   - skills
   - dsh-plugin
@@ -791,7 +791,7 @@ modules:
     summary: Write prose about 80% of the way to ASD-STE100 (Simplified Technical English), the controlled
       language from aerospace maintenance documentation.
 - name: switchboard
-  version: 0.18.1
+  version: 0.18.2
   kinds:
   - skills
   - dsh-plugin

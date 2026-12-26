@@ -8,7 +8,8 @@ A decision model reads a short text and answers typed questions with probabiliti
 cheap, fast, and only good at questions the text answers outright. This script renders short
 states from the index (one per human turn, one per session), sends each battery as one fixed
 unit, and stores the raw answers in `findings.db` beside the sweep's and the review's. Nothing
-else in the module depends on it: with `$DECISION_URL` unset it says so and exits 0.
+else in the module depends on it: with `$DECISION_URL` unset it says so and exits 0. The states
+are excerpts of private sessions, so `run` sends them only with `--yes`.
 
 Batteries are fixed on purpose: on a text-only request the model sees every question in the
 batch, so an answer depends on its neighbours. A battery's hash is stored with every answer and
@@ -24,6 +25,7 @@ import os
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -276,6 +278,14 @@ def cmd_run(args) -> int:
     print(f"{args.battery} battery {bhash}: {len(pending)} states to ask")
     if not pending:
         return 0
+    if not args.yes:
+        parts = urllib.parse.urlsplit(url)
+        # Never the credentials: an "@" after the host means that a / ? or # in them cut it short.
+        cut = "@" in parts.path + parts.query + parts.fragment
+        host = "" if cut else parts.netloc.rpartition("@")[2]
+        print(f"Nothing was sent. This run would send {len(pending)} excerpts of your sessions to"
+              f" {host or 'the gateway in DECISION_URL'}. Repeat the command with --yes to send them.")
+        return 1
 
     run_id = review.load_findings().start_run(fconn, SKILL, MODEL, None, {"battery": args.battery, "url": url})
     started = time.monotonic()
@@ -363,6 +373,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--limit", type=int, help="at most this many sessions, newest first")
     r.add_argument("--reviewed", action="store_true",
                    help="only sessions the review skill has labelled: the set `calibrate` scores")
+    r.add_argument("--yes", action="store_true",
+                   help="send the excerpts; without it the run only says how many and to which host")
     u = sub.add_parser("rollup", help="how each question's answers split")
     u.add_argument("--battery", choices=BATTERIES, required=True)
     c = sub.add_parser("calibrate", help="precision and recall against the review's labels")

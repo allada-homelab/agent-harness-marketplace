@@ -29,6 +29,21 @@ def shared_writes(command): return ["demo-db"] if "psql demo -c 'UPDATE" in comm
 """
 
 
+# Inside a git command (a hook, `rebase --exec`) GIT_DIR and the like name the real repo, and every git that a test
+# starts would write there, whatever its -C says.
+NO_GIT_VARS = mock.patch.dict(os.environ)
+
+
+def setUpModule():
+    NO_GIT_VARS.start()
+    for name in [n for n in os.environ if n.startswith("GIT_")]:
+        del os.environ[name]
+
+
+def tearDownModule():
+    NO_GIT_VARS.stop()
+
+
 def dead_pid() -> int:
     proc = subprocess.Popen(["true"])
     proc.wait()
@@ -1628,6 +1643,16 @@ class InProcess(unittest.TestCase):
             self.assertEqual(root(main), main)
         self.assertEqual(root("/gone/repo/.claude/worktrees/x"), "/gone/repo")
         self.assertIsNone(root(None))
+
+    def test_a_run_inside_a_git_command_leaves_its_repo_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["git", "init", "-q", tmp], check=True)
+            config = Path(tmp, ".git", "config")
+            before = config.read_text()
+            subprocess.run([sys.executable, __file__, "InProcess.test_repo_root_of_checkouts_worktrees_and_removed_worktrees"],
+                           env={**os.environ, "GIT_DIR": f"{tmp}/.git", "GIT_WORK_TREE": tmp}, capture_output=True, check=True)
+            self.assertEqual(config.read_text(), before)
+            self.assertFalse(list(Path(tmp, ".git", "refs", "heads").iterdir()), "no commit landed in it")
 
     def test_reality_lines_respects_path_boundary(self):
         self.db.execute("UPDATE sessions SET name = 'sess-alpha', cwd = '/w2' WHERE id = 'sid-A'")

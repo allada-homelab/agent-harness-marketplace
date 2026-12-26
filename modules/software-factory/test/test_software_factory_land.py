@@ -823,6 +823,19 @@ def test_stopped_with_nobody_there_to_read_it_nothing_more_happens(github):
     assert p.wait(5) == 128 + signal.SIGINT
 
 
+def test_stopped_also_when_the_signal_reaches_the_thread_of_a_repo(github):
+    """Any thread of a program may get its signal, and Python acts on it only in the first one."""
+    github.repo()
+    github.pr(7, {"c.py": "c\n"})
+    signalled = ("import signal, sys, threading, time; sys.path.insert(0, sys.argv.pop(1)); import land; "
+                 "land.Repo.run = lambda _: (time.sleep(0.5), signal.pthread_kill(threading.get_ident(), signal.SIGINT), "
+                 "time.sleep(20)); "   # the first one waits by then
+                 "sys.argv[0] = 'software-factory'; import cli; cli.main()")
+    p = subprocess.run([sys.executable, "-c", signalled, str(MODULE / "scripts"), "land", str(github.agree(7))],
+                       capture_output=True, text=True, timeout=10)
+    assert p.returncode == 128 + signal.SIGINT and p.stdout.startswith("stopped. "), p.stderr
+
+
 # Everything is paused
 
 STAYS = "What has landed stays, and after that the same command goes on from here"
