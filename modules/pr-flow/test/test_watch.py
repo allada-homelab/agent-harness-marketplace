@@ -1452,8 +1452,10 @@ def test_await_approval_never_merges_unapproved(repo, view, replay):
 
 def test_a_failure_that_was_rerun_to_green_is_not_reported_when_nobody_approves(repo, tmp_path):
     # It must read the PR twice before the timeout, also on a slow computer: so a wait counts in full, but takes no time.
-    (tmp_path / "sitecustomize.py").write_text("import time\nreal, waited = time.time, []\n"
-                                               "time.time, time.sleep = lambda: real() + sum(waited), waited.append\n")
+    # One below a second is real: subprocess has those, in a loop, while a command that closed its output has yet to end.
+    (tmp_path / "sitecustomize.py").write_text("import time\nreal, sleep, waited = time.time, time.sleep, []\n"
+                                               "time.time = lambda: real() + sum(waited)\n"
+                                               "time.sleep = lambda s: waited.append(s) if s >= 1 else sleep(s)\n")
     _, wt = opened(repo)
     running = dict(check("", "IN_PROGRESS"), name="other")
     r = run("watch", "--merge", "--await-approval", "--timeout", "200", cwd=wt, env={"PR_FLOW_SLEEP": "1", "PYTHONPATH": str(tmp_path)}, replay={
