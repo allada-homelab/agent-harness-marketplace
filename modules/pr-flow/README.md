@@ -52,7 +52,8 @@ so parallel starts in one repo queue instead of failing on git's no-retry locks
   `teardown` and `gc` look for the folder in the clone and around the folder they run in, recognize it by its `.git`
   file, name both paths and leave it alone: run the command on the side that made it. When that side is gone for good (a
   removed container), or the clone was moved, the message has the `git worktree repair` to run first. Where a folder may
-  not be read, they say that they cannot tell and leave the worktree alone too.
+  not be read, they say that they cannot tell and leave the worktree alone too. A command run in such a folder names both
+  paths as well, and `watch` and `open` on main list a command only for the worktrees they can reach, then name the others.
 - **In a container that has one worktree and the clone's `.git`, but nothing else of the clone**, this holds only when the
   command runs inside that worktree, and the container has it at another path than the host. Otherwise `gc` and `teardown`
   there still take worktrees in use for deleted, and drop git's record and the branch (the files stay): run both on the host.
