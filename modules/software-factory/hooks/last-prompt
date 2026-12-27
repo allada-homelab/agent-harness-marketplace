@@ -10,17 +10,35 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import store  # noqa: E402
 
 # Claude Code runs this also for turns that it starts itself, and no field of the input says who wrote the prompt. So
-# those are known by how they begin. `Your claude.ai usage ` is how it goes on by itself after a usage limit; the last
-# three are workers.LEAD, written by the main session, and reads.GO_ON, alone and as Claude Code puts it.
+# those are known by how they begin. `Your claude.ai usage ` is how it goes on by itself after a usage limit, and
+# `Continue from where you left off.` with a turn that was interrupted; the last three are workers.LEAD, written by the
+# main session, and reads.GO_ON, alone and as Claude Code puts it.
 NOT_TYPED = ("<task-notification>", "Another Claude session sent a message", "<agent-message", "<cross-session-message",
-             "[Cross-session idle notice]", "Your claude.ai usage ", "Factory worker ",
-             "Your last turn broke off", "The software-factory plugin sent a message")
-# A script's `claude -p`, as in nudge.py. A background session has the second one, and the user can type there.
-SCRIPTED = os.environ.get("CLAUDE_CODE_SESSION_ATTENDED") == "0" and "CLAUDE_JOB_DIR" not in os.environ
+             "[Cross-session idle notice]", "Your claude.ai usage ", "Continue from where you left off.",
+             "Factory worker ", "Your last turn broke off", "The software-factory plugin sent a message")
+
+
+def scripted():
+    """Whether a script wrote the prompt: a `claude -p`, as in nudge.py. Where that can't be told, the user did."""
+    if os.environ.get("CLAUDE_CODE_SESSION_ATTENDED") != "0":
+        return False
+    # "0" stands also in two kinds of session that the user types into: a background one has CLAUDE_JOB_DIR, and one
+    # that `claude remote-control` serves to the Claude app has some CLAUDE_CODE_BRIDGE_…. The docs name only one of
+    # those, CLAUDE_CODE_BRIDGE_SESSION_ID, and just that one is missing there.
+    if not any(name == "CLAUDE_JOB_DIR" or name.startswith("CLAUDE_CODE_BRIDGE_") for name in os.environ):
+        return True
+    # A script inherits all of these from the session that runs it. But then a command of that session started its
+    # Claude Code, and each command gets CLAUDE_CODE_CHILD_SESSION. Only Linux shows what a program was started with.
+    try:
+        born = Path("/proc", os.environ["CLAUDE_PID"], "environ").read_bytes()
+    except (KeyError, OSError):
+        return False
+    return b"CLAUDE_CODE_CHILD_SESSION=1" in born.split(b"\0")
+
 
 try:
     prompt = json.load(sys.stdin).get("prompt") or ""
 except ValueError:
     prompt = ""   # counts as typed: to go quiet on a user who is here costs more than a missed quiet hour
-if not SCRIPTED and not prompt.startswith(NOT_TYPED) and store.folder().is_dir():
+if not prompt.startswith(NOT_TYPED) and not scripted() and store.folder().is_dir():
     store.LAST_PROMPT().touch()
