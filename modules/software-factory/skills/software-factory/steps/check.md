@@ -59,7 +59,8 @@ way, never through a question dialog.
 2. The PR's link, and the worktree's folder.
 3. Each command you ran, with its exit code.
 4. Each numbered line above: done, or skipped and why.
-5. The question, if there is one.
+5. The question, if there is one: about the work, never whether to merge, deploy or take it out of draft. When the user
+   typed a yes to one of those here, their words and the commit they were shown.
 6. What was not done, and where a text you followed said something else than another one.
 7. Gaps: each thing that goes wrong for a user in code outside this change, or `none`. For each: what somebody does and
    `file:line`; what goes wrong; `seen failing`, `path read` or `not confirmed`, and what would prove it; how big the
