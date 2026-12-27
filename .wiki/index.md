@@ -59,6 +59,7 @@ okf_version: "0.3"
 # Decision
 
 * [Dual-review posts only worth-raising findings](./dual-review-posts-only-worth-raising.md) - dual-agent-pr-review posts only blocking, non-blocking and unresolved findings as a pending draft; nits and not-worth-raising ones stay in final.md, since low tiers were noise.
+* [pr-flow keeps absolute git worktree paths](./pr-flow-absolute-worktree-paths.md) - Setting worktree.useRelativePaths or --relative-paths enables extensions.relativeWorktrees, which the dev container's git 2.39.5 cannot read; pr-flow keeps absolute worktree paths.
 * [Repo-sweep ledger lives outside the checkout; sync clears the unit queue](./repo-sweep-ledger-outside-checkout.md) - repo-sweep ledger is a sqlite file under $XDG_STATE_HOME, not the repo, so parallel fix PRs never conflict; never run sync between a fixer finishing and repo-sweep pr, it drops the unit.
 * [rules-sweep --delta slices changelogs by release, not git diff](./rules-sweep-delta-slices-changelogs.md) - rules-sweep --delta reads a changelog source by release section, not git diff, because upstreams rotate old releases out; a diff shows thousands of false removals.
 * [rules.py lints skip Never-only When NOT and prose-only version floors](./lint-gaps-never-and-prose-versions.md) - rules.py lint does not flag a Never-only When NOT section or a prose version without x-bp-requires; CONVENTIONS allows the first and skips passing mentions of the second, so no lint is added.
