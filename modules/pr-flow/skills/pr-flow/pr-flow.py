@@ -103,7 +103,7 @@ def repo_ctx(cwd):
         out = git("rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "--abbrev-ref", "HEAD",
                   cwd=cwd).splitlines()
     except Fail as e:
-        raise Fail(f"{e}\n{cwd} is not in a git checkout; run pr-flow from the repo, or pass "
+        raise Fail(wrong_side(cwd) or f"{e}\n{cwd} is not in a git checkout; run pr-flow from the repo, or pass "
                    "-C <repo or worktree path> (e.g. pr-flow -C <worktree> watch)")
     git_dir, common, branch = Path(out[0]), Path(out[1]), out[2]
     return Ctx(main_root=common.parent, common_dir=common, is_main=(git_dir == common), branch=branch)
@@ -150,9 +150,12 @@ def has_branch(root, branch):
 
 
 def worktree_commands(root, verb):
-    """`pr-flow -C <worktree> <verb>` for each worktree, so a refusal on main names the exact command."""
-    cmds = [f"pr-flow -C {p} {verb}" for p, b in worktrees(root) if b and p.resolve() != root.resolve()]
-    return "\n".join(cmds) or "(no worktree yet: pr-flow start <slug>)"
+    """`pr-flow -C <worktree> <verb>` for each worktree with a folder here, so a refusal on main names the exact command."""
+    trees = [(p, b) for p, b in worktrees(root) if b and p.resolve() != root.resolve()]
+    lines = [f"pr-flow -C {p} {verb}" for p, _ in trees if os.path.isdir(p)]
+    if away := [b for p, b in trees if other_side(root, b, p)]:
+        lines.append(f"(out of reach here, on the other side of a dev container or not readable: {', '.join(away)})")
+    return "\n".join(lines) or "(no worktree yet: pr-flow start <slug>)"
 
 
 def teardown_command(ctx, branch):
@@ -170,6 +173,14 @@ def worktree_for_branch(root, branch):
 RUN_IN = Path()   # the folder this run is about, -C included; `main` sets it, since the commands change theirs
 
 
+def git_file(records, here):
+    """(the record that `here`/.git names, a path of the side that made the worktree; the .git that the clone's record of that
+    name lists)."""
+    named = here / (here / ".git").read_text().strip().removeprefix("gitdir: ")   # <the clone there>/.git/worktrees/<id>
+    record = records / named.name
+    return named, record / (record / "gitdir").read_text().strip()
+
+
 def other_side(root, branch, wt):
     """What to say when `wt`, where git lists the worktree of `branch`, is not here, but its folder is, or may be; else None.
     A dev container and its host have the clone at different paths, and git keeps the path of the side that made the worktree:
@@ -180,18 +191,16 @@ def other_side(root, branch, wt):
     mine = RUN_IN, *RUN_IN.parents   # a container can have one worktree and the clone's .git, and nothing else of the clone
     for here in (wt, *(root.joinpath(*wt.parts[i:]) for i in range(1, len(wt.parts))), *mine):
         try:
-            # `gitdir: <the clone there>/.git/worktrees/<id>`. That record must name `wt`: the folder may be another worktree's by now.
-            record = records / (here / ".git").read_text().strip().rpartition("/")[2]
-            listed = record / (record / "gitdir").read_text().strip()
+            named, listed = git_file(records, here)
         except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
             continue
         except OSError as e:
             unknown = e
             continue
-        if listed == wt / ".git":
+        if listed == wt / ".git":   # else the folder is another worktree's by now
             said = (f"{branch} is checked out in {here}, but git lists that worktree as {wt}, its path on the other side of a dev "
                     "container (inside it, or on its host). Run this command there")
-            if here in mine:   # git works in it, so both sides use this .git: after a repair here, it would look deleted there
+            if here in mine and os.path.exists(named):   # both sides use this .git: after a repair here, it would look deleted there
                 return f"{said}, where git's record is right. If the folder was only moved by hand, move it back first"
             return (f"{said}. If that side is gone for good, or this clone was moved: look at what the folder holds, then "
                     f"git -C {root} worktree repair {here}, and run this again here")
@@ -199,6 +208,15 @@ def other_side(root, branch, wt):
             unknown = f"this side has {here}, but not the clone's own folders"
     return unknown and (f"cannot tell whether the worktree of {branch}, {wt}, was deleted, so it is left alone ({unknown}). "
                         f"Look on the side that made it; only if it was deleted: git -C {root} worktree remove {wt}")
+
+
+def wrong_side(cwd):
+    """What `other_side` says of the worktree that `cwd` is in, when git works in the clone around it but not in it; else None."""
+    with contextlib.suppress(Fail, OSError, StopIteration):
+        here = next(d for d in (cwd, *cwd.parents) if (d / ".git").is_file())
+        ctx = repo_ctx(here.parent)
+        wt = git_file(ctx.common_dir / "worktrees", here)[1].parent
+        return other_side(ctx.main_root, next(b for p, b in worktrees(ctx.main_root) if p == wt) or "a detached HEAD", wt)
 
 
 def ensure_excludes(root):
