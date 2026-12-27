@@ -1417,10 +1417,13 @@ def test_await_approval_never_merges_unapproved(repo, view, replay):
     assert r.returncode == 16 and not any(c[:2] == ["pr", "merge"] for c in gh_calls(wt)), r.stdout + r.stderr
 
 
-def test_a_failure_that_was_rerun_to_green_is_not_reported_when_nobody_approves(repo):
+def test_a_failure_that_was_rerun_to_green_is_not_reported_when_nobody_approves(repo, tmp_path):
+    # It must read the PR twice before the timeout, also on a slow computer: so a wait counts in full, but takes no time.
+    (tmp_path / "sitecustomize.py").write_text("import time\nreal, waited = time.time, []\n"
+                                               "time.time, time.sleep = lambda: real() + sum(waited), waited.append\n")
     _, wt = opened(repo)
     running = dict(check("", "IN_PROGRESS"), name="other")
-    r = run("watch", "--merge", "--await-approval", "--timeout", "1", cwd=wt, env={"PR_FLOW_SLEEP": "0.005"}, replay={
+    r = run("watch", "--merge", "--await-approval", "--timeout", "200", cwd=wt, env={"PR_FLOW_SLEEP": "1", "PYTHONPATH": str(tmp_path)}, replay={
         "pr_view": [pr(checks=[check("FAILURE"), running]), pr(checks=[check("SUCCESS")])]})
     assert r.returncode == 16, r.stdout + r.stderr
 
