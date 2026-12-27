@@ -635,6 +635,6 @@ def test_start_says_where_a_worktree_of_the_other_side_of_a_dev_container_is(rep
     info = {"headRefName": "feat/widget", "baseRefName": "main", "state": "OPEN", "isCrossRepository": False}
     r = run("start", *args, cwd=here, replay={"pr_info": info})
     assert r.returncode == 2 and f"in {here / wt.relative_to(root)}, but git lists that worktree as {wt}" in r.stderr, r.stderr
-    assert "dev container" in r.stderr and "gone" not in r.stderr and "teardown" not in r.stderr
+    assert "dev container" in r.stderr and "folder is gone" not in r.stderr and "teardown" not in r.stderr
     here.rename(root)
     assert run("start", "widget", cwd=root).returncode == 0

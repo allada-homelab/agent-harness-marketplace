@@ -48,9 +48,12 @@ so parallel starts in one repo queue instead of failing on git's no-retry locks
   `--pr` only when it is also behind the PR's head. It also refuses a `--base` other than the
   recorded one, and `--carry`.
 - **A worktree made on the other side of a dev container** (inside it, or on its host): git keeps the path that the
-  clone has there, so here it lists the worktree as prunable although the folder is in the clone. `start`, `sync`,
-  `teardown` and `gc` recognize it by the folder's `.git` file, name both paths and leave it alone: run the command on
-  the side that made it. A clone that was moved looks the same; for that the message has the `git worktree repair` to run.
+  clone has there, so here it lists the worktree as prunable although the folder is in use. `start`, `sync`,
+  `teardown` and `gc` look for the folder in the clone and around the folder they run in, recognize it by its `.git`
+  file, name both paths and leave it alone: run the command on the side that made it. When that side is gone for good (a
+  removed container), or the clone was moved, the message has the `git worktree repair` to run first. Where they cannot
+  tell, because a folder may not be read or a container has one worktree and nothing else of the clone, they say so and
+  leave the worktree alone too.
 - Refuses when tracked files on main have uncommitted edits — pass `--carry` to move all uncommitted
   changes into the new worktree, `--carry <path>...` for specific paths, or `--leave-dirty`
   to branch anyway and leave them untouched on main. If creating or seeding the worktree
@@ -285,8 +288,8 @@ reports `teardown ok`. `teardown` run from a shell inside the worktree it would 
   repository inside the worktree (a submodule, a clone) has work that is on no remote. It deletes origin's branch, which closes an open PR, only when a PR of the user's has it. `gc` never
   discards.
 - A worktree of the other side of a dev container (see Start) stays, with its branch, also with `--discard` and after
-  `watch --merge`: its uncommitted work cannot be seen from here. A worktree outside the clone whose folder is not here
-  is taken for deleted.
+  `watch --merge`: its uncommitted work cannot be seen from here. Nothing looks for a worktree outside the clone, even
+  where its folder is here at another path: it is taken for deleted, unless the command runs in it.
 - `gc --dry-run` reports which worktrees would be swept without removing anything or invoking
   `devc`.
 - When `devc` is on `PATH`, teardown runs `devc down <worktree>` (best-effort, with a

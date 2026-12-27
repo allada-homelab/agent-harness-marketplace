@@ -280,6 +280,63 @@ def test_nothing_removes_a_worktree_of_the_other_side_of_a_dev_container(repo, a
     assert run("teardown", "w", cwd=root).returncode == 0 and not wt.exists()
 
 
+@pytest.mark.parametrize("args, rc", [(["teardown"], 2), (["teardown", "w", "--discard"], 2), (["gc"], 0), (["watch", "7"], 0),
+                                      (["start", "w"], 2)])
+def test_a_container_with_one_worktree_removes_neither_it_nor_the_others(repo, tmp_path, args, rc):
+    # It has the clone's .git at the host's path, so git works in the one worktree, which is somewhere else there.
+    root, wt = merged_branch(repo)
+    assert run("start", "v", cwd=root).returncode == 0
+    (wt / "unsaved.txt").write_text("x\n")
+    head = git("rev-parse", "HEAD", cwd=wt)
+    mounted = wt.rename(tmp_path / "mounted")
+    hidden = wt.with_name("feat-v").rename(tmp_path / "hidden")
+    (mounted / "sub").mkdir()
+    r = run(*args, cwd=mounted / "sub", replay={"merged_branches": ["feat/w", "feat/v"],
+                                                "pr_view": [{**pr(state="MERGED", head=head), "headRefName": "feat/w"}]})
+    assert r.returncode == rc and f"feat/w is checked out in {mounted}, but" in r.stderr, r.stderr + r.stdout
+    assert ("cannot tell whether the worktree of feat/v" in r.stderr) == (args == ["gc"])
+    mounted.rename(wt), hidden.rename(wt.with_name("feat-v"))
+    assert git("status", "--porcelain", cwd=wt) == "?? unsaved.txt" and git("status", "--porcelain", cwd=wt.with_name("feat-v")) == ""
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may read everything")
+def test_teardown_leaves_a_worktree_alone_that_it_may_not_read(repo):
+    root, wt = merged_branch(repo)
+    here = from_the_other_side(root)
+    folder = here / wt.relative_to(root)
+    folder.chmod(0)
+    r = run("teardown", "w", cwd=here)
+    folder.chmod(0o755)
+    assert r.returncode == 2 and "cannot tell" in r.stderr and "Permission denied" in r.stderr, r.stderr
+    assert git("branch", "--list", "feat/w", cwd=here) and str(wt) in git("worktree", "list", cwd=here)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may read everything")
+@pytest.mark.parametrize("args, rc, says", [(["start", "w"], 2, "dev container"), (["teardown", "w"], 2, "dev container"),
+                                            (["gc", "--dry-run"], 0, "dev container"), (["-C", "{wt}", "teardown"], 2, "Permission denied")])
+def test_a_path_of_the_other_side_that_may_not_be_read_here(repo, args, rc, says):
+    root, wt = merged_branch(repo)
+    here = from_the_other_side(root)
+    root.mkdir(mode=0)   # as /root is to the user of a container
+    r = run(*(a.format(wt=wt) for a in args), cwd=here, replay={"merged_branches": ["feat/w"]})
+    root.rmdir()
+    assert r.returncode == rc and says in r.stderr and "Traceback" not in r.stderr, r.stderr
+
+
+def test_the_way_out_when_the_side_that_made_the_worktree_is_gone_for_good(repo):
+    root, wt = merged_branch(repo)
+    (wt / "unsaved.txt").write_text("x\n")
+    here = from_the_other_side(root)
+    folder = here / wt.relative_to(root)
+    said = run("teardown", "w", cwd=here).stderr
+    way_out = said.split("is gone for good, or this clone was moved: look at what the folder holds, then git ")[1].split(", and run this again")[0]
+    git(*way_out.split(), cwd=here)
+    r = run("teardown", "w", cwd=here)
+    assert r.returncode == 2 and "dirty" in r.stderr and "unsaved.txt" in r.stderr, r.stderr
+    (folder / "unsaved.txt").unlink()
+    assert run("teardown", "w", cwd=here).returncode == 0 and not folder.exists()
+
+
 def test_teardown_goes_on_when_the_folder_belongs_to_another_worktree_now(repo):
     # Deleted by hand on the other side, and its path used again on this one.
     root, wt = merged_branch(repo)

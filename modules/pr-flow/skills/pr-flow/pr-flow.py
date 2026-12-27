@@ -167,24 +167,35 @@ def worktree_for_branch(root, branch):
     return None
 
 
+RUN_IN = Path()   # the folder this run is about, -C included; `main` sets it, since the commands change theirs
+
+
 def other_side(root, branch, wt):
-    """What to say when `wt`, where git lists the worktree of `branch`, is not here but its folder is in this clone; else None.
+    """What to say when `wt`, where git lists the worktree of `branch`, is not here, but its folder is, or may be; else None.
     A dev container and its host have the clone at different paths, and git keeps the path of the side that made the worktree:
     on the other side a worktree in use looks deleted."""
-    if wt.is_dir():
+    if os.path.isdir(wt):
         return None
-    for i in range(1, len(wt.parts)):
-        here = root.joinpath(*wt.parts[i:])
+    records, unknown = repo_ctx(root).common_dir / "worktrees", None
+    mine = RUN_IN, *RUN_IN.parents   # a container can have one worktree and the clone's .git, and nothing else of the clone
+    for here in (wt, *(root.joinpath(*wt.parts[i:]) for i in range(1, len(wt.parts))), *mine):
         try:
             # `gitdir: <the clone there>/.git/worktrees/<id>`. That record must name `wt`: the folder may be another worktree's by now.
-            record = root / ".git" / "worktrees" / (here / ".git").read_text().strip().rpartition("/")[2]
-            if (record / "gitdir").read_text().strip() == f"{wt}/.git":
-                return (f"{branch} is checked out in {here}, but git lists that worktree as {wt}: it was made on the other side of a "
-                        "dev container (inside it, or on its host), and git works in it only there. Run this command there; or, "
-                        f"if no container is involved and this clone was moved: git -C {root} worktree repair {here}")
-        except OSError:
+            record = records / (here / ".git").read_text().strip().rpartition("/")[2]
+            listed = record / (record / "gitdir").read_text().strip()
+        except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
             continue
-    return None
+        except OSError as e:
+            unknown = e
+            continue
+        if listed == wt / ".git":
+            return (f"{branch} is checked out in {here}, but git lists that worktree as {wt}, its path on the other side of a dev "
+                    "container (inside it, or on its host). Run this command there. If that side is gone for good, or this clone was "
+                    f"moved: look at what the folder holds, then git -C {root} worktree repair {here}, and run this again here")
+        if here in mine and not os.path.exists(listed):
+            unknown = f"this side has {here}, but not the clone's own folders"
+    return unknown and (f"cannot tell whether the worktree of {branch}, {wt}, was deleted, so it is left alone ({unknown}). "
+                        f"Look on the side that made it; only if it was deleted: git -C {root} worktree remove {wt}")
 
 
 def ensure_excludes(root):
@@ -352,7 +363,7 @@ def branch_name(slug):
 def refresh_existing(root, wt, branch, a):
     """Make the worktree `branch` already has what a new one would be: at the PR's head, or a branch off the
     base with nothing on it yet. Refuses when that would lose or hide work it holds."""
-    if not wt.is_dir():
+    if not os.path.isdir(wt):   # `is_dir` raises where the user may not look
         raise Fail(other_side(root, branch, wt) or
                    f"{branch} is registered to a worktree whose folder is gone ({wt}): pr-flow teardown {branch}, then start again")
     if a.carry is not None:
@@ -1754,7 +1765,7 @@ def busy_checkout(root, branch):
                 where = root if d == common else (d / (d / "gitdir").read_text().strip()).resolve().parent
                 return where, f"{where} is in the middle of a rebase of {branch}: finish it, or git rebase --abort"
     where = next((path for path, b in worktrees(root) if b == branch), None)
-    if where is not None and not where.is_dir():
+    if where is not None and not os.path.isdir(where):
         return where, other_side(root, branch, where) or (
             f"{branch} is checked out in {where}, a folder that is gone from here; if it was deleted: git -C {root} worktree remove {where}")
     return where, None
@@ -1893,7 +1904,7 @@ def cmd_sync(a):
                    f"to a rebase and force-push of {', '.join(x.url for x in rewritten)}: pr-flow -C {root} sync {branch} --rebase")
     push = [x for x in moved if x.origin and x.new != x.origin]
     push_from = worktree_for_branch(root, branch) or root   # a pre-push hook runs there
-    if push and not push_from.is_dir():
+    if push and not os.path.isdir(push_from):
         raise Fail(f"{busy_checkout(root, branch)[1]}; nothing was changed")
     checkouts = {}
     for x in moved:
@@ -1949,7 +1960,7 @@ def cmd_sync(a):
                     else f"push {x.branch} first: it has commits origin lacks; then git branch -D it here and {make}")
         where = ""
         if by_hand:
-            where = busy if wt and not wt.is_dir() else f"In {wt or f'a worktree ({make})'}: {by_hand}"
+            where = busy if wt and not os.path.isdir(wt) else f"In {wt or f'a worktree ({make})'}: {by_hand}"
         if why and by_hand:
             print(f"only a rebase and a force-push bring it up to date ({why}): do that once the user says go")
         left = [y.url for y in layers[layers.index(x) + 1:]]
@@ -3314,8 +3325,8 @@ def main(argv=None):
                 os.chdir(a.chdir)
             except OSError as e:
                 gone = Path(os.path.abspath(a.chdir))
-                if (a.fn is not cmd_teardown or gone.parent.parts[-2:] != (".claude", "worktrees") or gone.exists()
-                        or not gone.parents[2].is_dir()):
+                if (a.fn is not cmd_teardown or gone.parent.parts[-2:] != (".claude", "worktrees")
+                        or os.path.exists(gone) or not os.access(gone.parents[2], os.X_OK)):
                     raise Fail(f"-C {a.chdir}: {e.strerror}")
                 # `watch --merge` removed it already: finish from the main checkout, if a branch is left.
                 os.chdir(gone.parents[2])
@@ -3324,6 +3335,8 @@ def main(argv=None):
                 if not a.branch:
                     warn(f"{gone} and its branch are already gone")
                     return done("teardown", "ok", gone)
+        global RUN_IN
+        RUN_IN = Path.cwd()
         return a.fn(a)
     except Fail as e:
         warn(str(e))

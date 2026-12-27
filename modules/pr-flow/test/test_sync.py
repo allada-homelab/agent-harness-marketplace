@@ -519,7 +519,7 @@ def test_sync_checks_every_worktree_before_it_pushes(repo, case):
     assert (tip(origin, "feat/a"), tip(origin, "feat/b")) == old and git("rev-parse", "HEAD", cwd=a) == old[0]
 
 
-@pytest.mark.parametrize("case, rc", [("behind", 2), ("not pushed", 2), ("conflict", 11)])
+@pytest.mark.parametrize("case, rc", [("behind", 2), ("not pushed", 2), ("conflict", 11), ("no access", 2)])
 def test_sync_leaves_a_worktree_of_the_other_side_of_a_dev_container(repo, case, rc):
     root, origin = repo
     wt = layer(root, "w", news="mine\n")
@@ -529,9 +529,13 @@ def test_sync_leaves_a_worktree_of_the_other_side_of_a_dev_container(repo, case,
         on_main(root, "news" if case == "conflict" else "other", "news\n")
     old = tip(origin, "feat/w"), git("rev-parse", "HEAD", cwd=wt)
     here = from_the_other_side(root)
+    if case == "no access":
+        root.mkdir(mode=0)
     r = sync(here, "w", open_prs=[row(1, "feat/w")])
+    if case == "no access":
+        root.rmdir()
     said = r.stderr + r.stdout
-    assert r.returncode == rc and "dev container" in said and "gone" not in said and "removed" not in said, said
+    assert r.returncode == rc and "dev container" in said and "gone from here" not in said and "removed" not in said, said
     assert (tip(origin, "feat/w"), git("rev-parse", "feat/w", cwd=here)) == old
 
 
