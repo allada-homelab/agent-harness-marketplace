@@ -11,18 +11,29 @@ import time
 
 import my_prs
 import rows
+import session
 import sets
 import settings
 
 
 def attended(event):
     """Whether somebody just opened this session to work in it. A resumed one starts with another `source`."""
-    return (event["source"] == "startup"
-            and "CLAUDE_JOB_DIR" not in os.environ   # only a background session has it
-            # "0" in `claude -p`. The docs don't name this variable: without it nothing is said.
-            and os.environ.get("CLAUDE_CODE_SESSION_ATTENDED") == "1"
-            # Another agent that was started from a Claude Code session inherits its variables, not its id.
-            and os.environ.get("CLAUDE_CODE_SESSION_ID") == event["session_id"])
+    # Another agent that was started from a Claude Code session inherits its variables, not its id.
+    if event["source"] != "startup" or os.environ.get("CLAUDE_CODE_SESSION_ID") != event["session_id"]:
+        return False
+    kind = session.kind()   # where it can't be told, nothing is said
+    return kind == "terminal" or kind == "app" and begun(event["transcript_path"])
+
+
+def begun(transcript):
+    """Whether an app session has its first prompt. The user begins one with a prompt, and seconds later its transcript
+    is there. But `claude remote-control` also opens an empty one when it starts, maybe with nobody at the computer:
+    that one must not use up the day's line."""
+    for _ in range(30):
+        if os.path.exists(transcript):
+            return True
+        time.sleep(1)
+    return False
 
 
 def repo_of(folder):
@@ -42,7 +53,7 @@ def main():
     event, now = json.load(sys.stdin), time.time()
     state = settings.state()
     today = state / time.strftime("nudged-%Y-%m-%d", time.localtime(now))
-    if not attended(event) or today.exists():
+    if today.exists() or not attended(event):
         return
     mine = settings.load()
     if switched_off(repo_of(event["cwd"]), mine):

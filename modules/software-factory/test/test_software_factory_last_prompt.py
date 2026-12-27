@@ -13,32 +13,14 @@ NOTICE = '[Cross-session idle notice] "EX-12", which you asked to be notified ab
 
 
 @pytest.fixture
-def types(world, monkeypatch):
+def types(world):
     """types("hi"): whether the hook noted a prompt; it says nothing and never fails, or it would hold up the prompt."""
-    for name in [*os.environ]:   # the tests may run in a session of any kind
-        if name.startswith("CLAUDE_"):
-            monkeypatch.delenv(name)
-
     def run(said, env=None):
         done = subprocess.run([HOOK], input=said, text=True, capture_output=True, timeout=30,
                               env={**os.environ, **(env or {})})
         assert (done.returncode, done.stdout, done.stderr) == (0, "", "")
         return (world.state / "last-prompt").exists()
     return run
-
-
-@pytest.fixture
-def started():
-    """started(env): the id of a program that runs and was started with only these variables."""
-    running = []
-
-    def start(env):
-        running.append(subprocess.Popen(["sleep", "60"], env=env))
-        return str(running[-1].pid)
-    yield start
-    for one in running:
-        one.kill()
-        one.wait()
 
 
 def prompt(text):
@@ -90,7 +72,6 @@ def test_the_prompt_of_a_script_is_not_typed(types, world, env, typed):
     assert types(prompt("write the notes of the week"), env) is typed
 
 
-@pytest.mark.skipif(not Path("/proc/self/environ").exists(), reason="only Linux shows what a program was started with")
 @pytest.mark.parametrize("env", [JOB, APP], ids=["background", "app"])
 def test_a_script_that_such_a_session_runs_is_not_the_user(types, world, started, env):
     """Its `claude -p` has the variables of the session, whose own Claude Code no command of a session started."""

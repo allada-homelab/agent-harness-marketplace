@@ -38,10 +38,11 @@ def sessions():
                             "if that doesn't help, delete that file") from e
         link = one.get("bridgeSessionId")
         if link and runs:
+            # Not by its link id: a session in the Claude app doesn't tell its commands that one.
             # Besides `idle` and `busy` there are `waiting` (for the user, in the middle of its work) and `shell` (a
             # command still runs, such as one that watches a PR).
             found[link] = {"name": one.get("name") or link, "busy": one.get("status") != "idle",
-                           "here": link == os.environ.get("CLAUDE_CODE_BRIDGE_SESSION_ID")}
+                           "here": str(one["pid"]) == os.environ.get("CLAUDE_PID")}
     return found
 
 
