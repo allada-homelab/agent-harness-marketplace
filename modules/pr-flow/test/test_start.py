@@ -2,7 +2,7 @@ import os
 import subprocess
 
 import pytest
-from pr_flow_testlib import git, popen, run
+from pr_flow_testlib import from_the_other_side, git, popen, run
 
 
 def test_start_creates_branch_worktree_and_symlink(repo):
@@ -623,4 +623,18 @@ def test_start_names_the_way_out_when_a_worktrees_folder_is_gone(repo):
     r = run("start", "widget", cwd=root)
     assert r.returncode == 2 and "pr-flow teardown feat/widget" in r.stderr
     assert run("teardown", "feat/widget", cwd=root).returncode == 0
+    assert run("start", "widget", cwd=root).returncode == 0
+
+
+@pytest.mark.parametrize("args", [["widget"], ["--pr", "5"]])
+def test_start_says_where_a_worktree_of_the_other_side_of_a_dev_container_is(repo, args):
+    root, _ = repo
+    assert run("start", "widget", cwd=root).returncode == 0
+    wt = root / ".claude" / "worktrees" / "feat-widget"
+    here = from_the_other_side(root)
+    info = {"headRefName": "feat/widget", "baseRefName": "main", "state": "OPEN", "isCrossRepository": False}
+    r = run("start", *args, cwd=here, replay={"pr_info": info})
+    assert r.returncode == 2 and f"in {here / wt.relative_to(root)}, but git lists that worktree as {wt}" in r.stderr, r.stderr
+    assert "dev container" in r.stderr and "gone" not in r.stderr and "teardown" not in r.stderr
+    here.rename(root)
     assert run("start", "widget", cwd=root).returncode == 0

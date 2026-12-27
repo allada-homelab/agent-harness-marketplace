@@ -5,7 +5,7 @@ import time
 from pathlib import Path
 
 import pytest
-from pr_flow_testlib import gh_calls, git, run
+from pr_flow_testlib import from_the_other_side, gh_calls, git, run
 from test_sync import flaky_git
 from test_watch import pr, check, last
 
@@ -260,6 +260,45 @@ def test_teardown_leaves_worktrees_it_cannot_see_alone(repo, tmp_path):
     assert r.returncode == 0, r.stderr
     hidden.rename(other)
     assert git("rev-parse", "--abbrev-ref", "HEAD", cwd=other).strip() == "feat/other"
+
+
+@pytest.mark.parametrize("args, rc", [(["teardown", "w"], 2), (["teardown", "w", "--discard"], 2), (["gc"], 0),
+                                      (["gc", "--dry-run"], 0), (["watch", "7"], 0)])
+def test_nothing_removes_a_worktree_of_the_other_side_of_a_dev_container(repo, args, rc):
+    root, wt = merged_branch(repo)
+    (wt / "unsaved.txt").write_text("x\n")
+    head = git("rev-parse", "HEAD", cwd=wt)
+    here = from_the_other_side(root)
+    r = run(*args, cwd=here, replay={"merged_branches": ["feat/w"],
+                                     "pr_view": [{**pr(state="MERGED", head=head), "headRefName": "feat/w"}]})
+    assert r.returncode == rc and "dev container" in r.stderr, r.stderr + r.stdout
+    assert "swept: feat/w" not in r.stdout and "would sweep: feat/w" not in r.stdout
+    here.rename(root)
+    assert git("status", "--porcelain", cwd=wt) == "?? unsaved.txt" and git("rev-parse", "feat/w", cwd=root) == head
+    assert git("ls-remote", "origin", "feat/w", cwd=root)
+    (wt / "unsaved.txt").unlink()
+    assert run("teardown", "w", cwd=root).returncode == 0 and not wt.exists()
+
+
+def test_teardown_goes_on_when_the_folder_belongs_to_another_worktree_now(repo):
+    # Deleted by hand on the other side, and its path used again on this one.
+    root, wt = merged_branch(repo)
+    shutil.rmtree(wt)
+    here = from_the_other_side(root)
+    again = here / wt.relative_to(root)
+    git("worktree", "add", "-q", "-b", "mine", str(again), cwd=here)
+    r = run("teardown", "w", cwd=here)
+    assert r.returncode == 0, r.stderr
+    assert git("branch", "--list", "feat/w", cwd=here) == "" and git("rev-parse", "--abbrev-ref", "HEAD", cwd=again) == "mine"
+
+
+def test_teardown_refuses_a_path_of_the_other_side(repo):
+    root, wt = merged_branch(repo)
+    here = from_the_other_side(root)
+    r = run("-C", str(wt), "teardown", cwd=here)
+    assert r.returncode == 2 and f"-C {wt}: No such file" in r.stderr and "Traceback" not in r.stderr
+    assert git("branch", "--list", "feat/w", cwd=here)
+
 
 def merged_branch_with_base(repo, base, name="d"):
     """Like merged_branch(), but the worktree's recorded base is `base` (not main) and the

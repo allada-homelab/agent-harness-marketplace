@@ -47,6 +47,10 @@ so parallel starts in one repo queue instead of failing on git's no-retry locks
   `--pr`, to the PR's head). It refuses when the worktree has commits or edits of its own, and with
   `--pr` only when it is also behind the PR's head. It also refuses a `--base` other than the
   recorded one, and `--carry`.
+- **A worktree made on the other side of a dev container** (inside it, or on its host): git keeps the path that the
+  clone has there, so here it lists the worktree as prunable although the folder is in the clone. `start`, `sync`,
+  `teardown` and `gc` recognize it by the folder's `.git` file, name both paths and leave it alone: run the command on
+  the side that made it. A clone that was moved looks the same; for that the message has the `git worktree repair` to run.
 - Refuses when tracked files on main have uncommitted edits — pass `--carry` to move all uncommitted
   changes into the new worktree, `--carry <path>...` for specific paths, or `--leave-dirty`
   to branch anyway and leave them untouched on main. If creating or seeding the worktree
@@ -239,7 +243,7 @@ not on a checkout, so a conflict leaves no half-done merge or rebase behind.
   author, date and subject.)
 - **It checks first and changes nothing when** origin cannot be read, a branch and its copy on origin each have
   commits the other lacks, or a worktree could not follow (uncommitted changes to tracked files, an untracked
-  file in the way, a rebase in progress, a folder that is gone). A commit made while it pushes stays on
+  file in the way, a rebase in progress, a folder that is gone or belongs to the other side of a dev container). A commit made while it pushes stays on
   its branch: `sync` exits 2 and gives the command that puts it on the new commits. As with any git merge, a
   gitignored file that the base now tracks is replaced.
 - **Backups**: the replaced commits stay under `refs/pr-flow-backup/<time>/<local|origin>/<branch>` in the local
@@ -280,6 +284,9 @@ reports `teardown ok`. `teardown` run from a shell inside the worktree it would 
   not kept. It refuses when it cannot make that backup: origin cannot be read, the branch is checked out in the main checkout, a rebase is in progress, or a
   repository inside the worktree (a submodule, a clone) has work that is on no remote. It deletes origin's branch, which closes an open PR, only when a PR of the user's has it. `gc` never
   discards.
+- A worktree of the other side of a dev container (see Start) stays, with its branch, also with `--discard` and after
+  `watch --merge`: its uncommitted work cannot be seen from here. A worktree outside the clone whose folder is not here
+  is taken for deleted.
 - `gc --dry-run` reports which worktrees would be swept without removing anything or invoking
   `devc`.
 - When `devc` is on `PATH`, teardown runs `devc down <worktree>` (best-effort, with a

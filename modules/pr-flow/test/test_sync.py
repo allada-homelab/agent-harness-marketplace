@@ -2,7 +2,7 @@ import shutil
 import subprocess
 
 import pytest
-from pr_flow_testlib import gh_calls, git, run
+from pr_flow_testlib import from_the_other_side, gh_calls, git, run
 from test_watch import only
 
 URL = "https://github.com/o/r/pull/"
@@ -517,6 +517,22 @@ def test_sync_checks_every_worktree_before_it_pushes(repo, case):
     r = sync(root, "a", "--rebase", open_prs=[row(1, "feat/a"), row(2, "feat/b", "feat/a")])
     assert r.returncode == 2 and "nothing was changed" in r.stderr, r.stderr + r.stdout
     assert (tip(origin, "feat/a"), tip(origin, "feat/b")) == old and git("rev-parse", "HEAD", cwd=a) == old[0]
+
+
+@pytest.mark.parametrize("case, rc", [("behind", 2), ("not pushed", 2), ("conflict", 11)])
+def test_sync_leaves_a_worktree_of_the_other_side_of_a_dev_container(repo, case, rc):
+    root, origin = repo
+    wt = layer(root, "w", news="mine\n")
+    if case == "not pushed":
+        commit(wt, "more", "more\n")
+    else:
+        on_main(root, "news" if case == "conflict" else "other", "news\n")
+    old = tip(origin, "feat/w"), git("rev-parse", "HEAD", cwd=wt)
+    here = from_the_other_side(root)
+    r = sync(here, "w", open_prs=[row(1, "feat/w")])
+    said = r.stderr + r.stdout
+    assert r.returncode == rc and "dev container" in said and "gone" not in said and "removed" not in said, said
+    assert (tip(origin, "feat/w"), git("rev-parse", "feat/w", cwd=here)) == old
 
 
 def test_sync_keeps_a_commit_made_while_it_pushes(repo):
