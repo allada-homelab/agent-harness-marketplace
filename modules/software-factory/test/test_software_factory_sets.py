@@ -8,6 +8,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from test_software_factory_github import page
+from test_software_factory_last_prompt import APP
 
 LINK, OTHER = "session_01Example", "session_02Example"
 
@@ -50,11 +52,29 @@ def test_only_an_idle_session_is_not_busy(sets, session, status, busy):
     assert sets.sessions()[LINK]["busy"] is busy
 
 
-def test_the_session_the_list_is_shown_in_is_marked(sets, session, monkeypatch):
+@pytest.mark.parametrize("pid, inherited, here", [
+    ("of the session", None, LINK),       # a command of a session in the Claude app, which isn't given its link id
+    ("of the session", LINK, LINK),       # of any other session, such as the main one or a worker's own
+    ("of a script", LINK, None),          # of a `claude -p`, which inherits the link id of the session that runs it
+    (None, None, None),                   # of no session: from a terminal
+])
+def test_the_session_the_list_is_shown_in_is_marked(sets, session, monkeypatch, pid, inherited, here):
     session()
-    session(file="2", bridgeSessionId=OTHER)
-    monkeypatch.setenv("CLAUDE_CODE_BRIDGE_SESSION_ID", LINK)
-    assert {link: one["here"] for link, one in sets.sessions().items()} == {LINK: True, OTHER: False}
+    session(file="2", bridgeSessionId=OTHER, pid=os.getppid())
+    given = {"CLAUDE_PID": {"of the session": str(os.getpid()), "of a script": "1"}.get(pid),
+             "CLAUDE_CODE_BRIDGE_SESSION_ID": inherited}
+    for name, value in given.items():
+        if value:
+            monkeypatch.setenv(name, value)
+    assert [link for link, one in sets.sessions().items() if one["here"]] == ([here] if here else [])
+
+
+def test_a_session_in_the_app_is_not_at_work_on_its_own_pull_request(world, node, session):
+    """As its user asks for the list: the session is busy, with just that."""
+    session("notes", status="busy")
+    world.answers(page(node(7, body=f"https://claude.ai/code/{LINK}")), "graphql")
+    assert 'session "notes" is on it' in world.run("list", env={**APP, "CLAUDE_PID": "1"}).stdout
+    assert "is on it" not in world.run("list", env={**APP, "CLAUDE_PID": str(os.getpid())}).stdout
 
 
 def test_a_session_whose_program_has_ended_is_not_open(sets, session):

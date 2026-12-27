@@ -111,6 +111,41 @@ def test_a_pull_request_opens_only_as_a_draft(ask, line):
 
 
 @pytest.mark.parametrize("line", [
+    "pr-flow open --title x",
+    "pr-flow open --title --help --body-file body.md",
+    "pr-flow open --title --help 2>&1",
+    "pr-flow open --help; pr-flow open --title x",
+    "pr-flow open --help 2>&1; pr-flow open --title x",
+    "pr-flow open --help 2>&1 && pr-flow open --title x",
+    "pr-flow open --help > >(pr-flow open --title x)",
+    "pr-flow open --help --title x",
+    "pr-flow open --title x 2>&1",
+    "pr-flow open 2>&1 --title x",
+    "pr-flow open 2>/dev/null --title x --body-file body.md",
+    "pr-flow open > --help 2>&1",
+    "pr-flow open 2> --help > open.log",
+    "pr-flow open -- --help 2>&1",
+    "pr-flow open $title --help 2>&1",
+    "gh pr create --title x --body --help 2>&1",
+    "gh pr create '--help 2>' --title x",
+])
+def test_a_word_about_help_opens_no_pull_request(ask, line):
+    code, said = ask(line)
+    assert code == 2 and "add `--draft`" in said
+
+
+@pytest.mark.parametrize("line", [
+    "gh pr merge 7 --body --help 2>&1",
+    "gh pr merge 7 > --help 2>&1",
+    "gh pr merge 7 --help2>&1",
+    "gh pr merge --help 2>&1; gh pr merge 7",
+    "gh pr merge --help 2>&1 | xargs gh pr merge 7",
+])
+def test_a_word_about_help_merges_nothing(ask, line):
+    assert MERGE in ask(line)[1]
+
+
+@pytest.mark.parametrize("line", [
     "cd ../hello && gh pr merge 7",
     "git push -u origin feat/hello; gh pr merge 7",
     "gh pr checks 7 --watch &&\\\n  gh \\\n  pr merge 7",
@@ -168,6 +203,10 @@ def test_a_merge_is_seen_wherever_the_shell_would_run_it(ask, line):
     "gh api graphql -f query='mutation{addPullRequestReviewThreadReply(input:{}){clientMutationId}}'",
     "gh pr edit 7 --remove-reviewer mona",
     "gh pr merge --help",
+    "gh pr merge --help 2>&1 | head -30",
+    "pr-flow open --help 2>&1 | tail",
+    "pr-flow open --help > help.txt",
+    "pr-flow open --help >/dev/null 2>&1; echo $?",
     "gh api graphql -f query='query{viewer{login}}'",
     "gh issue view 12",
     "gh issue list --search 'close'",

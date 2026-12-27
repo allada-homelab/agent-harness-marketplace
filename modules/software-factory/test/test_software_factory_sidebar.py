@@ -122,12 +122,8 @@ class Board:
 
 
 @pytest.fixture
-def board(load, world, clone, monkeypatch):
-    monkeypatch.setenv("TZ", "UTC")
-    time.tzset()
-    yield Board(load, world, clone, monkeypatch)
-    monkeypatch.undo()
-    time.tzset()
+def board(load, world, utc, clone, monkeypatch):
+    return Board(load, world, clone, monkeypatch)
 
 
 def keys(rows):
