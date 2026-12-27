@@ -189,9 +189,12 @@ def other_side(root, branch, wt):
             unknown = e
             continue
         if listed == wt / ".git":
-            return (f"{branch} is checked out in {here}, but git lists that worktree as {wt}, its path on the other side of a dev "
-                    "container (inside it, or on its host). Run this command there. If that side is gone for good, or this clone was "
-                    f"moved: look at what the folder holds, then git -C {root} worktree repair {here}, and run this again here")
+            said = (f"{branch} is checked out in {here}, but git lists that worktree as {wt}, its path on the other side of a dev "
+                    "container (inside it, or on its host). Run this command there")
+            if here in mine:   # git works in it, so both sides use this .git: after a repair here, it would look deleted there
+                return f"{said}, where git's record is right. If the folder was only moved by hand, move it back first"
+            return (f"{said}. If that side is gone for good, or this clone was moved: look at what the folder holds, then "
+                    f"git -C {root} worktree repair {here}, and run this again here")
         if here in mine and not os.path.exists(listed):
             unknown = f"this side has {here}, but not the clone's own folders"
     return unknown and (f"cannot tell whether the worktree of {branch}, {wt}, was deleted, so it is left alone ({unknown}). "

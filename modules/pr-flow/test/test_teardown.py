@@ -299,6 +299,13 @@ def test_a_container_with_one_worktree_removes_neither_it_nor_the_others(repo, t
     assert git("status", "--porcelain", cwd=wt) == "?? unsaved.txt" and git("status", "--porcelain", cwd=wt.with_name("feat-v")) == ""
 
 
+def test_a_container_with_one_worktree_is_sent_to_the_other_side_and_not_to_a_repair(repo, tmp_path):
+    # A repair there puts the container's path into the record, and on the host the worktree in use then looks deleted.
+    root, wt = merged_branch(repo)
+    r = run("teardown", cwd=wt.rename(tmp_path / "mounted"))
+    assert r.returncode == 2 and "Run this command there, where git's record is right" in r.stderr and "worktree repair" not in r.stderr, r.stderr
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root may read everything")
 def test_teardown_leaves_a_worktree_alone_that_it_may_not_read(repo):
     root, wt = merged_branch(repo)
