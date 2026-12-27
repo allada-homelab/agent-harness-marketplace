@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -78,6 +79,16 @@ def world(tmp_path, monkeypatch):
 
     return SimpleNamespace(answers=answers, forget=known.clear, asked=asked, settings=files, run=run, tmp=tmp_path,
                            config=config, state=state, claude=claude, gh=gh, now=NOW)
+
+
+@pytest.fixture
+def utc(monkeypatch):
+    """This computer's own time is UTC. Another zone that a test sets with `monkeypatch` goes with it."""
+    monkeypatch.setenv("TZ", "UTC")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
 
 
 @pytest.fixture

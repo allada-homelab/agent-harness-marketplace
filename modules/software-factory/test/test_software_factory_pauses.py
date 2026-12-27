@@ -1,7 +1,6 @@
 """scripts/pauses.py: `software-factory pause`, which takes an end within 90 days and only names it knows."""
 import subprocess
 import sys
-import time
 from types import SimpleNamespace
 
 import pytest
@@ -10,11 +9,9 @@ DAY = 24 * 3600
 
 
 @pytest.fixture
-def desk(load, world, monkeypatch, capsys):
+def desk(load, world, utc, monkeypatch, capsys):
     """`run("EX-1", "--days", "7")`: (the lines it prints, what it refuses). EX-1 and EX-2 are listed items; hello#7 and
     notes#9 are open pull requests. `stopped`: what the stop of the workers says, or why it can't be."""
-    monkeypatch.setenv("TZ", "UTC")
-    time.tzset()
     pauses, items, store, ship = load("pauses"), load("items"), load("store"), load("ship")
     monkeypatch.setattr(pauses, "time", SimpleNamespace(time=lambda: world.now))
     world.settings(user='version = 1\n[on]\nparts = ["linear"]\n')
@@ -48,10 +45,8 @@ def desk(load, world, monkeypatch, capsys):
 
     def saved():
         return store.load(store.PAUSES())
-    yield SimpleNamespace(run=run, saved=saved, opened=opened, pauses=pauses, store=store, now=world.now, ship=ship,
-                          stopped=stopped)
-    monkeypatch.undo()
-    time.tzset()
+    return SimpleNamespace(run=run, saved=saved, opened=opened, pauses=pauses, store=store, now=world.now, ship=ship,
+                           stopped=stopped)
 
 
 # --- what it refuses

@@ -3,7 +3,6 @@
 The neighbours are stand-ins. A test says what they answer for a PR through keys of that PR that start with `_`."""
 import os
 import sys
-import time
 from collections import namedtuple
 from types import SimpleNamespace
 
@@ -51,12 +50,8 @@ def build(rows, settings, world):
 
 
 @pytest.fixture
-def text(rows, settings, world, build, monkeypatch):
-    monkeypatch.setenv("TZ", "UTC")
-    time.tzset()
-    yield lambda *prs, **how: rows.text(build(*prs, **how), settings, world.now)
-    monkeypatch.undo()
-    time.tzset()
+def text(rows, settings, world, build, utc):
+    return lambda *prs, **how: rows.text(build(*prs, **how), settings, world.now)
 
 
 @pytest.fixture

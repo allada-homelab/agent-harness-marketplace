@@ -59,13 +59,11 @@ DRAFT = {"isDraft": True}                                             # you: a f
 
 
 @pytest.fixture
-def desk(load, world, pr, monkeypatch, capsys):
+def desk(load, world, utc, pr, monkeypatch, capsys):
     """`look()`: the lines of one watcher, [] when it waits on; it is stopped after `wait` seconds. `open`: the user's
     open pull requests, #7 with a thread to answer and #8 a finished draft. `gone`: what became of others; `refused`:
     those about which GitHub gives no answer. `says`: what the other sources answer, an exception when they fail.
     `then`: {seconds of waiting: what happens then}."""
-    monkeypatch.setenv("TZ", "UTC")
-    time.tzset()
     world.settings(account='version = 1\n[on]\nparts = ["linear"]\n')
     before = signal.getsignal(signal.SIGUSR1)
     scripts = SimpleNamespace(**{name: load(name) for name in (
@@ -168,8 +166,6 @@ def desk(load, world, pr, monkeypatch, capsys):
     d.typed, d.user, d.paused, d.listed = typed, user, paused, listed
     yield d
     signal.signal(signal.SIGUSR1, before)
-    monkeypatch.undo()
-    time.tzset()
 
 
 # --- the first look, and one with nothing new
