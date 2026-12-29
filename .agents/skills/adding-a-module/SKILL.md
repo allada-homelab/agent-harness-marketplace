@@ -84,8 +84,8 @@ modules/<name>/
   there. A skill's own `harness:` may narrow the list, never widen it; leave it
   out when they are the same.
 - `claude` beside it holds keys that only Claude's manifest has (`userConfig`,
-  `optionalDependencies`, `types`, its own `keywords`); `modules/local-workers` is
-  the example.
+  `optionalDependencies`, `types`, its own `keywords`); `modules/software-factory`
+  shows `optionalDependencies` and `types`, `tests/test_render_manifests.py` shows `userConfig`.
 
 ### 3. Render the other manifests
 

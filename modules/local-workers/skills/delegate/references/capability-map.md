@@ -16,7 +16,7 @@ compile, exit code); escalate on doubt. `Avoid` = keep it — confidently wrong 
 | 3 | Mechanical edits / codemods | Reliable | Misses occurrences on large sweeps and "improves" adjacent code. Give the explicit file list; gate on the diff and a compile. |
 | 4 | Test generation from a spec | Reliable | Writes the **minimum** test for the headline requirement (1 where a careful human wrote 6). Name every case you want; gate on the tests running. |
 | 5 | Summarization | Reliable | Drops the one load-bearing detail; lost-in-the-middle on long input. Keep inputs short or chunked. |
-| 6 | Classification at volume | Reliable | Label drift on ambiguous items. For a fixed question over many records, `decide` is the better worker. |
+| 6 | Classification at volume | Reliable | Label drift on ambiguous items. List the allowed labels in the brief; check the ambiguous items yourself. |
 | 7 | Run commands, report output | Reliable | Paraphrases output and can misreport exit codes. Make it paste raw output and `$?`. |
 | 8 | Structured / JSON output | Marginal | Malformed or truncated JSON. Ask for plain lines; validate any JSON and allow one retry. |
 | 9 | Multi-step coding from a spec | Marginal→Reliable | Good **if the spec is airtight**; underspecified, it invents requirements. |

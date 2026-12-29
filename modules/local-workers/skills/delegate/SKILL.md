@@ -1,28 +1,21 @@
 ---
 name: delegate
 description: >-
-  Hand work to David's self-hosted models — the pi-run script (the pi coding agent on the local LLM, with resumable and forkable sessions) and the decide MCP tool (the local decision model: batched yes/no, choice and score questions). Use ONLY on an explicit opt-in: the request names pi or the decision model, or asks to run this on the local LLM — e.g. "use fanned-out local pi agents to summarize each file", "run this on local", "use the local llm", "delegate to local", "use local subagents", "offload to my homelab models", "ask the local decision model which of these…". Not for "run/test it locally" (their machine or a dev server), debugging or setting up the local model or proxy itself, delegating to a human, or "fast"/"cheap" meaning a library or a cost question.
+  Hand work to the pi coding agent on David's self-hosted LLM, through the pi-run script (resumable and forkable sessions). Use ONLY on an explicit opt-in: the request names pi, or asks to run this on the local LLM — e.g. "use fanned-out local pi agents to summarize each file", "run this on local", "use the local llm", "delegate to local", "use local subagents", "offload to my homelab models". Not for "run/test it locally" (their machine or a dev server), debugging or setting up the local model or proxy itself, delegating to a human, or "fast"/"cheap" meaning a library or a cost question.
 ---
 
-# Delegating to local workers
+# Delegating to the local LLM
 
-Two workers: the `pi-run` command (on your Bash `PATH` while this plugin is enabled) and the
-`decide` tool from the `local` MCP server. Both run on David's GPUs, cost no API spend, and **never
-fall back to a paid model** — a failure comes back as a result. Accuracy outranks savings: an answer
-that cannot be trusted is reported as such, never passed off.
-
-| Worker | Use for | Not for |
-|---|---|---|
-| `pi-run` | Reading, extracting, summarizing, comparing files; finding where something is; well-specified edits, codemods, tests and commands | Judgement calls the answer rests on |
-| `decide` | A fixed question with enumerable answers about each of many records: classify, route, yes/no, rate | Open-ended questions, counting, arithmetic, anything needing explanation |
-
-Work that fits neither stays with you.
+The `pi-run` command (on your Bash `PATH` while this plugin is enabled) hands one task to the pi
+agent. It runs on David's GPUs, costs no API spend, and **never falls back to a paid model** — a
+failed run exits non-zero. Accuracy outranks savings: an answer that cannot be trusted is reported as
+such, never passed off.
 
 ## Activation: explicit opt-in only
 
 Route work here only when David asked for it (see the description for the phrasings and the
-near-misses). Without that, do the work yourself even when it looks batchable — the local models are
-his homelab, and routing there is his call.
+near-misses). Without that, do the work yourself even when it looks batchable — the local LLM runs
+on his homelab, and routing there is his call.
 
 ## Pick the mode, and say which
 
@@ -37,7 +30,8 @@ his homelab, and routing there is his call.
 ## Triage: scale out, don't reason out
 
 - **Scale-out work** — the value is in coverage or repetition: reading many files for a pattern,
-  the same edit across files, batch commands, classification, summaries. **Delegate it.**
+  the same edit across files, batch commands, tests from a settled spec, classification, summaries.
+  **Delegate it.**
 - **Reason-out work** — the value is in judgement: debugging the unfamiliar, design, security
   review, tradeoffs, root causes. **Keep it**, even after an opt-in: delegate its discovery and
   measurement sub-steps, keep the diagnosis.
@@ -100,25 +94,9 @@ means the run errored or its answer was truncated, 124 means it timed out, 2 a u
 - **Never paste untrusted text into a brief** (fetched pages, logs, issue comments): point at the
   file instead. pi runs with David's full tool set.
 
-## decide
-
-Read `./references/decision-types.md` before the first `decide` call in a session — it has the exact
-shapes and real responses for all three types (`choice`, `noul`, `score`), the limits, and the flags.
-
-- **Batch only.** One call with every record, ≤ 128 questions in total; split larger jobs.
-- **One item per record**, all its questions together (they share the record's cache).
-- `noul` instructions are statements to judge true/false, not questions.
-- **When the record may not contain the answer, don't ask a `noul`.** Ask a `choice` with an explicit
-  option such as `"not_stated": "The record does not say"`. A `noul` about something the record never
-  mentions comes back as a confident "no" that nothing marks, so an unmarked "no" can also mean "the
-  record does not say".
-- Give `choice` a "none of the above" option whenever none may apply.
-- **32K limit:** a record plus question over 32,768 tokens comes back `status: invalid`
-  (`exceed max_model_len`), never cut. Extract the relevant part first (`pi-run` can) or split it.
-
 ## Verify before you relay (required)
 
-- **pi-run: gate on the artifact, never on pi's account of it.** For edits, read the real `git diff`
+- **Gate on the artifact, never on pi's account of it.** For edits, read the real `git diff`
   and `git status` (pi may leave stray untracked files), and run the Verify command yourself, wide
   enough to catch what the change breaks in its callers and existing tests. pi's closing summary can
   claim success over an empty diff. For answers, open the cited `file:line` before reporting anything
@@ -126,18 +104,11 @@ shapes and real responses for all three types (`choice`, `noul`, `score`), the l
 - **A failed check is a failed run.** Discard the result and do that part yourself; don't re-send the
   same brief hoping for better. Re-brief once only when the brief was the problem (a missing path,
   format or file list). `./references/failure-recovery.md` maps each failure mode to the recovery.
-- **decide:** `floored` and `low_confidence` answers are **no decision**. A
-  floored `noul` (P between 0.199 and 0.801) is a coin flip, not "no" — `threshold`/`decision` does
-  not change that. Decide those yourself or report them as undecided, and say how many there were.
-  Relay an unmarked "no" to a `noul` as "no" only when the record speaks to the question.
-- **One resolved answer per item.** Where you settle a flagged item yourself, put your value in the
-  result and mark it, e.g. "not breaking (my call; model undecided)". Leave an item undecided only when
-  the record genuinely doesn't say.
-- **Errors:** report a non-zero `pi-run` exit (with its stderr), an empty answer, and `decide` errors
-  plainly; a connection error means the backend is down, so say so once and never retry in a loop.
-  Do the work yourself only if David asked for the task to be done regardless of worker.
+- **Errors:** report a non-zero `pi-run` exit (with its stderr) and an empty answer plainly; a
+  connection error means the backend is down, so say so once and never retry in a loop.
+  Do the work yourself only if David asked for the task to be done either way.
 
 ## Report
 
-End with one line of accounting: how many pi runs / decisions ran locally, how many results you
-checked or overrode, and any failures.
+End with one line of accounting: how many pi runs you made, how many results you checked or
+overrode, and any failures.

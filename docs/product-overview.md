@@ -86,7 +86,7 @@ flowchart LR
 
 ## 5. Module Portfolio (21 Modules)
 
-The marketplace currently ships **21 modules** containing **46 skills**, **15 subagents**, **6 hook suites**, **8 CLI `bin/` bundles**, **1 workflow**, and **1 MCP server**.
+The marketplace currently ships **21 modules** containing **46 skills**, **15 subagents**, **6 hook suites**, **8 CLI `bin/` bundles**, and **1 workflow**.
 
 ### Pillar 1: Git Delivery, Orchestration & Multi-Session Coordination
 | Module | Scope | Components | What It Delivers |
@@ -95,7 +95,7 @@ The marketplace currently ships **21 modules** containing **46 skills**, **15 su
 | **switchboard** | Claude, pi | 1 skill, hooks, `bin/` | Concurrent-session coordination on one machine: active-session roster, messaging, shared-state ledger, and resource leases. |
 | **software-factory** | Claude | 3 skills, hooks (+ UI `sidebar.tsx`), `bin/` | Unified PR dashboard & landing queue (`/prs`), autonomous ticket-to-PR orchestration (`/software-factory`), and natural-language settings. |
 | **mega-run** | Claude | 1 skill, `bin/` | Unattended parallel subagent fan-out over a repo bounded by clock time or weekly usage budget. |
-| **local-workers** | Claude | 1 skill, `bin/`, `mcp.json` | Explicit delegation to self-hosted models (`pi-run` coding agent + batched `decide` MCP tool). |
+| **local-workers** | Claude | 1 skill, `bin/` | Explicit delegation to a self-hosted LLM (`pi-run` coding agent, resumable sessions). |
 
 ### Pillar 2: Code Quality, Review, Architecture & Standards
 | Module | Scope | Components | What It Delivers |
@@ -138,4 +138,4 @@ The marketplace currently ships **21 modules** containing **46 skills**, **15 su
 From a product perspective, the marketplace has proven its "one tree, multiple harnesses" thesis—446+ PRs and 365+ tagged releases confirm high velocity. Two structural investments unlock the next stage of scale:
 
 1. **First-Class Hermes Support:** Hermes currently consumes the marketplace through a deployment seed job with a hardcoded module subset, without `bin/` on `PATH`, `hooks/hooks.json` execution, `delegate_agent`, or CI smoke coverage. Driving the deployment seed job from [`modules/index.yaml`](../modules/index.yaml), putting seeded `bin/` on `PATH`, shipping a thin Hermes foundation plugin (hooks + agents), and adding `tests/smoke/hermes.sh` brings Hermes to parity with pi.
-2. **Contract & Documentation Hygiene:** Bring [`hook-contract/README.md`](../hook-contract/README.md) and `bin/check.sh` up to date with newer Claude hook constructs already used in-tree (`if`, `async`, `Monitor`, `modules: ["./sidebar.tsx"]`) and scope `local-workers/mcp.json` clearly as Claude-specific.
+2. **Contract & Documentation Hygiene:** Bring [`hook-contract/README.md`](../hook-contract/README.md) and `bin/check.sh` up to date with newer Claude hook constructs already used in-tree (`if`, `async`, `Monitor`, `modules: ["./sidebar.tsx"]`).
