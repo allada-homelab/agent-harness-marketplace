@@ -104,8 +104,8 @@ function chromeSandbox() {
 const NO_SANDBOX = `no usable Chrome sandbox: AppArmor restricts user namespaces and there is no setuid-root ${SUID_SANDBOX} (install google-chrome, or point CHROME_DEVEL_SANDBOX at a setuid chrome-sandbox)`;
 const sandboxEnv = (sandbox) => (sandbox ? { ...process.env, CHROME_DEVEL_SANDBOX: sandbox } : process.env);
 
-// A helper on disk proves nothing under no_new_privs (dsh's systemd unit sets
-// it): the kernel ignores the setuid bit and Chrome aborts. So doctor launches
+// A helper on disk proves nothing under no_new_privs (a systemd unit can
+// set it): the kernel ignores the setuid bit and Chrome aborts. So doctor launches
 // Chrome once, sandboxed, and reports the failure line instead of guessing.
 function sandboxProbe(chrome, sandbox) {
   const dir = mkdtempSync(join(tmpdir(), "browserctl-probe-"));
@@ -117,7 +117,7 @@ function sandboxProbe(chrome, sandbox) {
     let nnp = false;
     try { nnp = /^NoNewPrivs:\s*1/m.test(readFileSync("/proc/self/status", "utf8")); } catch { /* not Linux */ }
     return `Chrome cannot start with its sandbox here: ${why}` + (nnp
-      ? " — this process runs with no_new_privs (e.g. the dsh service), so a setuid helper cannot work; the host needs an AppArmor profile granting Chrome for Testing user namespaces"
+      ? " — this process runs with no_new_privs (e.g. a hardened systemd service), so a setuid helper cannot work; the host needs an AppArmor profile granting Chrome for Testing user namespaces"
       : "");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }

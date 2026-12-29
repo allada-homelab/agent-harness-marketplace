@@ -32,7 +32,7 @@ that works for them.
 
 One type: `repo-sweep:fixer`. Dispatch it with the Agent tool on Claude Code
 (`subagent_type`, `model` set to `opus`, in the background), or with
-`delegate_agent` on pi and dsh (`agent_type`; on pi run `/agents` once if the
+`delegate_agent` on pi (`agent_type`; run `/agents` once if the
 tool is missing). On Hermes use `delegate_task`, one `tasks` entry per unit:
 `goal` is the prompt, `context` is the body of `./../../agents/fixer.md`. With
 no delegation tool, do each unit yourself, one at a

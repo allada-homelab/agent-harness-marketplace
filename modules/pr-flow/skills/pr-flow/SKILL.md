@@ -9,7 +9,7 @@ tags: [git, workflow]
 
 The main checkout of every repo stays on its default branch. Work that changes
 files happens on a branch in a worktree, goes up as a PR, and the PR is watched
-until green. `pr-flow` is on `PATH` in Claude Code, pi, and dsh. Every
+until green. `pr-flow` is on `PATH` in Claude Code and pi. Every
 non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
 [<url-or-path>]` (including non-zero verdicts 10–19); a refusal exits 2 with
 `pr-flow: <reason>` on stderr. Act on the verdict.

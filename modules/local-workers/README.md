@@ -1,7 +1,7 @@
 # local-workers
 
 Explicitly requested delegation to self-hosted models: a `pi-run` command, one MCP tool and one
-skill. Claude Code only (the skill is scoped `harness: [claude]`).
+skill. Claude Code only.
 
 | Worker | Backend | What it does |
 |---|---|---|

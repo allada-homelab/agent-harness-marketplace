@@ -4,7 +4,7 @@ A library of domain best-practices skills, each carrying a stable, citable
 rule index, plus one audit workflow over all of them. The rule skills activate
 on their own when the relevant files or topics are in context; the audit is a
 command: `/best-practices:best-practices-audit` on Claude Code,
-`/skill:best-practices-audit` on pi, `/best-practices-audit` on dsh.
+`/skill:best-practices-audit` on pi.
 
 ## What's inside
 
@@ -54,7 +54,6 @@ What a `best-practices-audit` run does:
   then `/plugin install best-practices@agent-harness-marketplace`
 - pi: install the marketplace package; the skills are globbed in by the root
   manifest.
-- dsh: add the bundle; the harness's skills bridge discovers the skills.
 
 ## Authoring
 

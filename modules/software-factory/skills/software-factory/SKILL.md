@@ -3,7 +3,6 @@ name: software-factory
 description: Keeps the user's tickets moving until each one needs them. Shows a board of their tickets with who acts next, has workers study, build and repair the ones they name, and ends with what waits on them. Use when they name the software factory, ask to groom, start, continue or finish one of their tickets or how one stands, or ask for their board, what needs them or what comes next. Not for a list of their open pull requests or for landing them (software-factory:prs does that), and not for changing the factory's settings (software-factory:settings).
 argument-hint: "[tickets or pull requests]"
 user-invocable: true
-harness: [claude]
 ---
 
 # The software factory

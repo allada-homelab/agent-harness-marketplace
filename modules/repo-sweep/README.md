@@ -2,7 +2,7 @@
 
 A whole-repository review that can be run again. It finds issues, proves each
 one, keeps them in a ledger, and on request opens the pull requests that fix
-them. It runs on Claude Code, pi and dsh, and it is built so that a local model
+them. It runs on Claude Code and pi, and it is built so that a local model
 can drive it: a command holds the state and writes every child agent's
 instructions, so the orchestrating model only runs commands in order.
 
@@ -80,8 +80,6 @@ Stdlib Python only. `plan` and `sync` call `gh pr view` when the ledger has
   then `/plugin install repo-sweep@agent-harness-marketplace`
 - pi: install the marketplace package; the skills are globbed in by the root
   manifest.
-- dsh: add the bundle; the harness's skills and agents bridges discover the
-  skills and the three agents.
 
 Children run on Opus on Claude Code and on `large-default` on any other
 harness. The agent files carry no `model` key.

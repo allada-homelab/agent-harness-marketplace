@@ -2106,7 +2106,7 @@ def an_agents(pid):
         return True
     except OSError:
         return False
-    return any(var.startswith((b"CLAUDECODE=", b"PI_SESSION_ID=", b"DSH_SESSION_ID=")) for var in env)
+    return any(var.startswith((b"CLAUDECODE=", b"PI_SESSION_ID=")) for var in env)
 
 
 # Started by an agent or not, an editor holds the user's own windows, of other projects too.

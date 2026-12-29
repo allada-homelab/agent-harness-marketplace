@@ -176,7 +176,7 @@ html:not(.js) .bar, html:not(.js) .progress { display: none }
     <ul class="points">
       <li><span><strong>Silent drift.</strong> Each sync pulled whatever <code>main</code> held that hour, so two laptops on the same commit ran different skills.</span></li>
       <li><span><strong>No rollback.</strong> Reverting meant waiting for an upstream fix; there was no older ref to point back at.</span></li>
-      <li><span><strong>Three harnesses, three copies.</strong> Claude, pi and dsh each listed modules by hand and disagreed within a week.</span></li>
+      <li><span><strong>Three harnesses, three copies.</strong> Claude, pi and Hermes each listed modules by hand and disagreed within a week.</span></li>
       <li><span><strong>Untraceable failures.</strong> A broken session never said which module revision it had loaded.</span></li>
     </ul>
   </section>
@@ -235,8 +235,8 @@ html:not(.js) .bar, html:not(.js) .progress { display: none }
         <text class="fig-t" x="170" y="200" text-anchor="middle">pi</text>
         <text class="fig-s" x="170" y="218" text-anchor="middle">settings.json</text>
         <rect class="fig-box s3" x="230" y="178" width="104" height="52" rx="8"/>
-        <text class="fig-t" x="282" y="200" text-anchor="middle">dsh</text>
-        <text class="fig-s" x="282" y="218" text-anchor="middle">plugins.json</text>
+        <text class="fig-t" x="282" y="200" text-anchor="middle">Hermes</text>
+        <text class="fig-s" x="282" y="218" text-anchor="middle">plugin.json</text>
       </svg>
       <figcaption id="flow-cap">The table is the only place a module and its ref are written; the renderer writes the managed keys into each harness's config, and the same script in check mode fails CI on any mismatch.</figcaption>
     </figure>

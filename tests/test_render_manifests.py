@@ -50,9 +50,9 @@ def repo(tmp_path):
 
 
 def test_a_version_is_written_once_and_reaches_every_manifest(repo):
-    repo.module("a", ["claude", "pi", "dsh"], skill="", version="4.5.6")
+    repo.module("a", ["claude", "pi"], skill="", version="4.5.6")
     assert render.main(["--write"], repo.root) == 0
-    assert {repo.read(f"modules/a/{f}")["version"] for f in ("plugin.json", ".claude-plugin/plugin.json", "package.json")} == {"4.5.6"}
+    assert {repo.read(f"modules/a/{f}")["version"] for f in ("plugin.json", ".claude-plugin/plugin.json")} == {"4.5.6"}
     assert [(p["name"], p["version"]) for p in repo.read(".claude-plugin/marketplace.json")["plugins"]] == [("a", "4.5.6")]
     assert repo.read("modules/index.yaml")["modules"][0]["version"] == "4.5.6"
     assert render.main(["--check"], repo.root) == 0

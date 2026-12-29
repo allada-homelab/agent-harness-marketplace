@@ -5,7 +5,6 @@ description: >-
 user-invocable: true
 disable-model-invocation: true
 argument-hint: "<until TIME | for LENGTH> [cap N%] [merge when green | PRs only] [focus]"
-harness: [claude]
 ---
 
 # Mega run

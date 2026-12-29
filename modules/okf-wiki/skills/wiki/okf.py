@@ -1982,7 +1982,7 @@ def transcripts_db() -> Path:
 
 CITE_RE = re.compile(r"(?:concept:|`)([a-z0-9][a-z0-9/-]*)`?")
 RECEIPT_RE = re.compile(r"wiki: ([+~✗-])\s*(\S*)")
-# Claude Code's Read, pi's and dsh's read, plus read_file and view for other harnesses.
+# Claude Code's Read, pi's read, plus read_file and view for other harnesses.
 READ_TOOLS = ("Read", "read", "read_file", "view")
 CONCEPT_PATH_RE = re.compile(re.escape(BUNDLE) + r"/([a-z0-9][a-z0-9/-]*)\.md")
 

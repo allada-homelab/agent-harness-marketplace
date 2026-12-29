@@ -81,7 +81,7 @@ command to run at the end. Assign disjoint module sets; before re-assigning a
 module, check what the previous pass produced. If the output files already exist
 (a baseline pass created them), say that they must be read before they can be
 overwritten — the read-before-write policy turns a blind overwrite into a
-retry. On pi and dsh, dispatch the module's `rea:python-module-reconstructor`
+retry. On pi, dispatch the module's `rea:python-module-reconstructor`
 agent instead of re-writing this brief every time. For ledgers, per-target
 cards and gates across many workers, see "Running a campaign with many workers"
 in `./workflow.md`.

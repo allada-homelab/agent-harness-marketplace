@@ -11,7 +11,7 @@ Kiro and VS Code read it as it is. In it you write `version`, `description`,
 `license` and our block under `extensions`:
 
     "io.github.allada-homelab": {
-      "harnesses": ["claude", "pi", "dsh", "hermes"],   # where the module runs
+      "harnesses": ["claude", "pi", "hermes"],   # where the module runs
       "claude": {"userConfig": {...}}                   # optional: more keys for Claude's manifest
     }
 
@@ -19,7 +19,6 @@ Everything else in it is filled in here, and every other manifest is GENERATED:
 
     modules/<name>/.claude-plugin/plugin.json   Claude Code (only when it runs there)
     modules/<name>/.mcp.json                    Claude Code's spelling of `mcp.json`
-    modules/<name>/package.json                 dsh, which installs a module as an npm package
     .claude-plugin/marketplace.json             Claude Code's catalog (`plugins`)
     package.json                                pi, which installs the whole repo (`pi.skills`)
     modules/index.yaml                          what ships, and for whom
@@ -45,7 +44,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
 NAMESPACE = "io.github.allada-homelab"
 # Every harness a module can name, and the keyword that says so to a plugin client.
-HARNESSES = {"claude": "claude-code", "pi": "pi", "dsh": "dsh", "hermes": "hermes-agent"}
+HARNESSES = {"claude": "claude-code", "pi": "pi", "hermes": "hermes-agent"}
 AUTHOR = {"name": "David Allada", "email": "davidanilallada@gmail.com"}
 # agent-plugins.org/schemas/1.0.0/plugin.schema.json, `name`.
 NAME_RE = re.compile(r"^(?!.*(?:--|\.\.))[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$")
@@ -229,12 +228,6 @@ class Module:
         return {"name": self.name, "description": self.description, "category": "development",
                 "version": self.version, "source": f"./modules/{self.name}"}
 
-    def package(self) -> dict:
-        return {"name": f"@allada-homelab/{self.name}", "version": self.version, "private": True, "type": "module",
-                "description": self.description, "license": self.license,
-                **({"pi": {"skills": ["skills/*"]}} if self.skills else {}),
-                "dsh": {"bundle": {"patch": "./cordis.patch.yml"}}}
-
     def index(self) -> dict:
         skills = []
         for path, fm in self.skills:
@@ -246,7 +239,7 @@ class Module:
                 "command": bool(fm.get("user-invocable")),
                 "summary": first_sentence((fm.get("description") or "").strip()),
             })
-        kinds = ["skills"] * bool(self.skills) + ["dsh-plugin"] + ["hooks"] * self.hooks
+        kinds = ["skills"] * bool(self.skills) + ["hooks"] * self.hooks
         return {"name": self.name, "version": self.version, "kinds": kinds, "harness": self.harnesses,
                 "description": self.description, "skills": skills}
 
@@ -280,7 +273,6 @@ def outputs(root: Path) -> tuple[dict[Path, str], list[str]]:
         modules.append(module)
         bad += [f"modules/{path.name}/plugin.json: {p}" for p in module.problems()]
         files[path / "plugin.json"] = dump(module.plugin())
-        files[path / "package.json"] = dump(module.package())
         for rel, wanted in ((".claude-plugin/plugin.json", "claude" in module.harnesses),
                             (".mcp.json", (path / "mcp.json").exists())):
             if not wanted and (path / rel).exists():

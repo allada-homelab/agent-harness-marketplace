@@ -45,7 +45,7 @@ skill, and only when the user asks for them.
 
 - **Claude Code**: the Agent tool with `subagent_type` set to the type above
   and `model` set to `opus`, in the background.
-- **pi and dsh**: the `delegate_agent` tool with `agent_type` set to the type
+- **pi**: the `delegate_agent` tool with `agent_type` set to the type
   above. On pi the tool is inactive until this skill is invoked; if it is
   missing, run `/agents` once.
 - **Hermes**: `delegate_task` has no agent types. Put one entry per unit in its
@@ -55,7 +55,7 @@ skill, and only when the user asks for them.
   the agent's body as your instructions. The definitions are in
   `./../../agents/` beside this skill.
 
-**Not Claude? Use `large-default` for every agent you dispatch.** On pi, dsh or
+**Not Claude? Use `large-default` for every agent you dispatch.** On pi or
 any harness that runs local models, the children run on `large-default`,
 whatever this file says about Opus.
 

@@ -9,7 +9,7 @@ Or declaratively in `.claude/settings.json` with `extraKnownMarketplaces` and
 `enabledPlugins`. Narrow what a plugin contributes with `skillOverrides`.
 
 Only modules with a `.claude-plugin/plugin.json` are Claude plugins; the pi
-and dsh harness-side foundation (the skills bridge, the hook runners) lives
+harness-side foundation (the hook runner, the agent bridge) lives
 outside this repo and has no Claude face because Claude already reads
 `hooks/hooks.json` natively.
 

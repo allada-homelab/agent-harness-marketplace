@@ -4,14 +4,12 @@
 # is for. `tags` are for client-side exclusion. Regenerate: bin/render.py --write
 modules:
 - name: agent-transcripts
-  version: 0.36.1
+  version: 0.36.2
   kinds:
   - skills
-  - dsh-plugin
   harness:
   - claude
   - pi
-  - dsh
   - hermes
   description: Export Claude Code, pi and dsh transcripts into one on-device cache and index them in a
     derived sqlite database.
@@ -21,7 +19,6 @@ modules:
     harness:
     - claude
     - pi
-    - dsh
     - hermes
     tags:
     - observability
@@ -34,7 +31,6 @@ modules:
     harness:
     - claude
     - pi
-    - dsh
     - hermes
     tags:
     - observability
@@ -46,7 +42,6 @@ modules:
     harness:
     - claude
     - pi
-    - dsh
     - hermes
     tags:
     - observability
@@ -60,7 +55,6 @@ modules:
     harness:
     - claude
     - pi
-    - dsh
     - hermes
     tags:
     - observability
@@ -73,7 +67,6 @@ modules:
     harness:
     - claude
     - pi
-    - dsh
     - hermes
     tags:
     - observability
@@ -85,7 +78,6 @@ modules:
     harness:
     - claude
     - pi
-    - dsh
     - hermes
     tags:
     - observability
@@ -98,7 +90,6 @@ modules:
     harness:
     - claude
     - pi
-    - dsh
     - hermes
     tags:
     - observability
@@ -107,16 +98,14 @@ modules:
       tool errors, retry loops, duplicate calls, shell commands a dedicated tool covers, and oversized
       results or sessions in the findings store beside it.
 - name: artifacts
-  version: 0.3.2
+  version: 0.4.0
   kinds:
   - skills
-  - dsh-plugin
   harness:
   - claude
   - pi
-  - dsh
   - hermes
-  description: 'Local HTML artifacts for pi and dsh: Claude''s artifact design, dataviz and diagramming
+  description: 'Local HTML artifacts for pi and Hermes: Claude''s artifact design, dataviz and diagramming
     craft plus a stdlib check-and-deliver helper; one self-contained file, no hosting.'
   skills:
   - name: artifacts
@@ -124,7 +113,6 @@ modules:
     harness:
     - claude
     - pi
-    - dsh
     - hermes
     tags:
     - artifacts
@@ -135,14 +123,12 @@ modules:
       tool — as one self-contained file the user opens locally; design, dataviz and diagramming guidance
       plus a check-and-deliver flow.
 - name: best-practices
-  version: 0.34.1
+  version: 0.34.2
   kinds:
   - skills
-  - dsh-plugin
   harness:
   - claude
   - pi
-  - dsh
   - hermes
   description: Library of domain best-practices skills with stable, citable rule IDs (containers, uv,
     Python, FastAPI, databases, repo hygiene, shell scripts, Go, gRPC, QNAP QPKG packaging, Claude Code
@@ -154,7 +140,6 @@ modules:
     harness:
     - claude
     - pi
-    - dsh
     - hermes
     tags: []
     command: true
@@ -167,7 +152,6 @@ modules:
     harness:
     - claude
     - pi
-    - dsh
     - hermes
     tags: []
     command: true
@@ -180,7 +164,6 @@ modules:
     harness:
     - claude
     - pi
-    - dsh
     - hermes
     tags: []
     command: true
@@ -191,7 +174,6 @@ modules:
     harness:
     - claude
     - pi
-    - dsh
     - hermes
     tags: []
     command: true
@@ -205,7 +187,6 @@ modules:
     harness:
     - claude
     - pi
-    - dsh
     - hermes
     tags: []
     command: true
@@ -220,7 +201,6 @@ modules:
     harness:
     - claude
     - pi
-    - dsh
     - hermes
     tags: []
     command: true
@@ -233,7 +213,6 @@ modules:
     harness:
     - claude
     - pi
-    - dsh
     - hermes
     tags: []
     command: true
@@ -247,7 +226,6 @@ modules:
     harness:
     - claude
     - pi
-    - dsh
     - hermes
     tags: []
     command: true
@@ -259,7 +237,6 @@ modules:
     harness:
     - claude
     - pi
-    - dsh
     - hermes
     tags: []
     command: true
@@ -272,7 +249,6 @@ modules:
     harness:
     - claude
     - pi
-    - dsh
     - hermes
     tags: []
     command: true
@@ -286,7 +262,6 @@ modules:
     harness:
     - claude
     - pi
-    - dsh
     - hermes
     tags: []
     command: true
@@ -300,7 +275,6 @@ modules:
     harness:
     - claude
     - pi
-    - dsh
     - hermes
     tags: []
     command: true
@@ -314,7 +288,6 @@ modules:
     harness:
     - claude
     - pi
-    - dsh
     - hermes
     tags: []
     command: true
@@ -322,10 +295,9 @@ modules:
       / `lock` / `run` / `tool` / `build` / `publish` / `audit` / `export` / `version`, `uvx`, `uv.lock`,
       `.python-version`, PEP 723 inline scripts, or a `pyproject.toml` with `[tool.uv]` or `[dependency-groups]`.
 - name: best-practices-maintainer
-  version: 0.5.1
+  version: 0.5.2
   kinds:
   - skills
-  - dsh-plugin
   harness:
   - claude
   description: 'Maintainer tooling for the best-practices library: rebuild the uv rule set from uv''s
@@ -341,14 +313,12 @@ modules:
       its upstream docs at pinned versions, or with --delta re-checks it against only what changed upstream
       since its last pin.
 - name: browser
-  version: 0.1.6
+  version: 0.1.7
   kinds:
   - skills
-  - dsh-plugin
   harness:
   - claude
   - pi
-  - dsh
   description: 'Drive a browser from any harness: headless auto mode, headed hybrid mode where a human
     logs in and the agent takes over, or attach to a browser the user opened via its debug port — through
     agent-browser on a persistent per-identity profile.'
@@ -358,21 +328,18 @@ modules:
     harness:
     - claude
     - pi
-    - dsh
     tags:
     - browser
     - web
     command: true
     summary: Drive a browser from any harness.
 - name: code-review
-  version: 0.2.5
+  version: 0.2.6
   kinds:
   - skills
-  - dsh-plugin
   harness:
   - claude
   - pi
-  - dsh
   - hermes
   description: 'Automated pull-request review on every harness: a size gate sends a small or generated-only
     change to one combined reviewer, everything else to a five-lens fan-out plus batch scoring; anything
@@ -383,7 +350,6 @@ modules:
     harness:
     - claude
     - pi
-    - dsh
     - hermes
     tags:
     - github
@@ -392,10 +358,9 @@ modules:
     summary: Review a GitHub pull request with parallel reviewers and a confidence scorer, and post one
       comment holding only the high-confidence issues.
 - name: dual-agent-pr-review
-  version: 0.15.1
+  version: 0.15.2
   kinds:
   - skills
-  - dsh-plugin
   harness:
   - claude
   description: Review a GitHub PR with two AI reviewers from your own list in parallel, then reconcile
@@ -420,46 +385,40 @@ modules:
       is empty", "our work repos only get Claude", "review with high effort from now on", "who reviews
       this repo?" or "undo that".
 - name: edit-lint
-  version: 0.3.2
+  version: 0.3.3
   kinds:
-  - dsh-plugin
   - hooks
   harness:
   - claude
   - pi
-  - dsh
   description: After every edit, run the linter that fits the file (shellcheck, actionlint, kubeconform,
     node --check, tsc) and feed its findings back to the agent.
   skills: []
 - name: feature-dev
-  version: 0.1.7
+  version: 0.1.8
   kinds:
   - skills
-  - dsh-plugin
   harness:
   - claude
   - pi
-  - dsh
   - hermes
   description: 'Guided seven-phase feature development: explore the codebase with parallel specialist
     agents, ask clarifying questions, compare architectures, implement, then review. A harness-neutral
-    port of Anthropic''s feature-dev plugin whose agents dispatch on Claude Code, pi and dsh.'
+    port of Anthropic''s feature-dev plugin whose agents dispatch on Claude Code, pi and Hermes.'
   skills:
   - name: feature-dev
     path: modules/feature-dev/skills/feature-dev/SKILL.md
     harness:
     - claude
     - pi
-    - dsh
     - hermes
     tags: []
     command: true
     summary: Guided seven-phase feature development with codebase understanding and architecture focus.
 - name: local-workers
-  version: 0.3.2
+  version: 0.3.3
   kinds:
   - skills
-  - dsh-plugin
   harness:
   - claude
   description: 'Explicitly requested delegation to self-hosted models: the pi agent through the pi-run
@@ -476,10 +435,9 @@ modules:
       local LLM, with resumable and forkable sessions) and the decide MCP tool (the local decision model:
       batched yes/no, choice and score questions).'
 - name: mega-run
-  version: 0.1.2
+  version: 0.1.3
   kinds:
   - skills
-  - dsh-plugin
   harness:
   - claude
   description: 'Unattended fan-out over one repo: Claude Code orchestrates many parallel subagents until
@@ -494,15 +452,13 @@ modules:
     summary: Improve a repo unattended with many parallel subagents until a set time, then stop everything
       and report.
 - name: okf-wiki
-  version: 0.3.17
+  version: 0.3.18
   kinds:
   - skills
-  - dsh-plugin
   - hooks
   harness:
   - claude
   - pi
-  - dsh
   - hermes
   description: 'A per-repo, self-healing agent wiki in Open Knowledge Format: a session-start digest,
     background capture and re-verification on cheap models, and a reflect loop that measures whether it
@@ -513,7 +469,6 @@ modules:
     harness:
     - claude
     - pi
-    - dsh
     - hermes
     tags: []
     command: true
@@ -524,7 +479,6 @@ modules:
     harness:
     - claude
     - pi
-    - dsh
     - hermes
     tags: []
     command: true
@@ -535,7 +489,6 @@ modules:
     harness:
     - claude
     - pi
-    - dsh
     - hermes
     tags: []
     command: true
@@ -545,7 +498,6 @@ modules:
     harness:
     - claude
     - pi
-    - dsh
     - hermes
     tags: []
     command: true
@@ -556,7 +508,6 @@ modules:
     harness:
     - claude
     - pi
-    - dsh
     - hermes
     tags: []
     command: true
@@ -567,7 +518,6 @@ modules:
     harness:
     - claude
     - pi
-    - dsh
     - hermes
     tags: []
     command: false
@@ -575,14 +525,12 @@ modules:
       in it, the six concept types and their templates, the frontmatter and Verify-anchor rules, the okf.py
       script that does every deterministic step, and the receipt lines.
 - name: plan-for-dummies
-  version: 0.3.3
+  version: 0.3.4
   kinds:
   - skills
-  - dsh-plugin
   harness:
   - claude
   - pi
-  - dsh
   - hermes
   description: Write an implementation plan that a less capable model (Sonnet, Haiku, a cheap subagent)
     will execute without the planner present.
@@ -592,17 +540,15 @@ modules:
     harness:
     - claude
     - pi
-    - dsh
     - hermes
     tags: []
     command: false
     summary: Write an implementation plan that a less capable model (Sonnet, Haiku, a cheap subagent)
       will execute without the planner present.
 - name: plugin-tuneup
-  version: 0.2.3
+  version: 0.2.4
   kinds:
   - skills
-  - dsh-plugin
   harness:
   - claude
   description: Finds what to fix, improve or add in an installed plugin or skill from its code, its real
@@ -621,15 +567,13 @@ modules:
     command: true
     summary: Tunes up an installed plugin or skill, again and again.
 - name: pr-flow
-  version: 0.8.10
+  version: 0.8.11
   kinds:
   - skills
-  - dsh-plugin
   - hooks
   harness:
   - claude
   - pi
-  - dsh
   - hermes
   description: 'Work off main on every harness: branch + worktree, PR, watch CI until green, merge only
     when told, tear down after merge.'
@@ -639,7 +583,6 @@ modules:
     harness:
     - claude
     - pi
-    - dsh
     - hermes
     tags:
     - git
@@ -648,13 +591,11 @@ modules:
     summary: Use whenever a task will change files in a git repository, or needs a worktree — creating
       one, setting it up, working in one or removing it.
 - name: rea
-  version: 0.2.2
+  version: 0.2.3
   kinds:
   - skills
-  - dsh-plugin
   harness:
   - pi
-  - dsh
   - hermes
   description: 'Containerized REA (Reverse Engineer Anything): drive Ghidra-based decompilation and native-binary
     analysis through the published rea-agents image.'
@@ -663,7 +604,6 @@ modules:
     path: modules/rea/skills/rea/SKILL.md
     harness:
     - pi
-    - dsh
     - hermes
     tags:
     - decompile
@@ -675,14 +615,12 @@ modules:
     command: true
     summary: Reverse-engineer a compiled target with REA (Reverse Engineer Anything).
 - name: repo-sweep
-  version: 0.1.3
+  version: 0.1.4
   kinds:
   - skills
-  - dsh-plugin
   harness:
   - claude
   - pi
-  - dsh
   - hermes
   description: 'Whole-repository review sweep on any harness: split the repo into parts, fan out finders
     over five lenses, prove every finding, track each one in a ledger across runs, and (on request) open
@@ -693,7 +631,6 @@ modules:
     harness:
     - claude
     - pi
-    - dsh
     - hermes
     tags:
     - quality
@@ -706,7 +643,6 @@ modules:
     harness:
     - claude
     - pi
-    - dsh
     - hermes
     tags:
     - github
@@ -715,13 +651,11 @@ modules:
     command: true
     summary: Fix the confirmed findings in the repo-sweep ledger.
 - name: simplify
-  version: 0.3.4
+  version: 0.3.5
   kinds:
   - skills
-  - dsh-plugin
   harness:
   - pi
-  - dsh
   - hermes
   description: Review changed code — the working tree, a branch or a pull request — through reuse, simplification,
     efficiency and altitude lenses in parallel, then apply the fixes without changing behavior.
@@ -730,7 +664,6 @@ modules:
     path: modules/simplify/skills/simplify/SKILL.md
     harness:
     - pi
-    - dsh
     - hermes
     tags:
     - quality
@@ -740,22 +673,19 @@ modules:
     summary: Review changed code for reuse, simplification, efficiency and altitude (code at the wrong
       layer) cleanups, then apply the fixes.
 - name: sleep-guard
-  version: 0.2.3
+  version: 0.2.4
   kinds:
-  - dsh-plugin
   - hooks
   harness:
   - claude
   - pi
-  - dsh
   description: Block a foreground Bash call that waits by guessing (a sleep of 10s or more before another
     command, or a polling loop without a limit) and name the better way to wait.
   skills: []
 - name: software-factory
-  version: 0.6.9
+  version: 0.6.10
   kinds:
   - skills
-  - dsh-plugin
   - hooks
   harness:
   - claude
@@ -790,18 +720,16 @@ modules:
     command: true
     summary: Keeps the user's tickets moving until each one needs them.
 - name: switchboard
-  version: 0.18.4
+  version: 0.18.5
   kinds:
   - skills
-  - dsh-plugin
   - hooks
   harness:
   - claude
   - pi
-  - dsh
   - hermes
-  description: 'Coordination for concurrent agent sessions (Claude Code, pi, dsh) on one machine: who
-    is doing what, threaded messages between sessions, a ledger of shared-state changes, and enforced
+  description: 'Coordination for concurrent agent sessions (Claude Code, pi, Antigravity) on one machine:
+    who is doing what, threaded messages between sessions, a ledger of shared-state changes, and enforced
     leases on shared resources.'
   skills:
   - name: switchboard
@@ -809,7 +737,6 @@ modules:
     harness:
     - claude
     - pi
-    - dsh
     - hermes
     tags:
     - coordination

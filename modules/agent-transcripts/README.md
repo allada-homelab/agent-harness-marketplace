@@ -156,6 +156,5 @@ is derived from private transcripts and never enters a git repo.
 - pi: the whole repo installs as one package
   (`pi install git:github.com/allada-homelab/agent-harness-marketplace`); narrow with
   `settings.packages`
-- dsh: `dsh plugin --profile <p> add "github:allada-homelab/agent-harness-marketplace#v0.1.0&path:/modules/agent-transcripts"`
 
 Tests: `uv run --with pytest --with zstandard --python 3.12 pytest -q modules/agent-transcripts/test`.

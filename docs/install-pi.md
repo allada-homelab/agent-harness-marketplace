@@ -29,8 +29,8 @@ Two things to know:
 With the harness-side foundation installed, its `skill-commands` extension
 makes each user-invocable skill available as `/name` beside pi's native
 `/skill:name`, and its `hook-runner` extension runs every installed module's
-`hooks/hooks.json`; `Stop` hooks are observe-only on pi (a block becomes a
-follow-up message), see `hook-contract/README.md`.
+`hooks/hooks.json`; see
+`hook-contract/README.md` for how each event fares there.
 
 ## Verified 2026-09-16 (pi 0.84.1, throwaway `$HOME`, local-path install)
 

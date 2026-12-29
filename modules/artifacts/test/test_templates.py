@@ -66,7 +66,7 @@ def test_template_renders_clean(tpl, mode, tmp_path):
     assert lines[-1] == "ok" and not [l for l in lines if l.startswith(("WARN console", "WARN layout"))], r.stdout
 
 
-# ── tool.html inside dsh's real frame: sandbox="allow-scripts", nothing else ──
+# ── tool.html inside the strictest viewer's frame: sandbox="allow-scripts", nothing else ──
 
 PROBE = """<script>
 (() => {

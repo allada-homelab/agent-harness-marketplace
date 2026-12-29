@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "simplify",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "description": "Review changed code — the working tree, a branch or a pull request — through reuse, simplification, efficiency and altitude lenses in parallel, then apply the fixes without changing behavior.",
   "author": {
     "name": "David Allada",
@@ -13,14 +13,12 @@
   "keywords": [
     "agent-skills",
     "pi",
-    "dsh",
     "hermes-agent"
   ],
   "extensions": {
     "io.github.allada-homelab": {
       "harnesses": [
         "pi",
-        "dsh",
         "hermes"
       ]
     }

@@ -13,7 +13,7 @@ go, up to about 500 lines of code. In another full run, give the wide parts to
 read-only agents at the same time and keep the judging yourself. Usual split: one for the
 plugin's code, one for its text and journeys, and one per five to eight
 sessions worth reading. Start them with the Agent tool on Claude Code
-(`delegate_agent` on pi and dsh); without subagents, do the parts one by one.
+(`delegate_agent` on pi); without subagents, do the parts one by one.
 Use a mid-size model for reading sessions and a strong one for code and design.
 
 Each brief holds: the goal, the full paths, the time window, what the ledger
