@@ -96,7 +96,7 @@ pr: <full PR URL>
 watch: pr-flow -C <root> watch --merge-if-only .wiki/
 ```
 
-Claude Code, pi and dsh all put enabled module `bin/` commands on `PATH`; fall back to running
+Claude Code and pi both put enabled module `bin/` commands on `PATH`; fall back to running
 the pr-flow skill's `pr-flow.py` with `python3` only if `pr-flow` is not on `PATH`. On `pi`
 (where background subagents run synchronously with a timeout), avoid dispatching a 1-hour
 blocking `lander` child — run the `pr-flow` watch command directly or skip background `lander`.

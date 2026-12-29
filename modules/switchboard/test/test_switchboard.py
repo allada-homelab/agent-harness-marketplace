@@ -74,7 +74,7 @@ class Switchboard(unittest.TestCase):
         env = {
             k: v
             for k, v in os.environ.items()
-            if not k.startswith(("CLAUDE", "SWITCHBOARD", "PI_", "DSH_", "ANTIGRAVITY_"))
+            if not k.startswith(("CLAUDE", "SWITCHBOARD", "PI_", "ANTIGRAVITY_"))
         }
         env.update(
             SWITCHBOARD_HOME=str(self.home / "state"),
@@ -87,10 +87,8 @@ class Switchboard(unittest.TestCase):
             env.update(CLAUDE_CODE_SESSION_ID=f"sid-{who}", CLAUDE_PID=str(self.pids[who[0]]))
         elif who and harness == "pi":  # the pi hook-runner adds PI_PID; pi's bash tool does not
             env.update(PI_SESSION_ID=f"sid-{who}", **({"PI_PID": str(self.pids[who[0]])} if hook else {}))
-        elif who and harness == "agy":
-            env.update(ANTIGRAVITY_CONVERSATION_ID=f"sid-{who}")
         elif who:
-            env.update(DSH_SESSION_ID=f"sid-{who}")
+            env.update(ANTIGRAVITY_CONVERSATION_ID=f"sid-{who}")
         return env
 
     def cli(self, who, *args, ok=True, adapters="none", harness="claude", inside=None):
@@ -1251,7 +1249,7 @@ class Switchboard(unittest.TestCase):
         self.hook("A", "post-tool", tool_name="Bash", tool_input={"command": "ls"})
         self.assertEqual(self.pre_tool("A", start, demo), "deny", "an expired lease is not revived")
 
-    # ------------------------------------------------------------ pi and dsh
+    # ------------------------------------------------------------ pi and agy
 
     def test_a_command_may_take_the_lease_and_then_start_the_stack(self):
         demo = self.cwd / "demo"
@@ -1280,14 +1278,14 @@ class Switchboard(unittest.TestCase):
         ):
             self.assertEqual(self.pre_tool("A", command, demo), want, command)
 
-    def test_pi_and_dsh_hooks_and_cli_name_the_same_session(self):
+    def test_pi_and_agy_hooks_and_cli_name_the_same_session(self):
         self.hook("B", "session-start", harness="pi")
-        self.hook("C", "session-start", harness="dsh")
+        self.hook("C", "session-start", harness="agy")
         self.assertIn(f"session=sid-B  pid={self.pids['B']}", self.cli("B", "whoami", harness="pi").stdout)
-        self.assertIn("session=sid-C  pid=-", self.cli("C", "whoami", harness="dsh").stdout)
+        self.assertIn("session=sid-C  pid=-", self.cli("C", "whoami", harness="agy").stdout)
         with self.db() as db:
             rows = db.execute("SELECT id, harness FROM sessions ORDER BY id").fetchall()
-        self.assertEqual(rows, [("sid-B", "pi"), ("sid-C", "dsh")])
+        self.assertEqual(rows, [("sid-B", "pi"), ("sid-C", "agy")])
 
     def test_pi_session_names_come_from_the_id_tail(self):
         # pi ids are UUIDv7, so their first chars repeat; "sid-B"/"sid-B2" share theirs too.
@@ -1296,9 +1294,9 @@ class Switchboard(unittest.TestCase):
             name = db.execute("SELECT name FROM sessions WHERE id = 'sid-B'").fetchone()[0]
         self.assertTrue(name.endswith("-id-B"), name)
 
-    def test_a_dsh_subagent_gets_no_session_row(self):
-        self.hook("C", "session-start", harness="dsh", agent_id="sid-C")
-        self.hook("C", "post-tool", harness="dsh", agent_id="sid-C", tool_name="Bash", tool_input={"command": "ls"})
+    def test_a_subagent_gets_no_session_row(self):
+        self.hook("C", "session-start", harness="agy", agent_id="sid-C")
+        self.hook("C", "post-tool", harness="agy", agent_id="sid-C", tool_name="Bash", tool_input={"command": "ls"})
         with self.db() as db:
             self.assertIsNone(db.execute("SELECT 1 FROM sessions WHERE id = 'sid-C'").fetchone())
 
@@ -1309,11 +1307,11 @@ class Switchboard(unittest.TestCase):
         self.hook("A", "session-start")
         self.assertEqual(self.pre_tool("A", "make up", demo, agent_id="sub-1"), "deny")
 
-    def test_pi_and_dsh_sessions_ignore_the_pid_of_a_claude_they_run_under(self):
+    def test_pi_and_agy_sessions_ignore_the_pid_of_a_claude_they_run_under(self):
         self.hook("A", "session-start")
         self.cli("A", "lease", "box", "acquire", "--purpose", "proof")
         self.hook("B", "session-start", harness="pi", inside="A")
-        self.hook("C", "session-start", harness="dsh", inside="A")
+        self.hook("C", "session-start", harness="agy", inside="A")
         self.assertIn("box: held by", self.cli("A", "lease", "box", "status").stdout)
         with self.db() as db:
             pids = dict(db.execute("SELECT id, pid FROM sessions").fetchall())
@@ -1325,27 +1323,12 @@ class Switchboard(unittest.TestCase):
         self.hook("B2", "session-start", harness="pi")  # /new in the same pi process
         self.assertIn("box: free", self.cli("A", "lease", "box", "status").stdout)
 
-    def test_dsh_sessions_never_replace_one_another(self):
-        self.hook("C", "session-start", harness="dsh")
-        self.cli("C", "lease", "box", "acquire", "--purpose", "proof", harness="dsh")
-        self.hook("C2", "session-start", harness="dsh")  # another session on the same dsh server
-        self.assertIn("box: held by", self.cli("A", "lease", "box", "status").stdout)
-
-    def test_a_message_to_a_dsh_session_waits_for_its_next_prompt_or_tool_call(self):
-        self.hook("A", "session-start")
-        self.hook("C", "session-start", harness="dsh")
-        c_name = self.cli("C", "whoami", harness="dsh").stdout.split()[0]
-        out = self.cli("A", "post", "heads-up", "--to", c_name).stdout
-        self.assertIn("sees this at its next prompt or tool call, or before its current turn ends", out)
-
     # ------------------------------------------------------------ audit regressions
 
-    def test_nested_pi_and_dsh_cli_use_own_session_id(self):
+    def test_a_nested_pi_cli_uses_its_own_session_id(self):
         self.hook("A", "session-start")
         self.hook("B", "session-start", harness="pi", inside="A")
-        self.hook("C", "session-start", harness="dsh", inside="A")
         self.assertIn("session=sid-B", self.cli("B", "whoami", harness="pi", inside="A").stdout)
-        self.assertIn("session=sid-C", self.cli("C", "whoami", harness="dsh", inside="A").stdout)
 
     def test_agy_sessions_are_pidless_isolated_and_receive_direct_posts(self):
         self.hook("A", "session-start")
@@ -1365,9 +1348,8 @@ class Switchboard(unittest.TestCase):
         self.assertIn("heads-up agy", delivered)
 
     @unittest.skipUnless(os.path.isdir("/proc/self"), "reads /proc/<pid>/environ")
-    def test_claude_launched_from_dsh_or_pi_uses_its_own_session_id(self):
+    def test_claude_launched_from_pi_or_agy_uses_its_own_session_id(self):
         for harness, var in (
-            ("dsh", "DSH_SESSION_ID"),
             ("pi", "PI_SESSION_ID"),
             ("agy", "ANTIGRAVITY_CONVERSATION_ID"),
         ):
@@ -1570,7 +1552,7 @@ class InProcess(unittest.TestCase):
         env = {
             k: v
             for k, v in os.environ.items()
-            if not k.startswith(("CLAUDE", "SWITCHBOARD", "PI_", "DSH_", "ANTIGRAVITY_"))
+            if not k.startswith(("CLAUDE", "SWITCHBOARD", "PI_", "ANTIGRAVITY_"))
         }
         env.update(
             SWITCHBOARD_HOME=self.tmp.name,

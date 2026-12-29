@@ -2,7 +2,6 @@
 name: delegate
 description: >-
   Hand work to David's self-hosted models — the pi-run script (the pi coding agent on the local LLM, with resumable and forkable sessions) and the decide MCP tool (the d3-ultra decision model: batched yes/no, choice and score questions). Use ONLY on an explicit opt-in: the request names pi or the decision model, or asks to run this on the local LLM — e.g. "use fanned-out local pi agents to summarize each file", "run this on local", "use the local llm", "delegate to local", "use local subagents", "offload to my homelab models", "ask the local decision model which of these…". Not for "run/test it locally" (their machine or a dev server), debugging or setting up the local model or proxy itself, delegating to a human, or "fast"/"cheap" meaning a library or a cost question.
-harness: [claude]
 ---
 
 # Delegating to local workers

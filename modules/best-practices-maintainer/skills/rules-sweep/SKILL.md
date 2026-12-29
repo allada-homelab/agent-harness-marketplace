@@ -4,7 +4,6 @@ description: Rebuilds one best-practices rule set (uv, containers, python, shell
 argument-hint: "<domain> [--delta] [source=ref ...]"
 user-invocable: true
 disable-model-invocation: true
-harness: [claude]
 ---
 
 # Rules sweep

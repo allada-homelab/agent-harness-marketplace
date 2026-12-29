@@ -72,7 +72,7 @@ and follow rule 1 by hand, because the lease rule is not enforced.
    - `switchboard post "<question or heads-up>" --to <name>`: it reaches a busy session after its
      current tool call (or before it goes idle) and stays on record. The output says when it will
      land; an idle session gets it at its next prompt. On Claude Code, also wake it with the
-     built-in `SendMessage` tool, addressed by the `msg:` name `who` prints; a pi or dsh session
+     built-in `SendMessage` tool, addressed by the `msg:` name `who` prints; a pi session
      cannot be woken.
    - Need the answer to continue? Add `--wait 10m` (in the background where you can), or carry on and
      the reply arrives as a post.

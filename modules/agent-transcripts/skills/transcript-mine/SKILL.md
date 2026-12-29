@@ -67,7 +67,7 @@ Dispatch each with the bare name as `model` (never the route string
 refused).
 
 **Concurrency.** `--fanout` × (1 + `--sub-fanout`) can exceed the harness's limit on
-concurrent agents (4 on dsh, for example), and that is expected. A dispatch past the limit is
+concurrent agents, and that is expected. A dispatch past the limit is
 refused, never queued. Do not retry a refused dispatch: start the next reader only when one
 returns and frees a slot. Readers do refused child work themselves, and wait for every child
 before they return, so a returned reader has freed its children's slots too.

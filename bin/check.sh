@@ -1,14 +1,9 @@
 #!/usr/bin/env bash
 # Everything this repo can verify about itself, in one command. CI runs exactly this.
-#
-#   bin/check.sh            # full gate
-#   bin/check.sh --no-node  # skip the Node test suites (no pnpm on this box)
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 fail=0
-node_tests=1
-[ "${1:-}" = "--no-node" ] && node_tests=0
 step() { printf '\n== %s\n' "$1"; }
 py() { uv run --with pyyaml --python 3.12 python "$@"; }
 
@@ -44,9 +39,9 @@ else
     if [ "$n" -ge 5 ]; then echo "  ok ($n findings on the fixture)"; else echo "  FAIL: only $n findings"; cat "$tmp/lint.out"; fail=1; fi
 fi
 
-step "hook manifests parse and use contract events"
+step "hook manifests parse, use contract events and name files that ship"
 py - <<'PY' || fail=1
-import json, pathlib, sys
+import json, pathlib, re, sys
 bad = 0
 events = set(json.load(open("hook-contract/events.json"))["events"])
 for hj in sorted(pathlib.Path("modules").glob("*/hooks/hooks.json")):
@@ -60,37 +55,25 @@ for hj in sorted(pathlib.Path("modules").glob("*/hooks/hooks.json")):
         for g in groups:
             for handler in g.get("hooks", []):
                 if handler.get("type") != "command":
-                    print(f"  WARN {hj}: {event} handler type {handler.get('type')!r} is Claude-only; pi/dsh runners skip it")
+                    print(f"  WARN {hj}: {event} handler type {handler.get('type')!r} is Claude-only; pi's runner skips it")
+                for ref in re.findall(r"\$\{CLAUDE_PLUGIN_ROOT\}/([^\s\"']+)", handler.get("command", "")):
+                    if not (hj.parents[1] / ref).exists():
+                        print(f"  FAIL {hj}: command references {ref} which is not in the module"); bad += 1
 print("  ok" if not bad else f"  {bad} problem(s)")
 sys.exit(1 if bad else 0)
 PY
 
-step "content modules: empty dsh patch, hooks paths"
-py - <<'PY2' || fail=1
-# A content module is a dsh bundle discovered by the always-installed skills
-# bridge (harness foundation, not a marketplace module), so its cordis.patch.yml
-# must exist and stay empty, and every hooks.json command must name a file that
-# ships with the module. Both failed silently before this check existed.
-import json, pathlib, re, sys, yaml
-bad = 0
-for mod in sorted(p for p in pathlib.Path("modules").iterdir() if p.is_dir()):
-    patch = mod / "cordis.patch.yml"
-    if not patch.exists() or yaml.safe_load(patch.read_text()) not in (None, []):
-        print(f"  FAIL {mod}: cordis.patch.yml must exist and be empty — the bridge is harness foundation now (see README)"); bad += 1
-    hj = mod / "hooks" / "hooks.json"
-    if hj.exists():
-        for groups in json.load(open(hj))["hooks"].values():
-            for g in groups:
-                for h in g.get("hooks", []):
-                    for ref in re.findall(r"\$\{CLAUDE_PLUGIN_ROOT\}/([^\s\"']+)", h.get("command", "")):
-                        if not (mod / ref).exists(): print(f"  FAIL {hj}: command references {ref} which is not in the module"); bad += 1
-print("  ok" if not bad else f"  {bad} problem(s)")
-sys.exit(1 if bad else 0)
-PY2
+step "no module ships a pi extension"
+# Code that runs inside the pi process belongs in the maintainer's harness layer.
+if compgen -G "modules/*/extensions" >/dev/null; then
+    echo "  FAIL: $(compgen -G "modules/*/extensions")"; fail=1
+else
+    echo "  ok"
+fi
 
 step "agent files match agent-contract/fields.json"
 py - <<'PY' || fail=1
-# agents/*.md are Claude subagent files consumed on pi/dsh through a bridge held
+# agents/*.md are Claude subagent files consumed on pi through a bridge held
 # to agent-contract/. `claude plugin validate` is the only other check of their
 # shape and it is skipped locally without the CLI, so this is the local gate.
 import json, pathlib, re, sys, yaml
@@ -118,11 +101,9 @@ for md in sorted(pathlib.Path("modules").glob("*/agents/*.md")):
         names = tools if isinstance(tools, list) else [x.strip() for x in str(tools).split(",") if x.strip()]
         for n in names:
             if n not in spec["claudeTools"] and not n.startswith("mcp__"):
-                print(f"  WARN {md}: tool {n!r} is not a known Claude tool; pi/dsh drop it")
+                print(f"  WARN {md}: tool {n!r} is not a known Claude tool; pi drops it")
     if "model" in fm and fm["model"] not in spec["models"]:
-        print(f"  WARN {md}: model {fm['model']!r} is not an alias; pi/dsh inherit the parent model unless mapped")
-    if "{{" in t[e:]:
-        print(f"  WARN {md}: body contains a '{{{{' pair; dsh renders it as '{{ {{'")
+        print(f"  WARN {md}: model {fm['model']!r} is not an alias; pi inherits the parent model unless it is mapped")
 print("  ok" if not bad else f"  {bad} problem(s)")
 sys.exit(1 if bad else 0)
 PY
@@ -151,8 +132,8 @@ else
 fi
 
 step "a changed module bumped its version (against \$CHECK_BASE)"
-# pi and dsh consume modules at a tag, so a change that keeps the version is
-# invisible to them. CI sets CHECK_BASE=origin/main; locally it is skipped.
+# pi consumes modules at a tag, so a change that keeps the version is
+# invisible to it. CI sets CHECK_BASE=origin/main; locally it is skipped.
 if [ -n "${CHECK_BASE:-}" ] && git rev-parse -q --verify "$CHECK_BASE" >/dev/null; then
     bad=0
     for m in $(git diff --name-only "$CHECK_BASE"...HEAD -- modules | awk -F/ '{print $2}' | sort -u); do
@@ -176,7 +157,7 @@ step "nothing published points at a path only this machine has"
 # (but not the @allada-homelab/ package scope or the repo name allada-homelab/agent-harness-marketplace).
 if grep -rnIE \
     'davidallada-developer-setup|~/\.agents/lib|/home/[a-z]+/|[a-z0-9-]+\.(lan|home\.arpa|internal)\b|(://|@)[a-z0-9.-]*\.local\b|\.local[:/]|\b10\.[0-9]+\.[0-9]+\.[0-9]+\b|\b192\.168\.[0-9]+\.[0-9]+\b|\b172\.(1[6-9]|2[0-9]|3[01])\.[0-9]+\.[0-9]+\b|allada-homelab\.[a-z]' \
-    modules docs README.md .wiki --exclude-dir=node_modules --exclude-dir=__pycache__ --exclude=index.yaml \
+    modules docs README.md .wiki --exclude-dir=__pycache__ --exclude=index.yaml \
     | grep -v '/home/vscode/' | grep -vE '(~|\$HOME|/root)/\.local/' | grep -v 'host\.docker\.internal' | grep -v '^modules/local-workers/[^:]*:[0-9]*:.*http://10\.69\.1\.169:8690/upstream/decision-default' \
     | grep -v '^\.wiki/[^:]*:[0-9]*:.*github\.com/davidallada/\.davidallada-developer-setup/pull/'; then
     echo "  FAIL: private or absolute path in publishable content"; fail=1
@@ -197,21 +178,6 @@ if [ "${#suites[@]}" -gt 0 ]; then
         pytest -q -n 4 "${suites[@]}" || fail=1
 else
     echo "  (none)"
-fi
-
-step "node tests (every module with a test script)"
-if [ "$node_tests" = 1 ]; then
-    if command -v pnpm >/dev/null; then
-        pnpm install --frozen-lockfile --silent >/dev/null || pnpm install --silent >/dev/null || { echo "  FAIL: pnpm install"; fail=1; }
-        pnpm -r --if-present test || fail=1
-        step "conformance: every dsh plugin applies under a strict ctx, every pi extension loads"
-        node --test tests/conformance/*.test.mjs 2>&1 | grep -E 'ℹ (pass|fail)|✖' || true
-        node --test tests/conformance/*.test.mjs >/dev/null 2>&1 || fail=1
-    else
-        echo "  FAIL: pnpm not found (pass --no-node to skip locally; CI never skips)"; fail=1
-    fi
-else
-    echo "  skipped (--no-node)"
 fi
 
 printf '\n%s\n' "$([ "$fail" -eq 0 ] && echo 'ALL CHECKS PASSED' || echo 'CHECKS FAILED')"

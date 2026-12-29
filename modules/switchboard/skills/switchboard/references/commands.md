@@ -1,6 +1,6 @@
 # switchboard commands
 
-Every command acts as the current session (`PI_SESSION_ID`, `DSH_SESSION_ID` or
+Every command acts as the current session (`PI_SESSION_ID`, `ANTIGRAVITY_CONVERSATION_ID` or
 `CLAUDE_CODE_SESSION_ID`, whichever the harness sets). Run from a plain terminal,
 it acts as `<user>-terminal`, which can hold leases and post like any session.
 
@@ -12,7 +12,7 @@ it acts as `<user>-terminal`, which can hold leases and post like any session.
 | `whoami` | Your name, session id, pid. |
 | `doing "<text>" [--announce]` | Set your one-line status; `--announce` also posts it. Empty text clears it. `stack acquire --purpose` sets it when unset. |
 | `name <new>` | Rename yourself in switchboard (not in `SendMessage`). |
-| `post "<text>"` (or `send`) `[--to <session>] [--topic <t>] [--wait <dur>]` | Post to the feed; `--to` delivers to one live session only (name or id prefix) and says when it will land and, for a Claude Code session, the `SendMessage` name that wakes it (a pi or dsh session cannot be woken). `--wait` blocks until that session replies, printing the reply; exit 3 at the timeout. |
+| `post "<text>"` (or `send`) `[--to <session>] [--topic <t>] [--wait <dur>]` | Post to the feed; `--to` delivers to one live session only (name or id prefix) and says when it will land and, for a Claude Code session, the `SendMessage` name that wakes it (a pi session cannot be woken). `--wait` blocks until that session replies, printing the reply; exit 3 at the timeout. |
 | `reply <id> "<text>"` | Answer post `#<id>`; it goes to that post's author only, marked `(re #<id>)`. |
 | `feed [-n N] [--all] [--id N]` | Recent posts to everyone and to you (`--all`: every post); `--id` prints one post in full (delivered posts are cut at 300 characters and name it). |
 | `ledger add "<what>" [--resource R] [--rollback "<undo>"]` | Record a change to shared state; with `--resource` it is also posted. `--rollback "none needed"` when there is nothing to undo; anything else, such as `none possible: …`, stays listed as open. |
@@ -49,8 +49,8 @@ resource is enforced and probed.
   commands on the resource are denied. Whoever takes it after that is told to tell them. A session older
   than 0.18.0 respects it for at most 12 hours, and can keep it theirs for up to 2 hours after it was given.
 - It ends early when its holder's Claude Code or pi process exits (the pid is gone) or `/clear`
-  (pi: `/new`, `/resume`, `/fork`) replaces the holder session in the same process. One dsh server
-  hosts many sessions, so a dsh session has no pid: it counts as live for 12h after it was last seen. An ended holder's lease is free to the first
+  (pi: `/new`, `/resume`, `/fork`) replaces the holder session in the same process. One Antigravity server
+  hosts many sessions, so its session has no pid: it counts as live for 12h after it was last seen. An ended holder's lease is free to the first
   in the queue. A takeover is recorded, tells the last holder, and prints what still runs.
 - Releasing or losing a lease never stops anything. The observed snapshot in the ledger says what
   was left running. `release` prints what is still running, and warns (and posts, as
@@ -115,7 +115,7 @@ inside a dev container don't see it.
 
 - **Session start:** cwd, git worktree and branch, transcript path. A different session that ran
   in the same process (before `/clear`, or pi's `/new`) is ended and its leases released. A
-  subagent with its own session id (dsh) is not registered.
+  subagent is not registered.
 - **Each prompt:** what the user typed (first 1,000 characters; not the reports of background tasks
   and other sessions, which arrive the same way), ticket ids (`AI-3217`) and PR URLs in it,
   the worktree and branch of the cwd when they changed. After a session's first 10 minutes, a reminder (at most

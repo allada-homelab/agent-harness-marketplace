@@ -4,7 +4,7 @@ Branch + worktree → PR → watch until green → (merge when told) → teardow
 
 One skill (`skills/pr-flow/SKILL.md`), one script (`skills/pr-flow/pr-flow.py`) exposed via
 `bin/pr-flow`, and one hook (`hooks/protected-branch.py`) registered for both `PreToolUse`
-and `PostToolUse`. Claude Code, pi, and dsh all add `bin/` to the Bash `PATH` while the
+and `PostToolUse`. Claude Code and pi both add `bin/` to the Bash `PATH` while the
 module is enabled, so agents invoke `pr-flow` directly.
 
 ## Commands

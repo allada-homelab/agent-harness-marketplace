@@ -5,14 +5,14 @@ description: How to add a new module, or a new skill to an existing module, in t
 
 # Adding to agent-harness-marketplace
 
-One content tree, three harnesses. Every module under `modules/<name>/` installs
-natively on Claude Code, pi and dsh from the same directory: the shared content
+One content tree, three harnesses: Claude Code, pi and Hermes load a module under
+`modules/<name>/` from the same directory. The shared content
 is Agent Skills (`skills/<skill>/SKILL.md`), and each harness reads its own thin
 manifest beside them.
 
 **Read `docs/authoring.md` first.** It is the portable `SKILL.md` contract — which
-frontmatter keys survive all three parsers, why assets are skill-relative, when to
-scope with `harness: [claude]`. This skill does not repeat it; it covers the
+frontmatter keys survive all three parsers, why assets are skill-relative, when
+a skill is for Claude alone. This skill does not repeat it; it covers the
 procedure around it and the failures that contract doesn't catch. Every path below
 is relative to the repo root.
 
@@ -21,26 +21,24 @@ is relative to the repo root.
 | You are adding | Do this |
 |---|---|
 | A skill to an existing module | Create `skills/<skill>/SKILL.md`, bump `version` in that module's `plugin.json`, run `bin/render.py --write`, verify. |
-| Agents | Create `agents/<name>.md` in Claude's shape (`name` == filename, `description`, optional `tools`, `model`). Read `agent-contract/README.md` first — see "Agent tools" below for how the `tools:` list is treated on pi and dsh. |
+| Agents | Create `agents/<name>.md` in Claude's shape (`name` == filename, `description`, optional `tools`, `model`). Read `agent-contract/README.md` first — see "Agent tools" below for how the `tools:` list is treated on pi. |
 | A new module | Full procedure below. |
-| Hooks | `hooks/hooks.json` in Claude's shape, `"type": "command"` handlers, event keys drawn from `hook-contract/events.json`, and every `CLAUDE_PLUGIN_ROOT`-prefixed command path resolving to a file that ships in the module. Read `hook-contract/README.md` for the stdin/stdout contract and the two fidelity gaps. |
+| Hooks | `hooks/hooks.json` in Claude's shape, `"type": "command"` handlers, event keys drawn from `hook-contract/events.json`, and every `CLAUDE_PLUGIN_ROOT`-prefixed command path resolving to a file that ships in the module. Read `hook-contract/README.md` for the stdin/stdout contract and how each event fares on pi. |
 | Workflows | `workflows/*.js` in Claude's shape: a pure-literal `export const meta = {name, description, phases?}` and a body built from `agent()`/`parallel()`/`pipeline()`. The filename is the `<module>:<name>` dispatch id off Claude. Read `workflow-contract/README.md`; `bin/lint-workflows.py` enforces the literal. |
 | MCP servers | One `mcp.json` at the module root (Agent Plugins v1 shape). `.mcp.json` beside it is generated — see step 3 — and `docs/authoring.md` has the two shapes and the rules the gate enforces. |
-| A pi extension (`extensions/`) or dsh plugin code (`lib/`) | **Stop and ask.** The conformance tests currently forbid both outright — `tests/conformance/pi.test.mjs` and `dsh.test.mjs` assert no module contains either. The harness-side foundation left this repo; reintroducing executable code is a repo-shape decision, not a module change. |
+| A pi extension (`extensions/`) | **Stop and ask.** `bin/check.sh` forbids it outright. The harness-side foundation left this repo; reintroducing executable code is a repo-shape decision, not a module change. |
 
 ## Agent tools
 
 An agent file's `tools:` (and a forked skill's `allowed-tools:`) is written in
-**Claude's tool names** and translated per harness by the pi and dsh bridges. A
+**Claude's tool names** and translated by the pi bridge. A
 name a harness does not have is **dropped with one warning line** — by design,
 never an error. The contract table is `agent-contract/README.md`; the pi bridge
-warns `pi has no <name>; dropped from its tool allowlist` and the dsh bridge
-warns `no dsh equivalent for <name>`.
+warns `pi has no <name>; dropped from its tool allowlist`.
 
 Our standing decision is to **keep the full tool list and embrace the
 drop-with-a-warning** rather than trim to the intersection that exists on every
-harness. The dropped names are informational (pi runs and exits 0; dsh omits
-`toolFilter`), and the read-only capability the agent actually uses is
+harness. The dropped names are informational (pi runs and exits 0), and the read-only capability the agent actually uses is
 unaffected. It also lets one file declare harness-specific tool spellings — e.g.
 `read-image` and `ReadImage` both listed — so each harness uses the name it
 knows and drops the other. Do not trim a `tools:` list purely to silence the
@@ -58,12 +56,11 @@ it. A skill directory's name must equal its `SKILL.md` frontmatter `name`.
 ```
 modules/<name>/
   plugin.json                      # the one manifest you write (Agent Plugins v1.0.0)
-  cordis.patch.yml                 # required, and empty (dsh)
   mcp.json                         # optional: MCP servers (Agent Plugins v1 shape)
   README.md                        # every module has one; the README table links it
   skills/<skill>/SKILL.md
   skills/<skill>/references/*.md   # optional assets, referenced skill-relative
-  .claude-plugin/plugin.json, package.json, .mcp.json   # GENERATED by step 3
+  .claude-plugin/plugin.json, .mcp.json   # GENERATED by step 3
 ```
 
 `plugin.json` — write only this; step 3 fills in the rest of the file:
@@ -75,30 +72,20 @@ modules/<name>/
   "license": "MIT",
   "extensions": {
     "io.github.allada-homelab": {
-      "harnesses": ["claude", "pi", "dsh"]
+      "harnesses": ["claude", "pi"]
     }
   }
 }
 ```
 
-- `harnesses` is where the module runs, drawn from `claude`, `pi`, `dsh` and
+- `harnesses` is where the module runs, drawn from `claude`, `pi` and
   `hermes`. It decides everything a client sees: Claude's catalog, pi's exclude
   list, the index and the keywords. Name `hermes` only once you have seen it work
-  there. A skill's own `harness:` may narrow the list, never widen it.
+  there. A skill's own `harness:` may narrow the list, never widen it; leave it
+  out when they are the same.
 - `claude` beside it holds keys that only Claude's manifest has (`userConfig`,
   `optionalDependencies`, `types`, its own `keywords`); `modules/local-workers` is
   the example.
-
-`cordis.patch.yml` must exist and be **empty**: with it, dsh lists the module as a
-bundle, and the skills bridge in the maintainer's harness layer discovers it.
-
-```yaml
-# Empty on purpose. This module is a dsh BUNDLE (package.json `dsh.bundle`)
-# so the harness lists it in the profile's dsh.profile.bundles — and the
-# always-installed skills bridge in the maintainer's harness layer discovers
-# every bundle that ships skills/. Nothing to insert.
-[]
-```
 
 ### 3. Render the other manifests
 
@@ -116,14 +103,12 @@ skill for a harness the module does not name) and says which. Each skill's
 ```
 bin/check.sh                              # the deterministic gate
 CHECK_BASE=origin/main bin/check.sh       # + the changed-module version-bump rule
-bin/check.sh --no-node                    # same minus the pnpm/node suites
 ```
 
 `bin/check.sh` is **not** all of CI. Three things differ locally:
 
 - The **smoke job is separate** and `check.sh` never invokes it. To reproduce:
-  `npm install -g @earendil-works/pi-coding-agent @deepseek-ai/dsh`, then
-  `bash tests/smoke/pi.sh` and `bash tests/smoke/dsh.sh`.
+  `npm install -g @earendil-works/pi-coding-agent`, then `bash tests/smoke/pi.sh`.
 - The **version-bump-on-change** step is inert unless you set `CHECK_BASE`; CI
   always sets `origin/main`.
 - **`claude plugin validate`** is silently skipped when the `claude` CLI is not on
@@ -136,8 +121,8 @@ gate.
 ### 5. Ship
 
 Branch off `main`, one atomic commit, open a PR. CI runs `check` (that is
-`CHECK_BASE=origin/main ./bin/check.sh`, full, no `--no-node`) and `smoke` (pi and
-dsh installed from npm for real). Both must be green.
+`CHECK_BASE=origin/main ./bin/check.sh`) and `smoke` (pi installed from npm for
+real). Both must be green.
 
 On merge, a third job cuts the **repo** tag automatically: a merge that changed
 anything under `modules/` gets the next patch tag, one that didn't gets none. Do
@@ -149,7 +134,7 @@ job never does on its own. This is separate from the `version` in the module's
 
 Merging here ships nothing to a machine. The fleet consumes this repo through
 the dotfiles repo's `agents/modules.tsv` (one row per module: repo, pinned tag,
-module, claude/pi/dsh on|off, why), and `CLAUDE.md` → "Pairing with the fleet"
+module, claude/pi on|off, why), and `CLAUDE.md` → "Pairing with the fleet"
 lists the six cases that need a dotfiles change. For a module change the usual
 pairing is: a new row (new module) or the row deleted (removed module), the `ref`
 bumped to the tag the merge cut, and — for a port of an official plugin —
@@ -182,19 +167,19 @@ behavior the files do not implement; the files are the source of truth.
 
 | Upstream has | Do this | Why |
 |---|---|---|
-| `commands/<x>.md` | `skills/<x>/SKILL.md` with `user-invocable: true` + `argument-hint`; body verbatim, then adapted | commands are skills here; dsh and pi have no `commands/` |
-| `agents/<x>.md` with `model: opus\|sonnet\|haiku` | drop the `model` key | the module is **model-agnostic**: every child inherits the session model on all three harnesses (standing decision, PR #34) |
-| "use a Haiku/Sonnet agent for step N" in a command body | one `agents/<role>.md` per role, no `model` key; the skill names the type `<module>:<role>` | tiers pinned in prose are invisible to pi/dsh; agent files are dispatchable everywhere |
-| `allowed-tools:` on a command or agent-less skill | delete it; write the discipline as prose ("read-only: use `gh` to read, never edit") | dsh drops the key silently — a restriction that vanishes is worse than none |
+| `commands/<x>.md` | `skills/<x>/SKILL.md` with `user-invocable: true` + `argument-hint`; body verbatim, then adapted | commands are skills here; pi has no `commands/` |
+| `agents/<x>.md` with `model: opus\|sonnet\|haiku` | drop the `model` key | the module is **model-agnostic**: every child inherits the session model on every harness (standing decision, PR #34) |
+| "use a Haiku/Sonnet agent for step N" in a command body | one `agents/<role>.md` per role, no `model` key; the skill names the type `<module>:<role>` | tiers pinned in prose are invisible to pi; agent files are dispatchable everywhere |
+| `allowed-tools:` on a command or agent-less skill | delete it; write the discipline as prose ("read-only: use `gh` to read, never edit") | pi drops the key silently — a restriction that vanishes is worse than none |
 | `tools:` on an agent | keep, in Claude spellings; add a `tools:` list if upstream has none and the agent's capability is obvious | the bridges translate; see "Agent tools" above |
 | hardcoded house style ("ES modules, `function` over arrows, React Props types") | replace with "read the project's `CLAUDE.md` / `AGENTS.md` and match the surrounding code" | that list is Anthropic's own repo convention, not the user's |
-| "CLAUDE.md" as the only guideline file | `CLAUDE.md` **and** `AGENTS.md` | dsh and pi projects use `AGENTS.md` |
-| "operates proactively after every edit" / auto-trigger prose | drop it; ship a user-invocable skill as the entrypoint and say so in the README | proactive agent triggering is Claude-only; pi and dsh need an invocation |
+| "CLAUDE.md" as the only guideline file | `CLAUDE.md` **and** `AGENTS.md` | pi projects use `AGENTS.md` |
+| "operates proactively after every edit" / auto-trigger prose | drop it; ship a user-invocable skill as the entrypoint and say so in the README | proactive agent triggering is Claude-only; pi needs an invocation |
 | an agent-only plugin (no command) | still ship one thin skill that dispatches the agent | pi's `delegate_agent` is inactive until a module skill is invoked; a module with only `agents/` has no way in |
-| `$ARGUMENTS` in a command | keep, but write the sentence to read with the token unexpanded ("Scope: $ARGUMENTS — when none is given, …") and define the default | dsh expands only through the bridge |
+| `$ARGUMENTS` in a command | keep, but write the sentence to read with the token unexpanded ("Scope: $ARGUMENTS — when none is given, …") and define the default | pi appends the arguments after the body instead |
 | "Claude Code" / "Claude" in user-facing output (comment footers, reports) | neutral wording | the same text ships from three harnesses |
-| `hooks/hooks.json` | keep Claude's shape; check `hook-contract/README.md` for the two fidelity gaps | runs through the hook runners |
-| `${CLAUDE_PLUGIN_ROOT}`, absolute paths, bang-backtick shell injection | only allowed under `harness: [claude]` — otherwise rewrite skill-relative | portability lint |
+| `hooks/hooks.json` | keep Claude's shape; check `hook-contract/README.md` for how each event fares on pi | runs through pi's hook runner |
+| `${CLAUDE_PLUGIN_ROOT}`, absolute paths, bang-backtick shell injection | only allowed in a skill for Claude alone — otherwise rewrite skill-relative | portability lint |
 | `mcp.json` / `.mcp.json` | keep `mcp.json` only; `.mcp.json` is regenerated | see "MCP servers" in `docs/authoring.md` |
 | upstream `LICENSE` (Apache-2.0 for the official plugins) | keep the module at MIT like its siblings, but the README's **Provenance** section names the upstream, its license, and each change | attribution notice; also the audit trail for the next porter |
 
@@ -210,7 +195,7 @@ against upstream diffs against.
 
 When the skill dispatches agents, use the per-harness block from
 `modules/code-review/skills/code-review/SKILL.md` verbatim (Agent tool on
-Claude Code, `delegate_agent` on pi/dsh with the `/agents` hint, sequential
+Claude Code, `delegate_agent` on pi with the `/agents` hint, sequential
 inline fallback pointing at `./../../agents/`), and remind the model that a
 child sees none of the conversation so every input must be passed explicitly.
 
@@ -218,10 +203,8 @@ child sees none of the conversation so every input must be passed explicitly.
 
 - **Name collisions with built-ins.** Claude Code ships `/simplify`,
   `/code-review`, `/security-review`, `/init`; a skill with the same name is
-  ambiguous. Name the skill after the module, not the verb — unless the skill
-  is scoped off Claude (`harness: [pi, dsh]`, as `modules/simplify` is).
-- **`pnpm-lock.yaml` changes on the first `bin/check.sh`** because the new
-  module is a workspace project. Commit it — CI installs with a frozen lockfile.
+  ambiguous. Name the skill after the module, not the verb — unless the module
+  does not run on Claude (as `modules/simplify`).
 - **The version is 0.1.0, not upstream's.** Module versions are ours; the
   upstream version goes in the Provenance section if it matters.
 - **Do not port the README's promises.** If upstream's README claims a step
@@ -231,10 +214,6 @@ child sees none of the conversation so every input must be passed explicitly.
 
 These pass a casual reading and fail the gate:
 
-- **Do not copy `cordis.patch.yml` from an older module without reading it.**
-  Content modules used to carry loader `insert:` rows; since the harness-side
-  foundation left this repo the file must be empty. A stale copy fails
-  `content modules: empty dsh patch`.
 - **The asset-exists lint only fires on paths written with a `./` prefix.**
   `references/x.md` in a SKILL.md body is *not* checked and will ship broken;
   write `./references/x.md`.
@@ -243,10 +222,10 @@ These pass a casual reading and fail the gate:
 - **No absolute or `~/` paths** anywhere under `modules/`, `docs/` or `README.md`,
   and no homelab hostnames or RFC1918 addresses. There is a grep for it.
 - **A changed module must bump its version.** CI checks this against
-  `origin/main`; locally the step is skipped unless `CHECK_BASE` is set. pi and
-  dsh install at a tag, so an unbumped change is invisible to them.
-- **`harness:` unlocks the Claude-only keys only when the scope is *exactly*
-  `[claude]`.** `harness: [claude, pi]` still gets every portability check, so
+  `origin/main`; locally the step is skipped unless `CHECK_BASE` is set. pi
+  installs at a tag, so an unbumped change is invisible to it.
+- **The Claude-only keys are unlocked only when the scope is *exactly*
+  `[claude]`.** `[claude, pi]` still gets every portability check, so
   `allowed-tools`, `model`, `CLAUDE_*` placeholders, absolute paths and
   bang-backtick shell injection all still fail there.
 - **Never write a bang immediately followed by a backtick in any SKILL.md body,
@@ -255,5 +234,5 @@ These pass a casual reading and fail the gate:
   repo lint, which only catches it at the start of a line.
 - **A `description` over 1024 characters fails the lint** — pi sends it on every
   request of the agentic loop.
-- **Leftover `node_modules/` in a deleted module's directory** makes `check.sh`
-  treat it as a module missing its `plugin.json`. Remove the stale directory.
+- **Leftover files in a deleted module's directory** (`__pycache__/`, say) make
+  `check.sh` treat it as a module missing its `plugin.json`. Remove the directory.

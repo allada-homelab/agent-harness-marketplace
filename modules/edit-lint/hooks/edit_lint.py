@@ -2,7 +2,7 @@
 """PostToolUse: after an Edit/Write, run the one linter that fits the edited file and
 hand back to the model, as additionalContext, the findings that the edit caused. Never
 blocks; always exits 0; a linter that did not run is said once per session.
-Runs on Claude natively and on pi/dsh through their hook runners (same stdin shape)."""
+Runs on Claude natively and on pi through its hook runner (same stdin shape)."""
 import json
 import os
 import re
@@ -144,7 +144,7 @@ def text_before(ev, after):
     resp, inp = ev.get("tool_response"), ev["tool_input"]
     if isinstance(resp, dict):  # Claude
         return resp.get("originalFile")
-    for e in reversed(inp.get("edits") or [inp]):  # pi and dsh send the result as text: undo the edit
+    for e in reversed(inp.get("edits") or [inp]):  # pi sends the result as text: undo the edit
         new = e.get("new_string")
         if not new or after.count(new) != 1:
             return None
@@ -215,7 +215,7 @@ def lint(ev):
     fp = os.path.abspath(fp)
     if not os.path.isfile(fp):
         return None
-    # the result is an object on Claude; CLAUDECODE is also set in a pi or dsh that a Claude session started
+    # the result is an object on Claude; CLAUDECODE is also set in a pi that a Claude session started
     choice = pick(fp, in_claude=isinstance(ev.get("tool_response"), dict))
     if not choice:
         return None

@@ -1,7 +1,7 @@
 {
   "name": "artifacts",
-  "version": "0.3.2",
-  "description": "Local HTML artifacts for pi and dsh: Claude's artifact design, dataviz and diagramming craft plus a stdlib check-and-deliver helper; one self-contained file, no hosting.",
+  "version": "0.4.0",
+  "description": "Local HTML artifacts for pi and Hermes: Claude's artifact design, dataviz and diagramming craft plus a stdlib check-and-deliver helper; one self-contained file, no hosting.",
   "author": {
     "name": "David Allada",
     "email": "davidanilallada@gmail.com"

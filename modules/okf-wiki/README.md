@@ -36,12 +36,12 @@ Parallel work (ingest explorers, heal and capture scribes, reflect auditors) run
 `--fanout N`, else `OKF_WIKI_FANOUT`, else 4 subagents at once; pi's bridge caps it at 4.
 `OKF_WIKI_NUDGE=off` silences the Stop hook's nudges on a machine; the digest stays on. A turn
 whose last message carries a decision menu (🔀 Decisions / ⚡ Quick answers) is never nudged, so
-only the user's reply continues it; the nudge waits for the next stop. Claude Code only: the pi
-and dsh Stop events do not carry the last message.
+only the user's reply continues it; the nudge waits for the next stop. Claude Code only: pi's
+Stop event does not carry the last message.
 
-## Model tiers on pi and dsh
+## Model tiers on pi
 
-The agents pin Claude aliases (`haiku`, `sonnet`) for cost. On pi and dsh a child inherits the
+The agents pin Claude aliases (`haiku`, `sonnet`) for cost. On pi a child inherits the
 session model unless the harness maps the alias, so the cheap tier holds only where an alias
 map exists.
 

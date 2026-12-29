@@ -213,60 +213,59 @@ def repo(tmp_path):
     return root
 
 
-def dsh_key(path: Path) -> str:
-    """The dsh session directory name for a plain POSIX path, spelled out independently of the
+def key_of(path: Path) -> str:
+    """The folder name for a plain POSIX path, spelled out independently of the
     code under test: `/srv/d/GitRepos` → `--srv-d-GitRepos--`."""
     return "--" + str(path.resolve()).strip("/").replace("/", "-") + "--"
 
 
-def test_prepare_defaults_to_dsh_home_keyed_like_sessions(run, repo, tmp_path):
-    home = tmp_path / "dsh"
-    r = run("prepare", cwd=repo, env={"DSH_HOME": str(home), "PATH": os.environ["PATH"]})
+def test_prepare_defaults_to_the_users_data_directory(run, repo, tmp_path):
+    data = tmp_path / "data"
+    r = run("prepare", cwd=repo, env={"XDG_DATA_HOME": str(data), "PATH": os.environ["PATH"]})
     assert r.returncode == 0, r.stderr
-    assert r.stdout.strip() == str(home / "artifacts" / dsh_key(repo))
-    assert (home / "artifacts" / dsh_key(repo)).is_dir()
-    assert not (home / "sessions").exists()  # a sibling of sessions/, never inside it
+    assert r.stdout.strip() == str(data / "agent-artifacts" / key_of(repo))
+    assert (data / "agent-artifacts" / key_of(repo)).is_dir()
     assert not (repo / ".artifacts").exists()
     assert git("status", "--porcelain", cwd=repo) == ""
 
 
-def test_prepare_blank_dsh_home_falls_back_to_home_dot_dsh(run, repo, tmp_path):
-    r = run("prepare", cwd=repo, env={"DSH_HOME": "  ", "HOME": str(tmp_path), "PATH": os.environ["PATH"]})
+def test_prepare_without_a_data_directory_uses_dot_local_share(run, repo, tmp_path):
+    r = run("prepare", cwd=repo, env={"XDG_DATA_HOME": "", "HOME": str(tmp_path), "PATH": os.environ["PATH"]})
     assert r.returncode == 0, r.stderr
-    assert r.stdout.strip() == str(tmp_path / ".dsh" / "artifacts" / dsh_key(repo))
+    assert r.stdout.strip() == str(tmp_path / ".local" / "share" / "agent-artifacts" / key_of(repo))
 
 
 def test_prepare_env_root_wins_and_worktree_shares_project(run, repo, tmp_path):
     wt = tmp_path / "wt"
     git("worktree", "add", "-q", "-b", "feat", str(wt), cwd=repo)
     root = tmp_path / "elsewhere"
-    env = {"AGENT_ARTIFACTS_DIR": str(root), "DSH_HOME": str(tmp_path / "unused"),
+    env = {"AGENT_ARTIFACTS_DIR": str(root), "XDG_DATA_HOME": str(tmp_path / "unused"),
            "PATH": os.environ["PATH"]}
     r = run("prepare", cwd=wt, env=env)
     assert r.returncode == 0, r.stderr
-    assert r.stdout.strip() == str(root / dsh_key(repo))  # the main checkout's key, not wt's
-    assert run("prepare", cwd=repo, env=env).stdout.strip() == str(root / dsh_key(repo))
+    assert r.stdout.strip() == str(root / key_of(repo))  # the main checkout's key, not wt's
+    assert run("prepare", cwd=repo, env=env).stdout.strip() == str(root / key_of(repo))
     assert not (tmp_path / "unused").exists()
 
 
 def test_prepare_outside_git_keys_the_dir_itself(run, tmp_path):
     proj = tmp_path / "notes"
     proj.mkdir()
-    r = run("prepare", cwd=proj, env={"DSH_HOME": str(tmp_path / "c"), "PATH": os.environ["PATH"]})
+    r = run("prepare", cwd=proj, env={"XDG_DATA_HOME": str(tmp_path / "c"), "PATH": os.environ["PATH"]})
     assert r.returncode == 0, r.stderr
-    assert r.stdout.strip() == str(tmp_path / "c" / "artifacts" / dsh_key(proj))
+    assert r.stdout.strip() == str(tmp_path / "c" / "agent-artifacts" / key_of(proj))
 
 
 @pytest.mark.parametrize("path, key", [
     ("/srv/d/GitRepos", "--srv-d-GitRepos--"),
-    ("/srv/d/GitRepos/", "--srv-d-GitRepos---"),           # dsh keeps a trailing separator's dash
+    ("/srv/d/GitRepos/", "--srv-d-GitRepos---"),           # a trailing separator keeps its dash
     ("//srv//x", "--srv-x--"),                               # a separator run collapses to one dash
     ("C:\\Users\\d", "--C-Users-d--"),                       # drive and backslash separators too
-    ("/x y/caf\u00e9~", "--x~0020y-caf~00E9~007E--"),         # unsafe code units escape like dsh ids
+    ("/x y/caf\u00e9~", "--x~0020y-caf~00E9~007E--"),         # every other character is escaped
     ("/", "--root--"),
     ("/" + "a" * 300, "--" + "a" * 251 + "--"),              # bounded for filesystem name limits
 ])
-def test_project_key_matches_dsh(path, key):
+def test_project_key(path, key):
     assert artifactctl.project_key(path) == key
 
 
@@ -344,9 +343,9 @@ def test_open_missing_file(run, tmp_path):
     assert r.returncode == 2
 
 
-# ── sandbox: form submission never fires in dsh's allow-scripts-only frame ──
+# ── sandbox: form submission never fires in an allow-scripts-only frame ──
 
-SANDBOX_TAIL = ' — form submission never fires in the dsh preview (sandbox lacks allow-forms); ' \
+SANDBOX_TAIL = ' — form submission never fires in a sandboxed preview (it lacks allow-forms); ' \
                'use type="button" with a click handler and Enter on keydown'
 
 
