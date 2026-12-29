@@ -77,7 +77,6 @@ flowchart TD
 - **Happy path:** Claude Code and Agent Plugins v1 skill-only installs work with zero extra setup.
 - **Known friction:**
   - **Self-hosted pi/dsh gap for external users:** Without a harness-side foundation layer (such as the maintainer's harness layer), stock pi runs skills as `/skill:name` without `hooks/hooks.json`, `delegate_agent`, `run_workflow`, or `bin/` on `PATH`; stock dsh installs the bundle inertly because it lacks the skills bridge and hook runner.
-  - **Discovery lag:** [`README.md`](../README.md) currently lists only 11 of 21 modules, and generated `plugin.json` files advertise all harnesses even on Claude-only or hook-only (no-op) modules.
 
 ---
 
@@ -92,10 +91,9 @@ flowchart TD
    - Author `skills/<skill>/SKILL.md` (directory form, `name == dirname`, description `<= 1024` chars, skill-relative `./` asset refs, no `CLAUDE_*` / `~/` / `` !`cmd` `` unless scoped `harness: [claude]`).
    - Optionally add `agents/*.md`, `hooks/hooks.json`, `workflows/*.workflow.js`, `bin/<shim>`, `mcp.json`, and `test/`.
 2. **Author manifests:**
-   - Write `package.json`, `.claude-plugin/plugin.json` (if Claude-enabled), empty `cordis.patch.yml`, and a `.claude-plugin/marketplace.json` entry — keeping `name`, `version`, and `description` aligned in all three places.
-   - If every skill is scoped off pi, add `"!modules/<name>/**"` to root `package.json` `pi.skills`.
+   - Write `plugin.json` (`version`, `description`, `license` and the harnesses it runs on) and an empty `cordis.patch.yml`.
 3. **Regenerate derived artifacts:**
-   - Run `uv run --script bin/render-index.py --write` and `uv run --script bin/render-plugin-manifests.py --write` (updates [`modules/index.yaml`](../modules/index.yaml), `modules/<name>/plugin.json`, and `.mcp.json`).
+   - Run `uv run --script bin/render.py --write`: it writes every other manifest, the marketplace entry, pi's exclude list, [`modules/index.yaml`](../modules/index.yaml) and the README table.
 4. **Verify locally:**
    - Run `CHECK_BASE=origin/main bin/check.sh` (runs lints, manifest currency, version agreement, private-path grep, `claude plugin validate`, conformance tests, Python/Node tests, and advisory `bin/fleet-pairing.sh`).
    - Commit updated `pnpm-lock.yaml` if workspace dependencies changed.
@@ -108,7 +106,6 @@ flowchart TD
 ### Outcome & Friction Points
 - **Happy path:** Strong CI guardrails catch portability breaks before merge; tagging and fleet pin bumps happen automatically once registered.
 - **Known friction:**
-  - High manifest ceremony (3 hand-edited manifests + empty `cordis.patch.yml` + 2 generated files + root `pi.skills` exclusion).
   - Adding a new module still requires manual registration in downstream deployment repositories (the fleet manifest, plus the Hermes deployment seed job).
 
 ---
@@ -143,21 +140,21 @@ flowchart TD
 - **Entry Point:** A PR modifying or deleting a directory under `modules/`.
 
 ### Flow A — Routine Update
-1. Edit module code/skills/tests and bump its version in `package.json`, `.claude-plugin/plugin.json`, and `.claude-plugin/marketplace.json`.
-2. Re-run `render-index.py --write` and `render-plugin-manifests.py --write` (stale `plugin.json` or `index.yaml` fails CI).
+1. Edit module code/skills/tests and bump `version` in its `plugin.json`.
+2. Run `bin/render.py --write` (a stale manifest fails CI).
 3. Merge PR after `check` (with `CHECK_BASE=origin/main` enforcing the version bump) and `smoke` pass.
 4. CI's `tag` job cuts `vX.Y.(Z+1)` and CI's `fleet-bump` job dispatches the downstream fleet pin-bump workflow, which opens and auto-merges the pin update once its tests pass.
 5. **Rollout:** Claude Code auto-updates on its next marketplace refresh; pi and dsh pick up the new tag on the next fleet sync; Hermes picks up the newest `v*` tag on the next container/pod restart via its deployment seed job.
 
 ### Flow B — Retiring a Module
-1. Delete `modules/<name>/` (ensuring no leftover `node_modules/` directory remains), remove its `.claude-plugin/marketplace.json` entry and any root `pi.skills` exclude, and regenerate [`modules/index.yaml`](../modules/index.yaml).
+1. Delete `modules/<name>/` (ensuring no leftover `node_modules/` directory remains) and run `bin/render.py --write`, which drops it from every catalog.
 2. Merge PR (cuts a new tag without the module).
 3. Remove the module from the downstream fleet manifest (and from the Hermes deployment seed job if listed). Until removed from the fleet manifest, automated pin bumps refuse to merge.
 
 ### Outcome & Friction Points
 - **Happy path:** Routine skill/script fixes reach the entire Claude/pi/dsh fleet with zero manual follow-up after merge.
 - **Known friction:**
-  - Two independent version numbers exist (per-module semver vs. repo-wide `vX.Y.Z` tag), and forgetting any one of the 3+1 per-module version files fails the gate.
+  - Two independent version numbers exist (per-module semver vs. repo-wide `vX.Y.Z` tag).
   - Hermes only refreshes when its deployment seed job runs (e.g., on container/pod restart), not on tag dispatch.
 
 ---
@@ -178,7 +175,7 @@ flowchart TD
    - **Verification:** No Hermes check exists in `agent-harness-marketplace` CI.
 
 ### Target Flow (To-Be)
-1. `hermes` is a first-class entry in `HARNESSES` (`bin/lint-skills.py`, [`modules/index.yaml`](../modules/index.yaml)).
+1. `hermes` is a first-class entry in `HARNESSES` (`bin/render.py`, [`modules/index.yaml`](../modules/index.yaml)).
 2. The deployment seed job reads [`modules/index.yaml`](../modules/index.yaml) at the pinned tag and extracts every `hermes`-eligible module (`skills/`, `agents/`, `bin/`, `hooks/`)—removing the hardcoded module list.
 3. Hermes's execution environment appends `<hermes-skills>/marketplace/*/bin` to `PATH`.
 4. A thin Hermes foundation plugin (`register(ctx)`) executes `hooks/hooks.json` (retiring vendored guardrail copies) and exposes `delegate_agent` over `agents/*.md` (retiring per-skill Hermes fallback boilerplate).

@@ -1,10 +1,18 @@
 {
   "name": "@allada-homelab/okf-wiki",
-  "version": "0.3.16",
+  "version": "0.3.17",
   "private": true,
   "type": "module",
   "description": "A per-repo, self-healing agent wiki in Open Knowledge Format: a session-start digest, background capture and re-verification on cheap models, and a reflect loop that measures whether it helps.",
   "license": "MIT",
-  "pi": { "skills": ["skills/*"] },
-  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+  "pi": {
+    "skills": [
+      "skills/*"
+    ]
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
 }

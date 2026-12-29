@@ -87,6 +87,11 @@ def test_show_lists_the_parts_and_a_version_that_differs(machine):
         assert part in out, out
 
 
+def test_a_folder_that_is_no_claude_plugin_still_has_a_version(machine, tmp_path):
+    machine.write(tmp_path / "gadget/plugin.json", json.dumps({"version": "3.2.1"}))
+    assert "gadget 3.2.1" in machine("show", tmp_path / "gadget")
+
+
 def test_show_names_what_ties_it_to_one_setup(machine):
     machine.write(machine.demo / "skills/demo/x.py", 'P = "/Users/somebody/notes"\nos.environ["DEMO_TOKEN"]\n# for Jordanx\n')
     machine.write(machine.demo / "skills/demo/SKILL.md", "---\nname: demo\n---\n\nRun `helper-cli go` then `gh pr view`, or helper:thing.\n")

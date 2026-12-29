@@ -106,6 +106,7 @@ prepare() {
 
 pr_json; prepare 1
 [[ $rc -eq 0 ]] && pass "a plain PR prepares" || fail "a plain PR prepares" "rc=$rc: $ERR"
+check "the run records the version of the module" "SKILL_VERSION=$(jq -r .version plugin.json)" "$(cat "$RD/config.env")"
 check "the merge base is where the branch left main" "MERGE_BASE=$FORK" "$(cat "$RD/config.env")"
 check "the comments are read" "please rename" "$(cat "$RD/comments.md")"
 check "a bot's claim about a file too" "drops the lock" "$(cat "$RD/comments.live.md")"

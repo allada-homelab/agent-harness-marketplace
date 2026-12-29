@@ -14,13 +14,17 @@ has the portable `SKILL.md` contract. Do not reconstruct either from memory.
 
 ## Constraints that bite
 
-- **`modules/index.yaml` and every `modules/<name>/plugin.json` are generated.**
-  Never hand-edit them; run `uv run --script bin/render-index.py --write` and
-  `uv run --script bin/render-plugin-manifests.py --write`.
-- **A module's version lives in three files** (`package.json`,
-  `.claude-plugin/plugin.json`, and its `.claude-plugin/marketplace.json` entry)
-  and they must agree. A changed module must bump it — pi and dsh install at a
-  tag, so an unbumped change is invisible to them.
+- **`modules/<name>/plugin.json` is the only manifest you edit**, and in it only
+  `version`, `description`, `license` and our `extensions` block (`harnesses`, plus
+  `claude` for Claude-only keys such as `userConfig`). `uv run --script
+  bin/render.py --write` fills in the rest of that file and generates every other
+  one: `.claude-plugin/plugin.json`, `.mcp.json`, `package.json`,
+  `.claude-plugin/marketplace.json`, the root `package.json` `pi.skills`,
+  `modules/index.yaml` and the README's module table.
+- **Agent Plugins stays at 1.0.0.** Hermes refuses a manifest that names 1.1.0
+  (`.wiki/hermes-loads-only-agent-plugins-1-0-0.md`).
+- **A changed module must bump its `version`** — pi and dsh install at a tag, so an
+  unbumped change is invisible to them.
 - **A content module's `cordis.patch.yml` must be empty.** Older modules carried
   loader rows; copying one now fails the gate.
 - **`extensions/` and `lib/` are forbidden** by `tests/conformance/`. Those are

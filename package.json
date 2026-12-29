@@ -16,10 +16,11 @@
   "pi": {
     "skills": [
       "modules/*/skills/*",
-      "!modules/dual-agent-pr-review/**",
       "!modules/best-practices-maintainer/**",
+      "!modules/dual-agent-pr-review/**",
       "!modules/local-workers/**",
       "!modules/mega-run/**",
+      "!modules/plugin-tuneup/**",
       "!modules/software-factory/**"
     ]
   },

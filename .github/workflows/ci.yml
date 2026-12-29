@@ -1,8 +1,7 @@
-# bin/check.sh is the whole deterministic contract: index currency, the portable
-# skill lint (proven to bite on a fixture), version agreement across
-# package.json / plugin.json / marketplace entry, the root pi manifest against
-# skill scopes, hook manifests against the contract's event list, content-module
-# wiring (empty dsh patch, hooks paths, pi globs), `claude plugin validate`, the
+# bin/check.sh is the whole deterministic contract: every generated manifest
+# against its module's plugin.json, the portable skill lint (proven to bite on a
+# fixture), hook manifests against the contract's event list, content-module
+# wiring (empty dsh patch, hooks paths), `claude plugin validate`, the
 # version-bump check against main, the private-path grep, every module's tests,
 # and the conformance suites (the invariant that no module ships dsh or pi
 # code — that lives in the dotfiles harness layer as foundation now).

@@ -5,6 +5,7 @@ A forked skill is dispatched as an isolated agent on all three harnesses, so
 they still fail a portable skill. See docs/authoring.md and agent-contract/README.md.
 """
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -64,3 +65,13 @@ def test_builtin_agent_names_draw_no_agent_warning(tmp_path):
     p = lint(tmp_path, "scout", FORK.replace("agent: feature-dev:code-explorer", "agent: Explore"))
     assert p.returncode == 0, p.stdout + p.stderr
     assert "Explore" not in p.stdout
+
+
+def test_a_skill_without_a_scope_of_its_own_takes_its_modules(tmp_path):
+    def with_harnesses(*names):
+        (tmp_path / "mod/plugin.json").write_text(json.dumps(
+            {"extensions": {"io.github.allada-homelab": {"harnesses": names}}}))
+        return subprocess.run([sys.executable, str(LINT), str(tmp_path / "mod")], capture_output=True, text=True)
+    lint(tmp_path, "solo", "---\nname: solo\ndescription: Helps.\nmodel: sonnet\n---\nHi\n")
+    assert with_harnesses("claude").returncode == 0
+    assert "'model' is Claude-only" in with_harnesses("claude", "pi").stdout
