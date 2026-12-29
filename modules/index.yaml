@@ -456,7 +456,7 @@ modules:
     command: true
     summary: Guided seven-phase feature development with codebase understanding and architecture focus.
 - name: local-workers
-  version: 0.3.2
+  version: 0.3.4
   kinds:
   - skills
   - dsh-plugin

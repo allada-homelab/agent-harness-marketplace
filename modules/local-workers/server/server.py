@@ -75,13 +75,13 @@ async def decide(
     When the record may not contain the answer, ask a choice with a not_stated option: an unmarked "no" to a
     noul can also mean "the record does not say".
 
-    A record plus question over 32,768 tokens comes back invalid, never cut. Returns JSON per item:
-    floored or low_confidence is no decision, possibly_truncated only means a long input.
+    A record plus question over 32,768 tokens comes back invalid. Returns JSON per item:
+    floored or low_confidence is no decision, possibly_truncated means the record may be cut.
     """
     global _health
     health = _health or await asyncio.to_thread(fetch_health, DECISION_URL)
     if not health.get("fallback"):
-        _health = health  # cache only the shim's real values, never the cold-start fallback
+        _health = health  # cache only a server's own answer, never the cold-start fallback
     result = await asyncio.to_thread(decide_batch, DECISION_URL, items, DECIDE_CONCURRENCY, 30, health)
     return json.dumps(result, ensure_ascii=False, separators=(",", ":"))
 

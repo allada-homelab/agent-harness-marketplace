@@ -30,9 +30,10 @@ route has changed before; the live test in the module's `test/` fails when the b
 Write option descriptions that are mutually exclusive and cover the space; add an explicit
 `"none": "None of the above"` option when "none" is possible, or the model must pick something.
 
-**With two options nothing is ever marked.** `low_confidence` needs a `confidence` under 0.5, and the higher
-of two is never below that. For "The coin was tossed; nobody looked at it." the question "Which side is up?"
-came back `heads` at 0.706, unmarked. Add a `not_stated` option, or read `confidence` yourself.
+**Two options are judged like a yes/no.** The answer is marked `low_confidence` when its highest probability
+is under 0.801; with three or more options, when `confidence` is under 0.5. For "The coin was tossed; nobody
+looked at it." the question "Which side is up?" came back `heads` at 0.706, marked. Add a `not_stated` option
+when the record may not say.
 
 ### noul — yes/no as a probability
 
@@ -100,7 +101,7 @@ does not take image inputs`. Describe the image in the record yourself, or decid
 - Put all questions about one record in **one item**: the record is read once for all of them.
   Cost grows with questions: about 30 ms for 1, 150 ms for 16 and 530 ms for 64 on a short record.
 - A record near the limit takes about 7 s for each read. Questions that no longer fit beside it in one read
-  get a read of their own, and the tool gives up on a request after 30 s: give such a record few questions.
+  get a read of their own: five long ones took 33 s. The tool's time limit grows with the records and questions.
 - Items run 8 at a time; one bad item never fails the others.
 
 ## Result flags → what to do
@@ -108,8 +109,8 @@ does not take image inputs`. Describe the image in the record yourself, or decid
 | Flag | Meaning | Do |
 |---|---|---|
 | `floored: true` (noul) | Near coin flip (P between 0.199 and 0.801) | No decision — decide yourself or report undecided |
-| `low_confidence: true` (choice/score, confidence < 0.5) | Spread-out probabilities; never set with two options | No decision |
-| `possibly_truncated: true` (item) | The item used 32,000 input tokens or more. The server that runs now never cuts a record | Nothing: the answers stand |
+| `low_confidence: true` (choice/score) | Two options: the highest probability is under 0.801. Three or more, or a score: `confidence` under 0.5 | No decision |
+| `possibly_truncated: true` (item) | The record may have been cut. The server that runs now never cuts one; this shows only on a long item while the tool cannot read its `/health` | Resend that item once the server is up |
 | no flag on a `noul` "no" | "No", or the record does not say | Ask a `choice` with `not_stated` when the record may not say |
 | `status: invalid` | Question malformed or record too long (exact reason in `error`) | Fix the question and resend that item |
 | `status: error` | Model or network failure | Report it; do not silently substitute |

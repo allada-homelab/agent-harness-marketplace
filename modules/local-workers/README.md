@@ -46,7 +46,8 @@ Set in `/config` (plugin options) or at enable time:
   `--fork` with exit 2.
 - switchboard's hooks are switched off inside a run (`PI_HOOK_EXCLUDE_MODULES`): they registered each
   delegated run as a peer session and injected the roster, which derailed a forked follow-up.
-- `decide` marks any yes/no with P between 0.199 and 0.801 `floored` (a coin flip, not a decision).
+- `decide` marks any yes/no with P between 0.199 and 0.801 `floored` (a coin flip, not a decision), and a
+  `choice` between two options in the same range `low_confidence`.
   An unmarked "no" can also mean that the record does not say: when it may not, ask a `choice` with a
   `not_stated` option. What today's model does, with real answers, is in
   `skills/delegate/references/decision-types.md`.

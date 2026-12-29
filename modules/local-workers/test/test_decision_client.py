@@ -244,3 +244,49 @@ def test_srun_coin_flip_is_floored_without_a_server_floor(srun):
     out = decide_batch(srun.url, [item("unsure"), item("t")])
     assert out["results"][0]["answers"]["q"]["floored"] is True
     assert "floored" not in out["results"][1]["answers"]["q"]  # 0.95 is a decision
+
+
+# ---------------------------------------------------------------- vLLM itself
+
+
+@pytest.fixture
+def vllm():
+    with FakeShim(vllm=True) as s:
+        yield s
+
+
+def test_vllm_has_no_cap_and_never_marks_truncation(vllm):
+    """Its /health is a 200 with an empty body, and it rejects a long prompt instead of cutting it."""
+    assert fetch_health(vllm.url) == {"noul_floor": 0.801, "max_state_tokens": None}
+    out = decide_batch(vllm.url, [item("huge")])
+    assert out["results"][0]["possibly_truncated"] is False
+
+
+def test_an_empty_503_is_still_a_fallback():
+    with FakeShim(health_status=503, vllm=True) as cold:
+        assert fetch_health(cold.url)["fallback"] is True
+
+
+@pytest.mark.parametrize("vllm", [False, True])
+def test_two_options_get_the_band_of_a_yes_no(vllm):
+    """0.77 is unsure between two options, whatever the server calls `confidence` (0.54 or 0.77)."""
+    three = {**CHOICE, "criteria": {**CHOICE["criteria"], "p3": "cosmetic"}}
+    with FakeShim(vllm=vllm) as server:
+        out = decide_batch(server.url, [item("leaning", two=CHOICE, three=three), item("sure", two=CHOICE)])
+    leaning, sure = (r["answers"] for r in out["results"])
+    assert leaning["two"]["low_confidence"] is True
+    assert "low_confidence" not in leaning["three"] and "low_confidence" not in sure["two"]
+
+
+# ---------------------------------------------------------------- time limit
+
+
+def test_long_records_get_more_time_for_the_whole_call(shim):
+    """The fake takes 0.2 s for "slow"; the short item waits beside the long one, so it gets the time too."""
+    long = item("slow " + "x" * 100_000, a=CHOICE, b=CHOICE)
+    out = decide_batch(shim.url, [long, item("slow")], timeout=0.05)
+    assert [r["status"] for r in out["results"]] == ["ok", "ok"]
+
+
+def test_a_short_call_still_gives_up_early(shim):
+    assert "timed out" in decide_batch(shim.url, [item("slow")], timeout=0.05)["error"]

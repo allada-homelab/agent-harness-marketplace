@@ -12,6 +12,7 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 
 PLUGIN = Path(__file__).resolve().parent.parent
 SERVE = PLUGIN / "server" / "serve.sh"
+ITEMS = [{"id": "t1", "state": "ticket", "questions": {"bug": {"type": "noul", "instructions": "Bug?"}}}]
 
 
 @pytest.fixture
@@ -47,11 +48,19 @@ def test_lists_decide_with_contract(shim):
     assert by_name["decide"].input_schema["required"] == ["items"]
 
 
-def test_decide_round_trip(shim):
-    items = [{"id": "t1", "state": "ticket", "questions": {"bug": {"type": "noul", "instructions": "Bug?"}}}]
-
+def test_vllm_is_asked_for_its_health_once():
     async def fn(session, _):
-        return await session.call_tool("decide", {"items": items})
+        for _ in range(2):
+            await session.call_tool("decide", {"items": ITEMS})
+
+    with FakeShim(vllm=True) as server:
+        call(server.url, fn)
+        assert len(server.requests) == 2 and server.health_requests == 1
+
+
+def test_decide_round_trip(shim):
+    async def fn(session, _):
+        return await session.call_tool("decide", {"items": ITEMS})
 
     body = json.loads(call(shim.url, fn).content[0].text)
     assert body["summary"]["ok"] == 1 and body["results"][0]["answers"]["bug"]["noul"] == 0.95

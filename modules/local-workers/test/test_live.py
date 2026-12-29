@@ -39,7 +39,8 @@ def test_real_pi_run_answers_and_resumes(tmp_path):
 
 
 def test_real_health_reports_the_floor():
-    assert fetch_health(DECISION_URL)["noul_floor"] == pytest.approx(0.801)
+    health = fetch_health(DECISION_URL)
+    assert health["noul_floor"] == pytest.approx(0.801) and "fallback" not in health
 
 
 def test_real_decision_batch_answers_and_only_a_choice_says_not_stated():

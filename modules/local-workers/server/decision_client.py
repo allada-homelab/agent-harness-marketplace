@@ -20,6 +20,8 @@ MAX_IMAGES = 4  # per request, the shim's limit
 LOW_CONFIDENCE = 0.5
 DEFAULT_FLOOR = 0.801  # serve_config.json noul_floor, used when /health is unreachable
 DEFAULT_MAX_STATE_TOKENS = 32000
+MAX_PROMPT_TOKENS = 32768  # the server's limit for a record plus one question
+FULL_READ_S = 10  # for one read of a prompt that long; five took 33 s
 TYPES = ("choice", "noul", "score")
 
 
@@ -113,13 +115,13 @@ def fetch_health(base_url: str, timeout: float = 5) -> dict:
     instead of truncating it, so there is no cap to compare usage against. It has no floor either:
     a coin flip comes back as itself (0.486 measured), so the shim's band is applied here instead.
 
-    vLLM itself answers /health with an empty body, so the shim's values apply, marked `fallback`: the same
-    band, and a token cap that only sets `possibly_truncated`, since vLLM rejects a long prompt, never cuts it.
+    vLLM itself answers a healthy /health with an empty body, and rejects a long prompt too: same band, no cap.
     """
     try:
         try:
             with urllib.request.urlopen(f"{base_url}/health", timeout=timeout) as r:
-                body = json.load(r)
+                raw = r.read()
+            body = json.loads(raw) if raw else {"status": "ready"}  # vLLM's empty body
         except urllib.error.HTTPError as e:
             body = json.loads(e.read())  # a cold server answers 503 but its body still says what it is
         if "noul_floor" not in body and "status" in body:
@@ -151,14 +153,20 @@ def _post(base_url: str, body: dict, timeout: float) -> tuple[int | None, dict |
 
 
 def _annotate(answers: dict, floor: float) -> None:
+    band = floor + 1e-9
     for answer in answers.values():
         if answer.get("type") == "noul" and floor:  # floor 0 = the shim's floor is turned off
             value = answer.get("noul")
             # Inside the band the model was near a coin flip. The shim reports those as exactly
             # floor / 1-floor; vllm-srun reports the value itself.
-            answer["floored"] = isinstance(value, float) and max(value, 1 - value) < floor + 1e-9
+            answer["floored"] = isinstance(value, float) and max(value, 1 - value) < band
             if not answer["floored"]:
                 del answer["floored"]
+        elif answer.get("type") == "choice" and floor and len(answer.get("probabilities") or {}) == 2:
+            # A yes/no question in other words, so the same band. Not by `confidence`: the older servers
+            # normalize it, vLLM reports the highest probability, which is never under 0.5 here.
+            if max(answer["probabilities"].values()) < band:
+                answer["low_confidence"] = True
         elif isinstance(answer.get("confidence"), (int, float)) and answer["confidence"] < LOW_CONFIDENCE:
             answer["low_confidence"] = True
 
@@ -224,15 +232,33 @@ def _run_one(base_url: str, it: dict, health: dict, timeout: float) -> dict:
     return {**result, "status": "ok", "answers": answers, "usage": usage, "possibly_truncated": truncated}
 
 
+def _reading_time(items: list[dict]) -> float:
+    """Seconds to allow for reading the whole call's prompts, which share one GPU.
+
+    A long question gets a read of the record of its own, so each question counts as one. Characters stand
+    in for tokens: there are fewer tokens than that, and never more than the limit in one read.
+    """
+    reads = 0.0
+    for it in items:
+        if validate_item(it) is None:
+            record = len(json.dumps(it["state"]))
+            reads += sum(min(1, (record + len(json.dumps(q))) / MAX_PROMPT_TOKENS) for q in it["questions"].values())
+    return reads * FULL_READ_S
+
+
 def decide_batch(
     base_url: str, items: Any, concurrency: int = 8, timeout: float = 30, health: dict | None = None
 ) -> dict:
-    """Send every valid item to the shim (up to `concurrency` at once) and return per-item results."""
+    """Send every valid item to the shim (up to `concurrency` at once) and return per-item results.
+
+    Each request may take `timeout` seconds plus the time to read the call's records.
+    """
     base_url = base_url.rstrip("/")
     normalized, err = validate_items(items)
     if err:
         return {"error": err}
     health = health or fetch_health(base_url)
+    timeout += _reading_time(normalized)
     with ThreadPoolExecutor(max_workers=max(1, concurrency)) as pool:
         results = list(pool.map(lambda it: _run_one(base_url, it, health, timeout), normalized))
     sent = [r for r in results if r["status"] != "invalid"]

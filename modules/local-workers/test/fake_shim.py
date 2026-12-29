@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 FLOOR = 0.801
 
 
-def _answer(q: dict, state: str) -> dict:
+def _answer(q: dict, state: str, vllm: bool) -> dict:
     typ = q["type"]
     if typ == "noul":
         if "coinflip-no" in state:
@@ -24,19 +24,25 @@ def _answer(q: dict, state: str) -> dict:
         return {"type": "score", "score": n - 1.0, "legend": {str(i): c for i, c in enumerate(q["criteria"])},
                 "probabilities": {str(i): 1.0 / n for i in range(n)}, "confidence": conf}
     names = list(q["criteria"])
-    conf = 0.2 if "unsure" in state else 0.9
-    return {"type": "choice", "choice": names[0], "probabilities": {n: 1.0 / len(names) for n in names},
-            "confidence": conf}
+    top = 0.6 if "unsure" in state else 0.77 if "leaning" in state else 0.95
+    others = max(1, len(names) - 1)
+    # vLLM reports the highest probability as confidence, the older servers scale it: 0 = every option alike.
+    conf = top if vllm else (top * len(names) - 1) / others
+    probabilities = {n: top if n == names[0] else (1 - top) / others for n in names}
+    return {"type": "choice", "choice": names[0], "probabilities": probabilities, "confidence": conf}
 
 
 class FakeShim:
     """The H2O shim by default; with ``srun=True``, vllm-srun as measured 2026-11-05 on d3-ultra-INT4:
     /health has no floor, a `threshold` field is a 422, a data URI inside `state` is a 413 (it is read
-    as text), and errors are ``{"error": {"code", "message"}}``."""
+    as text), and errors are ``{"error": {"code", "message"}}``. With ``vllm=True``, vLLM itself: /health
+    has an empty body."""
 
-    def __init__(self, health_status: int = 200, srun: bool = False) -> None:
+    def __init__(self, health_status: int = 200, srun: bool = False, vllm: bool = False) -> None:
         self.health_status = health_status
         self.srun = srun
+        self.vllm = vllm
+        self.health_requests = 0
         self.in_flight = 0
         self.max_in_flight = 0
         self.requests: list[dict] = []
@@ -59,13 +65,18 @@ class FakeShim:
                 self.wfile.write(raw)
 
             def do_GET(self):
-                if self.path == "/health" and shim.srun:
+                if self.path != "/health":
+                    return self._send(404, {"error": "not found"})
+                shim.health_requests += 1
+                if shim.vllm:
+                    self.send_response(shim.health_status)
+                    self.send_header("Content-Length", "0")
+                    return self.end_headers()
+                if shim.srun:
                     status = "ready" if shim.health_status == 200 else "loading"
                     return self._send(shim.health_status, {"api_version": "3.2.0", "status": status, "model": "d3"})
-                if self.path == "/health":
-                    return self._send(shim.health_status, {"ok": shim.health_status == 200, "max_state_tokens": 32000,
-                                                           "noul_floor": {"value": FLOOR, "source": "test"}})
-                self._send(404, {"error": "not found"})
+                self._send(shim.health_status, {"ok": shim.health_status == 200, "max_state_tokens": 32000,
+                                                "noul_floor": {"value": FLOOR, "source": "test"}})
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -89,7 +100,7 @@ class FakeShim:
                 if "noanswers" in state:
                     return self._send(200, {"error": "proxy said no"})
                 tokens = 32074 if "huge" in state else 200
-                answers = {qid: _answer(q, state) for qid, q in body["questions"].items()}
+                answers = {qid: _answer(q, state, shim.vllm) for qid, q in body["questions"].items()}
                 if "partial" in state:
                     answers.pop(next(iter(answers)))
                 self._send(200, {"model": "fake", "answers": answers, "probability_source": "native",
