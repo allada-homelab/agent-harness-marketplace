@@ -30,7 +30,7 @@ Every categorical color - current or proposed - must pass all six.
 
 1. **Fixed hue anchors.** Eight families in a fixed order. The order is the
    CVD-safety mechanism; it never changes. *(structural - enforced, not measured)*
-2. **Lightness band per mode.** OKLCH L ~ 0.43-0.77 light; ~ 0.48-0.67 dark. *(validator)*
+2. **Lightness band per mode.** OKLCH L ~ 0.43-0.78 light; ~ 0.48-0.70 dark. *(validator)*
 3. **Chroma floor.** OKLCH C >= ~0.10 - below it a hue reads as gray and stops doing
    identity work. *(validator)*
 4. **CVD separation.** Delta E here and everywhere in this method is Euclidean distance
@@ -41,9 +41,6 @@ Every categorical color - current or proposed - must pass all six.
    **normal-vision floor** gates the same pairs under unsimulated vision: worst
    pair Delta E >= 15, so neighbors stay easy to tell apart for full-color readers too.
    This floor is a hard gate - secondary encoding does not excuse it.
-   (This floor is what forced the first of the July 2026 re-orders of the
-   documented default palette - same hues and steps, re-ordered; the current
-   default clears it at 19.6 light / 19.3 dark; see `palette.md`.)
    *Adjacent* pairs for
    stacks/bars/lines (only neighbors touch - assignment never skips); **all pairs for
    scatter, bubble, choropleth, and small-multiples**, where any two marks can sit side
@@ -63,7 +60,7 @@ Every categorical color - current or proposed - must pass all six.
 
 ```
 python3 references/dataviz/scripts/validate_palette.py \
-  "#2a78d6,#eb6834,#1baf7a,#eda100,#e87ba4,#008300,#4a3aa7,#e34948" --mode light
+  "#257de0,#f47230,#00b894,#f2a600,#ee7fac,#008a17,#6a4ce2,#ec4647" --mode light
 ```
 
 (The path is relative to the artifacts skill directory. `validate_palette.js`
@@ -76,7 +73,7 @@ Reports each computable check (2-5) with PASS / WARN / FAIL plus the worst CVD p
 Exit 0 = no hard FAIL (WARN bands - floor-band CVD 6-8 and sub-3:1 contrast
 relief - still exit 0 and require secondary encoding); exit 1 on any FAIL,
 including a normal-vision floor below 15, which is a hard gate. Run once per mode
-(`--mode dark --surface "#1a1a19"`), and add
+(`--mode dark --surface "#191919"`), and add
 `--pairs all` for scatter / bubble / map / small-multiples charts (where any two marks
 can be neighbors - the default adjacent check would hide a collapse). For an
 **ordinal** ramp pass `--ordinal` - it switches to the ramp checks (monotone L,
@@ -95,9 +92,14 @@ sub-3:1 fill with neither is a fail.
 
 **Scope - what the validator does and doesn't cover.** These six checks validate a
 *categorical* palette (series identity). They do **not** judge a lone status/text
-color or a sequential ramp. For a single status or text color, run a WCAG *text*-
-contrast check (4.5:1 normal, 3:1 large) - `validate_palette.js` exports
-`contrast(a, b)` for exactly this. For sequential/diverging, the check is lightness
+color or a sequential ramp. For a single status or text color, run a *text*-contrast
+check. APCA is an acceptable measure, and tracks what people see more closely than
+WCAG 2's ratio, so go by APCA where the two disagree; that is how `palette.md` picks the
+label inside each fill. Where WCAG 2 AA conformance is required, hold text to its ratio
+instead (4.5:1 normal, 3:1 large). `validate_palette.js` exports `apca(text, background)`
+for APCA (compare absolute values: light text on dark scores negative) and `contrast(a, b)`
+for WCAG 2's ratio.
+For sequential/diverging, the check is lightness
 monotonicity across the ramp, not adjacency CVD - running the categorical validator on
 a sequential ramp **will FAIL by design** (it spans the band; steps sit close), which
 is expected, not a real failure; don't "fix" a good ramp to satisfy it.
@@ -129,7 +131,8 @@ picked among them for its opening.)
 
 Status never follows the theme - it is a small fixed scale (good -> warning -> serious
 -> critical) with reserved meaning, on steps deliberately distinct from the categorical
-slots so a status color never impersonates a series, and always paired with an
+slots so a status color never impersonates a series (one exception: in dark mode good
+is the series green), and always paired with an
 icon + label (on a light surface warning and serious sit below 3:1 by design -
 the pairing is the mitigation). (Exact steps in `palette.md`.) The collision rule: when a series *means* good/bad (error rate, pass/fail) it wears
 status tokens; when it's just "series 4" it wears categorical - never both in one chart.

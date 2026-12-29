@@ -33,20 +33,26 @@ Color comes LAST. Most bad charts pick colors first.
    `data-palette` off `<body>` and logs a `console.table` report). It returns
    pass/fail on the lightness band, chroma floor, adjacent-pair CVD separation,
    the normal-vision floor, and contrast. Fix anything that FAILs before continuing. Re-run for
-   `--mode dark` with that mode's surface.
+   `--mode dark --surface <its surface>`; a static image needs only the run for its own
+   background. The
+   default slots, in order from the first, are already validated on the default surfaces (at
+   most three for scatter, bubble, map or small multiples): `references/palette.md` has the
+   results and the relief rule.
 4. **Apply mark specs & spacers.** Thin marks, 4px rounded data-ends anchored to
    the baseline, 2px lines, >=8px markers, a 2px surface gap between fills (stacked
    segments and adjacent bars alike) and a 2px surface ring on overlapping marks,
    selective direct labels. -> `references/marks-and-anatomy.md`
 5. **Add the hover layer - by default.** An HTML/SVG chart *is* interactive; ship
    a crosshair+tooltip on line/area and a per-mark hover tooltip on bar/dot/cell.
-   The only form that skips it is a bare stat tile with no plot. Hit targets bigger
-   than the mark; filters in one row above the charts. -> `references/interaction.md`
-6. **Final accessibility pass.** For >= 2 series a legend is always present and <= 4
-   are also direct-labeled (a single series needs no legend box - the title names
-   it), so identity is never color-alone; a table view exists; dark mode is **selected** - its own
+   Only a bare stat tile with no plot, or a static image (PNG, PDF, print), skips it.
+   Hit targets bigger than the mark; filters in one row above the charts. -> `references/interaction.md`
+6. **Final accessibility pass.** For >= 2 series a legend is present and <= 4
+   are also direct-labeled (no legend for one series, or for lines or areas all named
+   at ends that sit well apart), so identity is never color-alone; a table view exists; dark mode is **selected** - its own
    steps from the same ramps, validated against the dark surface, not an automatic
-   flip; texture is available for the CVD/print/forced-colors case.
+   flip; texture is available for the CVD/print/forced-colors case. In a static image,
+   the axis and direct labels stand in for the table view, and one mode is enough.
+   One exception to direct name labels: the tall segmented bar (*Figures* in `references/marks-and-anatomy.md`).
 7. **Render it and look at it.** The validator checks color, not layout - open or
    screenshot the output and eyeball it for label collisions, geometry, and overflow
    before calling it done.
@@ -65,18 +71,24 @@ of what goes wrong. If your chart matches an entry, it's wrong.
   count must not repaint the survivors.
 - **Sequential = one hue, light->dark. Diverging = two hues + a neutral gray
   midpoint.** Never a rainbow; never a hue at the diverging midpoint.
-- **Run the validator before shipping any categorical palette.** CVD Delta E >= 8 is the
+- **Run the validator before shipping any categorical palette** that step 3 doesn't call
+  validated. CVD Delta E >= 8 is the
   target (OKLab ×100); 6-8 is a floor that is legal ONLY with secondary encoding. A
   normal-vision floor below 15 is a hard FAIL - full-color readers can't tell the
   pair apart; re-step it on the adjacent pairlist (secondary encoding does not excuse
   this one); under `--pairs all` cut series or facet instead - see check 4. A contrast WARN
   obligates visible labels or a table view - it is not dismissable.
-- **Thin marks; a legend always present for >= 2 series (none for one), with
-  selective direct labels (never a number on every point); recessive grid/axes.**
+- **Thin marks; a legend for >= 2 series (none for one, or for lines or areas all named
+  at well-apart ends), with selective direct labels (never a number on every point);
+  recessive grid/axes.**
+  One exception, legend kept: the tall segmented bar (*Figures* in `references/marks-and-anatomy.md`).
 - **Text wears text tokens, never the series color** - values, labels, and legends
-  stay in primary/secondary/muted ink; a colored mark beside them carries identity.
+  stay in the system's text inks; a colored mark beside them carries identity.
 - **Status colors are reserved** (good/warning/serious/critical) and never reused
   for "series 4"; they ship with an icon + label, never color alone.
+- **Plot the data you have.** Summary numbers (mean, SD, n, r, a few known points)
+  support a summary form; if you simulate points, bins or gaps to fit them, the
+  figure itself says "simulated" - a note in chat or a comment does not travel with it.
 
 ## Plugging in a design system
 
@@ -89,7 +101,7 @@ instance - every value filled in - is `references/palette.md`.
 | **Categorical theme** | the fixed hue order (a named theme); default + alternates |
 | **Sequential hue** | the default single hue for magnitude |
 | **Diverging pair** | two warm/cool poles + a neutral midpoint |
-| **Status palette** | good / warning / serious / critical - steps distinct from categorical |
+| **Status palette** | good / warning / serious / critical - steps distinct from categorical, except that dark-mode good is the series green |
 | **Texture fill** | one directional hand-drawn fill, used at 45° / 135° |
 | **Surfaces** | light & dark chart-surface colors (the validator needs these) |
 | **Filter controls** | date-range & dimension controls (behavioral spec in `interaction.md`) |

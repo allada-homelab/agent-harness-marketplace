@@ -117,9 +117,14 @@ blocks — describe the better shape in one or two sentences instead.
 3. *Awaits or requests in sequence with no data dependency.* Run them
    together. **Skip if** order matters: one device, a rate limit, ordered
    output.
-4. *A write on a read path, a fetch nobody reads, one round trip per item in
-   a loop.* **Skip if** the cost is not obvious from the code — no unmeasured
-   performance findings.
+4. *A write on a read path, a fetch nobody reads, blocking work added to
+   startup or a hot path, one round trip per item in a loop.* **Skip if** the
+   cost is not obvious from the code — no unmeasured performance findings.
+5. *Long-lived objects built from closures or captured environments* — they keep
+   the entire enclosing scope alive for the object's lifetime (a memory leak
+   when that scope holds large values); prefer a class or struct that copies
+   only the fields it needs. **Skip if** the object is short-lived or the
+   enclosing scope holds only small, bounded values.
 
 **altitude**
 1. *One rule, many copies* — the same condition, default or precedence order
@@ -135,7 +140,13 @@ blocks — describe the better shape in one or two sentences instead.
    defaults a value whose right answer depends on the caller (worst: a `None`
    that skips an authorization check). `proposal-only`: make it keyword-only
    and required.
-4. *Wrong structure* — one concept handled at two layers with different
+4. *Patching a symptom instead of the root cause* — a fragile bandaid or a
+   special case layered on shared infrastructure where a simpler, more general
+   change to the underlying mechanism solves it cleanly; name that change.
+   `proposal-only` when the deeper fix changes shared behavior or reaches
+   outside the reviewed diff. **Skip if** the special case is an explicit
+   requirement of the guideline files or contract.
+5. *Wrong structure* — one concept handled at two layers with different
    rules, one value with two meanings, code built before anything uses it.
    `proposal-only`.
 

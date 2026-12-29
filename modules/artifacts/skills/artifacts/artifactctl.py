@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""artifactctl — the local artifacts helper: prepare | check | render | open.
+"""artifactctl — the local artifacts helper: prepare | check | render | open | card.
 
 Stdlib only. Exit codes: 0 ok, 1 check failures, 2 usage or missing file.
 """
@@ -9,6 +9,7 @@ import html
 import json
 import os
 import posixpath
+import random
 import re
 import shutil
 import subprocess
@@ -25,7 +26,10 @@ _DOCTYPE = re.compile(r"<!doctype\s+html", re.I)
 _TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
 _VIEWPORT = re.compile(r"<meta\s[^>]*name\s*=\s*[\"']viewport[\"']", re.I)
 _ROOT = re.compile(r":root\s*\{")
-_DARK = re.compile(r"prefers-color-scheme\s*:\s*dark|\[data-theme\s*=\s*[\"']dark[\"']\]", re.I)
+_DARK = re.compile(
+    r"prefers-color-scheme\s*:\s*dark|\[data-theme\s*=\s*(?:[\"']dark[\"']|dark\b)\]|\blight-dark\s*\(",
+    re.I,
+)
 _VAL = r"(?:\"([^\"]*)\"|'([^']*)'|([^\s\"'>]+))"  # double-quoted, single-quoted or bare attribute value
 _SCRIPT_SRC = re.compile(r"<script\s[^>]*?\bsrc\s*=\s*" + _VAL, re.I)
 _LINK = re.compile(r"<link\s[^>]*>", re.I)
@@ -451,12 +455,34 @@ def render(path: Path, out: Path, width: int, height: int, sandbox: bool = False
     return 1 if fails else 0
 
 
+def draw_cards(count: int = 3) -> list[str]:
+    """Return `count` randomly sampled style cards from references/style-cards.md."""
+    if count < 1:
+        raise ValueError("card count must be at least 1")
+    cards_file = Path(__file__).resolve().parent / "references" / "style-cards.md"
+    cards = [line for line in cards_file.read_text(encoding="utf-8").splitlines() if line.startswith("- ")]
+    return random.sample(cards, min(count, len(cards)))
+
+
 def main(argv: list[str]) -> int:
-    if len(argv) < 1 or argv[0] not in ("prepare", "check", "render", "open"):
-        print("usage: artifactctl.py prepare [DIR] [--here] | check FILE | render FILE [--out PNG] [--width N] [--height N] [--sandbox] | open FILE",
+    if len(argv) < 1 or argv[0] not in ("prepare", "check", "render", "open", "card"):
+        print("usage: artifactctl.py prepare [DIR] [--here] | check FILE | render FILE [--out PNG] [--width N] [--height N] [--sandbox] | open FILE | card [N]",
               file=sys.stderr)
         return 2
     verb, rest = argv[0], argv[1:]
+    if verb == "card":
+        count = 3
+        if rest:
+            try:
+                count = int(rest[0])
+                if count < 1 or len(rest) > 1:
+                    raise ValueError
+            except ValueError:
+                print("usage: artifactctl.py card [N]", file=sys.stderr)
+                return 2
+        for line in draw_cards(count):
+            print(line)
+        return 0
     if verb == "prepare":
         here = "--here" in rest
         rest = [r for r in rest if r != "--here"]
