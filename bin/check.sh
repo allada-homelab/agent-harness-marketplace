@@ -12,14 +12,8 @@ node_tests=1
 step() { printf '\n== %s\n' "$1"; }
 py() { uv run --with pyyaml --python 3.12 python "$@"; }
 
-step "modules/index.yaml is current"
-uv run --script bin/render-index.py --check || fail=1
-
-step "modules/*/plugin.json (Agent Plugins v1 manifests) are current and valid"
-uv run --script bin/render-plugin-manifests.py --check || fail=1
-
-step "module mcp.json manifests are valid and .mcp.json is current"
-uv run --script bin/render-plugin-manifests.py --check-mcp || fail=1
+step "every manifest is valid and current (sources: modules/*/plugin.json, mcp.json)"
+uv run --script bin/render.py --check || fail=1
 
 step "best-practices: rule indexes are current; the rule library passes its lint"
 uv run --script modules/best-practices/tools/rules.py render --check || fail=1
@@ -50,82 +44,6 @@ else
     if [ "$n" -ge 5 ]; then echo "  ok ($n findings on the fixture)"; else echo "  FAIL: only $n findings"; cat "$tmp/lint.out"; fail=1; fi
 fi
 
-step "module versions agree (package.json, plugin.json, marketplace entry)"
-py - <<'PY' || fail=1
-import json, pathlib, sys
-bad = 0
-mp = json.load(open(".claude-plugin/marketplace.json"))
-entries = {p["name"]: p for p in mp["plugins"]}
-seen = set()
-for mod in sorted(p for p in pathlib.Path("modules").iterdir() if p.is_dir()):
-    pkg_path = mod / "package.json"
-    if not pkg_path.exists():
-        print(f"  FAIL {mod}: no package.json (every module needs one; it carries the version)"); bad += 1; continue
-    pkg = json.load(open(pkg_path))
-    ver = pkg.get("version")
-    if pkg.get("name") != f"@allada-homelab/{mod.name}":
-        print(f"  FAIL {mod}: package name {pkg.get('name')!r} != @allada-homelab/{mod.name}"); bad += 1
-    if not ver:
-        print(f"  FAIL {mod}: package.json has no version"); bad += 1
-    plugin = mod / ".claude-plugin" / "plugin.json"
-    entry = entries.get(mod.name)
-    if plugin.exists():
-        seen.add(mod.name)
-        pj = json.load(open(plugin))
-        if pj.get("name") != mod.name:
-            print(f"  FAIL {mod}: plugin.json name {pj.get('name')!r} != {mod.name}"); bad += 1
-        if pj.get("version") != ver:
-            print(f"  FAIL {mod}: plugin.json version {pj.get('version')} != package.json {ver}"); bad += 1
-        if entry is None:
-            print(f"  FAIL {mod}: has plugin.json but no marketplace.json entry"); bad += 1
-        else:
-            if entry.get("version") != ver:
-                print(f"  FAIL {mod}: marketplace version {entry.get('version')} != package.json {ver}"); bad += 1
-            if entry.get("source") != f"./modules/{mod.name}":
-                print(f"  FAIL {mod}: marketplace source {entry.get('source')!r}"); bad += 1
-    elif entry is not None:
-        print(f"  FAIL {mod}: marketplace entry exists but module has no .claude-plugin/plugin.json"); bad += 1
-    # dsh installs a package without a dsh.bundle key as a plain dependency and
-    # ignores its patch, so the key and the patch file must come together.
-    has_patch, has_key = (mod / "cordis.patch.yml").exists(), pkg.get("dsh", {}).get("bundle", {}).get("patch") == "./cordis.patch.yml"
-    # dsh's hook runner discovers hooks/hooks.json only in profile bundles, so a hooks module needs the key too.
-    needs = (mod / "skills").is_dir() or (mod / "hooks" / "hooks.json").exists() or "dsh" in pkg
-    if has_patch != has_key or (needs and not has_patch):
-        print(f"  FAIL {mod}: cordis.patch.yml and package.json dsh.bundle.patch must both be present (skills, hooks or dsh code ⇒ needed)"); bad += 1
-for name in entries.keys() - seen:
-    print(f"  FAIL marketplace entry {name!r} has no module directory"); bad += 1
-print(f"  ok ({len(entries)} Claude plugins)" if not bad else f"  {bad} problem(s)")
-sys.exit(1 if bad else 0)
-PY
-
-step "root pi manifest agrees with the skill scopes"
-py - <<'PY' || fail=1
-# pi installs the whole repo, so the root manifest decides what every pi user
-# gets. A module whose skills are all scoped away from pi must be excluded there,
-# and every extension module must be globbed in.
-import json, pathlib, sys, yaml
-pkg = json.load(open("package.json"))["pi"]
-skills, exts = pkg.get("skills", []), pkg.get("extensions", [])
-bad = 0
-def fm(p):
-    t = p.read_text(); e = t.find("\n---", 4)
-    d = yaml.safe_load(t[4:e]) if t.startswith("---\n") and e != -1 else None
-    return d if isinstance(d, dict) else {}
-for mod in sorted(p for p in pathlib.Path("modules").iterdir() if p.is_dir()):
-    sk = list(mod.glob("skills/*/SKILL.md"))
-    if sk:
-        scopes = [set([h] if isinstance(h, str) else h) if (h := fm(s).get("harness")) else {"claude","pi","dsh"} for s in sk]
-        excluded = f"!modules/{mod.name}/**" in skills
-        if all("pi" not in sc for sc in scopes) and not excluded:
-            print(f"  FAIL {mod}: no skill applies to pi, but the root pi manifest does not exclude it"); bad += 1
-        if any("pi" in sc for sc in scopes) and excluded:
-            print(f"  FAIL {mod}: has pi-applicable skills but the root pi manifest excludes it"); bad += 1
-    if list(mod.glob("extensions/*.ts")) and "modules/*/extensions/*.ts" not in exts:
-        print(f"  FAIL {mod}: ships extensions but the root manifest does not glob modules/*/extensions/*.ts"); bad += 1
-print("  ok" if not bad else f"  {bad} problem(s)")
-sys.exit(1 if bad else 0)
-PY
-
 step "hook manifests parse and use contract events"
 py - <<'PY' || fail=1
 import json, pathlib, sys
@@ -147,28 +65,18 @@ print("  ok" if not bad else f"  {bad} problem(s)")
 sys.exit(1 if bad else 0)
 PY
 
-step "content modules: empty dsh patch, hooks paths, pi skills globs"
+step "content modules: empty dsh patch, hooks paths"
 py - <<'PY2' || fail=1
 # A content module is a dsh bundle discovered by the always-installed skills
 # bridge (harness foundation, not a marketplace module), so its cordis.patch.yml
-# must stay empty; every hooks.json command must name a file that ships with
-# the module; and its pi manifest must resolve to real skill directories. All
-# three failed silently before this check existed.
-import glob, json, pathlib, re, sys, yaml
+# must exist and stay empty, and every hooks.json command must name a file that
+# ships with the module. Both failed silently before this check existed.
+import json, pathlib, re, sys, yaml
 bad = 0
 for mod in sorted(p for p in pathlib.Path("modules").iterdir() if p.is_dir()):
-    pkg = json.load(open(mod / "package.json"))
-    if (mod / "skills").is_dir() and not (mod / "lib").is_dir():
-        if pkg.get("dsh", {}).get("bundle", {}).get("patch") != "./cordis.patch.yml":
-            print(f"  FAIL {mod}: package.json must carry dsh.bundle.patch"); bad += 1
-        else:
-            patch = yaml.safe_load((mod / "cordis.patch.yml").read_text())
-            if patch not in (None, []):
-                print(f"  FAIL {mod}: cordis.patch.yml must be empty — the bridge is harness foundation now (see README)"); bad += 1
-    for pattern in (pkg.get("pi") or {}).get("skills", []):
-        if pattern.startswith("!"): continue
-        hits = [h for h in glob.glob(str(mod / pattern)) if pathlib.Path(h, "SKILL.md").exists()]
-        if not hits: print(f"  FAIL {mod}: pi.skills pattern {pattern!r} matches no skill directory"); bad += 1
+    patch = mod / "cordis.patch.yml"
+    if not patch.exists() or yaml.safe_load(patch.read_text()) not in (None, []):
+        print(f"  FAIL {mod}: cordis.patch.yml must exist and be empty — the bridge is harness foundation now (see README)"); bad += 1
     hj = mod / "hooks" / "hooks.json"
     if hj.exists():
         for groups in json.load(open(hj))["hooks"].values():
@@ -248,9 +156,9 @@ step "a changed module bumped its version (against \$CHECK_BASE)"
 if [ -n "${CHECK_BASE:-}" ] && git rev-parse -q --verify "$CHECK_BASE" >/dev/null; then
     bad=0
     for m in $(git diff --name-only "$CHECK_BASE"...HEAD -- modules | awk -F/ '{print $2}' | sort -u); do
-        [ -f "modules/$m/package.json" ] || continue
-        old=$(git show "$CHECK_BASE:modules/$m/package.json" 2>/dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin).get("version",""))' 2>/dev/null || true)
-        new=$(python3 -c "import json;print(json.load(open('modules/$m/package.json'))['version'])")
+        [ -f "modules/$m/plugin.json" ] || continue
+        old=$(git show "$CHECK_BASE:modules/$m/plugin.json" 2>/dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin).get("version",""))' 2>/dev/null || true)
+        new=$(python3 -c "import json;print(json.load(open('modules/$m/plugin.json'))['version'])")
         if [ -n "$old" ] && [ "$old" = "$new" ]; then echo "  FAIL modules/$m changed but version stays $new"; bad=1; fi
     done
     [ "$bad" = 0 ] && echo "  ok" || fail=1

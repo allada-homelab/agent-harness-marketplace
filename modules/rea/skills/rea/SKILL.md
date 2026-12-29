@@ -3,7 +3,7 @@ name: rea
 description: Reverse-engineer a compiled target with REA (Reverse Engineer Anything). Use when the task is understanding what a binary, library, firmware, Go binary, JS/Electron app or Python bytecode (.pyc) target does — decompiling native functions to C, reading binary layout, tracing references, extracting Go build metadata, or recovering Python source from bytecode. REA's Ghidra provider decompiles native code only; this skill covers target-type selection first, then the exact REA commands, the CPython marshal/dis technique for bytecode, and the provenance/verification discipline that keeps reconstructed source trustworthy.
 user-invocable: true
 argument-hint: "[target — a binary, an app directory, or a .pyc module]"
-harness: [pi, dsh]
+harness: [pi, dsh, hermes]
 tags: [reverse-engineering, ghidra, decompile, native-binary, go, python-bytecode]
 ---
 
@@ -139,6 +139,9 @@ agent instead of re-writing the brief every time:
 - **pi and dsh**: `delegate_agent` with `agent_type` set to
   `rea:python-module-reconstructor`. On pi the tool is inactive until this skill
   is invoked; if it is missing, run `/agents` once.
+- **Hermes**: `delegate_task` has no agent types. Put one entry per module set in
+  its `tasks` array: `goal` is the brief, `context` is the body of
+  `./../../agents/python-module-reconstructor.md`.
 - **No delegation tool at all**: do it yourself, using
   `./../../agents/python-module-reconstructor.md` as your brief.
 

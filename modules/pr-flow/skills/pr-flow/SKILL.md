@@ -2,7 +2,6 @@
 name: pr-flow
 description: Use whenever a task will change files in a git repository, or needs a worktree — creating one, setting it up, working in one or removing it. Work happens on a new branch in a worktree, is pushed as a PR, and the PR is watched until green; also for "make a worktree", "watch this PR", "is CI green", "merge when green", "clean up merged worktrees".
 user-invocable: true
-harness: [claude, pi, dsh]
 tags: [git, workflow]
 ---
 

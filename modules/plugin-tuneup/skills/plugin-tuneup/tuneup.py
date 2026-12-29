@@ -38,6 +38,7 @@ SAID = {"why": "the user's words or the reason; added to what is there", "eviden
 SETTLED = ("dropped", "refuted")
 OPEN = ("found", "confirmed", "approved", "later", "failed")
 SWEEPS = ("bugs", "features")   # a run that looks for one thing
+MANIFESTS = (".claude-plugin/plugin.json", "plugin.json", "package.json")   # where a version is read, Claude Code's own first
 WINDOW = 30   # days of sessions a first run looks at
 COUNTS = "0.2.2"   # the version since which `evidence` counts as it does now: raise it when another thing counts as a use or a failure
 
@@ -120,8 +121,7 @@ class Target:
         return sorted(p.name for p in (self.root / "bin").glob("*") if p.is_file())
 
     def version(self):
-        return read_json(self.root / ".claude-plugin/plugin.json").get("version") or read_json(
-            self.root / "package.json").get("version") or "?"
+        return next((v for name in MANIFESTS if (v := read_json(self.root / name).get("version"))), "?")
 
     def files(self):
         top = self.root / "skills" / self.part if self.part else self.root
@@ -204,8 +204,7 @@ def tied_to(target):
 def show(target):
     root = target.root
     print(f"{target.key} {target.version()}  {root}" + (f"\nsource: {target.repo}" if target.repo else ""))
-    versions = {"plugin.json": read_json(root / ".claude-plugin/plugin.json").get("version"),
-                "package.json": read_json(root / "package.json").get("version")}
+    versions = {name: read_json(root / name).get("version") for name in MANIFESTS}
     for up in root.parents:
         if entries := read_json(up / ".claude-plugin/marketplace.json").get("plugins"):
             versions["marketplace.json"] = next((e.get("version") for e in entries if e.get("name") == target.name), None)
@@ -473,7 +472,7 @@ def installs(target):
     """[(time, version)] of the versions in the plugin cache, oldest first. The time is a file's: the folder's own changes
     when the version is replaced, because Claude Code then leaves a mark in it."""
     def came(folder):
-        return next(f for f in (folder / ".claude-plugin/plugin.json", folder / "package.json", folder) if f.exists()).stat().st_mtime
+        return next(f for f in (*(folder / name for name in MANIFESTS), folder) if f.exists()).stat().st_mtime
     return sorted((datetime.fromtimestamp(came(p), timezone.utc).isoformat(timespec="seconds"), p.name)
                   for p in (target.root.parent if target.repo is not None else target.root).glob("[0-9]*") if p.is_dir())
 

@@ -58,7 +58,7 @@ def test_reviewer_agent_matches_contract():
 def test_skill_covers_pr_flow_untracked_and_fallback_disclosure():
     fm, body = _frontmatter(SKILL_MD)
     assert fm["name"] == "simplify"
-    assert set(fm["harness"]) == {"pi", "dsh"}
+    assert "claude" not in fm["harness"], "Claude Code has a /simplify of its own"
     assert "pr-flow start --pr" in body
     assert "ls-files" in body and "--others" in body
     assert "single-pass" in body

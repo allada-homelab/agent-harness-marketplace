@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "rea",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Containerized REA (Reverse Engineer Anything): drive Ghidra-based decompilation and native-binary analysis through the published rea-agents image.",
   "author": {
     "name": "David Allada",
@@ -12,8 +12,17 @@
   "license": "MIT",
   "keywords": [
     "agent-skills",
-    "claude-code",
     "pi",
-    "dsh"
-  ]
+    "dsh",
+    "hermes-agent"
+  ],
+  "extensions": {
+    "io.github.allada-homelab": {
+      "harnesses": [
+        "pi",
+        "dsh",
+        "hermes"
+      ]
+    }
+  }
 }

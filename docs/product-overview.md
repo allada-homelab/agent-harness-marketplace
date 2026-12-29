@@ -33,7 +33,7 @@ Teams and power users rarely rely on a single AI coding harness. Different tasks
 |---|---|
 | Declarative modules under `modules/<name>/` (`skills/`, `agents/`, `hooks/`, `workflows/`, `bin/`, `mcp.json`) | In-process harness plugins (`extensions/`, `lib/` are forbidden by `tests/conformance/`) |
 | Author-facing cross-harness contracts ([`docs/authoring.md`](authoring.md), [`hook-contract/`](../hook-contract/README.md), [`agent-contract/`](../agent-contract/README.md), [`workflow-contract/`](../workflow-contract/README.md)) | Executable bridge implementations and host configuration (owned by each consumer's harness layer and deployment configuration) |
-| Generated multi-harness manifests & catalog ([`modules/index.yaml`](../modules/index.yaml), `modules/*/plugin.json`, `modules/*/.mcp.json`) | Fleet enablement, per-machine toggles, or secrets (private paths, RFC1918 addresses, and private hostnames fail CI) |
+| One manifest per module (`modules/*/plugin.json`), and every other manifest and catalog generated from it ([`modules/index.yaml`](../modules/index.yaml) among them) | Fleet enablement, per-machine toggles, or secrets (private paths, RFC1918 addresses, and private hostnames fail CI) |
 | Deterministic validation, unit tests, real-harness smoke tests, and automated `vX.Y.Z` tagging | Installing modules onto machines or restarting running agent services |
 
 ---
@@ -63,7 +63,7 @@ Teams and power users rarely rely on a single AI coding harness. Different tasks
 - **Claude Code:** Per-module plugins via `.claude-plugin/marketplace.json` and `.claude-plugin/plugin.json` (19 of 21 modules; `rea` and `simplify` intentionally omit Claude manifests to avoid built-in collisions or non-Claude transport constraints). Tracks `main` via `autoUpdate: true`.
 - **pi:** Repo root `package.json` acts as a single pi package globbing `modules/*/skills/*` and explicitly excluding Claude-only modules (`!modules/<name>/**`). Consumed at pinned `vX.Y.Z` tags.
 - **dsh:** Per-module installation via pnpm `path:` fragments (`github:allada-homelab/agent-harness-marketplace#vX.Y.Z&path:/modules/<module>`). Each module carries `dsh.bundle.patch` + an empty `cordis.patch.yml` so the foundation skills/hooks bridges discover it as a profile layer.
-- **Agent Plugins v1 (`agent-plugins.org`):** Generated `modules/<name>/plugin.json` (and `mcp.json`) lets Cursor, Codex, Copilot, Kiro, and VS Code install modules directly.
+- **Agent Plugins v1 (`agent-plugins.org`):** `modules/<name>/plugin.json` (and `mcp.json`), the one manifest a person edits, lets Cursor, Codex, Copilot, Kiro, and VS Code install modules directly.
 - **Catalog & Filtering ([`modules/index.yaml`](../modules/index.yaml)):** Generated inventory listing every module's version, component kinds, target `harness:` list, and per-skill `tags:` / `command:` flags so downstream bootstraps can filter programmatically.
 
 ### 4.3 Quality Gates & Continuous Release Architecture
@@ -116,14 +116,14 @@ The marketplace currently ships **21 modules** containing **46 skills**, **15 su
 | **edit-lint** | Claude, pi\*, dsh | hooks only | Post-edit linter feedback (`shellcheck`, `actionlint`, `kubeconform`, `node --check`, `tsc`). |
 | **sleep-guard** | Claude, pi\*, dsh | hooks only | Pre-tool blocker rejecting foreground `sleep >= 10s` or unbounded polling loops, naming better wait mechanisms. |
 
-*\*`edit-lint` and `sleep-guard` run on pi via the hook runner, though `bin/render-index.py` currently omits `pi` from their `index.yaml` `harness:` list.*
+*\*`edit-lint` and `sleep-guard` run on pi via the hook runner.*
 
 ### Pillar 4: Repo Knowledge, Observability & Self-Improvement
 | Module | Scope | Components | What It Delivers |
 |---|---|---|---|
 | **okf-wiki** | Claude, pi, dsh | 6 skills, 4 agents, hooks | Per-repo Open Knowledge Format (`.wiki/`) memory: session-start digest, cheap background capture/re-verification, edit hints, and effectiveness reflection. |
 | **agent-transcripts** | Claude, pi, dsh | 7 skills | Cross-harness transcript export (Claude, pi, dsh, and remote/Hermes ingestion), derived SQLite index, deterministic sweep, deep review, and lesson mining. |
-| **plugin-tuneup** | Claude, pi, dsh | 1 skill, `bin/` | Iterative plugin/skill improvement driven by code inspection, real session transcripts, and user-journey analysis. |
+| **plugin-tuneup** | Claude | 1 skill, `bin/` | Iterative plugin/skill improvement driven by code inspection, real session transcripts, and user-journey analysis. |
 
 ### Pillar 5: Specialized Capabilities
 | Module | Scope | Components | What It Delivers |
@@ -136,8 +136,7 @@ The marketplace currently ships **21 modules** containing **46 skills**, **15 su
 
 ## 6. Known Gaps & Strategic Roadmap Themes
 
-From a product perspective, the marketplace has proven its "one tree, multiple harnesses" thesis—446+ PRs and 365+ tagged releases confirm high velocity. Three structural investments unlock the next stage of scale:
+From a product perspective, the marketplace has proven its "one tree, multiple harnesses" thesis—446+ PRs and 365+ tagged releases confirm high velocity. Two structural investments unlock the next stage of scale:
 
-1. **Manifest Simplification (Reduce Authoring Tax):** Each module currently maintains 4 manifests (`package.json`, `.claude-plugin/plugin.json`, generated `plugin.json`, and an empty `cordis.patch.yml`) plus a root `.claude-plugin/marketplace.json` entry—requiring 3 manual file edits per version bump. Collapsing to a single source-of-truth manifest that generates the rest removes boilerplate and fixes metadata drift (`index.yaml` omitting `pi` on hook-only modules; `plugin.json` over-advertising harnesses).
-2. **First-Class Hermes Support:** Hermes currently consumes the marketplace through a deployment seed job with a hardcoded module subset, without `bin/` on `PATH`, `hooks/hooks.json` execution, `delegate_agent`, or CI smoke coverage. Adding `hermes` to `HARNESSES`, driving the deployment seed job from [`modules/index.yaml`](../modules/index.yaml), putting seeded `bin/` on `PATH`, shipping a thin Hermes foundation plugin (hooks + agents), and adding `tests/smoke/hermes.sh` brings Hermes to parity with pi and dsh.
-3. **Contract & Documentation Hygiene:** Bring [`hook-contract/README.md`](../hook-contract/README.md) and `bin/check.sh` up to date with newer Claude hook constructs already used in-tree (`if`, `async`, `Monitor`, `modules: ["./sidebar.tsx"]`), scope `local-workers/mcp.json` clearly as Claude-specific, and refresh [`README.md`](../README.md) (currently missing 10 of 21 modules).
+1. **First-Class Hermes Support:** Hermes currently consumes the marketplace through a deployment seed job with a hardcoded module subset, without `bin/` on `PATH`, `hooks/hooks.json` execution, `delegate_agent`, or CI smoke coverage. Driving the deployment seed job from [`modules/index.yaml`](../modules/index.yaml), putting seeded `bin/` on `PATH`, shipping a thin Hermes foundation plugin (hooks + agents), and adding `tests/smoke/hermes.sh` brings Hermes to parity with pi and dsh.
+2. **Contract & Documentation Hygiene:** Bring [`hook-contract/README.md`](../hook-contract/README.md) and `bin/check.sh` up to date with newer Claude hook constructs already used in-tree (`if`, `async`, `Monitor`, `modules: ["./sidebar.tsx"]`) and scope `local-workers/mcp.json` clearly as Claude-specific.

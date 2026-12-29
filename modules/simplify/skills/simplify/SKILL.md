@@ -3,7 +3,7 @@ name: simplify
 description: Review changed code for reuse, simplification, efficiency and altitude (code at the wrong layer) cleanups, then apply the fixes. Scope is the given pull request, branch, files or diff ref; with no argument, the current branch's changes against the default branch plus any uncommitted edits (or uncommitted changes alone on the default branch). Quality only, not a bug hunt. Use before pushing a diff longer than a screen, or when asked to simplify, clean up or tidy a change. A pull request target needs the gh CLI.
 user-invocable: true
 argument-hint: "[PR number or URL, branch, files, or a diff ref]"
-harness: [pi, dsh]
+harness: [pi, dsh, hermes]
 tags: [refactor, quality, review]
 ---
 

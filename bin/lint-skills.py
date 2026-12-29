@@ -9,8 +9,9 @@ A skill in this marketplace is read by three parsers with different tolerances.
 The contract is the intersection they all honour, plus the things one of them
 silently gets wrong (dsh drops `allowed-tools`, hands flat skills the wrong
 resourceBase, never shows `whenToUse`; pi ignores unknown keys; Claude needs
-name == dirname). A skill scoped with `harness:` to a subset may use that
-subset's extras: `harness: [claude]` unlocks Claude-only keys and `${CLAUDE_*}`.
+name == dirname). A skill for a subset of the harnesses, by its own `harness:` or
+else by its module's `harnesses`, may use that subset's extras: one for Claude
+alone may use the Claude-only keys and `${CLAUDE_*}`.
 One Claude key is portable on its own: `context: fork` — see FORK_UNLOCKS below.
 
     uv run --script bin/lint-skills.py [modules/<name> ...]   # default: modules/*
@@ -24,10 +25,9 @@ import re
 import sys
 from pathlib import Path
 
-import yaml
+from render import HARNESSES, as_list, frontmatter, load, settings
 
 ROOT = Path(__file__).resolve().parent.parent
-HARNESSES = {"claude", "pi", "dsh"}
 NAME_RE = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 
 ALLOWED = {
@@ -51,16 +51,6 @@ CLAUDE_TOKEN = re.compile(r"\$\{CLAUDE_[A-Z_]+\}")
 ABS_PATH = re.compile(r"(?<![\w./-])(?:~|/home|/Users|/usr|/opt|/etc)/[\w./-]+")
 BANG_CMD = re.compile(r"(?m)^\s*!`|```!")
 SUBST = re.compile(r"\$(ARGUMENTS|[0-9]+)\b")
-
-
-def frontmatter(text: str) -> tuple[dict | None, str]:
-    if not text.startswith("---\n"):
-        return None, text
-    end = text.find("\n---", 4)
-    if end == -1:
-        return None, text
-    data = yaml.safe_load(text[4:end])
-    return (data if isinstance(data, dict) else None), text[end + 4:]
 
 
 def rel(path: Path) -> Path:
@@ -99,10 +89,12 @@ def lint_skill(path: Path, out: list[str]) -> int:
     if isinstance(harness, str):
         harness = [harness]
     if harness is not None:
-        if not isinstance(harness, list) or not set(harness) <= HARNESSES:
+        if not isinstance(harness, list) or not set(harness) <= set(HARNESSES):
             fail(f"harness must be a list drawn from {sorted(HARNESSES)}, got {harness!r}")
             harness = None
-    scope = set(harness) if harness else HARNESSES
+    manifest = path.parents[2] / "plugin.json"
+    module = as_list(settings(load(manifest)).get("harnesses")) if manifest.exists() else None
+    scope = set(harness or module or HARNESSES)
     claude_only = scope == {"claude"}
 
     context = fm.get("context")

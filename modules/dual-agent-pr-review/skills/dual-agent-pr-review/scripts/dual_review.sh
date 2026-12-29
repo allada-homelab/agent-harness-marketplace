@@ -6,7 +6,7 @@
 set -euo pipefail
 
 SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-MODULE_VERSION="$(jq -r '.version // "unknown"' "$SKILL_DIR/../../package.json" 2>/dev/null || echo unknown)"
+MODULE_VERSION="$(jq -r '.version // "unknown"' "$SKILL_DIR/../../plugin.json" 2>/dev/null || echo unknown)"
 # Codex starts only while its account's 5-hour window has room for one more run (about this
 # many percent) and its week is below this.
 CODEX_RUN_PERCENT=6 CODEX_WEEK_MAX=80

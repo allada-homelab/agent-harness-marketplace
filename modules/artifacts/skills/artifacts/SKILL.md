@@ -2,7 +2,6 @@
 name: artifacts
 description: Build a local HTML artifact — a page, dashboard, report, chart, diagram or small interactive tool — as one self-contained file the user opens locally; design, dataviz and diagramming guidance plus a check-and-deliver flow. Use whenever a page would serve better than prose.
 user-invocable: false
-harness: [claude, pi, dsh]
 tags: [artifacts, design, dataviz]
 ---
 

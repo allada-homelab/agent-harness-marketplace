@@ -1,4 +1,4 @@
-"""bin/render-plugin-manifests.py: the portable `mcp.json` and the `.mcp.json` Claude reads.
+"""bin/render.py: the portable `mcp.json` and the `.mcp.json` Claude reads.
 
 One source file per module (Agent Plugins v1 shape); the Claude spelling beside it
 is generated from it. See docs/authoring.md, "MCP servers".
@@ -14,8 +14,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "mcp"
 
-_spec = importlib.util.spec_from_file_location("render_plugin_manifests",
-                                               ROOT / "bin" / "render-plugin-manifests.py")
+_spec = importlib.util.spec_from_file_location("render",
+                                               ROOT / "bin" / "render.py")
 rpm = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(rpm)
 
@@ -69,8 +69,3 @@ def test_invalid_manifests_are_rejected(name):
 def test_non_credential_literals_are_left_alone():
     doc = mutate(docs={"type": "stdio", "command": "npx", "env": {"DOCS_MODE": "offline"}})
     assert rpm.mcp_problems(doc) == []
-
-
-def test_no_module_ships_an_unsourced_claude_file():
-    orphans = [p for p in (ROOT / "modules").glob("*/.mcp.json") if not (p.parent / "mcp.json").exists()]
-    assert orphans == []

@@ -1,6 +1,6 @@
 {
   "name": "@allada-homelab/local-workers",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "type": "module",
   "description": "Explicitly requested delegation to self-hosted models: the pi agent through the pi-run script (resumable, forkable sessions), and the d3-ultra decision model for batched yes/no, choice and score questions",
