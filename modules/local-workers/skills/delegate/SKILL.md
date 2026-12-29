@@ -1,7 +1,7 @@
 ---
 name: delegate
 description: >-
-  Hand work to David's self-hosted models — the pi-run script (the pi coding agent on the local LLM, with resumable and forkable sessions) and the decide MCP tool (the d3-ultra decision model: batched yes/no, choice and score questions). Use ONLY on an explicit opt-in: the request names pi or the decision model, or asks to run this on the local LLM — e.g. "use fanned-out local pi agents to summarize each file", "run this on local", "use the local llm", "delegate to local", "use local subagents", "offload to my homelab models", "ask the local decision model which of these…". Not for "run/test it locally" (their machine or a dev server), debugging or setting up the local model or proxy itself, delegating to a human, or "fast"/"cheap" meaning a library or a cost question.
+  Hand work to David's self-hosted models — the pi-run script (the pi coding agent on the local LLM, with resumable and forkable sessions) and the decide MCP tool (the local decision model: batched yes/no, choice and score questions). Use ONLY on an explicit opt-in: the request names pi or the decision model, or asks to run this on the local LLM — e.g. "use fanned-out local pi agents to summarize each file", "run this on local", "use the local llm", "delegate to local", "use local subagents", "offload to my homelab models", "ask the local decision model which of these…". Not for "run/test it locally" (their machine or a dev server), debugging or setting up the local model or proxy itself, delegating to a human, or "fast"/"cheap" meaning a library or a cost question.
 ---
 
 # Delegating to local workers
@@ -103,17 +103,18 @@ means the run errored or its answer was truncated, 124 means it timed out, 2 a u
 ## decide
 
 Read `./references/decision-types.md` before the first `decide` call in a session — it has the exact
-shapes and real responses for all three types (`choice`, `noul`, `score`), images, and the flags.
+shapes and real responses for all three types (`choice`, `noul`, `score`), the limits, and the flags.
 
 - **Batch only.** One call with every record, ≤ 128 questions in total; split larger jobs.
 - **One item per record**, all its questions together (they share the record's cache).
 - `noul` instructions are statements to judge true/false, not questions.
 - **When the record may not contain the answer, don't ask a `noul`.** Ask a `choice` with an explicit
-  option such as `"not_stated": "The record does not say"`. A `noul` whose false side means "no, or not
-  stated" comes back as a confident "no" and hides the gap.
+  option such as `"not_stated": "The record does not say"`. A `noul` about something the record never
+  mentions comes back as a confident "no" that nothing marks, so an unmarked "no" can also mean "the
+  record does not say".
 - Give `choice` a "none of the above" option whenever none may apply.
-- **~22K limit:** a record plus question over 22,528 tokens comes back `status: invalid`
-  (`max_length_exceeded`), never truncated. Extract the relevant part first (`pi-run` can) or split it.
+- **32K limit:** a record plus question over 32,768 tokens comes back `status: invalid`
+  (`exceed max_model_len`), never cut. Extract the relevant part first (`pi-run` can) or split it.
 
 ## Verify before you relay (required)
 
@@ -125,9 +126,10 @@ shapes and real responses for all three types (`choice`, `noul`, `score`), image
 - **A failed check is a failed run.** Discard the result and do that part yourself; don't re-send the
   same brief hoping for better. Re-brief once only when the brief was the problem (a missing path,
   format or file list). `./references/failure-recovery.md` maps each failure mode to the recovery.
-- **decide:** `floored`, `low_confidence` and `possibly_truncated` answers are **no decision**. A
+- **decide:** `floored` and `low_confidence` answers are **no decision**. A
   floored `noul` (P between 0.199 and 0.801) is a coin flip, not "no" — `threshold`/`decision` does
   not change that. Decide those yourself or report them as undecided, and say how many there were.
+  Relay an unmarked "no" to a `noul` as "no" only when the record speaks to the question.
 - **One resolved answer per item.** Where you settle a flagged item yourself, put your value in the
   result and mark it, e.g. "not breaking (my call; model undecided)". Leave an item undecided only when
   the record genuinely doesn't say.

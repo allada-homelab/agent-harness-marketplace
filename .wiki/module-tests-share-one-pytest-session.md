@@ -1,7 +1,7 @@
 ---
 type: gotcha
 title: Multiple modules' pytest tests run in one session—conftest imports collide
-description: pytest collects modules/*/test/ in one session, so from conftest import X resolves to the first conftest.py on sys.path; load shared data by path or put it in a sibling module instead.
+description: "All module tests run in one pytest session: `from conftest import X` takes the first conftest.py on sys.path, and two test files with one name stop collection."
 tags: [testing, pytest, check-sh, modules]
 generated: {by: okf-wiki/deepseek, at: 2026-11-22T08:04:01Z}
 verified:
@@ -9,6 +9,7 @@ verified:
   - {by: okf-wiki/sonnet, at: 2026-10-08T17:17:08Z, commit: d81a0ab6df3d}
   - {by: okf-wiki/deepseek, at: 2026-10-25T07:05:14Z, commit: 2596aa106bc7}
   - {by: okf-wiki/deepseek, at: 2026-11-22T08:04:01Z, commit: 2660987e2dbc}
+  - {by: okf-wiki/unknown, at: 2026-12-29T19:17:19Z, commit: 6ff24233f997}
 sources:
   - {resource: bin/check.sh, id: s1}
   - {resource: modules/artifacts/test/test_artifactctl.py, id: s2}
@@ -29,6 +30,8 @@ from conftest import GOOD_PAGE
 ```
 
 When `bin/check.sh` runs `pytest` on `modules/*/test/`, pytest loads every conftest.py as a plugin (for fixtures), but a plain import name resolves via sys.path to the **first directory** pytest examined, not necessarily the sibling conftest. If `modules/pr-flow/test/conftest.py` loads before `modules/artifacts/test/conftest.py`, the bare name resolves to the pr-flow conftest, which lacks `GOOD_PAGE`.
+
+The same session also covers `tests/`. Two test files with the same name in different folders, such as `tests/test_render.py` beside a module's `test_render.py`, stop collection with `import file mismatch`, because no test folder has an `__init__.py`. Give the new file a unique name.
 
 ## What works
 
@@ -57,5 +60,5 @@ pytest loads each `conftest.py` file it finds as a plugin (to register fixtures)
 
 ## Verify
 
-- `bin/check.sh` :: `pytest -q`
+- `bin/check.sh` :: `pytest -q -n 4 "${suites[@]}" || fail=1`
 - `modules/artifacts/test/test_artifactctl.py` :: `spec_from_file_location`

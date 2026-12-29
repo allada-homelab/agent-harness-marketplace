@@ -6,6 +6,7 @@ tags: [skills, modules, dsh, fleet]
 generated: {by: okf-wiki/unknown, at: 2026-11-03T17:29:22Z}
 verified:
   - {by: okf-wiki/unknown, at: 2026-11-03T17:29:22Z, commit: c280ad7f53fc}
+  - {by: okf-wiki/unknown, at: 2026-12-29T19:17:19Z, commit: 6ff24233f997}
 sources:
   - {id: session-edit, resource: "dsh session 2026-11-03: edited installed rea SKILL.md 84→130 lines (Python-bytecode section), reported 'rea skill updated'"}
   - {id: installed-copy, resource: "diff 2026-11-03: ~/.dsh/profiles/web/node_modules/@allada-homelab/rea/skills/rea/SKILL.md is byte-identical to origin/main:modules/rea/skills/rea/SKILL.md (84 lines)"}
@@ -24,7 +25,7 @@ Installed copies under `~/.dsh/profiles/web/node_modules/@allada-homelab/<module
 
 ## What works
 
-Edit `modules/<name>/` in agent-harness-marketplace on a branch, bump the module version in `package.json` (the changed-module version-bump rule, enforced by `CHECK_BASE=origin/main bin/check.sh`), regenerate the generated manifests with `uv run --script bin/render-index.py --write` and `uv run --script bin/render-plugin-manifests.py --write`, then run `CHECK_BASE=origin/main bin/check.sh`.[^claude-md] The fleet picks the change up only after the dotfiles pin bump (pairing case 2), which is the normal path.
+Edit `modules/<name>/` in agent-harness-marketplace on a branch, bump `version` in its `plugin.json` (the changed-module version-bump rule, enforced by `CHECK_BASE=origin/main bin/check.sh`), regenerate the generated manifests with `uv run --script bin/render.py --write`, then run `CHECK_BASE=origin/main bin/check.sh`.[^claude-md] The fleet picks the change up only after the dotfiles pin bump (pairing case 2), which is the normal path.
 
 ## Why
 

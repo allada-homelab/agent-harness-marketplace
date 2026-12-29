@@ -416,14 +416,14 @@ modules:
     command: true
     summary: Guided seven-phase feature development with codebase understanding and architecture focus.
 - name: local-workers
-  version: 0.3.2
+  version: 0.3.3
   kinds:
   - skills
   harness:
   - claude
   description: 'Explicitly requested delegation to self-hosted models: the pi agent through the pi-run
-    script (resumable, forkable sessions), and the d3-ultra decision model for batched yes/no, choice
-    and score questions'
+    script (resumable, forkable sessions), and the local decision model for batched yes/no, choice and
+    score questions'
   skills:
   - name: delegate
     path: modules/local-workers/skills/delegate/SKILL.md
@@ -432,8 +432,8 @@ modules:
     tags: []
     command: false
     summary: 'Hand work to David''s self-hosted models — the pi-run script (the pi coding agent on the
-      local LLM, with resumable and forkable sessions) and the decide MCP tool (the d3-ultra decision
-      model: batched yes/no, choice and score questions).'
+      local LLM, with resumable and forkable sessions) and the decide MCP tool (the local decision model:
+      batched yes/no, choice and score questions).'
 - name: mega-run
   version: 0.1.3
   kinds:
