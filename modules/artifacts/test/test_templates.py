@@ -63,7 +63,7 @@ def test_template_renders_clean(tpl, mode, tmp_path):
                         "--out", str(tmp_path / f"{tpl.stem}.png"), *mode], text=True, capture_output=True)
     assert r.returncode == 0, r.stdout + r.stderr
     lines = r.stdout.strip().splitlines()
-    assert lines[-1] == "ok" and not [l for l in lines if l.startswith("WARN console")], r.stdout
+    assert lines[-1] == "ok" and not [l for l in lines if l.startswith(("WARN console", "WARN layout"))], r.stdout
 
 
 # ── tool.html inside dsh's real frame: sandbox="allow-scripts", nothing else ──

@@ -10,11 +10,13 @@ What a run does:
 
 1. resolves the target — a pull request, a branch, files or a diff ref given
    as the argument, else the current branch's diff against the default branch
-   plus any uncommitted edits (or uncommitted changes alone on the default
-   branch);
+   plus any uncommitted edits and untracked new files (or uncommitted changes
+   and untracked files alone on the default branch; works offline or without
+   an `origin` remote);
 2. picks where to edit: in place for the current branch, the existing
-   worktree when the branch is checked out elsewhere, or a new worktree under
-   `.agents/worktrees/` for any other branch or pull request;
+   worktree when the branch is checked out elsewhere, `pr-flow start --pr`
+   when `pr-flow` is installed, or a new worktree under `.agents/worktrees/`
+   when `pr-flow` is absent;
 3. dispatches four reviewers in parallel, one lens each — **reuse** (an
    existing helper already does this), **simplification** (same behavior in
    less, clearer code), **efficiency** (work the change does not need) and
