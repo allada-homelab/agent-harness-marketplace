@@ -1,12 +1,13 @@
 ---
 type: gotcha
 title: Installed skill edits revert on reinstall — edit the marketplace source, not the installed copy
-description: "Editing ~/.dsh/profiles/web/node_modules/@allada-homelab/<m>/skills/<s>/SKILL.md is ephemeral: a reinstall re-creates it from modules/<m>/ in agent-harness-marketplace."
-tags: [skills, modules, dsh, fleet]
+description: "An edit to an installed SKILL.md (pi's clone under ~/.pi/agent/git, Claude's plugin cache) is ephemeral: the next install re-creates it from modules/<m>/ in agent-harness-marketplace."
+tags: [skills, modules, fleet]
 generated: {by: okf-wiki/unknown, at: 2026-11-03T17:29:22Z}
 verified:
   - {by: okf-wiki/unknown, at: 2026-11-03T17:29:22Z, commit: c280ad7f53fc}
   - {by: okf-wiki/unknown, at: 2026-12-29T19:17:19Z, commit: 6ff24233f997}
+  - {by: okf-wiki/unknown, at: 2026-12-29T20:13:30Z, commit: b31282a8c696}
 sources:
   - {id: session-edit, resource: "dsh session 2026-11-03: edited installed rea SKILL.md 84→130 lines (Python-bytecode section), reported 'rea skill updated'"}
   - {id: installed-copy, resource: "diff 2026-11-03: ~/.dsh/profiles/web/node_modules/@allada-homelab/rea/skills/rea/SKILL.md is byte-identical to origin/main:modules/rea/skills/rea/SKILL.md (84 lines)"}
@@ -21,7 +22,7 @@ A dsh session edited `~/.dsh/profiles/web/node_modules/@allada-homelab/rea/skill
 
 ## What fails
 
-Installed copies under `~/.dsh/profiles/web/node_modules/@allada-homelab/<module>/` are generated artifacts, not sources: dsh installs each module at a git ref pinned by the fleet's `agents/modules.tsv` (CLAUDE.md → "Pairing with the fleet"), so the reinstall overwrites the whole directory with repo content at that ref.[^claude-md] An edit that never reaches the repo is silently reverted — no error, no merge, no warning. Tell: after a reinstall the installed SKILL.md is byte-identical to origin/main's; check with `diff <(git show origin/main:modules/<name>/skills/<skill>/SKILL.md) <installed-path>` — a stale installed copy means the repo was never updated.
+The same holds on pi and Claude Code: moving pi's package to another tag resets its clone to that tag, and Claude installs each version into its own cache folder. The case above happened on dsh, which is retired. Its installed copies under `~/.dsh/profiles/web/node_modules/@allada-homelab/<module>/` are generated artifacts, not sources: dsh installs each module at a git ref pinned by the fleet's `agents/modules.tsv` (CLAUDE.md → "Pairing with the fleet"), so the reinstall overwrites the whole directory with repo content at that ref.[^claude-md] An edit that never reaches the repo is silently reverted — no error, no merge, no warning. Tell: after a reinstall the installed SKILL.md is byte-identical to origin/main's; check with `diff <(git show origin/main:modules/<name>/skills/<skill>/SKILL.md) <installed-path>` — a stale installed copy means the repo was never updated.
 
 ## What works
 

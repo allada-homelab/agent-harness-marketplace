@@ -6,10 +6,10 @@ tags: [pi, skills, modules, smoke, testing]
 generated: {by: okf-wiki/haiku, at: 2026-11-04T15:39:43Z}
 verified:
   - {by: okf-wiki/haiku, at: 2026-11-04T15:39:43Z, commit: 02f90b24e011}
+  - {by: okf-wiki/unknown, at: 2026-12-29T20:13:30Z, commit: b31282a8c696}
 sources:
   - {id: s1, resource: https://github.com/allada-homelab/agent-harness-marketplace/pull/156, title: "PR #156 simplify skill: pi run verified 2026-11-04"}
   - {id: s2, resource: tests/smoke/pi.sh, title: smoke script installs the package with pi install}
-  - {id: s3, resource: tests/smoke/dsh.sh, title: dsh smoke exercises only plan-for-dummies}
 ---
 
 # Run a module skill on pi without installing the package
@@ -31,9 +31,8 @@ is installed or tagged. `pi install` writes `~/.pi` settings; `--skill` does not
 - Expect the agent to report that it found no delegation tool (the wording is the
   model's, not a fixed pi message): `delegate_agent` is absent in this run, so agent
   dispatch takes the skill's inline fallback.[^s1]
-- This does not prove the skill loads on dsh. `tests/smoke/dsh.sh` only exercises
-  plan-for-dummies,[^s3] so a new module's skill needs its own check there. The PROBE
-  line in `tests/smoke/pi.sh` lists every loaded skill.[^s2]
+- The PROBE line in `tests/smoke/pi.sh` lists every skill that pi loads from the
+  installed package.[^s2]
 
 ## Verify
 
