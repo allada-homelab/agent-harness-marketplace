@@ -7,6 +7,7 @@ generated: {by: okf-wiki/unknown, at: 2026-11-30T17:00:48Z}
 verified:
   - {by: okf-wiki/unknown, at: 2026-11-30T17:00:48Z, commit: 63851c7e0b7f}
   - {by: okf-wiki/unknown, at: 2026-12-29T19:17:19Z, commit: 6ff24233f997}
+  - {by: okf-wiki/unknown, at: 2026-12-29T20:13:30Z, commit: b31282a8c696}
 sources:
   - {resource: homelab kubernetes/apps/hermes-agent/resources/deployment.yaml (seed-skills init container), id: s1}
   - {resource: "homelab PRs 1050, 1051, 1052", id: s2}
