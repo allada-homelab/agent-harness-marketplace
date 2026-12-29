@@ -139,6 +139,9 @@ agent instead of re-writing the brief every time:
 - **pi and dsh**: `delegate_agent` with `agent_type` set to
   `rea:python-module-reconstructor`. On pi the tool is inactive until this skill
   is invoked; if it is missing, run `/agents` once.
+- **Hermes**: `delegate_task` has no agent types. Put one entry per module set in
+  its `tasks` array: `goal` is the brief, `context` is the body of
+  `./../../agents/python-module-reconstructor.md`.
 - **No delegation tool at all**: do it yourself, using
   `./../../agents/python-module-reconstructor.md` as your brief.
 
