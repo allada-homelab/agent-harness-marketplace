@@ -1,10 +1,10 @@
 # code-review
 
 Automated pull-request review on every harness. Ships the `code-review` skill
-(`/code-review` on Claude Code and dsh, `/skill:code-review` on pi) and three
+(`/code-review` on Claude Code, `/skill:code-review` on pi) and three
 subagents it dispatches — `code-review:triage`, `code-review:reviewer`,
 `code-review:scorer` — through the Agent tool on Claude Code and
-`delegate_agent` on pi and dsh.
+`delegate_agent` on pi.
 
 What a run does:
 
@@ -37,18 +37,16 @@ runs builds or tests. Requires the `gh` CLI, authenticated.
   then `/plugin install code-review@agent-harness-marketplace`
 - pi: install the marketplace package; the skill is globbed in by the root
   manifest.
-- dsh: add the bundle; the harness's skills and agents bridges discover the
-  skill and the three agents.
 
 ## Provenance
 
 A port of the `code-review` plugin from
 `anthropics/claude-plugins-official` (MIT). What changed to make it portable:
 
-- the `allowed-tools` restriction became prose (dsh drops the key silently);
+- the `allowed-tools` restriction became prose (a harness other than Claude Code drops the key silently);
 - the inline "use a Haiku / Sonnet agent" instructions became three
   `agents/*.md` files with no `model` key: the module is model-agnostic and
-  every child inherits the session's model on all three harnesses;
+  every child inherits the session's model on every harness;
 - guideline discovery covers `AGENTS.md` as well as `CLAUDE.md`;
 - the review target is `$ARGUMENTS` (a number or URL) with the current
   branch's pull request as the default;

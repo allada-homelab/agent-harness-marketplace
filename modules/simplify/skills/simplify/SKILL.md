@@ -3,7 +3,6 @@ name: simplify
 description: Review changed code for reuse, simplification, efficiency and altitude (code at the wrong layer) cleanups, then apply the fixes. Scope is the given pull request, branch, files or diff ref; with no argument, the current branch's changes against the default branch plus any uncommitted edits (or uncommitted changes alone on the default branch). Quality only, not a bug hunt. Use before pushing a diff longer than a screen, or when asked to simplify, clean up or tidy a change. A pull request target needs the gh CLI.
 user-invocable: true
 argument-hint: "[PR number or URL, branch, files, or a diff ref]"
-harness: [pi, dsh, hermes]
 tags: [refactor, quality, review]
 ---
 
@@ -22,7 +21,7 @@ changes alone when already on the default branch).
 One agent ships beside this skill, type `simplify:reviewer`, dispatched once
 per lens: `reuse`, `simplification`, `efficiency`, `altitude`.
 
-- **pi and dsh**: the `delegate_agent` tool with `agent_type` set to the type
+- **pi**: the `delegate_agent` tool with `agent_type` set to the type
   above. On pi the tool is inactive until this skill is invoked; if it is
   missing, run `/agents` once.
 - **Hermes**: `delegate_task` has no agent types. Put one entry per lens in its

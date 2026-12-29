@@ -73,10 +73,8 @@ def reason(ev):
     if ev.get("tool_name") != "Bash" or ti.get("run_in_background"):
         return None
     cmd = ti.get("command") or ""
-    # The hook runners of pi and dsh export the session id that they also send.
-    pi, dsh = (bool(ev.get("session_id")) and os.environ.get(v) == ev["session_id"]
-               for v in ("PI_SESSION_ID", "DSH_SESSION_ID"))
-    claude = not pi and not dsh
+    # The hook runner of pi exports the session id that it also sends.
+    claude = not ev.get("session_id") or os.environ.get("PI_SESSION_ID") != ev["session_id"]
     wait = blocked_wait(cmd, alone_ok=claude)
     if not wait:
         return None
@@ -88,9 +86,6 @@ def reason(ev):
     else:
         lines = [f"blocked a foreground `sleep {wait}`: a fixed wait guesses the timing. Nothing ran.",
                  f"Run the check now: often it is ready. If not, wait for it with a limit: {loop}."]
-    if dsh:
-        lines.insert(1, "Waiting for a subagent? Do not poll: end your turn; dsh delivers \"Background subagent … "
-                        "finished\" to you. `job_output` is a tool, not a shell command.")
     if re.search(r"\bgh\s+(?:pr|run|api)\b|\bpr-flow\b", cmd):
         lines.append("For a PR or CI use its own watch: `pr-flow watch`, `gh pr checks <pr> --watch` or "
                      "`gh run watch <id>`; for a review, comment or merge `gh event listen` (recent gh).")

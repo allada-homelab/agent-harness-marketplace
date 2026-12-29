@@ -51,7 +51,7 @@ _FORM_SEND = re.compile(r"(?<![\w-])(action|method)\s*=", re.I)  # not data-acti
 _SUBMIT_CONTROL = re.compile(r"<(button|input)\b[^>]*?(?<![\w-])type\s*=\s*" + _VAL, re.I)
 _CODE_BODY = re.compile(r"(<(pre|code)\b[^>]*>).*?(</\2\s*>)", re.I | re.S)
 _CSS_STRING = re.compile(r"\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'", re.S)
-_SANDBOX_WHY = (" — form submission never fires in the dsh preview (sandbox lacks allow-forms); "
+_SANDBOX_WHY = (" — form submission never fires in a sandboxed preview (it lacks allow-forms); "
                 'use type="button" with a click handler and Enter on keydown')
 _SCHEME = re.compile(r"^[a-z][\w+.-]*:", re.I)
 _URL = re.compile(r"^(?:https?:)?//([^/]+)(/.*)?$", re.I)
@@ -282,10 +282,9 @@ def project_path(directory: Path) -> Path:
 
 
 def project_key(path: Path | str) -> str:
-    """dsh's project directory name for `path` — a port of `projectKey` in
-    @deepseek-ai/dsh-session-persistence-jsonl, so artifacts and sessions share one key per
-    project: a run of `/`, `\\` or `:` becomes one `-`, any other character outside
-    [A-Za-z0-9._-] becomes `~XXXX`, leading `-` are dropped, and the result is wrapped in `--`."""
+    """The folder name for the project at `path`: a run of `/`, `\\` or `:` becomes one `-`, any
+    other character outside [A-Za-z0-9._-] becomes `~XXXX`, leading `-` are dropped, and the
+    result is wrapped in `--`."""
     out: list[str] = []
     in_separator = False
     for ch in str(path):
@@ -303,23 +302,14 @@ def project_key(path: Path | str) -> str:
     return f"--{readable[:251]}--"
 
 
-def dsh_home(env: dict) -> Path:
-    """$DSH_HOME, else ~/.dsh — dsh-home-paths' resolveDshHome; a blank value counts as unset."""
-    configured = (env.get("DSH_HOME") or "").strip()
-    return Path(configured).expanduser() if configured else Path.home() / ".dsh"
-
-
 def artifacts_root(env: dict) -> Path:
-    """$AGENT_ARTIFACTS_DIR, else <dsh home>/artifacts — a sibling of dsh's sessions/ tree.
-    Not inside sessions/<key>/: dsh treats every entry of a project directory as a session."""
-    if env.get("AGENT_ARTIFACTS_DIR"):
-        return Path(env["AGENT_ARTIFACTS_DIR"]).expanduser().resolve()
-    return (dsh_home(env) / "artifacts").resolve()
+    """$AGENT_ARTIFACTS_DIR, else agent-artifacts/ in the user's data directory."""
+    root = env.get("AGENT_ARTIFACTS_DIR") or Path(env.get("XDG_DATA_HOME") or "~/.local/share") / "agent-artifacts"
+    return Path(root).expanduser().resolve()
 
 
 def prepare(directory: Path, env: dict | None = None) -> Path:
-    """Default: one folder per project under the artifacts root, keyed like dsh keys sessions
-    (`~/.dsh/sessions/<key>/` ↔ `~/.dsh/artifacts/<key>/`), outside every repo."""
+    """Default: one folder per project under the artifacts root, outside every repo."""
     out = artifacts_root(os.environ if env is None else env) / project_key(project_path(directory))
     out.mkdir(parents=True, exist_ok=True)
     return out
@@ -472,7 +462,7 @@ def _inject_head(doc: str, snippet: str) -> str:
 
 
 def sandbox_host(inner_html: str) -> str:
-    """A host page framing `inner_html` the way dsh does: <iframe sandbox="allow-scripts" srcdoc>."""
+    """A host page framing `inner_html` as the strictest viewer does: <iframe sandbox="allow-scripts" srcdoc>."""
     inner = _inject_head(inner_html, _SANDBOX_PROBE + _LAYOUT_PROBE)
     return ('<!doctype html><html><head><meta charset="utf-8"><title>sandbox host</title>'
             "<style>html,body{margin:0;height:100%}iframe{border:0;width:100%;height:100%}</style>"

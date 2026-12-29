@@ -74,9 +74,8 @@ def test_the_repos_own_lint_passes_every_skill_without_a_warning():
 
 
 @each_skill
-def test_the_user_and_claude_can_both_start_it_and_only_claude_code_loads_it(skill):
+def test_the_user_and_claude_can_both_start_it(skill):
     head = SKILLS[skill].read_text().split("\n---\n")[0]
-    assert "\nharness: [claude]" in head
     assert "disable-model-invocation: true" not in head and "user-invocable: false" not in head
 
 

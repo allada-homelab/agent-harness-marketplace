@@ -99,4 +99,3 @@ A target is an installed plugin's name, `<plugin>/<skill>` or
 - Claude Code: `/plugin marketplace add allada-homelab/agent-harness-marketplace`
   then `/plugin install plugin-tuneup@agent-harness-marketplace`
 - pi: install the marketplace package; the root manifest includes the skill.
-- dsh: add the bundle.

@@ -40,7 +40,7 @@ def fire(tmp_path, file_path, stubs=None, tool="Edit", cwd=None, claude=False, p
           "tool_input": {"file_path": str(file_path), **(tool_input or {})}, "tool_response": response}
     env = {"PATH": path if path is not None else str(stubs.bindir), "HOME": str(tmp_path),
            "XDG_CACHE_HOME": str(tmp_path / "cache"),
-           "CLAUDECODE": "1"}  # also set in a pi or dsh that a Claude session started
+           "CLAUDECODE": "1"}  # also set in a pi that a Claude session started
     if claude:
         ev["tool_response"] = {"originalFile": None}
     p = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(ev), env=env, text=True, capture_output=True)
@@ -256,7 +256,7 @@ def edited(tmp_path, stubs, before, old, new, harness="claude"):
     return fire(tmp_path, f, stubs, tool_input=strings, response="edited")
 
 
-@pytest.mark.parametrize("harness", ["claude", "dsh", "pi-edits"])
+@pytest.mark.parametrize("harness", ["claude", "pi", "pi-edits"])
 def test_only_what_the_edit_caused_is_told(tmp_path, stubs, harness):
     old_debt = "echo BAD\nUNUSED=1\n"
     assert edited(tmp_path, stubs, old_debt + "echo a\n", "echo a", "echo b", harness) is None
@@ -275,8 +275,8 @@ def test_an_error_is_told_until_it_is_gone(tmp_path, stubs):
 
 
 def test_everything_is_told_when_the_text_before_is_unknown(tmp_path, stubs):
-    # pi and dsh do not send the old text; a deletion leaves no place to put it back
-    assert "bad thing" in edited(tmp_path, stubs, "echo BAD\nx\n", "x\n", "", "dsh")
+    # pi does not send the old text; a deletion leaves no place to put it back
+    assert "bad thing" in edited(tmp_path, stubs, "echo BAD\nx\n", "x\n", "", "pi")
     write(stubs.bindir / "shellcheck", FAKE_SHELLCHECK).chmod(0o755)
     f = write(tmp_path / "new.sh", "echo BAD\n")
     assert "bad thing" in fire(tmp_path, f, stubs, tool="Write", response={"type": "create", "originalFile": None})

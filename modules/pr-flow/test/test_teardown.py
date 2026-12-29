@@ -48,7 +48,7 @@ def alive(pid):
 def cut_loose(name, **env):
     """A `sleep` called `name` whose parent has ended, started with these variables."""
     spawn = 'exec -a "$1" sleep 300 >/dev/null 2>&1 & echo $!'
-    clean = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "PI_SESSION_ID", "DSH_SESSION_ID")}
+    clean = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "PI_SESSION_ID")}
     return int(subprocess.run(["bash", "-c", spawn, "_", name], capture_output=True, text=True, check=True,
                               env={**clean, **env}).stdout)
 
@@ -711,8 +711,8 @@ def test_merge_if_only_does_not_match_a_lookalike_directory(repo):
 
 
 def test_merge_if_only_accepts_several_prefixes_and_exact_files(repo):
-    wt, head = pushed_pr_branch(repo, "pin", ["agents/modules.tsv", "dsh/profiles/web/plugins.json"])
-    r = run("watch", "--merge-if-only", "agents/modules.tsv", "--merge-if-only", "dsh/profiles/",
+    wt, head = pushed_pr_branch(repo, "pin", ["agents/modules.tsv", "pi/generated/settings.json"])
+    r = run("watch", "--merge-if-only", "agents/modules.tsv", "--merge-if-only", "pi/generated/",
             cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS")], head=head)]})
     assert r.returncode == 0, r.stderr
     assert last(r).startswith("pr-flow: watch merged")

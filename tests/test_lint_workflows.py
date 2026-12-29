@@ -1,6 +1,6 @@
 """bin/lint-workflows.py: `meta` must be readable as data, without a JS engine.
 
-The pi and dsh `run_workflow` bridges build their catalog from `meta` without
+pi's `run_workflow` bridge builds its catalog from `meta` without
 running the file, so anything that needs evaluation is a contract break. See
 workflow-contract/README.md.
 """

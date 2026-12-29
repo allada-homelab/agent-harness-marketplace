@@ -1,7 +1,7 @@
 # simplify
 
-Review a change for cleanups and apply them, on pi and dsh. Ships the
-`simplify` skill (`/skill:simplify` on pi, `/simplify` on dsh) and the one
+Review a change for cleanups and apply them, on pi and Hermes. Ships the
+`simplify` skill (`/skill:simplify` on pi) and the one
 subagent it dispatches four times — `simplify:reviewer` — through
 `delegate_agent`. The skill is model-invocable too, so an agent can run it on
 its own diff before pushing.
@@ -39,12 +39,9 @@ Quality only: bugs a reviewer notices are listed as out of scope, not fixed.
 
 - pi: install the marketplace package; the skill is globbed in by the root
   manifest.
-- dsh: add the bundle; the harness's skills and agents bridges discover the
-  skill and the agent.
 
 Not for Claude Code, which ships its own `/simplify`: this module has no
-`.claude-plugin/plugin.json` and no marketplace entry, and the skill is
-scoped `harness: [pi, dsh]`.
+`.claude-plugin/plugin.json` and no marketplace entry.
 
 ## Provenance
 

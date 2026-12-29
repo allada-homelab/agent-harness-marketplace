@@ -1,7 +1,7 @@
 # agent-harness-marketplace
 
-One content tree, three harnesses. Every module under `modules/<name>/` installs
-natively on Claude Code, pi and dsh from the same directory. The shared content is
+One content tree, three harnesses: Claude Code, pi and Hermes load a module
+under `modules/<name>/` from the same directory. The shared content is
 Agent Skills (`skills/<skill>/SKILL.md`); each harness reads its own thin manifest
 beside them. This repo ships user-facing modules only — the harness-side
 foundation lives in the maintainer's dotfiles layer.
@@ -18,22 +18,20 @@ has the portable `SKILL.md` contract. Do not reconstruct either from memory.
   `version`, `description`, `license` and our `extensions` block (`harnesses`, plus
   `claude` for Claude-only keys such as `userConfig`). `uv run --script
   bin/render.py --write` fills in the rest of that file and generates every other
-  one: `.claude-plugin/plugin.json`, `.mcp.json`, `package.json`,
+  one: `.claude-plugin/plugin.json`, `.mcp.json`,
   `.claude-plugin/marketplace.json`, the root `package.json` `pi.skills`,
   `modules/index.yaml` and the README's module table.
 - **Agent Plugins stays at 1.0.0.** Hermes refuses a manifest that names 1.1.0
   (`.wiki/hermes-loads-only-agent-plugins-1-0-0.md`).
-- **A changed module must bump its `version`** — pi and dsh install at a tag, so an
-  unbumped change is invisible to them.
-- **A content module's `cordis.patch.yml` must be empty.** Older modules carried
-  loader rows; copying one now fails the gate.
-- **`extensions/` and `lib/` are forbidden** by `tests/conformance/`. Those are
-  harness *plugin* code loaded inside the pi or dsh process; reintroducing them is
+- **A changed module must bump its `version`** — pi installs at a tag, so an
+  unbumped change is invisible to it.
+- **`extensions/` is forbidden** by `bin/check.sh`. That is
+  harness *plugin* code loaded inside the pi process; reintroducing it is
   a repo-shape decision — stop and ask. Scripts a skill runs, and a module `bin/`,
   are not that and are fine.
-- **A module may ship commands in `bin/`, and every harness puts them on PATH.**
-  Claude Code, pi and dsh all add each enabled module's `bin/` to the bash tool's
-  PATH (pi and dsh through the maintainer's dotfiles harness layer), appended
+- **A module may ship commands in `bin/`, and the harness puts them on PATH.**
+  Claude Code and pi both add each enabled module's `bin/` to the bash tool's
+  PATH (pi through the maintainer's dotfiles harness layer), appended
   after the user's own entries, so a module command can never shadow `git` or
   another system command. Use it when a skill drives a CLI: the skill then says
   `pr-flow open` instead of a skill-relative `python3 …/pr-flow.py`. Keep each
@@ -45,8 +43,8 @@ has the portable `SKILL.md` contract. Do not reconstruct either from memory.
   module that must install there keeps its scripts out of `bin/`.
 - **Skills are portable by default.** No `allowed-tools`, `model`, `CLAUDE_*`
   placeholders, absolute or `~/` paths, or bang-backtick shell injection unless
-  the skill is scoped `harness: [claude]` — and that unlocks them only when the
-  scope is *exactly* `[claude]`. Claude Code's loader executes a bang-backtick
+  the skill is for Claude alone: its own `harness:`, or else its module's
+  `harnesses`, is *exactly* `[claude]`. Claude Code's loader executes a bang-backtick
   sequence at load time even inside a code span, so never write one in any body.
 - **Agent `tools:` (and a forked skill's `allowed-tools:`) is written in Claude's
   tool names and translated per harness — a name a harness does not have is
@@ -54,7 +52,7 @@ has the portable `SKILL.md` contract. Do not reconstruct either from memory.
   documented `agent-contract` behavior. Our standing decision is to keep the
   full tool list and embrace the drop-with-a-warning rather than trim to the
   intersection that exists on every harness: the dropped names are informational
-  (pi runs and exits 0; dsh omits `toolFilter`), the read-only capability the
+  (pi runs and exits 0), the read-only capability the
   agent actually uses is unaffected, and it lets one file declare harness-
   specific tool spellings (e.g. `read-image` and `ReadImage`) so each harness
   uses the name it knows. Do not trim a `tools:` list purely to silence the
@@ -67,10 +65,9 @@ has the portable `SKILL.md` contract. Do not reconstruct either from memory.
 ```
 bin/check.sh                          # the deterministic gate; CI runs exactly this
 CHECK_BASE=origin/main bin/check.sh   # + the changed-module version-bump rule
-bin/check.sh --no-node                # same minus the pnpm/node suites
 ```
 
-`bin/check.sh` is not all of CI: the `smoke` job (real pi and dsh installed from
+`bin/check.sh` is not all of CI: the `smoke` job (real pi installed from
 npm, `tests/smoke/`) runs separately and `check.sh` never invokes it. Capture the
 baseline first — a failure in a module you did not touch is not yours to fix, but
 say so rather than reporting a green gate.
@@ -81,9 +78,10 @@ This repo publishes; it installs nothing. The maintainer's dotfiles repo
 (`.davidallada-developer-setup`, private) consumes it through one file,
 `agents/modules.tsv` — a row per module pinning this repo at a **tag** and
 switching it on or off per harness — rendered by `render-modules.py` into
-`claude/settings.json`, `pi/settings.json` and every dsh profile. pi and dsh get a
+`claude/settings.json` and `pi/settings.json`. pi gets a
 change only after the paired dotfiles change; Claude Code follows this repo's `main`
-and takes a module's new version at its next plugin refresh. Six cases need one:
+and takes a module's new version at its next plugin refresh. Hermes takes the newest tag when its pod
+starts, and every module whose `harnesses` names it. Six cases need one:
 
 1. **New module** → a `modules.tsv` row, or the fleet never installs it.
 2. **Any merge under `modules/`** → it cuts a tag, and CI's `fleet-bump` job
@@ -113,7 +111,7 @@ machine and **warns** (never fails) on cases 1–4. Every handoff that touches
 
 ## Repo-scoped agent resources
 
-Project skills live in `.agents/skills/<name>/SKILL.md` so all three harnesses
-read them; `.claude/skills` is a relative symlink onto that directory. Do not add
+Project skills live in `.agents/skills/<name>/SKILL.md` so every harness
+reads them; `.claude/skills` is a relative symlink onto that directory. Do not add
 `.claude/commands/` (Claude would register the command twice) or an `AGENTS.md`
-beside this file (dsh loads both and injects the text twice).
+beside this file (two copies of one text drift).

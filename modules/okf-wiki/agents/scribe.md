@@ -31,7 +31,7 @@ main checkout while linked worktrees are active; dispatch me with a worktree roo
 concept. In a normal single-checkout clone (only one worktree), writing directly in `<root>` is
 expected.
 
-Not running as Claude (pi, dsh or another open-weights model)? Read `open-models.md` beside
+Not running as Claude (pi or another open-weights model)? Read `open-models.md` beside
 `<okf>` and follow it; where it is stricter than this file, it wins.
 
 Work only inside `<root>/.wiki/`, plus reading the files the brief names. When the brief has

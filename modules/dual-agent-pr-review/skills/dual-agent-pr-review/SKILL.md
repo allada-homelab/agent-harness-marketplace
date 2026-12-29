@@ -4,7 +4,6 @@ description: Review a GitHub PR with two independent AI reviewers from the user'
 argument-hint: "drafts | score | misses | <PR url or number> [— review instructions] [<reviewer>[:<model>/<effort>] ...] [force] [no-post]"
 allowed-tools: Read, Grep, Glob, Bash, Write, Edit, WebFetch
 user-invocable: true
-harness: [claude]
 ---
 
 # /dual-agent-pr-review

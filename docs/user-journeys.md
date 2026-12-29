@@ -5,8 +5,8 @@
 ```mermaid
 flowchart TD
     subgraph Consume ["Consume"]
-        J1["J1: Daily Multi-Harness Workflow<br/>(Claude / pi / dsh)"]
-        J2["J2: External User Install<br/>(Claude / pi / dsh / Agent Plugins v1)"]
+        J1["J1: Daily Multi-Harness Workflow<br/>(Claude / pi)"]
+        J2["J2: External User Install<br/>(Claude / pi / Agent Plugins v1)"]
         J6["J6: Hermes Agent Consumption<br/>(Current vs. Target)"]
     end
     subgraph Build ["Author &amp; Evolve"]
@@ -29,9 +29,9 @@ flowchart TD
 
 ## Journey 1: Daily Multi-Harness Developer Workflow (Fleet Consumer)
 
-- **Persona:** Multi-Harness Fleet Operator working across Claude Code, pi, and dsh.
+- **Persona:** Multi-Harness Fleet Operator working across Claude Code and pi.
 - **Trigger / Goal:** Deliver a code change safely and consistently without remembering which harness is active or losing safety rails/institutional memory.
-- **Entry Point:** Starting a session in any repository on Claude Code, pi, or dsh.
+- **Entry Point:** Starting a session in any repository on Claude Code or pi.
 
 ### Flow
 1. **Session bootstrap (automatic):**
@@ -45,16 +45,16 @@ flowchart TD
    - After every edit, `edit-lint`'s `PostToolUse` hook runs the matching linter (`shellcheck`, `actionlint`, `kubeconform`, `node --check`, `tsc`) and feeds findings back inline.
    - If the agent attempts a foreground `sleep 30` or unbounded poll, `sleep-guard`'s `PreToolUse` hook blocks it and points to the right wait primitive.
 4. **Review, ship, and capture (`simplify` / `code-review` / `okf-wiki`):**
-   - Agent runs `/simplify` (built-in on Claude; marketplace module on pi/dsh) or `/code-review` (dispatches 3–5 specialist subagents via `Agent` on Claude or `delegate_agent` on pi/dsh).
+   - Agent runs `/simplify` (built-in on Claude; marketplace module on pi) or `/code-review` (dispatches 3–5 specialist subagents via `Agent` on Claude or `delegate_agent` on pi).
    - `pr-flow open` + `pr-flow watch` creates the PR and watches CI until green.
    - Non-obvious lessons are captured to `.wiki/` via `/capture` (`okf-wiki:scribe`).
 
 ### Outcome & Friction Points
-- **Happy path:** Identical engineering workflow and guardrails regardless of whether the user opened Claude Code, pi, or dsh.
+- **Happy path:** Identical engineering workflow and guardrails regardless of whether the user opened Claude Code or pi.
 - **Known friction:**
-  - Hook fidelity differs subtly by harness (e.g., `PreToolUse` rewrites become denies with suggested input on dsh; pi caps `Stop` blocks at 8).
-  - Tool-name drop warnings appear on pi/dsh startup for Claude-only tools declared in `agents/*.md` (accepted by design).
-  - Skills with `harness: [claude]` (`software-factory`, `dual-agent-pr-review`, `mega-run`, `local-workers`) are absent on pi/dsh.
+  - Hook fidelity differs subtly by harness (e.g., pi caps `Stop` blocks at 8).
+  - Tool-name drop warnings appear on pi startup for Claude-only tools declared in `agents/*.md` (accepted by design).
+  - Claude-only modules (`software-factory`, `dual-agent-pr-review`, `mega-run`, `local-workers`) are absent on pi.
 
 ---
 
@@ -69,14 +69,13 @@ flowchart TD
 2. **Harness-specific install:**
    - **Claude Code:** Runs `/plugin marketplace add allada-homelab/agent-harness-marketplace` then `/plugin install <module>@agent-harness-marketplace` (or one-step `/plugin install <module> --marketplace allada-homelab/agent-harness-marketplace`). Skills, agents, hooks, `bin/`, and `.mcp.json` work natively out of the box.
    - **pi:** Runs `pi install git:github.com/allada-homelab/agent-harness-marketplace@vX.Y.Z` and optionally excludes unwanted modules in `settings.packages[].skills` (`!modules/<name>/**`) to save per-turn token budget.
-   - **dsh:** Runs `dsh plugin --profile <p> add "github:allada-homelab/agent-harness-marketplace#vX.Y.Z&path:/modules/<module>"`.
    - **Agent Plugins v1 clients (Cursor, Codex, Copilot, Kiro, VS Code):** Points the client at `modules/<module>/` (which carries a spec-compliant `plugin.json` + `skills/` + optional `mcp.json`).
 3. **First use:** User invokes `/name` (Claude) or `/skill:name` (pi) or lets the model auto-trigger on skill descriptions.
 
 ### Outcome & Friction Points
 - **Happy path:** Claude Code and Agent Plugins v1 skill-only installs work with zero extra setup.
 - **Known friction:**
-  - **Self-hosted pi/dsh gap for external users:** Without a harness-side foundation layer (such as the maintainer's harness layer), stock pi runs skills as `/skill:name` without `hooks/hooks.json`, `delegate_agent`, `run_workflow`, or `bin/` on `PATH`; stock dsh installs the bundle inertly because it lacks the skills bridge and hook runner.
+  - **Self-hosted pi gap for external users:** Without a harness-side foundation layer (such as the maintainer's harness layer), stock pi runs skills as `/skill:name` without `hooks/hooks.json`, `delegate_agent`, `run_workflow`, or `bin/` on `PATH`.
 
 ---
 
@@ -88,17 +87,16 @@ flowchart TD
 
 ### Flow
 1. **Scaffold `modules/<name>/`:**
-   - Author `skills/<skill>/SKILL.md` (directory form, `name == dirname`, description `<= 1024` chars, skill-relative `./` asset refs, no `CLAUDE_*` / `~/` / `` !`cmd` `` unless scoped `harness: [claude]`).
+   - Author `skills/<skill>/SKILL.md` (directory form, `name == dirname`, description `<= 1024` chars, skill-relative `./` asset refs, no `CLAUDE_*` / `~/` / `` !`cmd` `` unless the module is for Claude alone).
    - Optionally add `agents/*.md`, `hooks/hooks.json`, `workflows/*.workflow.js`, `bin/<shim>`, `mcp.json`, and `test/`.
 2. **Author manifests:**
-   - Write `plugin.json` (`version`, `description`, `license` and the harnesses it runs on) and an empty `cordis.patch.yml`.
+   - Write `plugin.json` (`version`, `description`, `license` and the harnesses it runs on).
 3. **Regenerate derived artifacts:**
    - Run `uv run --script bin/render.py --write`: it writes every other manifest, the marketplace entry, pi's exclude list, [`modules/index.yaml`](../modules/index.yaml) and the README table.
 4. **Verify locally:**
-   - Run `CHECK_BASE=origin/main bin/check.sh` (runs lints, manifest currency, version agreement, private-path grep, `claude plugin validate`, conformance tests, Python/Node tests, and advisory `bin/fleet-pairing.sh`).
-   - Commit updated `pnpm-lock.yaml` if workspace dependencies changed.
+   - Run `CHECK_BASE=origin/main bin/check.sh` (runs lints, manifest currency, version agreement, private-path grep, `claude plugin validate`, every module's tests, and advisory `bin/fleet-pairing.sh`).
 5. **Open PR & ship:**
-   - CI runs `check` + `smoke` (real npm `pi` and `dsh`).
+   - CI runs `check` + `smoke` (real npm `pi`).
    - On merge to `main`, CI automatically cuts the next `vX.Y.Z` patch tag and dispatches the downstream fleet pin-bump workflow.
 6. **Pair with the fleet:**
    - Add a row for `<name>` in the downstream fleet manifest (and, if Hermes-compatible, include `<name>` in the Hermes deployment seed job's module list).
@@ -129,7 +127,7 @@ flowchart TD
 
 ### Outcome & Friction Points
 - **Happy path:** One clean, auditable port runs everywhere and preserves a diffable provenance baseline for future upstream re-syncs.
-- **Known friction:** Every agent-dispatching port currently has to hand-write a 4-way dispatch block (Claude `Agent`, pi/dsh `delegate_agent`, Hermes `delegate_task`, inline fallback).
+- **Known friction:** Every agent-dispatching port currently has to hand-write a 4-way dispatch block (Claude `Agent`, pi `delegate_agent`, Hermes `delegate_task`, inline fallback).
 
 ---
 
@@ -144,7 +142,7 @@ flowchart TD
 2. Run `bin/render.py --write` (a stale manifest fails CI).
 3. Merge PR after `check` (with `CHECK_BASE=origin/main` enforcing the version bump) and `smoke` pass.
 4. CI's `tag` job cuts `vX.Y.(Z+1)` and CI's `fleet-bump` job dispatches the downstream fleet pin-bump workflow, which opens and auto-merges the pin update once its tests pass.
-5. **Rollout:** Claude Code auto-updates on its next marketplace refresh; pi and dsh pick up the new tag on the next fleet sync; Hermes picks up the newest `v*` tag on the next container/pod restart via its deployment seed job.
+5. **Rollout:** Claude Code auto-updates on its next marketplace refresh; pi picks up the new tag on the next fleet sync; Hermes picks up the newest `v*` tag on the next container/pod restart via its deployment seed job.
 
 ### Flow B — Retiring a Module
 1. Delete `modules/<name>/` (ensuring no leftover `node_modules/` directory remains) and run `bin/render.py --write`, which drops it from every catalog.
@@ -152,7 +150,7 @@ flowchart TD
 3. Remove the module from the downstream fleet manifest (and from the Hermes deployment seed job if listed). Until removed from the fleet manifest, automated pin bumps refuse to merge.
 
 ### Outcome & Friction Points
-- **Happy path:** Routine skill/script fixes reach the entire Claude/pi/dsh fleet with zero manual follow-up after merge.
+- **Happy path:** Routine skill/script fixes reach the entire Claude/pi fleet with zero manual follow-up after merge.
 - **Known friction:**
   - Two independent version numbers exist (per-module semver vs. repo-wide `vX.Y.Z` tag).
   - Hermes only refreshes when its deployment seed job runs (e.g., on container/pod restart), not on tag dispatch.
@@ -162,7 +160,7 @@ flowchart TD
 ## Journey 6: Running Marketplace Modules on Hermes (Current vs. Target State)
 
 - **Persona:** Infrastructure Operator & Autonomous Hermes Agent (running in a containerized/remote execution environment).
-- **Trigger / Goal:** Give Hermes the same skills, CLIs, subagents, and safety hooks that Claude/pi/dsh use, without maintaining duplicate vendored copies in deployment repositories.
+- **Trigger / Goal:** Give Hermes the same skills, CLIs, subagents, and safety hooks that Claude/pi use, without maintaining duplicate vendored copies in deployment repositories.
 - **Entry Point:** A Hermes deployment seed job (e.g., init container fetching a tagged archive) + Hermes config pointing `skills.external_dirs` at the seeded directory.
 
 ### Current Flow (As-Is)
@@ -179,7 +177,7 @@ flowchart TD
 2. The deployment seed job reads [`modules/index.yaml`](../modules/index.yaml) at the pinned tag and extracts every `hermes`-eligible module (`skills/`, `agents/`, `bin/`, `hooks/`)—removing the hardcoded module list.
 3. Hermes's execution environment appends `<hermes-skills>/marketplace/*/bin` to `PATH`.
 4. A thin Hermes foundation plugin (`register(ctx)`) executes `hooks/hooks.json` (retiring vendored guardrail copies) and exposes `delegate_agent` over `agents/*.md` (retiring per-skill Hermes fallback boilerplate).
-5. CI runs `tests/smoke/hermes.sh` alongside `pi.sh` and `dsh.sh` to verify every `hermes`-scoped skill loads cleanly on every PR.
+5. CI runs `tests/smoke/hermes.sh` alongside `pi.sh` to verify every `hermes`-scoped skill loads cleanly on every PR.
 
 ---
 
@@ -187,7 +185,7 @@ flowchart TD
 
 - **Persona:** Fleet Operator / Plugin Maintainer.
 - **Trigger / Goal:** Continuously improve marketplace modules based on how agents *actually* use them in real sessions—rather than guessing.
-- **Entry Point:** Periodic `agent-transcripts` ingestion (covering Claude Code, pi, dsh, and remote/Hermes sessions) + `/plugin-tuneup <module>`.
+- **Entry Point:** Periodic `agent-transcripts` ingestion (covering Claude Code, pi, and remote/Hermes sessions) + `/plugin-tuneup <module>`.
 
 ### Flow
 1. **Observe:** Sessions from all harnesses are exported to the on-device cache and indexed into SQLite (`transcript-ingest`).

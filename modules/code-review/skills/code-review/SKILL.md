@@ -29,7 +29,7 @@ whatever this harness has:
 | `code-review:scorer` | one batch of confidence scores — every candidate issue of this review, in a single dispatch |
 
 - **Claude Code**: the Agent tool with `subagent_type` set to the type above.
-- **pi and dsh**: the `delegate_agent` tool with `agent_type` set to the type
+- **pi**: the `delegate_agent` tool with `agent_type` set to the type
   above. On pi the tool is inactive until this skill is invoked; if it is
   missing, run `/agents` once.
 - **Hermes**: `delegate_task` has no agent types. Put one entry per dispatch in

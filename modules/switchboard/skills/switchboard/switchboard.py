@@ -1,4 +1,4 @@
-"""switchboard: coordination for concurrent agent sessions (Claude Code, pi, dsh) on one machine.
+"""switchboard: coordination for concurrent agent sessions (Claude Code, pi, Antigravity) on one machine.
 
 State is one SQLite file under $SWITCHBOARD_HOME (default ~/.switchboard). Commands:
 
@@ -141,7 +141,7 @@ SCHEMA = [
     ALTER TABLE posts ADD COLUMN reply_to INTEGER;
     PRAGMA user_version = 3;
     """,
-    # claude, pi or dsh (NULL for a human or a session from before): only Claude can be woken.
+    # claude, pi or agy (NULL for a human or a session from before): only Claude can be woken.
     """
     ALTER TABLE sessions ADD COLUMN harness TEXT;
     PRAGMA user_version = 4;
@@ -472,11 +472,11 @@ def kin(a: str, b: str) -> bool:
 
 def my_session_id() -> str:
     # Each harness exports its session id to the agent's shell commands under its own name, and
-    # a nested harness inherits the outer one's too. A pi, dsh or agy id wins over a Claude id
+    # a nested harness inherits the outer one's too. A pi or agy id wins over a Claude id
     # (launched from Claude) unless the Claude process itself was started with that same outer
-    # id: then Claude is the inner session and the pi/dsh/agy id is the inherited one.
+    # id: then Claude is the inner session and the pi/agy id is the inherited one.
     claude = os.environ.get("CLAUDE_CODE_SESSION_ID")
-    for var in ("PI_SESSION_ID", "DSH_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID"):
+    for var in ("PI_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID"):
         sid = os.environ.get(var)
         if sid:
             pid = claude_pid() if claude else None
@@ -498,12 +498,10 @@ def is_user(sid: str) -> bool:
 
 
 def harness_of(sid: str) -> str:
-    """Which harness runs session `sid`. pi, dsh and agy export it to both hooks and shell
+    """Which harness runs session `sid`. pi and agy export it to both hooks and shell
     commands, which tells them apart from an outer Claude whose variables they inherited."""
     if sid == os.environ.get("PI_SESSION_ID"):
         return "pi"
-    if sid == os.environ.get("DSH_SESSION_ID"):
-        return "dsh"
     if sid == os.environ.get("ANTIGRAVITY_CONVERSATION_ID"):
         return "agy"
     return "claude"
@@ -516,8 +514,8 @@ def session_pid(sid: str) -> int | None:
     if harness == "pi":
         pid = os.environ.get("PI_PID", "")  # set for hooks only; pi's bash tool does not export it
         return int(pid) if pid.isdigit() else None
-    if harness in ("dsh", "agy"):
-        return None  # one dsh or Antigravity server process hosts many sessions
+    if harness == "agy":
+        return None  # one Antigravity server process hosts many sessions
     return claude_pid()
 
 
@@ -1123,7 +1121,7 @@ def is_abandoned(db, resource: str, observed: dict, me_id: str | None) -> bool:
     lease = lease_row(db, resource)
     if lease and is_user(lease["holder"]):  # their time ran out, which does not say they are gone
         return False
-    # Without a pid (a terminal, dsh, agy) nothing shows that the holder is gone.
+    # Without a pid (a terminal, agy) nothing shows that the holder is gone.
     if not served or not holder or not holder["pid"] or is_live(holder):
         return False
     # Did it leave this? A lease's end saw what ran; after a lease that lapsed, it must have worked there.
@@ -1504,8 +1502,8 @@ def cmd_hook(event: str) -> None:
     if not sid:
         return
     db = connect()
-    # A subagent is not listed as a session. dsh gives one its own session id, which must not
-    # get a row; in Claude its session_id is the parent's, served as before.
+    # A subagent is not listed as a session: its events are served only under the id of a parent
+    # that has a row, and never make one.
     if data.get("agent_id") and not db.execute("SELECT 1 FROM sessions WHERE id = ? AND ended_at IS NULL", (sid,)).fetchone():
         return
     cwd = data.get("cwd") or os.getcwd()
@@ -1580,7 +1578,7 @@ def cmd_hook(event: str) -> None:
                 "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}}))
         elif command:
             note_visits(db, sid, command, cwd)
-            # Advisory PreToolUse additionalContext is honored by Claude Code (ignored on pi/dsh).
+            # Advisory PreToolUse additionalContext is honored by Claude Code (ignored on pi).
             notes = [w for a in load_adapters() if _adapter_applies(a, cwd) for w in [_adapter_warn(a, command, cwd)] if w]
             out = {"additionalContext": "\n".join(f"switchboard: {n}" for n in notes)} if notes else {}
             if me_id != sid and harness_of(sid) == "claude" and calls_cli(command):
@@ -1771,7 +1769,7 @@ def cmd_post(args) -> None:
     if not target:
         return
     reg = _claude_reg_for(target)
-    if target["harness"] in ("pi", "dsh", "agy"):  # no idle state to read, and nothing can wake it
+    if target["harness"] in ("pi", "agy"):  # no idle state to read, and nothing can wake it
         when = "sees this at its next prompt or tool call, or before its current turn ends"
     elif reg.get("status") == "idle":
         when = "is idle: it sees this at its next prompt"

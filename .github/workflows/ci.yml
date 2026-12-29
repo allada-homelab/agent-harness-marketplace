@@ -1,18 +1,14 @@
 # bin/check.sh is the whole deterministic contract: every generated manifest
 # against its module's plugin.json, the portable skill lint (proven to bite on a
-# fixture), hook manifests against the contract's event list, content-module
-# wiring (empty dsh patch, hooks paths), `claude plugin validate`, the
-# version-bump check against main, the private-path grep, every module's tests,
-# and the conformance suites (the invariant that no module ships dsh or pi
-# code — that lives in the dotfiles harness layer as foundation now).
+# fixture), hook manifests against the contract's event list and the files they
+# name, `claude plugin validate`, the version-bump check against main, the
+# private-path grep, every module's tests, and the invariant that no module
+# ships pi code — that lives in the dotfiles harness layer as foundation now.
 #
-# `smoke` goes one step further and installs the real harnesses from npm: pi
-# must load the repo as a package and resolve its portable skills; dsh must
-# install a content module into a scratch profile, honor the empty
-# cordis.patch.yml convention, and apply every installed plugin that ships
-# code. This is the layer that catches "registers nothing" bugs the unit
-# tests cannot see, so it is a separate job: a harness install hiccup must not
-# mask the deterministic gate.
+# `smoke` goes one step further and installs the real pi from npm: it must load
+# the repo as a package and resolve its portable skills. This is the layer that
+# catches "registers nothing" bugs the unit tests cannot see, so it is a
+# separate job: a harness install hiccup must not mask the deterministic gate.
 name: check
 
 on:
@@ -30,11 +26,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
-          cache: pnpm
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
       - name: Install the Claude Code CLI (for `claude plugin validate`)
         run: npm install -g @anthropic-ai/claude-code
@@ -47,24 +41,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
-      - name: Install pi and dsh from npm
-        # `@latest`, not a bare name: dsh ships only prereleases, which a bare name's
-        # implied `*` range cannot match (ETARGET on the runner since 2026-11-05).
-        run: npm install -g @earendil-works/pi-coding-agent @deepseek-ai/dsh@latest
+      - name: Install pi from npm
+        run: npm install -g @earendil-works/pi-coding-agent
       - name: pi loads the repo as a package and resolves its portable skills
         run: bash tests/smoke/pi.sh
-      - name: dsh installs a content module into a scratch profile and every plugin applies
-        run: bash tests/smoke/dsh.sh
 
-  # A tag is the install ref: `pi install …@vX.Y.Z` and dsh's `#vX.Y.Z` resolve to
-  # one. So a tag is cut exactly when the content those commands deliver changed —
-  # any file under modules/. A docs, CI or repo-skill merge ships nothing to a user
-  # and gets no tag; replaying this rule over every merge to date reproduces both
-  # deliberate skips (#7, #10).
+  # A tag is the install ref: `pi install …@vX.Y.Z` resolves to one, and Hermes
+  # takes the newest. So a tag is cut exactly when the content they deliver
+  # changed — any file under modules/. A docs, CI or repo-skill merge ships
+  # nothing to a user and gets no tag; replaying this rule over every merge to
+  # date reproduces both deliberate skips (#7, #10).
   #
   # The number comes from the newest v* tag, not from a version field. Root
   # package.json has never agreed with the tags (v0.2.1 sits on root 0.2.0) and

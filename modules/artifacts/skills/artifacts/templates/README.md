@@ -1,7 +1,7 @@
 # Artifact templates
 
 Ten starting pages and a component sheet. Each already satisfies the *Local page contract* in
-`../references/design.md` and the sandbox the dsh preview runs pages in, so you only change
+`../references/design.md` and runs in a sandboxed preview, so you only change
 content, not structure. When no page fits whole, lift blocks from `components.html`.
 
 **Contents:** How to use one · Rules every template follows · tool.html · dashboard.html · report.html · compare.html · diagram.html · components.html · checklist.html · timeline.html · catalog.html · slides.html · calculator.html
@@ -37,7 +37,7 @@ enforces the ones marked *(tested)*.
    background from a token; `font-variant-numeric: tabular-nums` on every figure that lines up;
    visible `:focus-visible`; `prefers-reduced-motion` respected. "No `WARN`" in rule 1 includes
    the `check` `theme:` warning, raised for any color literal outside `:root` and the theme blocks.
-3. **The sandbox rules.** The dsh preview is an iframe with `sandbox="allow-scripts"` only. So: no
+3. **The sandbox rules.** The strictest preview is an iframe with `sandbox="allow-scripts"` only. So: no
    form submission — every action button is `type="button"` with a `click` handler, Enter on an
    input runs the same function from `keydown`, no `submit` listener, no `action`/`method`
    (`check` fails all of these); no downloads; no `alert`/`confirm`/`prompt`; no `window.open`
@@ -275,8 +275,7 @@ check mark state (`aria-pressed`), optional steps marked; a progress header (don
 required left", a block-level progress bar in `--accent`, per-group counts; groups are not
 categories, so no `--c` tokens); a per-step notes field (a `<textarea>` revealed by a
 *Note* button, its text kept with the step); *Reset* with two-click confirm; a primary button that hands a Markdown task
-list with notes to the chat, the only way the ticks reach the agent: *Send to chat* through
-`artifact.submit` when the dsh bridge is present, else *Copy for chat* (clipboard inside the click handler, selected fallback);
+list with notes to the chat, the only way the ticks reach the agent: *Copy for chat* (clipboard inside the click handler, selected fallback);
 a filter segmented control All / Open / Done with an empty state when it hides everything; state
 (checks, notes and the filter choice) kept through the try/catch store keyed by the page title,
 with the page fully working without it. The DOM is built once and updated in place, so focus and

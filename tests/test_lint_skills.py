@@ -1,6 +1,6 @@
 """bin/lint-skills.py: `context: fork` is the one portable Claude key.
 
-A forked skill is dispatched as an isolated agent on all three harnesses, so
+A forked skill is dispatched as an isolated agent on Claude Code and pi, so
 `allowed-tools`, `model` and `agent` carry meaning there; without `context: fork`
 they still fail a portable skill. See docs/authoring.md and agent-contract/README.md.
 """

@@ -1,4 +1,0 @@
-packages:
-  - 'modules/*'
-allowBuilds:
-  esbuild: true

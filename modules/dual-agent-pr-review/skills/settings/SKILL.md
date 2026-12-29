@@ -4,7 +4,6 @@ description: Sets up, changes, explains and undoes who reviews pull requests in 
 argument-hint: "<what you want, in your own words>"
 user-invocable: true
 allowed-tools: Read, Bash(dual-review settings), Bash(dual-review check *), Bash(dual-review check)
-harness: [claude]
 ---
 
 # Change who reviews pull requests

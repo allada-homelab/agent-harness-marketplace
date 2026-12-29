@@ -58,7 +58,8 @@ def test_reviewer_agent_matches_contract():
 def test_skill_covers_pr_flow_untracked_and_fallback_disclosure():
     fm, body = _frontmatter(SKILL_MD)
     assert fm["name"] == "simplify"
-    assert "claude" not in fm["harness"], "Claude Code has a /simplify of its own"
+    module = json.loads((MODULE / "plugin.json").read_text(encoding="utf-8"))
+    assert "claude" not in module["extensions"]["io.github.allada-homelab"]["harnesses"], "Claude Code has a /simplify of its own"
     assert "pr-flow start --pr" in body
     assert "ls-files" in body and "--others" in body
     assert "single-pass" in body

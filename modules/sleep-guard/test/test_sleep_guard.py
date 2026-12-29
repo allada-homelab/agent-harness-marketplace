@@ -7,13 +7,12 @@ import pytest
 
 MODULE = Path(__file__).resolve().parents[1]
 [ENTRY] = json.loads((MODULE / "hooks" / "hooks.json").read_text())["hooks"]["PreToolUse"]
-SESSION_VARS = {"pi": "PI_SESSION_ID", "dsh": "DSH_SESSION_ID"}
 
 
 def fire(stdin, **env):
     """Start the hook the way a harness does: with the command and the timeout in hooks.json."""
     hook = ENTRY["hooks"][0]
-    env = {**{k: v for k, v in os.environ.items() if k not in SESSION_VARS.values()}, **env}
+    env = {**{k: v for k, v in os.environ.items() if k != "PI_SESSION_ID"}, **env}
     return subprocess.run(hook["command"], shell=True, input=stdin, text=True, capture_output=True,
                           timeout=hook["timeout"], env={**env, "CLAUDE_PLUGIN_ROOT": str(MODULE)})
 
@@ -23,7 +22,7 @@ def run(command, tool="Bash", harness="claude", agent_id=None, **extra):
           "tool_input": {"command": command, **extra}}
     if agent_id:
         ev["agent_id"] = agent_id
-    return fire(json.dumps(ev), **({SESSION_VARS[harness]: "s"} if harness in SESSION_VARS else {}))
+    return fire(json.dumps(ev), **({"PI_SESSION_ID": "s"} if harness == "pi" else {}))
 
 
 def passes(command, **kw):
@@ -119,9 +118,8 @@ def test_a_sleep_alone_is_a_deliberate_delay_on_claude_code(command):
     assert passes(command) and passes(command, agent_id="a")
 
 
-@pytest.mark.parametrize("harness", ["pi", "dsh"])
-def test_a_sleep_alone_is_blocked_where_agents_poll_with_it(harness):
-    assert run("sleep 45", harness=harness).returncode == 2
+def test_a_sleep_alone_is_blocked_on_pi():
+    assert run("sleep 45", harness="pi").returncode == 2
 
 
 @pytest.mark.parametrize("command", [
@@ -179,13 +177,11 @@ def test_monitor_calls_arrive_under_their_own_name_and_pass():
 
 
 def test_the_message_names_only_what_this_harness_has():
-    text = {h: run("sleep 60; tail out.log", harness=h).stderr for h in ("claude", "pi", "dsh")}
+    text = {h: run("sleep 60; tail out.log", harness=h).stderr for h in ("claude", "pi")}
     text["subagent"] = run("sleep 60; tail out.log", agent_id="a").stderr
     assert "run_in_background" in text["claude"] and "end your turn" in text["claude"]
     # A foreground subagent loses its background tasks when it ends, so it is not told to end its turn.
     assert not any("run_in_background" in text[h] or "end your turn" in text[h] for h in ("subagent", "pi"))
-    assert "Background subagent" in text["dsh"] and "`job_output` is a tool" in text["dsh"]
-    assert not any("job_output" in text[h] or "dsh" in text[h] for h in ("claude", "subagent", "pi"))
     # Its own call passes on Claude Code only, so only there is it offered.
     assert [h for h in text if "rate limit" in text[h]] == ["claude", "subagent"]
     # Asked to wait 75 s, an agent that read "only for a rate limit" gave up instead.

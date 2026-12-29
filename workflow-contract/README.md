@@ -1,17 +1,17 @@
 > **The executable corpus lives in the maintainer's harness layer** (private),
-> beside the `run_workflow` bridges, exactly as the hook and agent corpora do.
+> beside pi's `run_workflow` bridge, exactly as the hook and agent corpora do.
 > This file is the author-facing contract: what a module's
-> `workflows/*.workflow.js` may contain and how each construct maps onto pi and
-> dsh. `bin/lint-workflows.py` (run by `bin/check.sh`) is what a module's
+> `workflows/*.workflow.js` may contain and how each construct maps onto
+> pi. `bin/lint-workflows.py` (run by `bin/check.sh`) is what a module's
 > workflow files are validated against.
 
 # The workflow contract
 
 A module ships a dynamic workflow as **`workflows/<name>.workflow.js`** (or
 `<name>.js`) in Claude Code's shape. Claude runs it natively with its Workflow
-tool; on pi and dsh a generic bridge, installed as harness foundation, runs the
+tool; on pi a generic bridge, installed as harness foundation, runs the
 same file and exposes it through one `run_workflow` tool. A skill therefore names
-a workflow once and it resolves on all three harnesses.
+a workflow once and it resolves on both.
 
 A workflow is the shape to reach for when the fan-out itself is the product —
 a fixed graph of child agents with phases, concurrency and a checked result —
@@ -36,7 +36,7 @@ return { research, subtasks: plan.subtasks }
 | Field | Rule |
 |---|---|
 | filename | `<name>.workflow.js` or `<name>.js`, kebab-case. **The filename minus the extension is the identity**: off Claude the workflow is dispatched as `<module>:<name>`. `meta.name` is a display name and need not match it. |
-| `meta` | Required, and a **pure object literal** — no identifier references, calls, template strings, concatenation or spreads. The bridges build their catalog by reading the file, not by running it; anything needing evaluation is a contract break and fails the lint. |
+| `meta` | Required, and a **pure object literal** — no identifier references, calls, template strings, concatenation or spreads. The bridge builds its catalog by reading the file, not by running it; anything needing evaluation is a contract break and fails the lint. |
 | `meta.name` | Required, kebab-case. |
 | `meta.description` | Required. It is what the dispatcher shows the model, so write it to select the workflow. |
 | `meta.phases` | Optional `[{ title }]`, in order. Progress reporting only. |
@@ -62,23 +62,23 @@ the lint warns.
 
 ## Per-harness mapping
 
-| Concern | Claude | pi | dsh | Fidelity |
-|---|---|---|---|---|
-| Dispatch | `Workflow({ scriptPath, args })` | `run_workflow` with `workflow: "<module>:<name>"`, `args` | same | full |
-| `agent` | Agent tool child | isolated child `pi` process | `ctx.subagents` child session | full |
-| `agentType` | `<module>:<agent>` subagent | the same type through the agent bridge | the same type through the agent bridge | full |
-| `schema` | native | JSON-only instruction + validation of the reply | native `outputSchema` | pi re-asks, never silently coerces |
-| `model` | alias | alias map or inherit | alias map, gated by the session allowlist, or inherit | inherit unless mapped |
-| `parallel` / `pipeline` | harness scheduler | bridge scheduler | bridge scheduler | full |
-| `effort`, `isolation`, `background`, `resumeFromRunId` | native | **ignored** | **ignored** | **degraded** |
-| A child that fails | `null` | `null` | `null` | full |
-| Caps | harness | 24 agents per run, 4 concurrent, 10 min per child | same | bridge-imposed |
+| Concern | Claude | pi | Fidelity |
+|---|---|---|---|
+| Dispatch | `Workflow({ scriptPath, args })` | `run_workflow` with `workflow: "<module>:<name>"`, `args` | full |
+| `agent` | Agent tool child | isolated child `pi` process | full |
+| `agentType` | `<module>:<agent>` subagent | the same type through the agent bridge | full |
+| `schema` | native | JSON-only instruction + validation of the reply | pi re-asks, never silently coerces |
+| `model` | alias | alias map or inherit | inherit unless mapped |
+| `parallel` / `pipeline` | harness scheduler | bridge scheduler | full |
+| `effort`, `isolation`, `background`, `resumeFromRunId` | native | **ignored** | **degraded** |
+| A child that fails | `null` | `null` | full |
+| Caps | harness | 24 agents per run, 4 concurrent, 10 min per child | bridge-imposed |
 
 A failed child is `null`, never a thrown exception: a workflow that does not
 check for `null` silently treats a dead agent as an empty result. Guard every
 result you read.
 
-The caps are the bridges'. A workflow that needs more than 24 children or more
+The caps are the bridge's. A workflow that needs more than 24 children or more
 than ten minutes in one child is the wrong shape for this seam — decompose it
 into a workflow per unit of work and let the caller drive.
 
@@ -89,9 +89,9 @@ Host globals outside the table above (Claude's `budget`, for instance) are
 
 Name the workflow once and tell the model which tool runs it per harness: the
 Workflow tool with `${CLAUDE_PLUGIN_ROOT}/workflows/<name>.workflow.js` on Claude,
-`run_workflow` with `<module>:<name>` on pi and dsh, and a plain sequential
+`run_workflow` with `<module>:<name>` on pi, and a plain sequential
 fallback when neither exists. A skill that hard-requires the Workflow tool is
-Claude-only and must be scoped `harness: [claude]`;
+Claude-only, and its module's `harnesses` must say so;
 `modules/best-practices-maintainer` is the in-tree example. `bin/lint-workflows.py`
 checks it, and its behaviour is pinned by `tests/test_lint_workflows.py` against
 fixtures.

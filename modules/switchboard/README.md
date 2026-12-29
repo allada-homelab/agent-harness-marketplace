@@ -1,10 +1,10 @@
 # switchboard
 
-Coordination for concurrent agent sessions (Claude Code, pi, dsh) on one machine: a registry of who is doing what,
+Coordination for concurrent agent sessions (Claude Code, pi, Antigravity) on one machine: a registry of who is doing what,
 threaded messages between sessions, a ledger of shared-state changes, and leases on
 shared local resources such as a dev stack. It informs, and blocks one thing: a Bash command that
-changes a leased resource from a session that doesn't hold the lease. On pi and dsh the hooks run
-through the maintainer's dotfiles hook runners.
+changes a leased resource from a session that doesn't hold the lease. On pi the hooks run
+through the maintainer's dotfiles hook runner.
 
 | Part | What it is |
 |---|---|
@@ -36,7 +36,7 @@ registry with status lines and each session's history (so any session can answer
 what" and "who touched X"), a persistent feed with threaded direct posts (`post --to`, `reply`,
 `post --wait`), the board, the ledger and leases. A direct post reaches a busy session at its next
 tool call or, through the Stop hook, before it goes idle; an idle one at its next prompt, unless
-the sender wakes it with `SendMessage`. pi and dsh have no wake: a direct post waits for that
+the sender wakes it with `SendMessage`. pi has no wake: a direct post waits for that
 session's next prompt or tool call (or its Stop hook).
 
 ## What people use it for
@@ -58,12 +58,12 @@ session's next prompt or tool call (or its Stop hook).
 ## Design notes
 
 - **Identity.** Each session is keyed by the id its harness exports to shell commands:
-  `PI_SESSION_ID`, `DSH_SESSION_ID`, `ANTIGRAVITY_CONVERSATION_ID` or `CLAUDE_CODE_SESSION_ID`.
-  When a nested session inherits the outer one's variable, the inner harness wins: a pi, dsh or
+  `PI_SESSION_ID`, `ANTIGRAVITY_CONVERSATION_ID` or `CLAUDE_CODE_SESSION_ID`.
+  When a nested session inherits the outer one's variable, the inner harness wins: a pi or
   agy session launched from Claude uses its own id, and so does a Claude session launched from
-  pi, dsh or agy (told apart by the Claude process having been started with that outer id; Linux
+  pi or agy (told apart by the Claude process having been started with that outer id; Linux
   only, elsewhere the outer id wins). Hooks read `session_id` from their stdin, which is the same
-  id; the pi, dsh and agy hook runners also export their variable to handlers, which is how a
+  id; the pi and agy hook runners also export their variable to handlers, which is how a
   hook tells which harness it serves. On Claude the SessionStart hook also exports
   `SWITCHBOARD_SESSION_ID` through `CLAUDE_ENV_FILE` as a fallback. A Claude subagent's
   shell has its parent's variables, and only hook payloads carry its `agent_id`. So the PreToolUse
@@ -74,7 +74,7 @@ session's next prompt or tool call (or its Stop hook).
   ancestor; pi: `PI_PID`, set by its hook runner), not a heartbeat, so a crashed holder's lease frees itself without a TTL wait. There
   is no SessionEnd hook (the repo's hook contract has none): an exited process is detected by its
   pid, and `/clear` (pi: `/new`, `/resume`, `/fork`), which keeps the process, by SessionStart seeing a
-  new session id in it. A dsh or agy session has no pid of its own (one server hosts many
+  new session id in it. An agy session has no pid of its own (one server hosts many
   sessions), so it counts as live for 12h after it was last seen, like a terminal, and never
   replaces another.
 - **Display names.** These come from Claude Code's own registry, `~/.claude/sessions/<pid>.json`,
