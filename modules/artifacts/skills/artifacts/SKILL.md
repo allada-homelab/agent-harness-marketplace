@@ -43,13 +43,16 @@ single fact, a short list or an answer the user will act on at once stays prose.
    description meta, viewport with `viewport-fit=cover`, tokens on `:root`, body; scripts only
    from the CDN allowlist, everything else inline.
 4. **Check, then look.** `python3 <skill dir>/artifactctl.py check <file>` — fix every `FAIL`,
-   re-run, stop when it prints `ok`. A `WARN` is advice. Then
-   `python3 <skill dir>/artifactctl.py render <file>`: it renders the page in headless Chrome
-   at phone width, writes `<stem>.png` beside the file and prints any console error; add `--sandbox` to render it inside the same `allow-scripts` frame dsh uses, which surfaces storage access and other runtime errors (a blocked form submit stays silent; the static `sandbox:` rule in `check` catches that); `skipped:`
+   re-run, stop when it prints `ok`. A `WARN` is advice (unpinned CDN versions, missing
+   `viewport-fit=cover`, raw color literals). Then
+   `python3 <skill dir>/artifactctl.py render <file>`: it renders the page offline in headless Chrome
+   at phone width, writes `<stem>.png` beside the file, and prints console errors plus `WARN layout:`
+   findings (horizontal page overflow, clipped SVG labels, text smaller than 9px); pass `--allow-network`
+   only when the page loads an allowlisted CDN library, and add `--sandbox` to render it inside the same `allow-scripts` frame dsh uses, which surfaces storage access and other runtime errors (a blocked form submit stays silent; the static `sandbox:` rule in `check` catches that); `skipped:`
    means no Chrome is installed and is not a defect. Read the PNG with your file-reading tool
    and look at it the way the user will: an empty bar, overlapping text, an unstyled block or a
    missing section is a defect the static check cannot see. Fix, re-check, re-render. If the
-   tool returns the PNG as text rather than an image, rely on the console lines. Build no other
+   tool returns the PNG as text rather than an image, rely on the console and layout lines. Build no other
    preview.
 5. **Deliver.**
    - **dsh:** call the `present` tool with `files: [{ path, description }]`, the description

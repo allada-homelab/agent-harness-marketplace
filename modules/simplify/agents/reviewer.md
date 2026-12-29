@@ -49,7 +49,11 @@ pre-existing problem in an untouched line is out of scope, however tempting.
 
 Make at most 25 tool calls. If you reach the limit before covering every
 changed file, stop and return what you found, naming the files you did not
-reach.
+reach. When the diff command is `git diff`, run `<diff-cmd> --stat` first to
+see file sizes and filter out generated or oversized fixture files before
+reading per-file hunks, so a huge diff does not exhaust the budget. For any
+untracked new files named in the changed-files list (which have no `git diff`
+hunks), inspect them directly with `Read`.
 
 Skip generated files entirely: lockfiles (`package-lock.json`,
 `pnpm-lock.yaml`, `yarn.lock`, `Cargo.lock`, `go.sum`, `poetry.lock`,

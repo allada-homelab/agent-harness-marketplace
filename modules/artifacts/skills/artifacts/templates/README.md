@@ -248,7 +248,8 @@ three into a page that already has the token block, plus the shared `/* base */`
 `// base` script pieces; the block's colors are tokens, so it follows the theme. The `line-chart`
 CSS also needs `bar-chart`'s `.chart`/`.ch` rules. Charts draw through a `ResizeObserver` on the
 next frame, and their hover tooltips are native SVG `<title>`. Blocks: `tokens`, `theme-switch`, `header`, `kpi`, `bar-chart` (`barChart(el, rows)`),
-`line-chart` (`lineChart(el, labels, series)`), `table` (sortable, `overflow-x: auto`), `field`
+`line-chart` (`lineChart(el, labels, series, ref?)`, optional dashed reference line `{ label, value }`),
+`segmented-bar` (`segBar(el, parts, tall)`, thin 8px or tall 28px with legend), `table` (sortable, `overflow-x: auto`, sets `data-l` per cell), `stack-table` (`.stack` mobile-stacked table), `field`
 (label, input, inline validation, `type="button"` action, Enter on keydown), `confirm` (two-click),
 `toast` (aria-live), `callout` (note / warning / decision), `empty`, `pill` (ok / warn / fail /
 neutral), `tabs`, `details`, `code` (copy button), `toc`.

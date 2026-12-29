@@ -661,3 +661,73 @@ def test_card_cli_invalid_count_exits_two(run, args):
     r = run("card", *args)
     assert r.returncode == 2
 
+
+# ── viewport-fit=cover & pinned CDN versions ─────────────────────────────
+
+def test_check_warns_missing_viewport_fit_cover():
+    page = GOOD_PAGE.replace("initial-scale=1, viewport-fit=cover", "initial-scale=1")
+    fails, warns = artifactctl.check_html(page, size=1024)
+    assert fails == []
+    assert any(w.startswith("viewport: missing viewport-fit=cover") for w in warns), warns
+
+
+@pytest.mark.parametrize("url", [
+    "https://cdn.tailwindcss.com",
+    "https://cdn.jsdelivr.net/npm/react/umd/react.production.min.js",
+    "https://cdn.jsdelivr.net/npm/react@18/umd/react.production.min.js",
+    "https://unpkg.com/@scope/pkg@latest/dist/index.js",
+    "https://cdnjs.cloudflare.com/ajax/libs/react/latest/umd/react.production.min.js",
+    "https://code.jquery.com/jquery-latest.min.js",
+])
+def test_check_warns_unpinned_cdn_urls(url):
+    fails, warns = artifactctl.check_html(GOOD_PAGE + f'<script src="{url}"></script>', size=1024)
+    assert fails == []
+    assert any(w.startswith("cdn: script ") for w in warns), warns
+
+
+@pytest.mark.parametrize("url", [
+    "https://cdn.tailwindcss.com/3.4.17",
+    "https://cdn.jsdelivr.net/npm/react@18.3.1/umd/react.production.min.js",
+    "https://unpkg.com/@scope/pkg@1.2.3/dist/index.js",
+    "https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js",
+    "https://code.jquery.com/jquery-3.7.1.min.js",
+])
+def test_check_allows_pinned_cdn_urls_without_warning(url):
+    fails, warns = artifactctl.check_html(GOOD_PAGE + f'<script src="{url}"></script>', size=1024)
+    assert fails == [] and warns == [], (fails, warns)
+
+
+# ── layout probe & offline render ────────────────────────────────────────
+
+def test_parse_layout_dom():
+    assert artifactctl.parse_layout_dom("<html><head></head></html>") == []
+    assert artifactctl.parse_layout_dom('<meta name="artifactctl-layout" content="[]">') == []
+    dom = '<meta name="artifactctl-layout" content="[&quot;layout: page overflows horizontally (500px &gt; 390px)&quot;]">'
+    assert artifactctl.parse_layout_dom(dom) == ["layout: page overflows horizontally (500px > 390px)"]
+
+
+@needs_chrome
+@pytest.mark.parametrize("extra", [[], ["--sandbox"]], ids=["plain", "sandbox"])
+def test_render_reports_horizontal_overflow(run, tmp_path, extra):
+    p = tmp_path / "wide.html"
+    p.write_text(GOOD_PAGE.replace("</body>", '<div style="width:900px">wide</div></body>'))
+    r = run("render", str(p), *extra, env=dict(os.environ))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert any(l.startswith("WARN layout: page overflows horizontally") for l in r.stdout.splitlines()), r.stdout
+
+
+@needs_chrome
+def test_render_reports_tiny_text_and_clipped_svg(run, tmp_path):
+    p = tmp_path / "bad-layout.html"
+    snippet = (
+        '<p style="font-size:6px">tiny</p>'
+        '<svg viewBox="0 0 100 50" width="100" height="50"><text x="140" y="20">clipped</text></svg>'
+    )
+    p.write_text(GOOD_PAGE.replace("</body>", snippet + "</body>"))
+    r = run("render", str(p), env=dict(os.environ))
+    assert r.returncode == 0, r.stdout + r.stderr
+    lines = r.stdout.splitlines()
+    assert any(l.startswith("WARN layout: smallest text is ") for l in lines), r.stdout
+    assert any(l.startswith("WARN layout: SVG text clipped outside bounds") and "clipped" in l for l in lines), r.stdout
+
+
