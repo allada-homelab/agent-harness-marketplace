@@ -4,7 +4,7 @@
 # ///
 """local-workers MCP server: hand explicitly requested work to self-hosted models.
 
-One tool, `decide`: a batch of typed decisions for the d3-ultra decision model. It never falls back to
+One tool, `decide`: a batch of typed decisions for the local decision model. It never falls back to
 an Anthropic model; failures come back as results. The pi agent is the plugin's `bin/pi-run` script.
 """
 
@@ -42,10 +42,12 @@ _health: dict | None = None
 mcp = MCPServer(
     "local",
     title="local-workers",
-    description="Self-hosted worker: the d3-ultra decision model.",
+    description="Self-hosted worker: the local decision model.",
     instructions=(
         "Use only when the user explicitly asks for the local decision model. decide answers typed "
-        "questions in batches; treat floored, low_confidence or possibly_truncated answers as no decision. "
+        "questions in batches; treat floored or low_confidence answers as no decision. When the record may not "
+        "contain the answer, ask a choice with a not_stated option: an unmarked no to a noul can also mean that "
+        "the record does not say. "
         "Nothing here falls back to a paid model."
     ),
 )
@@ -60,16 +62,21 @@ async def decide(
     items: Annotated[list[dict[str, Any]], Field(description=(
         "Records to decide on, 1+ items, at most 128 questions in total. Each item: "
         "{id?: str, state: str | object, images?: [data URI | base64 | URL], questions: {qid: question}}. "
+        "The model that runs now takes no images: such an item comes back invalid. "
         "question = {type: 'choice'|'noul'|'score', instructions: str, criteria: ..., threshold?: 0..1}; "
         "choice criteria = {option: description}; noul criteria = {true: desc, false: desc}; "
         "score criteria = [level descriptions, low to high]."))],
 ) -> str:
-    """Answer typed decision questions about records with the local d3-ultra decision model.
+    """Answer typed decision questions about records with the local decision model.
 
-    Batch only: put every record in one call and group a record's questions in one item. Types: choice
-    (pick one option), noul (probability a statement is true), score (level on an ordered scale). A
-    record plus question over ~22.5k tokens comes back invalid. Returns JSON results per item with floored,
-    low_confidence and possibly_truncated flags; treat flagged answers as no decision.
+    Batch only: put every record in one call and a record's questions in one item. Types: choice (pick one
+    option), noul (probability a statement is true), score (level on an ordered scale).
+
+    When the record may not contain the answer, ask a choice with a not_stated option: an unmarked "no" to a
+    noul can also mean "the record does not say".
+
+    A record plus question over 32,768 tokens comes back invalid, never cut. Returns JSON per item:
+    floored or low_confidence is no decision, possibly_truncated only means a long input.
     """
     global _health
     health = _health or await asyncio.to_thread(fetch_health, DECISION_URL)

@@ -6,7 +6,7 @@ skill. Claude Code only (the skill is scoped `harness: [claude]`).
 | Worker | Backend | What it does |
 |---|---|---|
 | `pi-run` (`bin/`, on the Bash `PATH`) | the pi agent | One task, brief on stdin or as arguments; prints pi's final answer. Every run is a resumable session; options in `pi-run --help` |
-| `decide` | d3-ultra-INT4 on vllm-srun (`decision-default`) | A batch of ≤ 128 `choice` / `noul` / `score` questions; flags floored, low-confidence and truncated answers |
+| `decide` | the local decision model (`decision-default`) | A batch of ≤ 128 `choice` / `noul` / `score` questions; flags floored and low-confidence answers |
 
 | Skill | Loads when | What it does |
 |---|---|---|
@@ -47,7 +47,10 @@ Set in `/config` (plugin options) or at enable time:
 - switchboard's hooks are switched off inside a run (`PI_HOOK_EXCLUDE_MODULES`): they registered each
   delegated run as a peer session and injected the roster, which derailed a forked follow-up.
 - `decide` marks any yes/no with P between 0.199 and 0.801 `floored` (a coin flip, not a decision).
-  The server rejects a record plus question over 22,528 tokens; that item comes back `invalid`.
+  An unmarked "no" can also mean that the record does not say: when it may not, ask a `choice` with a
+  `not_stated` option. What today's model does, with real answers, is in
+  `skills/delegate/references/decision-types.md`.
+- The server rejects a record plus question over 32,768 tokens; that item comes back `invalid`.
   The client still speaks the retired H2O shim (its clamped floor, its truncation flag) for rollback.
 
 ## Development
