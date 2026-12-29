@@ -15,8 +15,8 @@ result by inspection.
   "replace `console.log` with `logger.info` in `apps/api/src/`".
 - **Batch commands** (`pi-run`): "run each package's unit tests and report which pass"; "run
   `tsc --noEmit` for each `apps/*` and list the ones with errors".
-- **Classification and summary**: "tag these 30 tickets bug / feature / chore" — a fixed question
-  over many records is `decide`'s job; "summarize the last 10 commits" is `pi-run --read-only`.
+- **Classification and summary** (`pi-run`, with `--read-only` when the input is files): "tag each
+  ticket in `tickets/` bug / feature / chore"; "summarize the last 10 commits".
 - **Spec-driven coding** (`pi-run`): "write tests for `parseDate` in `src/utils/date.ts` covering
   ISO strings, Unix timestamps and invalid input, following `string.test.ts`"; "implement the
   `RetryClient` described in `docs/retry-spec.md`, with its tests".
