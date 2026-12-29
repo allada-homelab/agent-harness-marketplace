@@ -13,15 +13,17 @@ right sidebar, a browser opens it from its path. No server, no publish step, no 
 
 ## When a page beats prose
 
-Decide the treatment; designing is a given. A plan, a memo or a demo gets a utilitarian page:
-polished hierarchy, considered spacing, a proper palette, no hero. A landing page, a game, a
-tool the user will keep gets an editorial one. If unsure, a well-composed page is always
-acceptable. A single fact, a short list or an answer the user will act on at once stays prose.
+Design is a given: a designed page is no longer than a plain one, because its look comes from
+colour, type and one focal picture rather than extra code. Documents open with their conclusion,
+what the reader must do and one graphic; tools and dashboards are themselves the picture. A
+single fact, a short list or an answer the user will act on at once stays prose.
 
 ## Procedure
 
 1. **Read first.** `./references/design.md` — its *Local page contract* is binding; the
-   fundamentals and process below it are the craft. For a chart, graph, KPI row or dashboard
+   *Design* section below it is the craft. For generic technology, business, money, data or
+   office topics with no look of their own, run `python3 <skill dir>/artifactctl.py card` to
+   draw three style cards from `./references/style-cards.md`. For a chart, graph, KPI row or dashboard
    also read `./references/dataviz/README.md`. Start from these validated five-slot categorical palettes, and run `./references/dataviz/scripts/validate_palette.py` (run it, don't read it) whenever you change or extend them: light on a near-white surface `#0072B2,#009E73,#D55E00,#B2548F,#C77F00`; dark on a near-black surface `#357FB5,#009E73,#D55E00,#A64E97,#C77F00`. Every template uses these; they supersede the example slots in `references/dataviz/references/palette.md`.
    For a diagram read `./references/diagramming.md`. When the page collects input the user
    hands back to you, or needs anything beyond one viewer's own browser storage, read

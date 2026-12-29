@@ -620,3 +620,44 @@ def test_check_theme_skips_escaped_quote():
 
 def test_check_theme_ignores_quoted_strings():
     assert _theme_warns('.a::after{content:"#add"}') == []
+
+
+@pytest.mark.parametrize("root_css", [
+    ":root{color-scheme:light dark;--bg:light-dark(#fff,#111);--ink:light-dark(#111,#eee)}",
+    ":root { --bg: #fff; --fg: #111 }\n:root[data-theme=dark] { --bg: #111; --fg: #eee; color-scheme: dark }",
+])
+def test_check_accepts_light_dark_and_unquoted_data_theme(root_css):
+    page = (
+        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">'
+        f"<title>Budget Overview</title><style>{root_css}\nbody{{background:var(--bg);color:var(--ink)}}</style>"
+        "</head><body><p>ok</p></body></html>"
+    )
+    fails, warns = artifactctl.check_html(page, size=1024)
+    assert fails == [] and warns == [], (fails, warns)
+
+
+# ── card ─────────────────────────────────────────────────────────────────
+
+def test_card_cli_draws_three_unique_cards(run):
+    r = run("card")
+    assert r.returncode == 0, r.stderr
+    lines = r.stdout.strip().splitlines()
+    assert len(lines) == 3
+    assert len(set(lines)) == 3
+    assert all(line.startswith("- ") and "Type:" in line and "Colour:" in line for line in lines)
+
+
+def test_card_cli_custom_count_and_cap(run):
+    r = run("card", "5")
+    assert r.returncode == 0, r.stderr
+    assert len(r.stdout.strip().splitlines()) == 5
+    all_cards = artifactctl.draw_cards(100)
+    assert len(all_cards) == 25 and len(set(all_cards)) == 25
+
+
+@pytest.mark.parametrize("args", [("0",), ("-1",), ("abc",), ("2", "3")])
+def test_card_cli_invalid_count_exits_two(run, args):
+    r = run("card", *args)
+    assert r.returncode == 2
+
