@@ -19,6 +19,9 @@ TICKET = ("Ticket 4471: since 09:10 the checkout page returns HTTP 500 for every
 PRIORITY = {"type": "choice", "instructions": "Which priority does the severity guide assign?",
             "criteria": {"p1": "Revenue path fully down", "p2": "Degraded but working", "p3": "Cosmetic"}}
 UNKNOWABLE = {"type": "noul", "instructions": "The reporter is left-handed."}
+UNKNOWABLE_CHOICE = {"type": "choice", "instructions": "The reporter is left-handed.",
+                     "criteria": {"yes": "The record says so", "no": "The record says it is not so",
+                                  "not_stated": "The record does not say"}}
 
 
 def test_real_pi_run_answers_and_resumes(tmp_path):
@@ -39,10 +42,16 @@ def test_real_health_reports_the_floor():
     assert fetch_health(DECISION_URL)["noul_floor"] == pytest.approx(0.801)
 
 
-def test_real_decision_batch_answers_and_flags_the_coin_flip():
+def test_real_decision_batch_answers_and_only_a_choice_says_not_stated():
+    """The tool's texts tell agents this. If it fails, the model behind the route changed: measure it again and
+    correct the texts (server.py, the delegate skill, its decision-types reference)."""
     out = decide_batch(DECISION_URL, [{"id": "ticket", "state": TICKET, "questions": {"priority": PRIORITY}},
-                                      {"id": "unknowable", "state": TICKET, "questions": {"lefty": UNKNOWABLE}}])
+                                      {"id": "unknowable", "state": TICKET, "questions": {
+                                          "lefty": UNKNOWABLE, "lefty_choice": UNKNOWABLE_CHOICE}}])
     assert out["summary"]["ok"] == 2, out
     by_id = {r["id"]: r for r in out["results"]}
     assert by_id["ticket"]["answers"]["priority"]["choice"] == "p1"
-    assert by_id["unknowable"]["answers"]["lefty"].get("floored") is True
+    unknowable = by_id["unknowable"]["answers"]
+    assert unknowable["lefty"]["noul"] < 0.199 and "floored" not in unknowable["lefty"]  # a confident, unmarked "no"
+    assert unknowable["lefty_choice"]["choice"] == "not_stated"
+    assert "low_confidence" not in unknowable["lefty_choice"]

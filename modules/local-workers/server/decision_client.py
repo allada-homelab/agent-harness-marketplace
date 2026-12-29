@@ -1,7 +1,7 @@
 """Client for the decision model's /v1/systemone: validate a batch, send it concurrently, flag weak answers.
 
-Speaks both servers `decision-default` has had: H2O-Lightning's shim and vllm-srun (d3-ultra). The wire
-shape sent is the one both accept: images travel in the top-level `images` list, never as `data:` URIs
+Speaks every server `decision-default` has had: H2O-Lightning's shim, vllm-srun and vLLM itself. The wire
+shape sent is the one all accept: images travel in the top-level `images` list, never as `data:` URIs
 inside `state` (vllm-srun would read those as text), and `threshold` is applied here, not by the server
 (vllm-srun rejects the field).
 
@@ -109,9 +109,12 @@ def validate_items(items: Any) -> tuple[list[dict], str | None]:
 def fetch_health(base_url: str, timeout: float = 5) -> dict:
     """The server's yes/no floor and state-token cap; the shipped shim values, marked `fallback`, when unreadable.
 
-    vllm-srun (d3) answers /health without `noul_floor` and rejects an over-long state with a 400
+    vllm-srun answers /health without `noul_floor` and rejects an over-long state with a 400
     instead of truncating it, so there is no cap to compare usage against. It has no floor either:
     a coin flip comes back as itself (0.486 measured), so the shim's band is applied here instead.
+
+    vLLM itself answers /health with an empty body, so the shim's values apply, marked `fallback`: the same
+    band, and a token cap that only sets `possibly_truncated`, since vLLM rejects a long prompt, never cuts it.
     """
     try:
         try:
