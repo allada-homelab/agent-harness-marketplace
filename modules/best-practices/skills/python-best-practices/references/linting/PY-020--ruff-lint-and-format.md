@@ -44,10 +44,11 @@ select = [
   "S",                   # flake8-bandit (security)
   "SIM",                 # simplify
   "RUF",                 # ruff-specific
-]
+]                        # PY-094 has the full recommended list
+ignore = ["S603"]        # reports safe subprocess calls too (PY-094)
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**/*.py" = ["S101"]   # asserts only in tests; keep S101 on in src (PY-022)
+"tests/**/*.py" = ["S101", "S607"]   # only in tests; keep both on in src (PY-022)
 
 [tool.ruff.format]
 quote-style = "double"
