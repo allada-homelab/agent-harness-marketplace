@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "local-workers",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "Explicitly requested delegation to a self-hosted LLM: the pi agent through the pi-run script, with resumable and forkable sessions",
   "author": {
     "name": "David Allada",

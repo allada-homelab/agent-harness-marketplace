@@ -208,6 +208,9 @@ def detect_problem(cell: str) -> str | None:
         grep = w == "grep" or (grep and w not in {"|", "||"})
         if grep and (w in {"--quiet", "--silent"} or re.fullmatch(r"-[A-Za-z]*q[A-Za-z]*", w)):
             return "must print what it matched, so no quiet grep: output means the tag applies"
+    if m := re.search(r"\\[A-Za-z<>]", cmd):
+        return (f"must be plain POSIX, so no `{m[0]}`: Apple's git matches nothing with it"
+                " (`(^|[^[:alnum:]_])` and `([^[:alnum:]_]|$)` are word edges, `[[:space:]]` is a space)")
     return None
 
 

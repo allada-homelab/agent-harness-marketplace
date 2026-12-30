@@ -32,15 +32,18 @@ sys.exit(int(os.environ.get("FAKE_PI_EXIT", "0")))
 
 
 # All that pi-run and the fake pi call, but for the tool that takes the lock.
-TOOLS = ("bash", "cat", "env", "find", "mkdir", "python3", "realpath", "rm", "sleep", "timeout", "touch", "tr", "uuidgen")
+TOOLS = ("cat", "env", "find", "mkdir", "python3", "realpath", "rm", "sleep", "timeout", "touch", "tr", "uuidgen")
+# The bash on PATH, and on macOS the 3.2 that ships with it too.
+BASHES = sorted({os.path.realpath(b) for b in (shutil.which("bash"), "/bin/bash") if b and os.path.exists(b)})
 
 
-def make_env(tmp_path, *lock_tools):
-    """An environment whose PATH has the fake pi, TOOLS and these lock tools, and nothing else."""
+def make_env(tmp_path, bash, *lock_tools):
+    """An environment whose PATH has the fake pi, this bash, TOOLS and these lock tools, and nothing else."""
     bindir = tmp_path / "bin"
     bindir.mkdir()
     (bindir / "pi").write_text(FAKE_PI)
     (bindir / "pi").chmod(0o755)
+    (bindir / "bash").symlink_to(bash)
     for tool in (*TOOLS, *lock_tools):
         if found := shutil.which(tool):
             (bindir / tool).symlink_to(found)
@@ -49,11 +52,16 @@ def make_env(tmp_path, *lock_tools):
 
 
 @pytest.fixture(params=["flock", "perl"])
-def env(tmp_path, request):
-    """Every test runs with each lock tool alone on PATH: flock as on Linux, perl as on macOS."""
+def lock_tool(request):
     if not shutil.which(request.param):
         pytest.skip(f"no {request.param} here")
-    return make_env(tmp_path, request.param)
+    return request.param
+
+
+@pytest.fixture(params=BASHES)
+def env(tmp_path, request, lock_tool):
+    """Every test runs in each bash, with each lock tool alone on PATH: flock as on Linux, perl as on macOS."""
+    return make_env(tmp_path, request.param, lock_tool)
 
 
 def run(env, *args, cwd, stdin=None, **extra):
@@ -135,8 +143,9 @@ def test_forks_of_one_session_run_at_once(env, tmp_path):
     assert out.returncode == 0, out.stderr
 
 
-def test_no_lock_tool_is_named_and_not_called_busy(tmp_path):
-    out = run(make_env(tmp_path), "x", cwd=tmp_path)
+@pytest.mark.parametrize("bash", BASHES)
+def test_no_lock_tool_is_named_and_not_called_busy(tmp_path, bash):
+    out = run(make_env(tmp_path, bash), "x", cwd=tmp_path)
     assert out.returncode == 2 and "needs flock or perl" in out.stderr and "busy" not in out.stderr
     assert not (tmp_path / "state").exists()
 

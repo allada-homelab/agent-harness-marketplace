@@ -69,8 +69,8 @@ whose tag matched.
 |---|---|---|
 | `sqlalchemy` | The app uses SQLAlchemy or Alembic | `git grep -lE 'sqlalchemy\|alembic' -- '*.py' '*pyproject.toml' 'alembic.ini'` |
 | `auth` | The app handles passwords, JWTs, OAuth2, or bearer tokens | `git grep -lE 'OAuth2\|HTTPBearer\|pwdlib\|passlib\|pyjwt\|import jwt\|Security\(\|compare_digest' -- '*.py' '*pyproject.toml'` |
-| `uploads` | The app accepts file uploads | `git grep -lE 'UploadFile\|\bFile\(' -- '*.py'` |
-| `websockets` | The app exposes WebSocket endpoints | `git grep -lE '@[a-z_]+\.websocket\(\|WebSocket\b' -- '*.py'` |
+| `uploads` | The app accepts file uploads | `git grep -lE 'UploadFile\|(^\|[^[:alnum:]_])File\(' -- '*.py'` |
+| `websockets` | The app exposes WebSocket endpoints | `git grep -lE '@[a-z_]+\.websocket\(\|WebSocket([^[:alnum:]_]\|$)' -- '*.py'` |
 | `otel` | The app configures OpenTelemetry | `git grep -lE 'opentelemetry\|OTEL_\|FASTAPI_OTEL_' -- '*.py' '*pyproject.toml' '*Dockerfile*' '*compose*.y*ml'` |
 | `openapi-clients` | The repo commits an OpenAPI schema or generates clients | `git ls-files \| grep -E '(^\|/)openapi\.(json\|ya?ml)$' \|\| git grep -lE 'openapi-ts\|generate_unique_id_function\|app\.openapi\(' -- '*.py' 'package.json' Makefile justfile` |
 | `deploy` | The repo configures Uvicorn, proxy headers, CORS, or containers | `git grep -lE 'uvicorn\|fastapi run\|CORSMiddleware\|root_path\|forwarded-allow-ips' -- '*.py' '*Dockerfile*' '*compose*.y*ml' Makefile justfile .github/workflows` |
