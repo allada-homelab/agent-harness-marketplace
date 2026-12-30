@@ -16,7 +16,8 @@ are gone, since pi-run reaches the same models with one tier (`large-default`).
 
 - `pi` 1.4 or later on PATH, already configured, with the `llama-swap/large-default` model
   (`pi-run`'s default; `--model` overrides it).
-- `timeout` and `flock` (util-linux) on PATH.
+- `timeout`, and `flock` (util-linux) or `perl`, on PATH. macOS 27.2 has no `flock`
+  but ships the other two; an older macOS without `timeout` gets it from Homebrew's `coreutils`.
 
 ## Behaviour worth knowing
 
@@ -26,7 +27,7 @@ are gone, since pi-run reaches the same models with one tier (`large-default`).
   directory the run started in) and are pruned after 14 days. pi scopes sessions to a directory, so a
   follow-up from elsewhere would silently start blank; `pi-run` `cd`s back instead. To open one in the
   TUI: `cd "$(cat <dir>/cwd)" && pi --session-dir <dir> --continue`.
-- A session runs one brief at a time (`flock` on its dir); a busy session refuses `--session` and
+- A session runs one brief at a time (an flock(2) lock in its dir); a busy session refuses `--session` and
   `--fork` with exit 2.
 - switchboard's hooks are switched off inside a run (`PI_HOOK_EXCLUDE_MODULES`): they registered each
   delegated run as a peer session and injected the roster, which derailed a forked follow-up.
