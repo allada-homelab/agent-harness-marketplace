@@ -299,7 +299,9 @@ A `Detect` cell is one shell command in one code span, run from the
 repository root. It prints what it matched when the tag applies and
 nothing when it does not, so the output is also the audit evidence:
 write `git grep -l`, never `grep -q`, and join alternatives with `||`.
-`rules.py lint` rejects a cell that breaks either rule.
+Its patterns are plain POSIX: `\b`, `\s` and `\w` match nothing in Apple's
+git, so write `(^|[^[:alnum:]_])` and `[[:space:]]`. `rules.py lint`
+rejects a cell that breaks any of these rules.
 
 Prefer `git grep` / `git ls-files` over raw recursive `grep -r .` in
 `Detect` commands so untracked artifacts (`.venv/`, `node_modules/`,

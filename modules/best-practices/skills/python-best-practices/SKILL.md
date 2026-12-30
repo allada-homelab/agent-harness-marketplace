@@ -56,11 +56,11 @@ then read the untagged rules plus the rules whose tag matched. `packaged` and
 
 | Tag | Applies when | Detect |
 |---|---|---|
-| `asyncio` | The code uses asyncio | `git grep -lE '^[[:space:]]*(import asyncio\|from asyncio\b)\|async def ' -- '*.py'` |
-| `ruff` | ruff is configured or run | `git ls-files \| grep -E '(^\|/)\.?ruff\.toml$' \|\| git grep -lE '^\[tool\.ruff\|ruff-pre-commit\|\bruff (check\|format)' -- '*pyproject.toml' '.pre-commit-config.yaml' '.github/**'` |
+| `asyncio` | The code uses asyncio | `git grep -lE '^[[:space:]]*(import asyncio\|from asyncio([^[:alnum:]_]\|$))\|async def ' -- '*.py'` |
+| `ruff` | ruff is configured or run | `git ls-files \| grep -E '(^\|/)\.?ruff\.toml$' \|\| git grep -lE '^\[tool\.ruff\|ruff-pre-commit\|(^\|[^[:alnum:]_])ruff (check\|format)' -- '*pyproject.toml' '.pre-commit-config.yaml' '.github/**'` |
 | `ty` | ty is configured or run | `git ls-files \| grep -E '(^\|/)ty\.toml$' \|\| git grep -lE '^\[tool\.ty[].]\|(^\|[^[:alnum:]_-])(ty\|uv) check' -- '*pyproject.toml' '.pre-commit-config.yaml' '.github/**' 'justfile' 'Makefile'` |
 | `pytest` | The test suite uses pytest | `git ls-files \| grep -E '(^\|/)(conftest\.py\|pytest\.ini\|\.?pytest\.toml\|tests?/test_[^/]*\.py)$' \|\| git grep -lE '^\[tool\.pytest\|import pytest' -- '*pyproject.toml' '*.py'` |
-| `logging-config` | The code configures logging | `git grep -lE 'logging\.(basicConfig\|config\.dictConfig\|config\.fileConfig)\|\b(dictConfig\|basicConfig)\(\|\.addHandler\(\|\.addFilter\(\|QueueHandler\|structlog\.configure' -- '*.py'` |
+| `logging-config` | The code configures logging | `git grep -lE 'logging\.(basicConfig\|config\.dictConfig\|config\.fileConfig)\|(^\|[^[:alnum:]_])(dictConfig\|basicConfig)\(\|\.addHandler\(\|\.addFilter\(\|QueueHandler\|structlog\.configure' -- '*.py'` |
 | `structlog` | The code uses structlog | `git grep -lE '^[[:space:]]*(import\|from)[[:space:]]+structlog' -- '*.py'` |
 | `packaged` | The project declares a build backend | `git grep -lE '^\[build-system\]\|^(tool\.uv\.)?package[[:space:]]*=[[:space:]]*true' -- '*pyproject.toml'` |
 | `publish` | The repo uploads distributions | `git grep -lE 'uv publish\|gh-action-pypi-publish\|twine upload\|flit publish\|hatch publish\|poetry publish\|pdm publish\|maturin publish\|publish-url' -- '.github/**' '.gitlab-ci.yml' 'scripts/**' 'Makefile' 'justfile' 'Taskfile.yml' '*pyproject.toml'` |

@@ -168,6 +168,8 @@ def test_lint_accepts_true_and_rejects_other_values(flagged):
         ("`git ls-files '*.py'`; or `git grep -l asyncio`", "must be one command in one code span"),
         ("`git ls-files '*.py' && git grep -l asyncio`", "must be one command in one code span"),
         ("`git grep -E asyncio --quiet -- '*.py'`", "must print what it matched"),
+        (r"`git grep -lE '\basyncio' -- '*.py'`", r"no `\b`"),
+        (r"`git grep -lE '^\s*import asyncio' -- '*.py'`", r"no `\s`"),
     ],
 )
 def test_lint_rejects_a_detect_cell_that_is_not_one_printing_command(flagged, cell, message):
