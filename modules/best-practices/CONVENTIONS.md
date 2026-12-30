@@ -261,7 +261,7 @@ Syntax: `<component>>=<version>` terms, each optionally followed by
 or experimental flag. `, ` joins terms that are all required; ` or `
 joins alternatives — e.g. `uv>=0.13 (preview: check-command), python>=3.12`
 or `python>=3.13 or typing-extensions>=4.10`. Components are
-lowercase names (`python`, `go`, `sqlite`, `postgres`, `uv`, `ruff`,
+lowercase names (`python`, `go`, `sqlite`, `postgres`, `uv`, `ruff`, `ty`,
 `pytest`, `fastapi`, `starlette`, `compose`, `buildx`, `buildkit`,
 `dockerfile`, `claude-code`, `gh-actions-lock`, `grpc-go`).
 

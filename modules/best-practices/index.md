@@ -119,7 +119,7 @@ Use when working with Python projects — `.py` files, `pyproject.toml` (non-`[t
 * [Project layout](skills/python-best-practices/references/project-layout/index.md) - 5 rules (PY-)
 * [Security](skills/python-best-practices/references/security/index.md) - 3 rules (PY-)
 * [Testing (pytest 9.x+)](skills/python-best-practices/references/testing/index.md) - 16 rules (PY-)
-* [Typing & static analysis](skills/python-best-practices/references/typing/index.md) - 25 rules (PY-)
+* [Typing & static analysis](skills/python-best-practices/references/typing/index.md) - 26 rules (PY-)
 
 # qpkg-best-practices
 

@@ -19,7 +19,7 @@ typeCheckingMode = "strict"
 ```
 
 On basedpyright, `"strict"` is weaker than its default `"recommended"`;
-see PY-092.
+see PY-092. ty has no strict mode; PY-133 has the rules to turn on.
 
 For a more granular approach, mypy's `strict` flag is equivalent to
 (the list `mypy --help` prints under `--strict`):
