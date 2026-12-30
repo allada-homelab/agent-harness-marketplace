@@ -3,6 +3,7 @@
 import fcntl
 import json
 import os
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -20,7 +21,7 @@ stdin = sys.stdin.read()
 with open(os.environ["FAKE_PI_LOG"], "a") as f:
     f.write(json.dumps({"argv": argv, "cwd": os.getcwd(), "stdin": stdin,
                         "exclude": os.environ.get("PI_HOOK_EXCLUDE_MODULES"),
-                        "lock_fds": [fd for fd in (8, 9) if os.path.exists(f"/proc/self/fd/{fd}")]}) + "\n")
+                        "lock_fds": [fd for fd in (8, 9) if os.path.exists(f"/dev/fd/{fd}")]}) + "\n")
 d = argv[argv.index("--session-dir") + 1]
 if not any(n.endswith(".jsonl") for n in os.listdir(d)):
     open(os.path.join(d, "s.jsonl"), "w").close()
@@ -30,14 +31,29 @@ sys.exit(int(os.environ.get("FAKE_PI_EXIT", "0")))
 """
 
 
-@pytest.fixture
-def env(tmp_path):
+# All that pi-run and the fake pi call, but for the tool that takes the lock.
+TOOLS = ("bash", "cat", "env", "find", "mkdir", "python3", "realpath", "rm", "sleep", "timeout", "touch", "tr", "uuidgen")
+
+
+def make_env(tmp_path, *lock_tools):
+    """An environment whose PATH has the fake pi, TOOLS and these lock tools, and nothing else."""
     bindir = tmp_path / "bin"
     bindir.mkdir()
     (bindir / "pi").write_text(FAKE_PI)
     (bindir / "pi").chmod(0o755)
-    return {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "XDG_STATE_HOME": str(tmp_path / "state"),
+    for tool in (*TOOLS, *lock_tools):
+        if found := shutil.which(tool):
+            (bindir / tool).symlink_to(found)
+    return {**os.environ, "PATH": str(bindir), "XDG_STATE_HOME": str(tmp_path / "state"),
             "FAKE_PI_LOG": str(tmp_path / "log.jsonl"), "PI_HOOK_EXCLUDE_MODULES": ""}
+
+
+@pytest.fixture(params=["flock", "perl"])
+def env(tmp_path, request):
+    """Every test runs with each lock tool alone on PATH: flock as on Linux, perl as on macOS."""
+    if not shutil.which(request.param):
+        pytest.skip(f"no {request.param} here")
+    return make_env(tmp_path, request.param)
 
 
 def run(env, *args, cwd, stdin=None, **extra):
@@ -109,6 +125,20 @@ def test_busy_session_refuses_a_second_run(env, tmp_path, flag):
         fcntl.flock(held, fcntl.LOCK_EX)
         out = run(env, flag, sid, "two", cwd=tmp_path)
     assert out.returncode == 2 and "is busy" in out.stderr
+
+
+def test_forks_of_one_session_run_at_once(env, tmp_path):
+    sid = session_of(run(env, "one", cwd=tmp_path))
+    with open(tmp_path / "state" / "pi-run" / sid / "cwd") as held:
+        fcntl.flock(held, fcntl.LOCK_SH)
+        out = run(env, "--fork", sid, "two", cwd=tmp_path)
+    assert out.returncode == 0, out.stderr
+
+
+def test_no_lock_tool_is_named_and_not_called_busy(tmp_path):
+    out = run(make_env(tmp_path), "x", cwd=tmp_path)
+    assert out.returncode == 2 and "needs flock or perl" in out.stderr and "busy" not in out.stderr
+    assert not (tmp_path / "state").exists()
 
 
 @pytest.mark.parametrize(("args", "stdin", "message"), [

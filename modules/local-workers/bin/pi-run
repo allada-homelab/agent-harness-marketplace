@@ -58,10 +58,23 @@ session_dir() {
 	[[ $1 =~ ^[0-9a-f-]+$ && -f $root/$1/cwd ]] || die "no session $1 under $root"
 	echo "$root/$1"
 }
+# lock [-s] FD: lock the file open on FD, shared with -s; fails when another run has it. macOS has no
+# flock but ships perl (its own lockf cannot share a lock). Either one locks this shell's open file, so
+# the lock ends when the shell does.
+if command -v flock >/dev/null; then
+	lock() { flock -n "$@"; }
+elif command -v perl >/dev/null; then
+	lock() {
+		perl -MFcntl=:flock -e 'open my $f, "<&=", $ARGV[-1] or die "fd $ARGV[-1]: $!\n";
+			flock $f, (@ARGV > 1 ? LOCK_SH : LOCK_EX) | LOCK_NB or exit 1' -- "$@"
+	}
+else
+	die "needs flock or perl on PATH to lock a session"
+fi
 mkdir -p "$root"
 # Unused for 14 days (each run touches its dir) and not locked by a run in flight.
 find "$root" -mindepth 1 -maxdepth 1 -type d -mtime +14 -print0 |
-	while IFS= read -r -d '' old; do flock -n "$old/cwd" rm -rf "$old" || true; done
+	while IFS= read -r -d '' old; do { lock 9 && rm -rf "$old"; } 9<>"$old/cwd" || true; done
 
 if [[ -n $session ]]; then
 	dir=$(session_dir "$session")
@@ -76,7 +89,7 @@ else
 		[[ -f ${parent_files[-1]} ]] || die "session $fork has no history to fork"
 		# Shared: any number of forks may read the parent at once, but not while it is being continued.
 		exec 8<"$parent/cwd"
-		flock -s -n 8 || die "session $fork is busy; fork it once that run finishes"
+		lock -s 8 || die "session $fork is busy; fork it once that run finishes"
 		pi_args+=(--fork "${parent_files[-1]}")
 		start_cwd=$(<"$parent/cwd")
 	else
@@ -87,7 +100,7 @@ else
 fi
 # Two runs appending to one session file would interleave it; a parallel follow-up is a --fork.
 exec 9<"$dir/cwd"
-flock -n 9 || die "session $id is busy; use --fork $id for a parallel follow-up"
+lock 9 || die "session $id is busy; use --fork $id for a parallel follow-up"
 touch "$dir"
 cd "$(<"$dir/cwd")"
 

@@ -196,7 +196,7 @@ followed by ` (preview)` or ` (preview: <feature>)` when the feature
 is behind a preview or experimental flag. `, ` joins terms that are
 all required; ` or ` joins alternatives (a stdlib floor or its
 backport: `python>=3.13 or typing-extensions>=4.10`). Components are
-lowercase names (`python`, `go`, `sqlite`, `postgres`, `uv`, `ruff`,
+lowercase names (`python`, `go`, `sqlite`, `postgres`, `uv`, `ruff`, `ty`,
 `pytest`, `fastapi`, `starlette`, `compose`, `buildx`, `buildkit`,
 `dockerfile`, `claude-code`, `gh-actions-lock`, `grpc-go`). Example:
 `uv>=0.13 (preview: check-command), python>=3.12`.
