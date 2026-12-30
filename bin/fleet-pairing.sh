@@ -9,7 +9,7 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-tsv="${FLEET_MODULES_TSV:-$HOME/.davidallada-developer-setup/agents/modules.tsv}"
+tsv="${FLEET_MODULES_TSV:-$HOME/dotfiles/agents/modules.tsv}"
 if [ ! -f "$tsv" ]; then
     echo "  skipped (no fleet declaration at $tsv; set FLEET_MODULES_TSV)"
     exit 0
@@ -21,24 +21,23 @@ w() { echo "  WARN $*"; warn=1; }
 
 # rows for this repo: ref<TAB>module
 rows=$(grep -v '^[[:space:]]*#' "$tsv" | grep -E "^[^	]*$repo_re" | awk -F'\t' '{print $2"\t"$3}' || true)
-declare -A fleet_ref
-while IFS=$'\t' read -r ref mod; do
-    [ -n "${mod:-}" ] || continue
-    fleet_ref["$mod"]="$ref"
-done <<< "$rows"
+# The ref of one module. No associative array: a Mac's own bash is 3.2.
+fleet_ref() { awk -F'\t' -v mod="$1" '$2 == mod { ref = $1 } END { print ref }' <<< "$rows"; }
 
-latest=$(git tag --list 'v*' --sort=-v:refname | head -1)
+# sed, not head: head can close the pipe early, and pipefail makes that a failure.
+latest=$(git tag --list 'v*' --sort=-v:refname | sed -n 1p)
 for mod in $(ls -d modules/*/ | xargs -n1 basename); do
-    if [ -z "${fleet_ref[$mod]:-}" ]; then
+    ref=$(fleet_ref "$mod")
+    if [ -z "$ref" ]; then
         w "modules/$mod has no row in the fleet declaration — the fleet will not install it (case 1)"
-    elif [ -n "$latest" ] && [ "${fleet_ref[$mod]}" != "$latest" ]; then
-        w "modules/$mod is consumed at ${fleet_ref[$mod]}; latest tag here is $latest (case 2)"
+    elif [ -n "$latest" ] && [ "$ref" != "$latest" ]; then
+        w "modules/$mod is consumed at $ref; latest tag here is $latest (case 2)"
     fi
     if [ -f "$settings" ] && grep -qE "\"$mod@claude-plugins-official\": *true" "$settings"; then
         w "$mod@claude-plugins-official is still enabled in the fleet's claude/settings.json (case 3)"
     fi
 done
-for mod in "${!fleet_ref[@]}"; do
+for mod in $(cut -f2 <<< "$rows" | sort -u); do
     [ -d "modules/$mod" ] && continue
     w "fleet row for $mod points at a module this checkout no longer has — delete the row (case 4)"
 done
