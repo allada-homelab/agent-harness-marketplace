@@ -16,6 +16,7 @@ are gone, since pi-run reaches the same models with one tier (`large-default`).
 
 - `pi` 1.4 or later on PATH, already configured, with the `llama-swap/large-default` model
   (`pi-run`'s default; `--model` overrides it).
+- `bash` 3.2 or later: the one that macOS ships will do.
 - `timeout`, and `flock` (util-linux) or `perl`, on PATH. macOS 27.2 has no `flock`
   but ships the other two; an older macOS without `timeout` gets it from Homebrew's `coreutils`.
 

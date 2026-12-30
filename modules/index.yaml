@@ -416,7 +416,7 @@ modules:
     command: true
     summary: Guided seven-phase feature development with codebase understanding and architecture focus.
 - name: local-workers
-  version: 0.4.1
+  version: 0.4.2
   kinds:
   - skills
   harness:

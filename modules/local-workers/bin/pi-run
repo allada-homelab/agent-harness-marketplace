@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # pi-run: hand one task to the pi agent and print its final answer; see --help.
+# Keep it working in bash 3.2, the /bin/bash of macOS.
 set -euo pipefail
 
 usage() {
@@ -28,7 +29,9 @@ root=${XDG_STATE_HOME:-$HOME/.local/state}/pi-run
 session='' fork='' timeout=1800 model=llama-swap/large-default files=() pi_args=()
 while (($#)); do
 	case $1 in
-	--session | --fork | --file | --model | --thinking | --timeout) (($# >= 2)) || die "$1 needs a value" ;;&
+	--session | --fork | --file | --model | --thinking | --timeout) (($# >= 2)) || die "$1 needs a value" ;;
+	esac
+	case $1 in
 	--session) session=$2; shift 2 ;;
 	--fork) fork=$2; shift 2 ;;
 	--file) [[ -r $2 ]] || die "cannot read $2"; files+=("@$(realpath "$2")"); shift 2 ;;
@@ -86,11 +89,12 @@ else
 	if [[ -n $fork ]]; then
 		parent=$(session_dir "$fork")
 		parent_files=("$parent"/*.jsonl) # one per dir (--continue appends); names sort by start time
-		[[ -f ${parent_files[-1]} ]] || die "session $fork has no history to fork"
+		parent_file=${parent_files[${#parent_files[@]} - 1]}
+		[[ -f $parent_file ]] || die "session $fork has no history to fork"
 		# Shared: any number of forks may read the parent at once, but not while it is being continued.
 		exec 8<"$parent/cwd"
 		lock -s 8 || die "session $fork is busy; fork it once that run finishes"
-		pi_args+=(--fork "${parent_files[-1]}")
+		pi_args+=(--fork "$parent_file")
 		start_cwd=$(<"$parent/cwd")
 	else
 		start_cwd=$PWD
@@ -109,5 +113,5 @@ echo "pi-run: session $id" >&2
 # roster into its context.
 export PI_HOOK_EXCLUDE_MODULES=${PI_HOOK_EXCLUDE_MODULES:+$PI_HOOK_EXCLUDE_MODULES,}switchboard
 # pi joins stdin to any @file text with no separator. The lock fds stay with this shell, so a
-# process pi leaves running cannot keep the session busy.
-printf '%s\n' "$brief" | timeout -k 10 "$timeout" pi -p --session-dir "$dir" --model "$model" "${pi_args[@]}" -- "${files[@]}" 8<&- 9<&-
+# process pi leaves running cannot keep the session busy. ${a[@]+…}: to bash 3.2 an empty array is unset.
+printf '%s\n' "$brief" | timeout -k 10 "$timeout" pi -p --session-dir "$dir" --model "$model" ${pi_args[@]+"${pi_args[@]}"} -- ${files[@]+"${files[@]}"} 8<&- 9<&-
