@@ -82,8 +82,9 @@ def assume_utc(dt: datetime) -> datetime:
 ```
 
 Select the ruff `DTZ` family, which is in PY-094's list, to detect new
-naive constructions in CI. Measured on ten real projects it reported
-little, and most of it was real.
+naive constructions in CI. It costs little to have on: on ten real
+projects it reported very little. It is worth it because a naive datetime
+can fail far from the line that made it, and `DTZ` points at that line.
 
 **When NOT to apply.** Two narrow cases:
 
