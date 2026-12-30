@@ -34,14 +34,13 @@ def item(state="open", word="Todo", priority=0, group=NOW_IS, needs=(), **over):
 
 
 @pytest.fixture
-def board(load, world, clone, monkeypatch, capsys):
+def board(load, world, utc, clone, monkeypatch, capsys):
     """board({"EX-1": item()}, node(7)): the lines of the board with these items and open pull requests."""
     part = SimpleNamespace(name="linear", toml={"read": {"gives": ["items"], "key": "[A-Z]+-[0-9]+"}})
     world.settings(user='version = 1\n[on]\nparts = ["linear"]\n')
     chat = SimpleNamespace(name="slack", toml={"read": {"gives": ["signals"]}})
     monkeypatch.setattr(load("parts"), "active", lambda setup: [part, chat])
     monkeypatch.setenv("SWITCHBOARD_HOME", str(world.tmp))
-    monkeypatch.setenv("TZ", "UTC")
     module, store = load("board"), load("store")
     monkeypatch.setattr(module.time, "time", lambda: world.now)
 

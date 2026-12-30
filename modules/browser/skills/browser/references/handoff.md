@@ -6,7 +6,7 @@ an identity-provider host (`accounts.google.com`, `login.microsoftonline.com`,
 `github.com/login`, …). Snapshot content is the primary signal; the host list
 is a shortcut.
 
-## In a chat harness (Claude Code, pi, dsh)
+## In a chat harness (Claude Code or pi)
 
 1. Close the session first, so no `auto` browser is still holding the profile:
    `browserctl close --identity <id> --session <s>`. Then reopen the same URL in

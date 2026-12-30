@@ -4,7 +4,7 @@ Maintainer tooling for the [`best-practices`](../best-practices/) library. The
 library ships the rules; this module rebuilds them from each tool's own docs at
 a pinned release, so a rule traces to a quoted source and not to memory.
 
-Claude Code only (`harness: [claude]`): the sweep is a Workflow script.
+Claude Code only: the sweep is a Workflow script.
 
 ## `/rules-sweep <domain> [--delta] [source=ref ...]`
 

@@ -1,6 +1,6 @@
 # okf-wiki on open models: the strict rules
 
-Read this when you are not Claude: on pi, on dsh, or on any open-weights model. These rules
+Read this when you are not Claude: on pi, or on any open-weights model. These rules
 replace judgment calls in the other okf-wiki files with checks you run. Where this file is
 stricter than another okf-wiki file, this file wins. Follow every rule. Do not skip a rule
 because a concept "seems fine".

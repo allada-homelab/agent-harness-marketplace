@@ -1,6 +1,5 @@
 """scripts/quiet.py: when it is quiet, since when, and when the digest is due. In UTC; 2026-12-17 is a Thursday."""
 import os
-import time
 from datetime import datetime
 
 import pytest
@@ -14,12 +13,8 @@ def at(text):
 
 
 @pytest.fixture
-def quiet(load, world, monkeypatch):
-    monkeypatch.setenv("TZ", "UTC")
-    time.tzset()
-    yield load("quiet")
-    monkeypatch.undo()
-    time.tzset()
+def quiet(load, world, utc):
+    return load("quiet")
 
 
 @pytest.mark.parametrize("now, ago, is_quiet", [

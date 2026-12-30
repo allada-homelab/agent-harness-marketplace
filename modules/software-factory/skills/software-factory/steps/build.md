@@ -10,6 +10,9 @@ user's main session, not from the user; it reads your last message, and nobody w
 - **You may** commit and push to your own branch, open its PR as a draft, start its checks, call the repo's review bots
   on it, and answer its review threads. You never take it out of draft, merge, deploy, ask people for a review, write to
   a tracker or chat, notify the user, or stop or reset anything shared on this computer.
+- **Never offer the user one of those steps,** in no list of decisions either: you can't act on their yes. When they type
+  one here all the same, say at once that this session can't do it and that the main session takes their yes, on the
+  PR's row in its list. That limit holds over what they type.
 - **You ask by coming back.** A product or design choice is a question to return; for one that is easy to take back,
   take the best and name it. When a tool, skill or command that you need is missing, stop and say which step the main
   session must do. Only without the skill for the review of your change you go on, as `check` says.

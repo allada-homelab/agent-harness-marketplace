@@ -5,9 +5,9 @@
 """Enforce the workflow contract on every module workflow script.
 
 A module ships a dynamic workflow as `workflows/<name>.workflow.js` in Claude's
-shape (see `workflow-contract/README.md`). Its `meta` export is read by three
-consumers — Claude's Workflow tool and the pi and dsh `run_workflow` bridges —
-and the bridges read it to build a catalog *without running the file*, so `meta`
+shape (see `workflow-contract/README.md`). Its `meta` export is read by two
+consumers — Claude's Workflow tool and pi's `run_workflow` bridge —
+and the bridge reads it to build a catalog *without running the file*, so `meta`
 must be a **pure object literal**: no identifier references, calls, template
 strings or concatenation. This lint parses it the way a catalog builder would,
 with no JS engine.

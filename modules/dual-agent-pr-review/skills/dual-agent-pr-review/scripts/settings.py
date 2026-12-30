@@ -32,7 +32,7 @@ REVIEWERS = {
     "codex": {"tool": "codex", "model": "gpt-6.2-sol", "effort": "medium", "min_lines": 300, "first_review_only": True},
     "agy": {"tool": "agy", "model": "gemini-4-neon-medium"},  # its effort is part of the name
 }
-TOOLS = ("claude", "codex", "agy")
+TOOLS = ("claude", "codex", "agy", "pi")
 EFFORTS = ("none", "off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")  # each tool and model knows some of them
 KINDS = {"tool": str, "model": str, "effort": str, "min_lines": int, "first_review_only": bool}
 SAID = {str: "a text", int: "a number", bool: "true or false"}
@@ -105,7 +105,7 @@ def from_old():
 
 def load():
     """All that holds: the texts, `order`, `reviewer` by name, `repo` with the orders for some repositories, weakest
-    first, and `files`, those that say so."""
+    first, `files`, those that say so, and `built_in`, true as long as nobody has chosen an `order` for all repositories."""
     given = {}
     for path in (FOLDER / name for name in FILES):
         try:
@@ -117,7 +117,8 @@ def load():
             stop(path, f"it can't be read: {error}")
     if not given and (old := from_old()):
         given[OLD] = old
-    found = {**TEXTS, "order": ORDER, "reviewer": {name: dict(one) for name, one in REVIEWERS.items()}, "files": [*map(str, given)]}
+    found = {**TEXTS, "order": ORDER, "reviewer": {name: dict(one) for name, one in REVIEWERS.items()}, "files": [*map(str, given)],
+             "built_in": OLD not in given and not any("order" in file for file in given.values())}
     for file in given.values():
         found.update({key: value for key, value in file.items() if key not in ("reviewer", "repo")})
         for name, table in file.get("reviewer", {}).items():
@@ -141,6 +142,11 @@ def order(found, owner_repo):
     """The names of the reviewers for a repository, the preferred one first."""
     fits = [names for pattern, names in found["repo"] if fnmatchcase(owner_repo.lower(), pattern.lower())]
     return fits[-1] if fits else found["order"]
+
+
+def built_in(found, owner_repo):
+    """Whether nobody has chosen the list that holds for a repository."""
+    return found["built_in"] and order(found, owner_repo) is found["order"]
 
 
 if __name__ == "__main__":  # for dual_review.sh

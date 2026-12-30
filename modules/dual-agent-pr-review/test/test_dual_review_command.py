@@ -445,7 +445,7 @@ def test_a_commit_reviewed_before_shows_the_old_result(decided):
 
 def test_the_reserve_does_not_speak_for_codex(world):
     """Codex reads only first reviews, so the reserve answers round 2; what it gives up of Codex's goes to Codex."""
-    world.settings("[reviewer.codex]\nmin_lines = 0")
+    world.settings('order = ["opus", "codex", "sonnet"]\n[reviewer.codex]\nmin_lines = 0')
     world.env["CODEX_BIN"] = str(world.root / "bin/codex")
     (world.root / "bin/codex").write_text(r'''#!/usr/bin/env bash
 [[ "$1" != app-server ]] || exit 1

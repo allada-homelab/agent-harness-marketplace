@@ -1,7 +1,7 @@
 {
   "name": "@allada-homelab/agent-harness-marketplace",
   "version": "0.2.0",
-  "description": "Modules that install natively on Claude Code, pi and dsh from one content tree. The repo root is the pi package; Claude installs per module via .claude-plugin/marketplace.json; dsh installs per module via a pnpm path: fragment.",
+  "description": "Modules that load natively on Claude Code, pi and Hermes from one content tree. The repo root is the pi package; Claude installs per module via .claude-plugin/marketplace.json.",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -9,26 +9,20 @@
   "keywords": [
     "pi-package",
     "claude-code",
-    "dsh",
     "agent-skills"
   ],
-  "packageManager": "pnpm@11.22.0",
   "pi": {
     "skills": [
       "modules/*/skills/*",
-      "!modules/dual-agent-pr-review/**",
       "!modules/best-practices-maintainer/**",
+      "!modules/dual-agent-pr-review/**",
       "!modules/local-workers/**",
       "!modules/mega-run/**",
+      "!modules/plugin-tuneup/**",
       "!modules/software-factory/**"
     ]
   },
   "scripts": {
-    "test": "pnpm -r --if-present test",
-    "check": "bin/check.sh",
-    "test:conformance": "node --test tests/conformance/*.test.mjs"
-  },
-  "devDependencies": {
-    "esbuild": "0.25.0"
+    "check": "bin/check.sh"
   }
 }

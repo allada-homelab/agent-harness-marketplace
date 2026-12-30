@@ -4,7 +4,7 @@ Reverse Engineer Anything — decompile and analyze compiled binaries through th
 published `ghcr.io/allada-homelab/rea` container (REA 6.8.0 + Ghidra 12.1.4
 headless + full JDK 25).
 
-This module is a **skill** for the pi and dsh harnesses only. It teaches the
+This module is a **skill** for pi and Hermes only. It teaches the
 agent to drive the REA container directly with `docker run` (mounting the target
 directory at `/analysis`), because a committed `mcp.json` is not viable here:
 
@@ -29,6 +29,6 @@ marketplace entry.
 
 ## Install
 
-pi and dsh install modules at a git tag. The fleet pin is
+pi installs modules at a git tag. The fleet pin is
 `agents/modules.tsv` in the maintainer's dotfiles repo; adding this module there
 (and bumping the marketplace `ref`) is the paired change that makes it live.

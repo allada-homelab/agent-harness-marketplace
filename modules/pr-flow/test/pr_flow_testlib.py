@@ -13,6 +13,14 @@ def git(*args, cwd, input=None):
                           input=input).stdout.strip()
 
 
+def from_the_other_side(root):
+    """The clone as the other side of a dev container sees it: the same folder at a path that git's records do not have.
+    `.rename(root)` on what this returns goes back."""
+    there = root.parent / "other-side" / root.name
+    there.parent.mkdir(exist_ok=True)
+    return root.rename(there)
+
+
 def gh_calls(cwd):
     """The argv of every fake-gh call a `run(..., cwd=cwd, replay=...)` made."""
     return [json.loads(l) for l in (cwd / ".gh-log").read_text().splitlines()]

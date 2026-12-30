@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "switchboard",
-  "version": "0.18.2",
-  "description": "Coordination for concurrent agent sessions (Claude Code, pi, dsh) on one machine: who is doing what, threaded messages between sessions, a ledger of shared-state changes, and enforced leases on shared resources.",
+  "version": "0.18.5",
+  "description": "Coordination for concurrent agent sessions (Claude Code, pi, Antigravity) on one machine: who is doing what, threaded messages between sessions, a ledger of shared-state changes, and enforced leases on shared resources.",
   "author": {
     "name": "David Allada",
     "email": "davidanilallada@gmail.com"
@@ -14,6 +14,15 @@
     "agent-skills",
     "claude-code",
     "pi",
-    "dsh"
-  ]
+    "hermes-agent"
+  ],
+  "extensions": {
+    "io.github.allada-homelab": {
+      "harnesses": [
+        "claude",
+        "pi",
+        "hermes"
+      ]
+    }
+  }
 }

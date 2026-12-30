@@ -29,9 +29,9 @@ cat > "$BIN/claude" <<'STUB'
 #!/usr/bin/env bash
 [[ "$1" != auth ]] || { echo "{\"loggedIn\": ${CLAUDE_LOGGED_IN:-true}}"; exit 0; }
 [[ -z "${CLAUDE_PROMPT_OUT:-}" ]] || printf '%s' "$2" > "$CLAUDE_PROMPT_OUT"
-if [[ -n "${CLAUDE_ARGS_OUT:-}" ]]; then  # both sides write here at the same time
-  until mkdir "$CLAUDE_ARGS_OUT.lock" 2>/dev/null; do sleep 0.1; done
-  printf '%s\n' "$@" >> "$CLAUDE_ARGS_OUT"; rmdir "$CLAUDE_ARGS_OUT.lock"
+if [[ -n "${CLAUDE_ARGS_OUT:-}" ]]; then  # both sides write here at the same time, and mkdir is no lock on Ubuntu 26.04: two can win it
+  until (set -C; : > "$CLAUDE_ARGS_OUT.lock") 2>/dev/null; do sleep 0.1; done
+  printf '%s\n' "$@" >> "$CLAUDE_ARGS_OUT"; rm "$CLAUDE_ARGS_OUT.lock"
 fi
 if [[ -n "${CLAUDE_SAYS:-}" && " $* " == *" ${CLAUDE_SAYS_ON:---model} "* ]]; then
   printf '{"type":"result","subtype":"success","is_error":true,"num_turns":1,"result":"%s"}\n' "$CLAUDE_SAYS"; exit 1
@@ -292,6 +292,54 @@ check "and the reserve takes over" "ok — by sonnet, sonnet/high: agy is out of
 RD=$(new_agy_run 23); AGY_MODE=status run_ "$RD" >/dev/null 2>&1
 check "a non-SUCCESS agy turn is a failure" "status ERROR" "$(status "$RD" agy)"
 
+echo "── dual_review.sh run: pi as a side ──"
+# The pi stub prints the events of pi 1.10.0, which ends with 0 also when it failed. PI_MODE picks the behaviour.
+cat > "$BIN/pi" <<'STUB'
+#!/usr/bin/env bash
+[[ -z "${PI_ARGS_OUT:-}" ]] || printf '%s\n' "$@" >> "$PI_ARGS_OUT"
+end() { jq -nc --arg text "$1" --arg stop "$2" --arg error "$3" '{type: "message_end", message: ({role: "assistant", content: [{type: "text", text: $text}], stopReason: $stop} + if $error == "" then {} else {errorMessage: $error} end)}'; }
+read_() { jq -nc --arg path "$1" '{type: "tool_execution_start", toolCallId: $path, toolName: "read", args: {path: $path}}, {type: "tool_execution_end", toolCallId: $path, isError: ($path == "gone.py")}'; }
+good=$'{"summary": "one\342\200\250two", "findings": []}'  # with a line separator, U+2028, which JSON leaves as it is
+case "${PI_MODE:-ok} $*" in
+  *"Reply with the single word OK"*) if [[ ${PI_MODE:-ok} == ok ]]; then end OK stop ""; else end "" error "$PI_MODE"; fi ;;
+  *"Another run gave the answer below"*)
+    case $PI_MODE in mended) end "$good" stop "" ;; worse) end "Sorry." stop "" ;; empty) end "" error "429: wait" ;; esac ;;
+  ok*)     read_ src/app.py; end '{}' stop ""; end "In \`f() {}\` I found nothing: $good" stop ""; printf '{"type": "mess' ;;
+  cut*)    read_ src/app.py; end "$good" stop ""; end "$good" length "" ;;
+  rundir*) read_ "$RUN_DIR_UNDER_TEST/diff.patch"; read_ gone.py; end "$good" stop "" ;;
+  mended*|worse*|empty*) read_ src/app.py; end '{"findings": []}' stop ""; printf '{"type": "mess' ;;
+  *)       end "" error "$PI_MODE" ;;
+esac
+STUB
+chmod +x "$BIN/pi"
+new_pi_run() { new_run "$1" '{"name": "local", "tool": "pi", "model": "server/m", "effort": "high"}'; }
+
+RD=$(new_pi_run 40); PI_ARGS_OUT="$RD/args" run_ "$RD" >/dev/null 2>&1; rc=$?
+[[ $rc -eq 0 ]] && check "pi reading the worktree → ok" "ok" "$(status "$RD" local)"
+check "its answer is taken out of the sentence around it, whole" "one"$'\342\200\250'"two" "$(jq -r .summary "$RD/round1/local.json" 2>/dev/null)"
+grep -A1 -x -- --tools "$RD/args" | grep -qx "read,grep,find,ls" && grep -qx -- --no-extensions "$RD/args" && grep -qx -- --no-approve "$RD/args" \
+  && pass "pi gets the reading tools only, and nothing of the PR's own set-up" || fail "pi launch flags" "$(tr '\n' ' ' < "$RD/args")"
+
+RD=$(new_pi_run 41); RUN_DIR_UNDER_TEST="$RD" PI_MODE=rundir run_ "$RD" >/dev/null 2>&1
+check "pi reading only the run dir (and a failed read) fails the evidence gate" "read no code" "$(status "$RD" local)"
+
+RD=$(new_pi_run 42); PI_ARGS_OUT="$RD/args" PI_MODE=mended run_ "$RD" >/dev/null 2>&1
+check "an answer in the wrong form is mended" "ok" "$(status "$RD" local)"
+check "and what was wrong is said" "the answer.summary is missing" "$(cat "$RD/args")"
+
+RD=$(new_pi_run 43); PI_ARGS_OUT="$RD/args" PI_MODE=worse run_ "$RD" >/dev/null 2>&1
+check "it goes back once" "1" "$(grep -c "^Another run gave" "$RD/args")"
+check "and then the side has failed" "failed (exit 0): pi gave no valid answer" "$(status "$RD" local)"
+
+RD=$(new_pi_run 45); PI_MODE=empty run_ "$RD" >/dev/null 2>&1
+check "a server that gives no more at the second try is out of quota too" "ok — by sonnet, sonnet/high: local is out of quota" "$(status "$RD" local)"
+
+RD=$(new_pi_run 46); PI_ARGS_OUT="$RD/args" PI_MODE=cut run_ "$RD" >/dev/null 2>&1
+check "an answer that was cut off is none, and does not go back" "pi says it stopped at: length; 0" "$(status "$RD" local | sed 's/.*: pi/pi/'); $(grep -c "^Another run gave" "$RD/args")"
+
+RD=$(new_pi_run 44); PI_MODE='429: {"message":"wait"}' run_ "$RD" >/dev/null 2>&1
+check "a pi whose server gives no more is out of quota, and the reserve takes over" "ok — by sonnet, sonnet/high: local is out of quota" "$(status "$RD" local)"
+
 echo "── dual_review.sh ready: can a tool review here now? ──"
 # ready <tool> [VAR=value]...: sets out and rc.
 ready() { local tool="$1"; shift; out=$(env "$@" "$BASH" "$SCRIPT" ready "$tool" m 2>&1); rc=$?; }
@@ -303,6 +351,9 @@ ready codex CODEX_USED=97 CODEX_ARGS_OUT="$SANDBOX/probe.args"; [[ $rc -eq 2 && 
 ready codex CODEX_MODE=auth; [[ $rc -eq 1 && "$out" == *"not logged in"* ]] && pass "a codex that is signed out" || fail "a codex that is signed out" "rc=$rc: $out"
 ready agy AGY_MODE=quota; [[ $rc -eq 2 && "$out" == *"out of quota"* ]] && pass "an agy out of quota" || fail "an agy out of quota" "rc=$rc: $out"
 ready agy AGY_MODE=hello; [[ $rc -eq 0 && "$out" == *"NOTHING CONFINES IT"* ]] && pass "an agy that answers is ready, with the warning that nothing confines it" || fail "an agy that answers is ready" "rc=$rc: $out"
+ready pi; [[ $rc -eq 0 && "$out" == "it can only read"* ]] && pass "a pi whose server answers" || fail "a pi whose server answers" "rc=$rc: $out"
+ready pi PI_MODE=$'429 <html>\n<h1>Too Many Requests</h1>\n</html>\n'; [[ $rc -eq 2 && "$out" == *"out of quota: pi says 429 <html> <h1>Too Many"* ]] && pass "a pi out of quota, told by a page of several lines" || fail "a pi out of quota, told by a page of several lines" "rc=$rc: $out"
+ready pi PI_MODE="Connection error.: connect ECONNREFUSED"; [[ $rc -eq 1 && "$out" == *"pi says Connection error"* ]] && pass "a pi whose server is off, whatever keys it has" || fail "a pi whose server is off" "rc=$rc: $out"
 ready agy AGY_BIN="$SANDBOX/none"; [[ $rc -eq 1 ]] && pass "an agy that is not there" || fail "an agy that is not there" "rc=$rc: $out"
 
 echo "Results: $PASS passed, $FAIL failed"

@@ -1,7 +1,7 @@
 {
   "name": "local-workers",
-  "version": "0.3.0",
-  "description": "Explicitly requested delegation to self-hosted models: the pi agent through the pi-run script (resumable, forkable sessions), and the d3-ultra decision model for batched yes/no, choice and score questions",
+  "version": "0.4.0",
+  "description": "Explicitly requested delegation to a self-hosted LLM: the pi agent through the pi-run script, with resumable and forkable sessions",
   "author": {
     "name": "David Allada",
     "email": "davidanilallada@gmail.com"
@@ -10,24 +10,7 @@
   "keywords": [
     "local-llm",
     "pi",
-    "decision-model",
     "delegation",
     "homelab"
-  ],
-  "userConfig": {
-    "decision_url": {
-      "type": "string",
-      "title": "Decision model URL",
-      "description": "Base URL of the decision model server (POST <url>/v1/systemone, GET <url>/health)",
-      "default": "http://10.69.1.169:8690/upstream/decision-default"
-    },
-    "decide_concurrency": {
-      "type": "number",
-      "title": "Concurrent decision requests",
-      "description": "Max in-flight decision requests per batch",
-      "default": 8,
-      "min": 1,
-      "max": 64
-    }
-  }
+  ]
 }

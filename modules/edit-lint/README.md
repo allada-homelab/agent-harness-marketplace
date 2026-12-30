@@ -8,7 +8,7 @@ broken script or manifest is caught on the turn that wrote it instead of in CI.
 the text from before the edit, at the same time, and a finding that was already
 there is left out. An `error` of shellcheck is told after every edit until it is
 gone. So no message means "this edit added nothing", not "the file is clean".
-When the old text is unknown (a new file; on pi and dsh also a deletion or a
+When the old text is unknown (a new file; on pi also a deletion or a
 `Write`), everything is told. The other linters always tell everything about the
 file.
 
@@ -30,19 +30,19 @@ installed. Install the linters you want; the hook never installs anything.
 **Not covered:** files changed through Bash (`sed`, a heredoc, a script), and
 Ansible files: ansible-lint runs the rules that the edited repo names.
 
-**In a repo you do not trust:** on pi and dsh `tsc` comes from the
+**In a repo you do not trust:** on pi `tsc` comes from the
 `node_modules` of the repo or of a folder above it, so it runs code from there. kubeconform asks GitHub for the
 schema of each kind, so the names of private resource kinds leave the machine.
 
 **JS/TS on Claude Code.** There the JS and TS rows are skipped:
 Claude gets those diagnostics from the official `typescript-lsp` plugin, so this
-hook would only repeat them more slowly. pi and dsh have no LSP, so they get the
+hook would only repeat them more slowly. pi has no LSP, so it gets the
 `node --check` / `tsc` pass instead.
 
 ## Install
 
 - Claude Code: `/plugin install edit-lint@agent-harness-marketplace`
-- pi and dsh: enable the module; the harness hook runner discovers
+- pi: enable the module; the harness hook runner discovers
   `hooks/hooks.json` in every installed module.
 
 ## Test

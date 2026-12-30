@@ -5,7 +5,7 @@ import time
 from pathlib import Path
 
 import pytest
-from pr_flow_testlib import gh_calls, git, run
+from pr_flow_testlib import from_the_other_side, gh_calls, git, run
 from test_sync import flaky_git
 from test_watch import pr, check, last
 
@@ -48,7 +48,7 @@ def alive(pid):
 def cut_loose(name, **env):
     """A `sleep` called `name` whose parent has ended, started with these variables."""
     spawn = 'exec -a "$1" sleep 300 >/dev/null 2>&1 & echo $!'
-    clean = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "PI_SESSION_ID", "DSH_SESSION_ID")}
+    clean = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "PI_SESSION_ID")}
     return int(subprocess.run(["bash", "-c", spawn, "_", name], capture_output=True, text=True, check=True,
                               env={**clean, **env}).stdout)
 
@@ -260,6 +260,109 @@ def test_teardown_leaves_worktrees_it_cannot_see_alone(repo, tmp_path):
     assert r.returncode == 0, r.stderr
     hidden.rename(other)
     assert git("rev-parse", "--abbrev-ref", "HEAD", cwd=other).strip() == "feat/other"
+
+
+@pytest.mark.parametrize("args, rc", [(["teardown", "w"], 2), (["teardown", "w", "--discard"], 2), (["gc"], 0),
+                                      (["gc", "--dry-run"], 0), (["watch", "7"], 0)])
+def test_nothing_removes_a_worktree_of_the_other_side_of_a_dev_container(repo, args, rc):
+    root, wt = merged_branch(repo)
+    (wt / "unsaved.txt").write_text("x\n")
+    head = git("rev-parse", "HEAD", cwd=wt)
+    here = from_the_other_side(root)
+    r = run(*args, cwd=here, replay={"merged_branches": ["feat/w"],
+                                     "pr_view": [{**pr(state="MERGED", head=head), "headRefName": "feat/w"}]})
+    assert r.returncode == rc and "dev container" in r.stderr, r.stderr + r.stdout
+    assert "swept: feat/w" not in r.stdout and "would sweep: feat/w" not in r.stdout
+    here.rename(root)
+    assert git("status", "--porcelain", cwd=wt) == "?? unsaved.txt" and git("rev-parse", "feat/w", cwd=root) == head
+    assert git("ls-remote", "origin", "feat/w", cwd=root)
+    (wt / "unsaved.txt").unlink()
+    assert run("teardown", "w", cwd=root).returncode == 0 and not wt.exists()
+
+
+@pytest.mark.parametrize("args, rc", [(["teardown"], 2), (["teardown", "w", "--discard"], 2), (["gc"], 0), (["watch", "7"], 0),
+                                      (["start", "w"], 2)])
+def test_a_container_with_one_worktree_removes_neither_it_nor_the_others(repo, tmp_path, args, rc):
+    # It has the clone's .git at the host's path, so git works in the one worktree, which is somewhere else there.
+    root, wt = merged_branch(repo)
+    assert run("start", "v", cwd=root).returncode == 0
+    (wt / "unsaved.txt").write_text("x\n")
+    head = git("rev-parse", "HEAD", cwd=wt)
+    mounted = wt.rename(tmp_path / "mounted")
+    hidden = wt.with_name("feat-v").rename(tmp_path / "hidden")
+    (mounted / "sub").mkdir()
+    r = run(*args, cwd=mounted / "sub", replay={"merged_branches": ["feat/w", "feat/v"],
+                                                "pr_view": [{**pr(state="MERGED", head=head), "headRefName": "feat/w"}]})
+    assert r.returncode == rc and f"feat/w is checked out in {mounted}, but" in r.stderr, r.stderr + r.stdout
+    assert ("cannot tell whether the worktree of feat/v" in r.stderr) == (args == ["gc"])
+    mounted.rename(wt), hidden.rename(wt.with_name("feat-v"))
+    assert git("status", "--porcelain", cwd=wt) == "?? unsaved.txt" and git("status", "--porcelain", cwd=wt.with_name("feat-v")) == ""
+
+
+def test_a_container_with_one_worktree_is_sent_to_the_other_side_and_not_to_a_repair(repo, tmp_path):
+    # A repair there puts the container's path into the record, and on the host the worktree in use then looks deleted.
+    root, wt = merged_branch(repo)
+    r = run("teardown", cwd=wt.rename(tmp_path / "mounted"))
+    assert r.returncode == 2 and "Run this command there, where git's record is right" in r.stderr and "worktree repair" not in r.stderr, r.stderr
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may read everything")
+def test_teardown_leaves_a_worktree_alone_that_it_may_not_read(repo):
+    root, wt = merged_branch(repo)
+    here = from_the_other_side(root)
+    folder = here / wt.relative_to(root)
+    folder.chmod(0)
+    r = run("teardown", "w", cwd=here)
+    folder.chmod(0o755)
+    assert r.returncode == 2 and "cannot tell" in r.stderr and "Permission denied" in r.stderr, r.stderr
+    assert git("branch", "--list", "feat/w", cwd=here) and str(wt) in git("worktree", "list", cwd=here)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may read everything")
+@pytest.mark.parametrize("args, rc, says", [(["start", "w"], 2, "dev container"), (["teardown", "w"], 2, "dev container"),
+                                            (["gc", "--dry-run"], 0, "dev container"), (["-C", "{wt}", "teardown"], 2, "Permission denied")])
+def test_a_path_of_the_other_side_that_may_not_be_read_here(repo, args, rc, says):
+    root, wt = merged_branch(repo)
+    here = from_the_other_side(root)
+    root.mkdir(mode=0)   # as /root is to the user of a container
+    r = run(*(a.format(wt=wt) for a in args), cwd=here, replay={"merged_branches": ["feat/w"]})
+    root.rmdir()
+    assert r.returncode == rc and says in r.stderr and "Traceback" not in r.stderr, r.stderr
+
+
+def test_the_way_out_when_the_side_that_made_the_worktree_is_gone_for_good(repo):
+    root, wt = merged_branch(repo)
+    (wt / "unsaved.txt").write_text("x\n")
+    here = from_the_other_side(root)
+    folder = here / wt.relative_to(root)
+    said = run("teardown", "w", cwd=here).stderr
+    way_out = said.split("is gone for good, or this clone was moved: look at what the folder holds, then git ")[1].split(", and run this again")[0]
+    git(*way_out.split(), cwd=here)
+    r = run("teardown", "w", cwd=here)
+    assert r.returncode == 2 and "dirty" in r.stderr and "unsaved.txt" in r.stderr, r.stderr
+    (folder / "unsaved.txt").unlink()
+    assert run("teardown", "w", cwd=here).returncode == 0 and not folder.exists()
+
+
+def test_teardown_goes_on_when_the_folder_belongs_to_another_worktree_now(repo):
+    # Deleted by hand on the other side, and its path used again on this one.
+    root, wt = merged_branch(repo)
+    shutil.rmtree(wt)
+    here = from_the_other_side(root)
+    again = here / wt.relative_to(root)
+    git("worktree", "add", "-q", "-b", "mine", str(again), cwd=here)
+    r = run("teardown", "w", cwd=here)
+    assert r.returncode == 0, r.stderr
+    assert git("branch", "--list", "feat/w", cwd=here) == "" and git("rev-parse", "--abbrev-ref", "HEAD", cwd=again) == "mine"
+
+
+def test_teardown_refuses_a_path_of_the_other_side(repo):
+    root, wt = merged_branch(repo)
+    here = from_the_other_side(root)
+    r = run("-C", str(wt), "teardown", cwd=here)
+    assert r.returncode == 2 and f"-C {wt}: No such file" in r.stderr and "Traceback" not in r.stderr
+    assert git("branch", "--list", "feat/w", cwd=here)
+
 
 def merged_branch_with_base(repo, base, name="d"):
     """Like merged_branch(), but the worktree's recorded base is `base` (not main) and the
@@ -608,8 +711,8 @@ def test_merge_if_only_does_not_match_a_lookalike_directory(repo):
 
 
 def test_merge_if_only_accepts_several_prefixes_and_exact_files(repo):
-    wt, head = pushed_pr_branch(repo, "pin", ["agents/modules.tsv", "dsh/profiles/web/plugins.json"])
-    r = run("watch", "--merge-if-only", "agents/modules.tsv", "--merge-if-only", "dsh/profiles/",
+    wt, head = pushed_pr_branch(repo, "pin", ["agents/modules.tsv", "pi/generated/settings.json"])
+    r = run("watch", "--merge-if-only", "agents/modules.tsv", "--merge-if-only", "pi/generated/",
             cwd=wt, replay={"pr_view": [pr(checks=[check("SUCCESS")], head=head)]})
     assert r.returncode == 0, r.stderr
     assert last(r).startswith("pr-flow: watch merged")

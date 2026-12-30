@@ -1850,6 +1850,34 @@ def test_session_start_context_in_both_record_kinds_is_one_row(tmp_path):
     ]
 
 
+def test_a_background_session_start_hooks_context_is_one_injected_system_row(tmp_path):
+    # A hook that runs in the background answers later, in a record type of its own.
+    parsed = _parse_lines(
+        tmp_path,
+        [
+            _claude_user("u1", "count the widgets"),
+            _hook_attachment(
+                "h1",
+                "u1",
+                {
+                    "type": "async_hook_response",
+                    "processId": "async_hook_1",
+                    "hookEvent": "SessionStart",
+                    "hookName": "SessionStart:startup",
+                    "stdout": _digest_stdout("widget digest alpha"),
+                    "stderr": "stderr-must-not-be-indexed",
+                    "exitCode": 0,
+                },
+            ),
+        ],
+    )
+    assert [(m.role, m.text, m.injected) for m in parsed.messages] == [
+        ("user", "count the widgets", False),
+        ("system", "widget digest alpha", True),
+    ]
+    assert tr.COVERAGE["claude"]["rec:attachment/async_hook_response"].startswith("parsed")
+
+
 def test_other_hook_attachments_are_never_indexed(tmp_path):
     parsed = _parse_lines(
         tmp_path,
@@ -2575,6 +2603,9 @@ def test_claude_side_records_become_events_once_each(tmp_path):
         {"type": "system", "subtype": "api_error", "uuid": "e", "timestamp": "2026-01-01T00:00:07.000Z",
          "error": {"message": "Connection error.", "formatted": "Unable to connect to API (ECONNRESET)",
                    "connection": {"code": "ECONNRESET"}}},
+        {"type": "system", "subtype": "model_refusal_no_fallback", "uuid": "x",
+         "timestamp": "2026-01-01T00:00:08.000Z", "content": "", "originalModel": "claude-opus-5-5",
+         "apiRefusalCategory": "cyber", "apiRefusalExplanation": "a safeguard flagged this message"},
     ])
     assert [(e.ts, e.kind, e.name, e.value, e.duration_ms) for e in parsed.events] == [
         (None, "permission_mode", None, "default", None),  # before any timestamped record
@@ -2585,6 +2616,7 @@ def test_claude_side_records_become_events_once_each(tmp_path):
         ("2026-01-01T00:00:05.000Z", "stop_hook", "command hook 2", None, 4100),
         ("2026-01-01T00:00:06.000Z", "model_fallback", "claude-fable-5-1", "claude-sonnet-5", None),
         ("2026-01-01T00:00:07.000Z", "api_error", "ECONNRESET", "Unable to connect to API (ECONNRESET)", None),
+        ("2026-01-01T00:00:08.000Z", "model_refusal", "claude-opus-5-5", "cyber", None),
     ]
     assert set(e.kind for e in parsed.events) <= set(tr.EVENT_KINDS)
 

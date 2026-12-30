@@ -2,7 +2,6 @@
 name: pr-flow
 description: Use whenever a task will change files in a git repository, or needs a worktree — creating one, setting it up, working in one or removing it. Work happens on a new branch in a worktree, is pushed as a PR, and the PR is watched until green; also for "make a worktree", "watch this PR", "is CI green", "merge when green", "clean up merged worktrees".
 user-invocable: true
-harness: [claude, pi, dsh]
 tags: [git, workflow]
 ---
 
@@ -10,7 +9,7 @@ tags: [git, workflow]
 
 The main checkout of every repo stays on its default branch. Work that changes
 files happens on a branch in a worktree, goes up as a PR, and the PR is watched
-until green. `pr-flow` is on `PATH` in Claude Code, pi, and dsh. Every
+until green. `pr-flow` is on `PATH` in Claude Code and pi. Every
 non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
 [<url-or-path>]` (including non-zero verdicts 10–19); a refusal exits 2 with
 `pr-flow: <reason>` on stderr. Act on the verdict.
@@ -33,13 +32,6 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
    `$VAR`). Run each `pr-flow` command bare (`pr-flow -C <path> watch --merge`):
    no `cd <path> &&`, no pipes (`| tail`), no `export` or inline `VAR=value`, so
    permission allow rules match and the verdict exit code is preserved.
-   **One step per tool call.** A gate (`pytest`, `just`/`make` test/check/lint,
-   `git commit`) and the step that depends on it (`git add`, `git commit`,
-   `git push`, `pr-flow open`) are separate calls: run the gate alone, read its
-   result, then make the next call. Never join them with `;`, a newline, or
-   `||` — the next step runs even when the gate failed, and the policy guard
-   blocks the whole call. Prefixing with `cd <path>;` does not make a chain
-   safe either; use `git -C <path>` / `pr-flow -C <path>` instead.
    Uncommitted edits to tracked files on main make `start` refuse by default — rerun with
    `--carry` to move all uncommitted work into the worktree, `--carry <path>...` for
    specific paths, or `--leave-dirty` to leave it untouched on main. Untracked files alone
@@ -51,6 +43,10 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
    worktree creation or setup fails after stashing, `start` restores the carried
    work to main before failing.
 3. **Work and commit** in the worktree. Stage only files you changed.
+   **One step per tool call:** each check (tests, lint, build), the commit with its
+   `git add`, and the push or `pr-flow open` get a call of their own. Read the
+   result of one before you make the next. Joined with `;` or a newline, the next
+   step runs even when the check failed, and broken work gets committed or pushed.
 4. **Open** — `pr-flow open [--title <title>] --body-file <path|-> [--draft]
    [--simplify-skipped "<reason>"]`.
    With `git config pr-flow.strictOpen` on, `open` refuses until a new PR's body

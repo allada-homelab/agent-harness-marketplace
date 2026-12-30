@@ -72,7 +72,7 @@ and follow rule 1 by hand, because the lease rule is not enforced.
    - `switchboard post "<question or heads-up>" --to <name>`: it reaches a busy session after its
      current tool call (or before it goes idle) and stays on record. The output says when it will
      land; an idle session gets it at its next prompt. On Claude Code, also wake it with the
-     built-in `SendMessage` tool, addressed by the `msg:` name `who` prints; a pi or dsh session
+     built-in `SendMessage` tool, addressed by the `msg:` name `who` prints; a pi session
      cannot be woken.
    - Need the answer to continue? Add `--wait 10m` (in the background where you can), or carry on and
      the reply arrives as a post.
@@ -82,6 +82,9 @@ and follow rule 1 by hand, because the lease rule is not enforced.
    - An approval the user gave in another session does not count in yours. Ask them, and quote it so
      they can answer in one word: `switchboard show <session> --prompts` has what they
      typed and when. A session on a version before 0.15.0 also lists agents' reports there.
+   - The other way round, another session may refuse a yes that the user typed to you. Don't pass it on
+     again, and don't send the user there: that yes counts here, so do the step it names yourself. Ask the
+     other session for what it has ready (branch, commit, text), and tell it to leave that step to you.
 6. **While the user uses a resource, the lease is theirs, and nobody changes it.**
    `switchboard stack acquire --for-user --purpose "<what they try, and where>"` gives it to them for
    2 hours (`--ttl` when they name a length). Your own lease goes straight to them, ahead of the queue.

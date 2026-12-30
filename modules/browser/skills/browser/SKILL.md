@@ -2,7 +2,6 @@
 name: browser
 description: Drive a browser from any harness. Use when a task needs to open, read, click, fill or screenshot web pages, including sites that require a login; supports auto (headless, unattended) and hybrid (headed, a human logs in, then the agent continues on the same session).
 user-invocable: true
-harness: [claude, pi, dsh]
 tags: [browser, web]
 ---
 

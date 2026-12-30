@@ -22,7 +22,7 @@ To go through many sessions, use the `transcript-mine` skill.
 
 ## Which model runs what
 
-**Not Claude? Use `large-default` for every agent you dispatch.** On pi, dsh or any harness
+**Not Claude? Use `large-default` for every agent you dispatch.** On pi or any harness
 running local models, the Claude names below do not exist.
 
 On Claude Code, the analysis of a session runs on Opus. Its children run on Opus or Sonnet,

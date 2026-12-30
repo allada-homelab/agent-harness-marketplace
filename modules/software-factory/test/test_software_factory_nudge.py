@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from test_software_factory_last_prompt import APP
 
 MODULE = Path(__file__).resolve().parent.parent
 GROUPS = """version = 1
@@ -20,14 +21,14 @@ groups = ["personal"]
 
 
 @pytest.fixture(autouse=True)
-def attended(monkeypatch):
+def attended(world, monkeypatch):
     """What Claude Code gives a hook of a session that somebody sits in front of."""
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ATTENDED", "1")
-    monkeypatch.delenv("CLAUDE_JOB_DIR", raising=False)
 
 
 def event(world, **over):
-    return {"hook_event_name": "SessionStart", "session_id": "here", "source": "startup", "cwd": str(world.tmp), **over}
+    return {"hook_event_name": "SessionStart", "session_id": "here", "source": "startup", "cwd": str(world.tmp),
+            "transcript_path": str(world.tmp / "transcript.jsonl"), **over}
 
 
 @pytest.fixture
@@ -122,14 +123,68 @@ def test_two_sessions_that_start_together_say_it_once(day, load, monkeypatch):
     ({}, {"CLAUDE_CODE_SESSION_ATTENDED": "0"}),                  # headless: `claude -p`
     ({}, {"CLAUDE_CODE_SESSION_ATTENDED": ""}),                   # another program than Claude Code
     ({}, {"CLAUDE_JOB_DIR": "jobs/1"}),                           # background: `claude --bg`
+    ({}, APP),                                                    # maybe a script's: what started it can't be seen
     ({"session_id": "another"}, {}),                              # another program, started from a Claude Code session
 ])
-def test_nobody_would_read_it(day, monkeypatch, over, env):
+def test_nobody_would_read_it(day, world, monkeypatch, over, env):
+    (world.tmp / "transcript.jsonl").touch()
     with monkeypatch.context() as other:
         for name, value in env.items():
             other.setenv(name, value)
         assert day.start(**over) == "" and day.reads == 0
     assert day.start()   # and the day's line is still to come
+
+
+@pytest.fixture
+def app(world, day, started, load, monkeypatch):
+    """A session in the Claude app. `app.prompt_after`: the seconds until the user's first prompt, None: there is none."""
+    it = SimpleNamespace(prompt_after=0, waited=0, env={**APP, "CLAUDE_PID": started({"HOME": "/"})})
+
+    def sleep(seconds):
+        it.waited += seconds
+        begin()
+
+    def begin():
+        if it.prompt_after is not None and it.waited >= it.prompt_after:
+            (world.tmp / "transcript.jsonl").touch()
+
+    def start():
+        begin()
+        with monkeypatch.context() as here:
+            for name, value in it.env.items():
+                here.setenv(name, value)
+            return day.start()
+    monkeypatch.setattr(load("nudge").time, "sleep", sleep)
+    it.start = start
+    return it
+
+
+@pytest.mark.parametrize("after", [0, 6])
+def test_a_session_in_the_app_gets_the_line_with_its_first_prompt(day, app, after):
+    app.prompt_after = after
+    assert "\n3 PRs wait" in app.start()
+    assert app.waited == after
+    assert not day.start()   # it was the line of the day
+
+
+def test_the_empty_session_that_the_app_s_server_opens_does_not_use_up_the_day(day, app):
+    """`claude remote-control` opens one each time it starts, such as when the computer does."""
+    app.prompt_after = None
+    assert app.start() == "" and day.reads == 0
+    assert app.waited <= 60
+    assert day.start()   # the line is still to come, in the session that the user works in
+
+
+def test_no_wait_once_the_line_was_said(day, app):
+    assert day.start()
+    app.prompt_after = None
+    assert app.start() == "" and app.waited == 0
+
+
+def test_a_script_that_an_app_session_runs_does_not_get_it(day, app, started):
+    app.env["CLAUDE_PID"] = started({**APP, "CLAUDE_CODE_CHILD_SESSION": "1"})
+    assert app.start() == "" and day.reads == 0
+    assert day.start()
 
 
 @pytest.mark.parametrize("origin", [
@@ -199,6 +254,12 @@ def test_the_hook_counts_what_the_list_counts(world, github):
     assert (code, err) == (0, "")
     assert "\n2 PRs wait only for your yes" in json.loads(out)["hookSpecificOutput"]["additionalContext"]
     assert "2 wait only for your yes" in world.run("list").stdout
+
+
+def test_the_hook_in_a_session_in_the_app(world, github, app):
+    code, out, err = hook(world, **app.env, input=json.dumps(event(world, transcript_path=__file__)))
+    assert (code, err) == (0, "")
+    assert "\n2 PRs wait only for your yes" in json.loads(out)["hookSpecificOutput"]["additionalContext"]
 
 
 def test_the_hook_is_silent_when_github_fails(world):

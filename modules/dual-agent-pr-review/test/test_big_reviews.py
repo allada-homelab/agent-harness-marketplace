@@ -157,7 +157,7 @@ record.write_text("\n".join(json.dumps({"payload": payload}) for payload in (
 
 @pytest.mark.parametrize("record", [True, False])
 def test_codex_opened_what_it_was_given_not_what_a_command_printed(big, record):
-    big.settings("[reviewer.codex]\nmin_lines = 0")
+    big.settings('order = ["opus", "codex", "sonnet"]\n[reviewer.codex]\nmin_lines = 0')
     big.env["CODEX_BIN"] = str(big.root / "bin/codex")
     big.env.update({} if record else {"NO_RECORD": "1"})
     (big.root / "bin/codex").write_text(CODEX)
@@ -169,6 +169,45 @@ def test_codex_opened_what_it_was_given_not_what_a_command_printed(big, record):
             else "Nobody opened 3 of its 5 files, as far as the records of 5 of the 6 reviewers show: `a/2.py`, `app.txt`, `b/2.py`.") in out
 
 
+# agy and pi, by the name they are called with. Each keeps the record of its calls in its own events. Area 1 is given the diff of
+# a/1.py and a/2.py: agy asks for all of it and gets 800 lines, and its events never say what a read gave back.
+STREAMS = r'''#!/usr/bin/env python3
+import json, os, re, sys
+def say(**event): print(json.dumps(event, ensure_ascii=False))
+def end(role, text): say(type="message_end", message={"role": role, "content": [{"type": "text", "text": text}], "stopReason": "stop"})
+def pi(path, given):
+    say(type="tool_execution_start", toolCallId=path, toolName="read", args={"path": path})
+    say(type="tool_execution_end", toolCallId=path, toolName="read", result={"content": [{"type": "text", "text": given}]}, isError=False)
+def agy(path, size, **lines):
+    step = {"step_index": len(path), "step_type": "tool", "tool_name": "read_file", "tool_info": {"name": "read_file", "parameters": {"Path": path, **lines}}}
+    say(event="step_update", step_update={**step, "state": "ACTIVE"})
+    step["tool_info"]["output"] = size
+    say(event="step_update", step_update={**step, "state": "DONE"})
+tool, prompt, answer = os.path.basename(sys.argv[0]), " ".join(sys.argv), {"summary": "s", "findings": []}
+if "Reply with the single word OK" in prompt: answer = "OK"
+area = re.search(r"You read area (\d).*?`(\S+/diff\.patch)`", prompt, re.S)
+if tool == "pi":
+    end("user", prompt)  # it names every file, and that opens none
+    pi("a/1.py", "x")
+    if area: pi(area[2], "\u2028+++ b/a/2.py\n+x") if area[1] == "1" else pi("b/1.py", "x")
+    end("assistant", answer if answer == "OK" else json.dumps(answer))
+else:
+    agy(f"{os.getcwd()}/README.md", "3 lines, 9 bytes")
+    if area: agy(area[2], "1500 lines, 9 bytes", **({} if area[1] == "1" else {"StartLine": 2, "EndLine": 700}))
+    say(event="result", result={"status": "SUCCESS", "response": str(answer), "structured_output": answer})
+'''
+
+
+@pytest.mark.parametrize("tool", ["pi", "agy"])
+def test_agy_and_pi_opened_what_their_events_say(big, tool):
+    big.settings(f'order = ["one", "sonnet"]\n[reviewer.one]\ntool = "{tool}"\nmodel = "server/m"')
+    big.env[f"{tool.upper()}_BIN"] = str(big.root / "bin" / tool)
+    (big.root / "bin" / tool).write_text(STREAMS)
+    (big.root / "bin" / tool).chmod(0o755)
+    big.write("answers/opened.json", {"sonnet": []})
+    assert REACH + " Nobody opened 2 of its 5 files: `app.txt`, `b/2.py`." in big.call("start", URL)
+
+
 @pytest.mark.parametrize("lines, asked", [(300, 1), (1500, 1), (1501, 3), (4000, 4), (90000, 5)])
 def test_how_often_each_reviewer_is_started(lines, asked):
     assert areas.parts_for(lines) == asked
@@ -176,7 +215,7 @@ def test_how_often_each_reviewer_is_started(lines, asked):
 
 @pytest.mark.parametrize("lock_lines, why, rc", [(0, "not used: codex: the Codex limit has no room: 5 hours 85% used", 0), (2000, "opus and codex for each of 2 areas", 1)])
 def test_codex_needs_room_for_every_part(big, lock_lines, why, rc):
-    big.settings("")
+    big.settings('order = ["opus", "codex", "sonnet"]')
     big.env["CODEX_BIN"] = str(big.root / "bin/codex")
     (big.root / "bin/codex").write_text(r'''#!/usr/bin/env bash
 [[ "$1" == app-server ]] || exit 0
@@ -374,11 +413,11 @@ def test_a_pr_on_the_top_has_nothing_above(stacked):
 def test_a_stack_is_reviewed_from_the_bottom_up(stacked):
     top = URL.replace("/7", "/9")
     for number in (7, 8, 9):
-        out = stacked.call("start", top, "--stack", "--no-post", "--task", "only the names")
+        out = stacked.call("start", top, "--stack", "--no-post", "--defaults", "--task", "only the names")
         assert json.loads((stacked.run / "pr.json").read_text())["number"] == number
         (stacked.run / "decisions.json").write_text(json.dumps({"body": ["Fine."]}))
         out = stacked.call("finish", stacked.run)
-        assert (f"Next in the stack: `dual-review start {top} --stack --no-post --task 'only the names'`" in out) == (number != 9)
+        assert (f"Next in the stack: `dual-review start {top} --stack --no-post --defaults --task 'only the names'`" in out) == (number != 9)
         shutil.move(stacked.run, stacked.run.with_name(f"shop-pr{number}-20260101-00000{number}"))
     assert "ALREADY REVIEWED" in stacked.call("start", top, "--stack", rc=3)
     assert "--force and --since go with one PR" in stacked.call("start", top, "--stack", "--force", rc=1)

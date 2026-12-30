@@ -540,7 +540,9 @@ def export_sources(
 #     user also typed at another time. A session that ends on an API error keeps its model.
 # 19: all copies of a session are read together; the kept one takes the parent link of a dropped
 #     one. `norm_key` is shorter, and that of a tool result starts with `t`.
-PARSER_VERSION = 19
+# 20: the context of a Claude hook that ran in the background is a `system` row, and an API
+#     refusal that no other model answered is an event.
+PARSER_VERSION = 20
 
 # The number goes up with every change below. An index of an older schema is built anew in a new
 # file: only the parser can fill a new column. A copy with a lower number refuses a newer index.
@@ -714,6 +716,7 @@ EVENT_KINDS = {
     "pr_link": "claude: name = owner/repo, value = the PR URL, once per PR",
     "stop_hook": "claude: name = Claude's own hook label (`command hook N`), duration_ms",
     "model_fallback": "claude: name = the original model, value = the fallback model",
+    "model_refusal": "claude model_refusal_no_fallback: name = the model, value = the refusal category",
     "api_error": "claude api_error / dsh llm/retry: name = status or code, value = message",
     "approval": "dsh: name = the tool, value = the outcome (NULL if never decided),"
                 " duration_ms = asked to decided",
@@ -992,7 +995,7 @@ def _hook_contexts(att) -> list[tuple[tuple, str]]:
 def _context_strings(att: dict) -> list[str]:
     """The additionalContext strings of one hook attachment."""
     found: list = []
-    if att.get("type") == "hook_success":
+    if att.get("type") in ("hook_success", "async_hook_response"):
         try:
             out = json.loads(att.get("stdout") or "")
         except (json.JSONDecodeError, TypeError):
@@ -1138,6 +1141,8 @@ def _claude_event(rec: dict, rtype, sub) -> list[Event]:
                 for h in rec.get("hookInfos") or [] if isinstance(h, dict)]
     if rtype == "system" and sub == "model_fallback":
         return [Event(ts, "model_fallback", rec.get("originalModel"), rec.get("fallbackModel"))]
+    if rtype == "system" and sub == "model_refusal_no_fallback":
+        return [Event(ts, "model_refusal", rec.get("originalModel"), rec.get("apiRefusalCategory"))]
     if rtype == "system" and sub == "api_error":
         err = rec.get("error") if isinstance(rec.get("error"), dict) else {}
         code = err.get("status") or (err.get("connection") or {}).get("code")
@@ -1684,11 +1689,13 @@ COVERAGE: dict[str, dict[str, str]] = {
             "rec:attachment/queued_command", "block:text", "block:tool_use", "block:tool_result",
             "block:tool_result>str", "block:tool_result>text",
         ), _PARSED),
-        **dict.fromkeys(("rec:attachment/hook_success", "rec:attachment/hook_additional_context"),
+        **dict.fromkeys(("rec:attachment/hook_success", "rec:attachment/async_hook_response",
+                         "rec:attachment/hook_additional_context"),
                         "parsed: additionalContext of SessionStart, UserPromptSubmit and PreToolUse"),
         "rec:system/stop_hook_summary": "parsed: hookAdditionalContext, and each hook's durationMs",
         **dict.fromkeys(("rec:api-request", "rec:permission-mode", "rec:pr-link",
-                         "rec:system/model_fallback", "rec:system/api_error"),
+                         "rec:system/model_fallback", "rec:system/model_refusal_no_fallback",
+                         "rec:system/api_error"),
                         "parsed: an events row"),
         "block:tool_result>document": "skip: document attachment, no text",
         "rec:system/turn_duration": "parsed: the turn's durationMs, on its last message",

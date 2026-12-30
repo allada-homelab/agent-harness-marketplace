@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -52,10 +53,12 @@ def world(tmp_path, monkeypatch):
     gh.chmod(0o755)
     known = []
     (bin_ / "answers.json").write_text("[]")
+    for name in [*os.environ]:   # the tests may run in a Claude Code session of any kind
+        if name.startswith("CLAUDE_"):
+            monkeypatch.delenv(name)
     for name, value in {"SOFTWARE_FACTORY_GH": gh, "SOFTWARE_FACTORY_CONFIG": config, "SOFTWARE_FACTORY_STATE": state, "CLAUDE_CONFIG_DIR": claude,
                         "DUAL_REVIEW_RUNS": tmp_path / "runs", "CLAUDE_CODE_SESSION_ID": "here", "HOME": tmp_path}.items():
         monkeypatch.setenv(name, str(value))
-    monkeypatch.delenv("CLAUDE_CODE_BRIDGE_SESSION_ID", raising=False)
 
     def answers(out, *when, err="", rc=0):
         known.append({"when": list(when), "out": out if isinstance(out, str) else json.dumps(out), "err": err, "rc": rc})
@@ -76,6 +79,34 @@ def world(tmp_path, monkeypatch):
 
     return SimpleNamespace(answers=answers, forget=known.clear, asked=asked, settings=files, run=run, tmp=tmp_path,
                            config=config, state=state, claude=claude, gh=gh, now=NOW)
+
+
+@pytest.fixture
+def utc(monkeypatch):
+    """This computer's own time is UTC. Another zone that a test sets with `monkeypatch` goes with it."""
+    monkeypatch.setenv("TZ", "UTC")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+@pytest.fixture
+def started():
+    """started(env): the id of a program that runs and was started with only these variables."""
+    if not Path("/proc/self/environ").exists():
+        pytest.skip("only Linux shows what a program was started with")
+    running = []
+
+    def start(env):
+        running.append(subprocess.Popen(["sleep", "60"], env=env))
+        while not Path(f"/proc/{running[-1].pid}/environ").read_bytes():   # empty for a moment, up to 24 ms were seen
+            pass
+        return str(running[-1].pid)
+    yield start
+    for one in running:
+        one.kill()
+        one.wait()
 
 
 @pytest.fixture

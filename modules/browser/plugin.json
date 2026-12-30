@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "browser",
-  "version": "0.1.5",
-  "description": "Drive a browser from any harness: headless auto mode, headed hybrid mode where a human logs in and the agent takes over, or attach to a browser the user opened via its debug port \u2014 through agent-browser on a persistent per-identity profile.",
+  "version": "0.1.7",
+  "description": "Drive a browser from any harness: headless auto mode, headed hybrid mode where a human logs in and the agent takes over, or attach to a browser the user opened via its debug port — through agent-browser on a persistent per-identity profile.",
   "author": {
     "name": "David Allada",
     "email": "davidanilallada@gmail.com"
@@ -13,7 +13,14 @@
   "keywords": [
     "agent-skills",
     "claude-code",
-    "pi",
-    "dsh"
-  ]
+    "pi"
+  ],
+  "extensions": {
+    "io.github.allada-homelab": {
+      "harnesses": [
+        "claude",
+        "pi"
+      ]
+    }
+  }
 }

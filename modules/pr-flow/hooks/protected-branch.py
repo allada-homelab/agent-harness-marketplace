@@ -14,8 +14,8 @@ repo's agent files. Neither ever blocks.
 
 A repo whose convention is to change the protected branch directly opts out with
 `git config pr-flow.allowMainCheckout true`. In a repo without an `origin` remote
-that guard and both hints are off: pr-flow works only with `origin`. Runs on Claude natively and on pi/dsh through
-their hook runners (same stdin shape).
+that guard and both hints are off: pr-flow works only with `origin`. Runs on Claude natively and on pi through
+its hook runner (same stdin shape).
 """
 import json
 import os
@@ -379,7 +379,7 @@ def start_hint(ev):
     to another repo has not seen the ones there."""
     home = os.environ.get("CLAUDE_PROJECT_DIR")
     said = ev.get("tool_response") or ""
-    if isinstance(said, dict):  # Claude's own shape; the pi and dsh runners send the text
+    if isinstance(said, dict):  # Claude's own shape; pi's runner sends the text
         said = said.get("stdout") or ""
     m = STARTED.search(said)
     if not home or not m or "pr-flow" not in (ev.get("tool_input") or {}).get("command", ""):

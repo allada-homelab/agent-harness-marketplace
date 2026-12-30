@@ -4,7 +4,7 @@ Branch + worktree → PR → watch until green → (merge when told) → teardow
 
 One skill (`skills/pr-flow/SKILL.md`), one script (`skills/pr-flow/pr-flow.py`) exposed via
 `bin/pr-flow`, and one hook (`hooks/protected-branch.py`) registered for both `PreToolUse`
-and `PostToolUse`. Claude Code, pi, and dsh all add `bin/` to the Bash `PATH` while the
+and `PostToolUse`. Claude Code and pi both add `bin/` to the Bash `PATH` while the
 module is enabled, so agents invoke `pr-flow` directly.
 
 ## Commands
@@ -47,6 +47,16 @@ so parallel starts in one repo queue instead of failing on git's no-retry locks
   `--pr`, to the PR's head). It refuses when the worktree has commits or edits of its own, and with
   `--pr` only when it is also behind the PR's head. It also refuses a `--base` other than the
   recorded one, and `--carry`.
+- **A worktree made on the other side of a dev container** (inside it, or on its host): git keeps the path that the
+  clone has there, so here it lists the worktree as prunable although the folder is in use. `start`, `sync`,
+  `teardown` and `gc` look for the folder in the clone and around the folder they run in, recognize it by its `.git`
+  file, name both paths and leave it alone: run the command on the side that made it. When that side is gone for good (a
+  removed container), or the clone was moved, the message has the `git worktree repair` to run first. Where a folder may
+  not be read, they say that they cannot tell and leave the worktree alone too. A command run in such a folder names both
+  paths as well, and `watch` and `open` on main list a command only for the worktrees they can reach, then name the others.
+- **In a container that has one worktree and the clone's `.git`, but nothing else of the clone**, this holds only when the
+  command runs inside that worktree, and the container has it at another path than the host. Otherwise `gc` and `teardown`
+  there still take worktrees in use for deleted, and drop git's record and the branch (the files stay): run both on the host.
 - Refuses when tracked files on main have uncommitted edits — pass `--carry` to move all uncommitted
   changes into the new worktree, `--carry <path>...` for specific paths, or `--leave-dirty`
   to branch anyway and leave them untouched on main. If creating or seeding the worktree
@@ -239,7 +249,7 @@ not on a checkout, so a conflict leaves no half-done merge or rebase behind.
   author, date and subject.)
 - **It checks first and changes nothing when** origin cannot be read, a branch and its copy on origin each have
   commits the other lacks, or a worktree could not follow (uncommitted changes to tracked files, an untracked
-  file in the way, a rebase in progress, a folder that is gone). A commit made while it pushes stays on
+  file in the way, a rebase in progress, a folder that is gone or belongs to the other side of a dev container). A commit made while it pushes stays on
   its branch: `sync` exits 2 and gives the command that puts it on the new commits. As with any git merge, a
   gitignored file that the base now tracks is replaced.
 - **Backups**: the replaced commits stay under `refs/pr-flow-backup/<time>/<local|origin>/<branch>` in the local
@@ -280,6 +290,10 @@ reports `teardown ok`. `teardown` run from a shell inside the worktree it would 
   not kept. It refuses when it cannot make that backup: origin cannot be read, the branch is checked out in the main checkout, a rebase is in progress, or a
   repository inside the worktree (a submodule, a clone) has work that is on no remote. It deletes origin's branch, which closes an open PR, only when a PR of the user's has it. `gc` never
   discards.
+- A worktree of the other side of a dev container stays, with its branch, also with `--discard` and after
+  `watch --merge`: its uncommitted work cannot be seen from here. Start, above, says where this does not hold. Nothing
+  looks for a worktree outside the clone either, even where its folder is here at another path: it is taken for deleted,
+  unless the command runs in it.
 - `gc --dry-run` reports which worktrees would be swept without removing anything or invoking
   `devc`.
 - When `devc` is on `PATH`, teardown runs `devc down <worktree>` (best-effort, with a

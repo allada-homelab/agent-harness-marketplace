@@ -49,7 +49,11 @@ pre-existing problem in an untouched line is out of scope, however tempting.
 
 Make at most 25 tool calls. If you reach the limit before covering every
 changed file, stop and return what you found, naming the files you did not
-reach.
+reach. When the diff command is `git diff`, run `<diff-cmd> --stat` first to
+see file sizes and filter out generated or oversized fixture files before
+reading per-file hunks, so a huge diff does not exhaust the budget. For any
+untracked new files named in the changed-files list (which have no `git diff`
+hunks), inspect them directly with `Read`.
 
 Skip generated files entirely: lockfiles (`package-lock.json`,
 `pnpm-lock.yaml`, `yarn.lock`, `Cargo.lock`, `go.sum`, `poetry.lock`,
@@ -117,9 +121,14 @@ blocks — describe the better shape in one or two sentences instead.
 3. *Awaits or requests in sequence with no data dependency.* Run them
    together. **Skip if** order matters: one device, a rate limit, ordered
    output.
-4. *A write on a read path, a fetch nobody reads, one round trip per item in
-   a loop.* **Skip if** the cost is not obvious from the code — no unmeasured
-   performance findings.
+4. *A write on a read path, a fetch nobody reads, blocking work added to
+   startup or a hot path, one round trip per item in a loop.* **Skip if** the
+   cost is not obvious from the code — no unmeasured performance findings.
+5. *Long-lived objects built from closures or captured environments* — they keep
+   the entire enclosing scope alive for the object's lifetime (a memory leak
+   when that scope holds large values); prefer a class or struct that copies
+   only the fields it needs. **Skip if** the object is short-lived or the
+   enclosing scope holds only small, bounded values.
 
 **altitude**
 1. *One rule, many copies* — the same condition, default or precedence order
@@ -135,7 +144,13 @@ blocks — describe the better shape in one or two sentences instead.
    defaults a value whose right answer depends on the caller (worst: a `None`
    that skips an authorization check). `proposal-only`: make it keyword-only
    and required.
-4. *Wrong structure* — one concept handled at two layers with different
+4. *Patching a symptom instead of the root cause* — a fragile bandaid or a
+   special case layered on shared infrastructure where a simpler, more general
+   change to the underlying mechanism solves it cleanly; name that change.
+   `proposal-only` when the deeper fix changes shared behavior or reaches
+   outside the reviewed diff. **Skip if** the special case is an explicit
+   requirement of the guideline files or contract.
+5. *Wrong structure* — one concept handled at two layers with different
    rules, one value with two meanings, code built before anything uses it.
    `proposal-only`.
 

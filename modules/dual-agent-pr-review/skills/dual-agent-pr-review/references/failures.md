@@ -6,7 +6,7 @@
    side that is missing. An account that is out of quota needs nothing: the next on the list takes that place in the same round, and without one the other
    reviewer finishes alone; the output says so. When both are out, wait for the limit that comes back first, then `next`.
    A run keeps its models, so when a model is refused, `next` fails again: start anew with `--reviewers`, and mend the user's list on their word.
-2. Never work around a denied launch: no hand-built `codex exec` or `agy -p`, no patched script, no `danger-full-access` you chose. If a permission
+2. Never work around a denied launch: no hand-built `codex exec`, `agy -p` or `pi -p`, no patched script, no `danger-full-access` you chose. If a permission
    check denies the command, tell the user what to allow. Never rename or write a run file for a reviewer.
 3. Only when the user chooses to go on without one of them: `dual-review next <run> --without <name>`. Say so in the report. What
    it said before still counts, and what it never answered stays open: you do not answer in its place. A review the user pastes from elsewhere goes to

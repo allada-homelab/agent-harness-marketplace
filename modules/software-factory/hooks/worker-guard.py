@@ -151,6 +151,13 @@ def calls(line):
             yield name, args
 
 
+def helps(args):
+    """Whether this is `--help` right behind the plain names of a command, with a redirection next, such as `2>&1`. After
+    anything else than names it may ask for no help: in `--body --help` it is a text, and in `> --help 2>&1` a file."""
+    first = next((n for n, w in enumerate(args) if not re.fullmatch(r"\w[\w./:-]*", w)), len(args))
+    return args[first:first + 1] == ["--help"] and bool(re.match(r"\d*>", "".join(args[first + 1:first + 2])))
+
+
 def refused(line, start):
     """Why this shell command may not run in a worker's session, or "". `start`: the folder it runs in."""
     if re.search(r"/write-key\b", line):   # the token with which the main session writes to a tracker
@@ -162,7 +169,7 @@ def refused(line, start):
             outside.append(folder)
         elif name == ")":
             folder = outside.pop()
-        elif args[-1:] in (["--help"], ["-h"]):
+        elif args[-1:] in (["--help"], ["-h"]) or helps(args):
             continue
         elif name == "cd":
             folder = os.path.join(folder, os.path.expanduser((args or ["~"])[0]))

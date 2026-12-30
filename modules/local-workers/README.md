@@ -1,38 +1,22 @@
 # local-workers
 
-Explicitly requested delegation to self-hosted models: a `pi-run` command, one MCP tool and one
-skill. Claude Code only (the skill is scoped `harness: [claude]`).
+Explicitly requested delegation to a self-hosted LLM: a `pi-run` command and one skill. Claude Code
+only.
 
-| Worker | Backend | What it does |
-|---|---|---|
-| `pi-run` (`bin/`, on the Bash `PATH`) | the pi agent | One task, brief on stdin or as arguments; prints pi's final answer. Every run is a resumable session; options in `pi-run --help` |
-| `decide` | d3-ultra-INT4 on vllm-srun (`decision-default`) | A batch of ≤ 128 `choice` / `noul` / `score` questions; flags floored, low-confidence and truncated answers |
+| Part | What it does |
+|---|---|
+| `pi-run` (`bin/`, on the Bash `PATH`) | Hands one task to the pi agent, brief on stdin or as arguments; prints pi's final answer. Every run is a resumable session; options in `pi-run --help` |
+| `delegate` (skill) | Loads when a request names pi or opts in to the local LLM ("run this on local", "use local subagents"). Triage (scale-out vs reason-out, size floor), hand-off vs orchestrate, brief templates, the artifact gate and failure recovery |
 
-| Skill | Loads when | What it does |
-|---|---|---|
-| `delegate` | A request names pi or the decision model, or opts in to the local LLM ("run this on local", "use local subagents") | Triage (scale-out vs reason-out, size floor), hand-off vs orchestrate, brief templates, the artifact gate, failure recovery, and the `decide` batching rules |
-
-Nothing here ever falls back to an Anthropic model: failures come back as typed results. This
+Nothing here ever falls back to an Anthropic model: a failed run exits non-zero. The
 skill absorbs the retired `local-llm` plugin's doctrine; its `claude -p` transport and tiered agents
 are gone, since pi-run reaches the same models with one tier (`large-default`).
 
 ## Requirements
 
-- `uv` on PATH (`server/serve.sh` syncs the server's inline dependencies, then execs its Python, so no
-  uv process holds the uv cache lock while the server runs; no install step).
 - `pi` 1.4 or later on PATH, already configured, with the `llama-swap/large-default` model
   (`pi-run`'s default; `--model` overrides it).
 - `timeout` and `flock` (util-linux) on PATH.
-- Network access to the decision shim (default `http://10.69.1.169:8690/upstream/decision-default`).
-
-## Configuration
-
-Set in `/config` (plugin options) or at enable time:
-
-| Option | Default |
-|---|---|
-| `decision_url` | `http://10.69.1.169:8690/upstream/decision-default` |
-| `decide_concurrency` | 8 |
 
 ## Behaviour worth knowing
 
@@ -46,21 +30,17 @@ Set in `/config` (plugin options) or at enable time:
   `--fork` with exit 2.
 - switchboard's hooks are switched off inside a run (`PI_HOOK_EXCLUDE_MODULES`): they registered each
   delegated run as a peer session and injected the roster, which derailed a forked follow-up.
-- `decide` marks any yes/no with P between 0.199 and 0.801 `floored` (a coin flip, not a decision).
-  The server rejects a record plus question over 22,528 tokens; that item comes back `invalid`.
-  The client still speaks the retired H2O shim (its clamped floor, its truncation flag) for rollback.
 
 ## Development
 
 ```bash
-# from the repo root: unit + stdio protocol tests (a fake pi on PATH, a fake shim) run in bin/check.sh
-uv run --with pytest --with 'mcp>=2.1,<3' --python 3.13 pytest -q modules/local-workers/test
-LW_LIVE_TESTS=1 uv run --with pytest --with 'mcp>=2.1,<3' --python 3.13 pytest -q modules/local-workers/test/test_live.py
+# from the repo root: unit tests (a fake pi on PATH) run in bin/check.sh
+uv run --with pytest pytest -q modules/local-workers/test
+LW_LIVE_TESTS=1 uv run --with pytest pytest -q modules/local-workers/test/test_live.py
 claude plugin validate modules/local-workers
 
-# Behaviour evals against the real decision model. pi itself cannot run inside an eval (a Bash grant
-# puts every command in a sandbox that cannot read the home directory, where pi and its config live),
-# so the pi cases only grade whether a `pi-run` Bash call was made.
-cd modules/local-workers && claude plugin eval . --trust-plugin --mocks off \
-  --allow-tools "mcp__plugin_local-workers_local__*" Bash --scaffold --ablation none
+# Behaviour evals. pi itself cannot run inside an eval (a Bash grant puts every command in a sandbox
+# that cannot read the home directory, where pi and its config live), so no case grades pi's own
+# answer, only whether `pi-run` was called.
+cd modules/local-workers && claude plugin eval . --trust-plugin --allow-tools Bash --scaffold --ablation none
 ```

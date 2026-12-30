@@ -465,8 +465,8 @@ Run by `bin/check.sh` alongside `tools/rules.py render --check` and
 - `name:` must be kebab-case and match the skill directory.
 - `description:` must be present and `<= 1024` chars.
 - Portable frontmatter contract: no Claude-only keys (`allowed-tools`,
-  `model`, `hooks`, `context`, etc.) unless scoped with
-  `harness: [claude]` or unlocked by portable `context: fork`.
+  `model`, `hooks`, `context`, etc.) unless the skill is for Claude alone
+  or they are unlocked by portable `context: fork`.
 - No absolute OS paths or home-directory `~` paths, no `${CLAUDE_*}`
   expansion tokens, and no bang-backtick dynamic commands in the
   `SKILL.md` body.

@@ -6,7 +6,7 @@ user-invocable: false
 
 # okf-wiki: the contract
 
-Not running as Claude (pi, dsh or another open-weights model)? Also read `./open-models.md` now and
+Not running as Claude (pi or another open-weights model)? Also read `./open-models.md` now and
 follow it; where it is stricter than this file, it wins.
 
 `.wiki/` at the repository root is a small knowledge bundle for agents. Each concept is one
@@ -81,7 +81,7 @@ sources:
   `triggers: {commands: [lmcache, docker compose up], paths: [deploy/gpu/**]}`. Add them
   when acting without the concept costs a failed run (a runbook step, a command a gotcha
   predicts will fail), and keep them specific: `git` would fire on every session. They
-  show on Claude Code and pi; dsh drops PreToolUse context.
+  show on Claude Code and pi.
 - Cite claims with footnotes `[^s1]` that match a `sources[].id`. A source is a repo path, a
   `commit:<sha>`, a full PR or issue URL, or a short description of where it came from.
 - Link other concepts with relative links, `[<how it relates>](./<id>.md)`, and let the link
@@ -149,10 +149,9 @@ After any wiki change, print exactly one line per concept so the user can see an
 
 The agents are `okf-wiki:scribe`, `okf-wiki:explorer`, `okf-wiki:auditor` and
 `okf-wiki:lander`. On Claude Code use the Agent tool with that
-`subagent_type`, in the background for the scribe and the lander. On pi and dsh use
-`delegate_agent` with that `agent_type`; on dsh also pass `run_in_background: true` for the
-scribe and the lander. On `pi` subagents run synchronously with a timeout, so avoid dispatching
-a 1-hour blocking `lander` child there (run `pr-flow` watch directly or skip background
+`subagent_type`, in the background for the scribe and the lander. On pi use
+`delegate_agent` with that `agent_type`. Subagents run synchronously there, with a timeout, so
+avoid dispatching a 1-hour blocking `lander` child (run `pr-flow` watch directly or skip background
 `lander`). On Hermes, `delegate_task` has no agent types: one `tasks` entry per
 agent, `goal` is the brief, `context` is the body of `../../agents/<name>.md` (scribe and
 lander in the background). Scribe briefs must include the absolute path of `okf.py`. If no

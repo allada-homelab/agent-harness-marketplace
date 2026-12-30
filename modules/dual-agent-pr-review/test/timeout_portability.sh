@@ -37,9 +37,9 @@ if grep -qE '^\s+timeout "\$AGENT_TIMEOUT"' "$REPO_ROOT/$SCRIPT"; then
 else
     n=$(grep -cE 'run_with_timeout "\$AGENT_TIMEOUT"' "$REPO_ROOT/$SCRIPT")
     l=$(grep -cE '^\s+launch_side "\$dir" ' "$REPO_ROOT/$SCRIPT")
-    [[ "$n" == "1" && "$l" == "3" ]] \
-        && pass "every agent launch (claude, codex, agy) goes through launch_side → run_with_timeout" \
-        || fail "expected 1 wrapped launch in launch_side and 3 launch_side calls, found $n and $l"
+    [[ "$n" == "1" && "$l" == "5" ]] \
+        && pass "every agent launch (claude, codex, agy, and pi with its second try) goes through launch_side → run_with_timeout" \
+        || fail "expected 1 wrapped launch in launch_side and 5 launch_side calls, found $n and $l"
 fi
 
 # ── with a real `timeout` on PATH ────────────────────────────────────────────

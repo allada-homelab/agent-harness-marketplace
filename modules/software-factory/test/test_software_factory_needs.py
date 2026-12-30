@@ -34,11 +34,10 @@ def pull(number, title, who="others", draft=False, step="", action="waits for a 
 
 
 @pytest.fixture
-def needs(load, world, monkeypatch, capsys):
+def needs(load, world, utc, monkeypatch, capsys):
     """`shows(ready=[row, …])`: what the sidebar shows; `run("--all")`: the lines printed, and those for the main
     session. Four items are listed, and four pull requests are open: hello#1 and hello#2 wait for the user, hello#3 for
     others, and hello#4 is still being built."""
-    monkeypatch.setenv("TZ", "UTC")
     module, store, sidebar = load("needs"), load("store"), load("sidebar")
     monkeypatch.setattr(module.time, "time", lambda: world.now)
     clone = world.tmp / "code/hello/.git/config"

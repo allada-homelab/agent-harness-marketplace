@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Orchestrates one or two independent CLI code reviewers over one PR snapshot. reviewers.py
-# picks them from the user's list; each works with one of the tools claude, codex and agy.
+# picks them from the user's list; each works with one of the tools claude, codex, agy and pi.
 # Deterministic plumbing only — all judgment (pairing findings, deciding
 # consensus) belongs to the calling agent.
 set -euo pipefail
 
 SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-MODULE_VERSION="$(jq -r '.version // "unknown"' "$SKILL_DIR/../../package.json" 2>/dev/null || echo unknown)"
+MODULE_VERSION="$(jq -r '.version // "unknown"' "$SKILL_DIR/../../plugin.json" 2>/dev/null || echo unknown)"
 # Codex starts only while its account's 5-hour window has room for one more run (about this
 # many percent) and its week is below this.
 CODEX_RUN_PERCENT=6 CODEX_WEEK_MAX=80
@@ -112,6 +112,13 @@ resolve_agy() {
   command -v agy 2>/dev/null || die "agy CLI not found on PATH. Install the Antigravity CLI or set AGY_BIN."
 }
 
+resolve_pi() {
+  if [[ -n "${PI_BIN:-}" ]]; then echo "$PI_BIN"; return; fi
+  command -v pi 2>/dev/null || die "pi CLI not found on PATH. Install it or set PI_BIN."
+}
+# pi with the user's models and nothing else of theirs or of the PR's: no MCP servers, extensions, skills or AGENTS.md.
+PI_BARE=(-p --mode json --no-session --no-mcp --no-extensions --no-skills --no-prompt-templates --no-context-files --no-approve --offline)
+
 require_tools() {
   command -v gh  >/dev/null 2>&1 || die "gh CLI not found on PATH."
   command -v jq  >/dev/null 2>&1 || die "jq not found on PATH."
@@ -144,24 +151,35 @@ ready_codex() {
   else echo "WARNING: NOTHING CONFINES IT but this container, whose credentials and network the PR's code can reach: its sandbox cannot start here. Codex limit: ${limit:-could not be read}"; fi
 }
 
-# agy has no free way to ask: an exhausted account still reports logged in, then fails
-# every round. One tiny call settles it.
-ready_agy() {
-  local bin dir rc=0 answer cause; bin=$(resolve_agy) || exit 1
+# Some tools have no free way to ask: an exhausted agy account still reports logged in, and pi knows
+# only that there is a key, not whether the server behind it answers. One tiny call settles it.
+# <said> reads the answer out of what the tool wrote.
+probe() {
+  local tool="$1" said="$2" dir rc=0 answer cause; shift 2
   dir=$(mktemp -d "${TMPDIR:-/tmp}/dual-review-probe.XXXXXX")
-  ( cd "$dir" && run_with_timeout 120 "$bin" -p "Reply with the single word OK." --model "$1" \
-      --dangerously-skip-permissions --disable-slash-commands --output-format stream-json \
-      </dev/null >agy.stream.jsonl 2>agy.log ) || rc=$?
-  echo "$rc" > "$dir/agy.exit"
-  answer=$(jq -r 'select(.event == "result") | .result.response' "$dir/agy.stream.jsonl" 2>/dev/null || true)
+  ( cd "$dir" && run_with_timeout 120 "$@" </dev/null >"$tool.stream.jsonl" 2>"$tool.log" ) || rc=$?
+  answer=$(jq -r "$said" "$dir/$tool.stream.jsonl" 2>/dev/null || true)
   if [[ $rc -ne 0 ]] || ! grep -qi ok <<<"$answer"; then
-    cause=$(cause_agy "$dir" agy)
-    [[ -n "$cause" ]] || cause="agy could not answer a one-line probe (exit $rc): $(tail -5 "$dir/agy.log" 2>/dev/null)"
+    cause=$("cause_$tool" "$dir" "$tool")
+    [[ -n "$cause" ]] || cause="$tool could not answer a one-line probe (exit $rc$([[ $rc -ne 124 ]] || echo ", no answer in 120s")): $(tail -5 "$dir/$tool.log" 2>/dev/null)"
     rm -rf "${dir:?}"
     [[ "$cause" != "$OUT"* ]] || { echo "$cause"; exit 2; }
     die "$cause"
   fi
   rm -rf "${dir:?}"
+}
+PROBE="Reply with the single word OK."
+
+ready_pi() {
+  local bin; bin=$(resolve_pi) || exit 1
+  probe pi "$PI_LAST | .content[]?.text // empty" "$bin" "${PI_BARE[@]}" --no-tools --thinking off --model "$1" -- "$PROBE"
+  echo "it can only read (no shell), but every file that you can read"
+}
+
+ready_agy() {
+  local bin; bin=$(resolve_agy) || exit 1
+  probe agy 'select(.event == "result") | .result.response' \
+    "$bin" -p "$PROBE" --model "$1" --dangerously-skip-permissions --disable-slash-commands --output-format stream-json
   echo "WARNING: NOTHING CONFINES IT: agy runs with --dangerously-skip-permissions, so the PR's code can reach your credentials, your network and agy's own MCP servers"
 }
 
@@ -296,6 +314,16 @@ cause_agy() {
   [[ -z "$status" || "$status" == SUCCESS ]] || echo "agy ended its turn with status $status; see $who.log"
 }
 
+# pi's last word, of its second try when there was one. It ends with 0 whatever happened, and tells a failure there.
+PI_LAST='select(.type == "message_end") | .message | select(.role == "assistant")'
+cause_pi() {
+  local record="$1/$2.again.stream.jsonl" said; [[ -f "$record" ]] || record="$1/$2.stream.jsonl"
+  # The error of a proxy is a page of several lines.
+  said=$(jq -nrR "[inputs | fromjson? | $PI_LAST] | last | objects"' | select(.stopReason != "stop") | .errorMessage // "it stopped at: \(.stopReason)" | gsub("\\s+"; " ")' "$record" 2>/dev/null) || true
+  if grep -qiE '^429|quota|rate limit' <<<"$said"; then echo "$OUT: pi says ${said:0:300}"
+  elif [[ -n "$said" ]]; then echo "pi says ${said:0:300}"; fi
+}
+
 # Claude's own error, such as a limit that is reached, stands in the result envelope and not in the log.
 cause_claude() {
   local dir="$1" who="$2" said
@@ -308,12 +336,17 @@ cause_claude() {
 # result envelope whose num_turns is its tool calls plus one, and the answer itself is one call.
 reads_claude() { jq '.num_turns - (.permission_denials // [] | length) - 2 | if . < 0 then 0 else . end' "$1/$2.raw.json" 2>/dev/null || echo 0; }
 reads_codex() { codex_worktree_execs "$1/$2.log" "$RUN_DIR"; }
+reads_pi() {
+  jq -nR --arg rd "$RUN_DIR" '[inputs | fromjson?] | map(select(.type == "tool_execution_start" and (.args | tostring | contains($rd) | not)).toolCallId) as $code
+    | map(select(.type == "tool_execution_end" and (.isError | not) and IN(.toolCallId; $code[]))) | length' "$1/$2.stream.jsonl"
+}
 reads_agy() { agy_worktree_execs "$1/$2.stream.jsonl" "$RUN_DIR"; }
 
-# A reviewer's answer, out of what its tool wrote. codex writes the bare message; agy's last stream event
-# carries it, only when the turn succeeded.
+# A reviewer's answer, out of what its tool wrote. codex writes the bare message, and launch_pi pi's; agy's last
+# stream event carries it, only when the turn succeeded.
 answer_claude() { jq -e '.structured_output // (.result | fromjson) | objects' "$1/$2.raw.json"; }
 answer_codex() { jq -e objects "$1/$2.raw.json"; }
+answer_pi() { answer_codex "$@"; }
 answer_agy() { jq -se 'map(select(.event == "result")) | last | .result | select(.status == "SUCCESS") | .structured_output | objects' "$1/$2.stream.jsonl"; }
 
 # ── existing PR discussion ───────────────────────────────────────────────────
@@ -1017,6 +1050,29 @@ Every other shell command (ls, cat, grep, find, rg, sed) is denied — read and 
       --output-format stream-json --json-schema "$schema_file"
   }
 
+  # The answer in one of pi's event streams, or with 1 what is wrong with it. One that was cut off is none.
+  pi_answer() {
+    jq -nrR "[inputs | fromjson? | $PI_LAST] | last | select(.stopReason == \"stop\") | [.content[].text // empty] | add // empty" "$1" \
+      | python3 -B "$SKILL_DIR/scripts/answer.py" "$schema_file"
+  }
+  launch_pi() {
+    local who="$1" bin form said
+    bin=$(resolve_pi 2>"$dir/$who.log") || { echo 1 > "$dir/$who.exit"; return; }
+    form="Your last message is one JSON object that fits this schema, and nothing else:"$'\n'"$(cat "$schema_file")"
+    launch_side "$dir" "$who" "$dir/$who.stream.jsonl" \
+      "$bin" "${PI_BARE[@]}" --tools read,grep,find,ls --model "$2" ${3:+--thinking "$3"} \
+      -- "**Tools in this run:** read, grep, find and ls. There is no shell, so no git."$'\n\n'"$(cat "$dir/$who.prompt.md")"$'\n\n'"$form"
+    # Nothing holds the model to the schema, so an answer that does not fit goes back once, with what is wrong.
+    if ! said=$(pi_answer "$dir/$who.stream.jsonl"); then
+      [[ -n "$said" ]] || return 0
+      launch_side "$dir" "$who" "$dir/$who.again.stream.jsonl" \
+        "$bin" "${PI_BARE[@]}" --no-tools --thinking off --model "$2" \
+        -- "Another run gave the answer below, whose form is wrong. Write the same content in the right form. Add nothing and leave nothing out."$'\n\n'"$said"$'\n\n'"$form"
+      said=$(pi_answer "$dir/$who.again.stream.jsonl") || return 0
+    fi
+    echo "$said" > "$dir/$who.raw.json"
+  }
+
   # Has reviewer <by> answer <side>'s prompt under <side>'s file names, so that later rounds read it as
   # that side, and records how it went. <why> says why it is not the side itself.
   answer() {
@@ -1042,7 +1098,7 @@ Every other shell command (ls, cat, grep, find, rg, sed) is denied — read and 
     fi
     rm -f "${dir:?}/${who:?}.json"
     local known; if [[ "$(cat "$dir/$who.exit" 2>/dev/null)" == 124 ]]; then known="$tool $(out_of_time)"; else known=$("cause_$tool" "$dir" "$who"); fi
-    cause="${known:-${cause:-$tool gave no valid answer; see $who.log}}"
+    cause="${known:-${cause:-$tool gave no valid answer; see $dir/$who.*}}"
     echo "failed (exit $(cat "$dir/$who.exit" 2>/dev/null || echo '?')): ${why:+$by, because $why: }$cause" > "$dir/$who.status"
   }
 
@@ -1174,7 +1230,7 @@ cmd_cleanup() {
 usage() {
   cat <<USAGE
 usage: dual_review.sh <command>
-  ready   <claude|codex|agy> <model> [<how many at once>]   (1: it cannot review here, 2: its limit has no room)
+  ready   <claude|codex|agy|pi> <model> [<how many at once>]   (1: it cannot review here, 2: its limit has no room)
   prepare --pr <url|number> --task <text>
           [--reviewers <name>[:<model>[/<effort>]],…]   (these first; the rest comes from the user's list)
           [--timeout 2400]   seconds, per reviewer and round

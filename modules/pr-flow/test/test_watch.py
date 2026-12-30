@@ -1,7 +1,8 @@
 import json
+import shutil
 
 import pytest
-from pr_flow_testlib import gh_calls, git, run
+from pr_flow_testlib import from_the_other_side, gh_calls, git, run
 
 
 def pr(state="OPEN", checks=(), mergeable="MERGEABLE", review="", head="h1", number=7,
@@ -1091,6 +1092,38 @@ def test_watch_on_main_without_a_pr_names_the_worktree_commands(repo):
     assert f"pr-flow -C {wt} watch" in r.stderr
 
 
+@pytest.mark.parametrize("verb", ["watch", "open"])
+def test_on_main_only_worktrees_that_this_side_can_reach_get_a_command(repo, verb):
+    root, wt = opened(repo)
+    here = from_the_other_side(root)
+    for name in ("v", "deleted"):
+        assert run("start", name, cwd=here).returncode == 0
+    v = here / ".claude" / "worktrees" / "feat-v"
+    shutil.rmtree(v.with_name("feat-deleted"))
+    r = run(verb, cwd=here)
+    assert r.returncode == 2 and [line.split(f" {verb}")[0] for line in r.stderr.splitlines()[1:-1]] == [f"pr-flow -C {v}"], r.stderr
+    assert "out of reach here" in r.stderr and r.stderr.endswith(": feat/w)\n"), r.stderr
+    shutil.rmtree(v)
+    r = run(verb, cwd=here)
+    assert "pr-flow -C" not in r.stderr and "no worktree yet" not in r.stderr and r.stderr.endswith(": feat/w)\n"), r.stderr
+
+
+@pytest.mark.parametrize("on", ["feat/w", "a detached HEAD"])
+def test_in_a_worktree_of_the_other_side_the_refusal_names_the_dev_container(repo, on):
+    root, wt = opened(repo)
+    if on != "feat/w":
+        git("switch", "-q", "--detach", cwd=wt)
+    (wt / "sub").mkdir()
+    here = from_the_other_side(root)
+    folder = here / wt.relative_to(root)
+    r = run("-C", str(folder / "sub"), "watch", cwd=here)
+    assert r.returncode == 2 and f"{on} is checked out in {folder}, but git lists that worktree as {wt}, " in r.stderr, r.stderr
+    assert "dev container" in r.stderr and f"worktree repair {folder}, " in r.stderr and "not in a git checkout" not in r.stderr, r.stderr
+    git("worktree", "prune", cwd=here)   # without git's record there is nothing to say about it
+    r = run("-C", str(folder), "watch", cwd=here)
+    assert r.returncode == 2 and "is not in a git checkout" in r.stderr and "Traceback" not in r.stderr, r.stderr
+
+
 def test_outside_a_git_checkout_the_refusal_names_dash_c(repo, tmp_path):
     r = run("watch", cwd=tmp_path)
     assert r.returncode == 2
@@ -1417,10 +1450,15 @@ def test_await_approval_never_merges_unapproved(repo, view, replay):
     assert r.returncode == 16 and not any(c[:2] == ["pr", "merge"] for c in gh_calls(wt)), r.stdout + r.stderr
 
 
-def test_a_failure_that_was_rerun_to_green_is_not_reported_when_nobody_approves(repo):
+def test_a_failure_that_was_rerun_to_green_is_not_reported_when_nobody_approves(repo, tmp_path):
+    # It must read the PR twice before the timeout, also on a slow computer: so a wait counts in full, but takes no time.
+    # One below a second is real: subprocess has those, in a loop, while a command that closed its output has yet to end.
+    (tmp_path / "sitecustomize.py").write_text("import time\nreal, sleep, waited = time.time, time.sleep, []\n"
+                                               "time.time = lambda: real() + sum(waited)\n"
+                                               "time.sleep = lambda s: waited.append(s) if s >= 1 else sleep(s)\n")
     _, wt = opened(repo)
     running = dict(check("", "IN_PROGRESS"), name="other")
-    r = run("watch", "--merge", "--await-approval", "--timeout", "1", cwd=wt, env={"PR_FLOW_SLEEP": "0.005"}, replay={
+    r = run("watch", "--merge", "--await-approval", "--timeout", "200", cwd=wt, env={"PR_FLOW_SLEEP": "1", "PYTHONPATH": str(tmp_path)}, replay={
         "pr_view": [pr(checks=[check("FAILURE"), running]), pr(checks=[check("SUCCESS")])]})
     assert r.returncode == 16, r.stdout + r.stderr
 

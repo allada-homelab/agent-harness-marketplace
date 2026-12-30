@@ -103,7 +103,7 @@ def repo_ctx(cwd):
         out = git("rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "--abbrev-ref", "HEAD",
                   cwd=cwd).splitlines()
     except Fail as e:
-        raise Fail(f"{e}\n{cwd} is not in a git checkout; run pr-flow from the repo, or pass "
+        raise Fail(wrong_side(cwd) or f"{e}\n{cwd} is not in a git checkout; run pr-flow from the repo, or pass "
                    "-C <repo or worktree path> (e.g. pr-flow -C <worktree> watch)")
     git_dir, common, branch = Path(out[0]), Path(out[1]), out[2]
     return Ctx(main_root=common.parent, common_dir=common, is_main=(git_dir == common), branch=branch)
@@ -150,9 +150,12 @@ def has_branch(root, branch):
 
 
 def worktree_commands(root, verb):
-    """`pr-flow -C <worktree> <verb>` for each worktree, so a refusal on main names the exact command."""
-    cmds = [f"pr-flow -C {p} {verb}" for p, b in worktrees(root) if b and p.resolve() != root.resolve()]
-    return "\n".join(cmds) or "(no worktree yet: pr-flow start <slug>)"
+    """`pr-flow -C <worktree> <verb>` for each worktree with a folder here, so a refusal on main names the exact command."""
+    trees = [(p, b) for p, b in worktrees(root) if b and p.resolve() != root.resolve()]
+    lines = [f"pr-flow -C {p} {verb}" for p, _ in trees if os.path.isdir(p)]
+    if away := [b for p, b in trees if other_side(root, b, p)]:
+        lines.append(f"(out of reach here, on the other side of a dev container or not readable: {', '.join(away)})")
+    return "\n".join(lines) or "(no worktree yet: pr-flow start <slug>)"
 
 
 def teardown_command(ctx, branch):
@@ -165,6 +168,55 @@ def worktree_for_branch(root, branch):
         if b == branch and path.resolve() != root.resolve():
             return path
     return None
+
+
+RUN_IN = Path()   # the folder this run is about, -C included; `main` sets it, since the commands change theirs
+
+
+def git_file(records, here):
+    """(the record that `here`/.git names, a path of the side that made the worktree; the .git that the clone's record of that
+    name lists)."""
+    named = here / (here / ".git").read_text().strip().removeprefix("gitdir: ")   # <the clone there>/.git/worktrees/<id>
+    record = records / named.name
+    return named, record / (record / "gitdir").read_text().strip()
+
+
+def other_side(root, branch, wt):
+    """What to say when `wt`, where git lists the worktree of `branch`, is not here, but its folder is, or may be; else None.
+    A dev container and its host have the clone at different paths, and git keeps the path of the side that made the worktree:
+    on the other side a worktree in use looks deleted."""
+    if os.path.isdir(wt):
+        return None
+    records, unknown = repo_ctx(root).common_dir / "worktrees", None
+    mine = RUN_IN, *RUN_IN.parents   # a container can have one worktree and the clone's .git, and nothing else of the clone
+    for here in (wt, *(root.joinpath(*wt.parts[i:]) for i in range(1, len(wt.parts))), *mine):
+        try:
+            named, listed = git_file(records, here)
+        except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
+            continue
+        except OSError as e:
+            unknown = e
+            continue
+        if listed == wt / ".git":   # else the folder is another worktree's by now
+            said = (f"{branch} is checked out in {here}, but git lists that worktree as {wt}, its path on the other side of a dev "
+                    "container (inside it, or on its host). Run this command there")
+            if here in mine and os.path.exists(named):   # both sides use this .git: after a repair here, it would look deleted there
+                return f"{said}, where git's record is right. If the folder was only moved by hand, move it back first"
+            return (f"{said}. If that side is gone for good, or this clone was moved: look at what the folder holds, then "
+                    f"git -C {root} worktree repair {here}, and run this again here")
+        if here in mine and not os.path.exists(listed):
+            unknown = f"this side has {here}, but not the clone's own folders"
+    return unknown and (f"cannot tell whether the worktree of {branch}, {wt}, was deleted, so it is left alone ({unknown}). "
+                        f"Look on the side that made it; only if it was deleted: git -C {root} worktree remove {wt}")
+
+
+def wrong_side(cwd):
+    """What `other_side` says of the worktree that `cwd` is in, when git works in the clone around it but not in it; else None."""
+    with contextlib.suppress(Fail, OSError, StopIteration):
+        here = next(d for d in (cwd, *cwd.parents) if (d / ".git").is_file())
+        ctx = repo_ctx(here.parent)
+        wt = git_file(ctx.common_dir / "worktrees", here)[1].parent
+        return other_side(ctx.main_root, next(b for p, b in worktrees(ctx.main_root) if p == wt) or "a detached HEAD", wt)
 
 
 def ensure_excludes(root):
@@ -332,8 +384,9 @@ def branch_name(slug):
 def refresh_existing(root, wt, branch, a):
     """Make the worktree `branch` already has what a new one would be: at the PR's head, or a branch off the
     base with nothing on it yet. Refuses when that would lose or hide work it holds."""
-    if not wt.is_dir():
-        raise Fail(f"{branch} is registered to a worktree whose folder is gone ({wt}): pr-flow teardown {branch}, then start again")
+    if not os.path.isdir(wt):   # `is_dir` raises where the user may not look
+        raise Fail(other_side(root, branch, wt) or
+                   f"{branch} is registered to a worktree whose folder is gone ({wt}): pr-flow teardown {branch}, then start again")
     if a.carry is not None:
         raise Fail(f"{branch} already has a worktree ({wt}); --carry moves edits into a new one only")
     target = branch if a.pr else branch_base(root, branch)
@@ -1733,8 +1786,9 @@ def busy_checkout(root, branch):
                 where = root if d == common else (d / (d / "gitdir").read_text().strip()).resolve().parent
                 return where, f"{where} is in the middle of a rebase of {branch}: finish it, or git rebase --abort"
     where = next((path for path, b in worktrees(root) if b == branch), None)
-    if where is not None and not where.is_dir():
-        return where, f"{branch} is checked out in {where}, a folder that is gone from here; if it was deleted: git -C {root} worktree remove {where}"
+    if where is not None and not os.path.isdir(where):
+        return where, other_side(root, branch, where) or (
+            f"{branch} is checked out in {where}, a folder that is gone from here; if it was deleted: git -C {root} worktree remove {where}")
     return where, None
 
 
@@ -1869,6 +1923,10 @@ def cmd_sync(a):
     if rewritten and not a.rebase:
         raise Fail(f"this rewrites commits ({why or 'they were rebased here'}), nothing was changed. Once the user says go "
                    f"to a rebase and force-push of {', '.join(x.url for x in rewritten)}: pr-flow -C {root} sync {branch} --rebase")
+    push = [x for x in moved if x.origin and x.new != x.origin]
+    push_from = worktree_for_branch(root, branch) or root   # a pre-push hook runs there
+    if push and not os.path.isdir(push_from):
+        raise Fail(f"{busy_checkout(root, branch)[1]}; nothing was changed")
     checkouts = {}
     for x in moved:
         if x.local not in (None, x.new):
@@ -1889,10 +1947,10 @@ def cmd_sync(a):
     kept = ""
     for x in rewritten:
         kept = back_up(root, x.branch, x.replaced(root))
-    if push := [x for x in moved if x.origin and x.new != x.origin]:
+    if push:
         # All or nothing, and only over the commits that were read above.
         git("push", "-q", "--atomic", *(f"--force-with-lease=refs/heads/{x.branch}:{x.origin}" for x in push), "origin",
-            *(f"{x.new}:refs/heads/{x.branch}" for x in push), cwd=worktree_for_branch(root, branch) or root)
+            *(f"{x.new}:refs/heads/{x.branch}" for x in push), cwd=push_from)
     left_behind = []
     for x in moved:
         print(f"{x.url}: {(x.local if x.origin in (None, x.new) else x.origin)[:7]} -> {x.new[:7]} on {x.parent.branch if x.parent else 'origin/' + base}")
@@ -1914,14 +1972,16 @@ def cmd_sync(a):
         print(f"the commits before this are kept for {BACKUP_DAYS} days: git for-each-ref {kept}")
     if stop:
         x, what, by_hand = stop
-        wt = busy_checkout(root, x.branch)[0]
+        wt, busy = busy_checkout(root, x.branch)
         if by_hand and x.local not in (None, x.source):
             by_hand = f"git merge --ff-only origin/{x.branch}, {by_hand}"
         make = f"pr-flow -C {root} start --pr {x.url}"
         if x.local and not wt:   # `start` takes no branch that exists here without a worktree
             make = (f"git -C {root} branch -D {x.branch}, {make}" if x.origin and is_ancestor(root, x.local, x.origin)
                     else f"push {x.branch} first: it has commits origin lacks; then git branch -D it here and {make}")
-        where = f"In {wt or f'a worktree ({make})'}: {by_hand}" if by_hand else ""
+        where = ""
+        if by_hand:
+            where = busy if wt and not os.path.isdir(wt) else f"In {wt or f'a worktree ({make})'}: {by_hand}"
         if why and by_hand:
             print(f"only a rebase and a force-push bring it up to date ({why}): do that once the user says go")
         left = [y.url for y in layers[layers.index(x) + 1:]]
@@ -2046,7 +2106,7 @@ def an_agents(pid):
         return True
     except OSError:
         return False
-    return any(var.startswith((b"CLAUDECODE=", b"PI_SESSION_ID=", b"DSH_SESSION_ID=")) for var in env)
+    return any(var.startswith((b"CLAUDECODE=", b"PI_SESSION_ID=")) for var in env)
 
 
 # Started by an agent or not, an editor holds the user's own windows, of other projects too.
@@ -2151,6 +2211,8 @@ def teardown(ctx, branch, dry_run=False, already_merged=False, discard=False):
                        "so it is left alone")
         warn(f"no local branch or worktree for {branch}, nor on origin; already torn down")
         return
+    if wt is not None and (there := other_side(root, branch, wt)):
+        raise Fail(there)   # the record and the branch would go, and the folder stay behind with its uncommitted work
     if wt is not None and wt.is_dir():
         dirty = git("status", "--porcelain", "--", ".", NOT_WORK, cwd=wt)
         if dirty and not discard:
@@ -3284,7 +3346,8 @@ def main(argv=None):
                 os.chdir(a.chdir)
             except OSError as e:
                 gone = Path(os.path.abspath(a.chdir))
-                if a.fn is not cmd_teardown or gone.parent.parts[-2:] != (".claude", "worktrees") or gone.exists():
+                if (a.fn is not cmd_teardown or gone.parent.parts[-2:] != (".claude", "worktrees")
+                        or os.path.exists(gone) or not os.access(gone.parents[2], os.X_OK)):
                     raise Fail(f"-C {a.chdir}: {e.strerror}")
                 # `watch --merge` removed it already: finish from the main checkout, if a branch is left.
                 os.chdir(gone.parents[2])
@@ -3293,6 +3356,8 @@ def main(argv=None):
                 if not a.branch:
                     warn(f"{gone} and its branch are already gone")
                     return done("teardown", "ok", gone)
+        global RUN_IN
+        RUN_IN = Path.cwd()
         return a.fn(a)
     except Fail as e:
         warn(str(e))

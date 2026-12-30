@@ -4,7 +4,6 @@ description: Adds, changes, removes, explains and undoes any setting of the soft
 argument-hint: "<what you want, in your own words>"
 user-invocable: true
 allowed-tools: Read, Bash(software-factory settings *), Bash(software-factory check)
-harness: [claude]
 ---
 
 # Change the software factory's settings

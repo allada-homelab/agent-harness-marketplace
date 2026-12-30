@@ -4,7 +4,6 @@ description: Shows all of the user's open pull requests in one numbered list wit
 argument-hint: "[a group of repos, or what to land]"
 user-invocable: true
 allowed-tools: Bash(software-factory list *), Bash(software-factory yes *), Bash(software-factory check)
-harness: [claude]
 ---
 
 # The user's open pull requests, and one answer that lands them

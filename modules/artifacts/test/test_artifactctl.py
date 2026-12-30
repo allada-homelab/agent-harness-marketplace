@@ -213,60 +213,59 @@ def repo(tmp_path):
     return root
 
 
-def dsh_key(path: Path) -> str:
-    """The dsh session directory name for a plain POSIX path, spelled out independently of the
+def key_of(path: Path) -> str:
+    """The folder name for a plain POSIX path, spelled out independently of the
     code under test: `/srv/d/GitRepos` → `--srv-d-GitRepos--`."""
     return "--" + str(path.resolve()).strip("/").replace("/", "-") + "--"
 
 
-def test_prepare_defaults_to_dsh_home_keyed_like_sessions(run, repo, tmp_path):
-    home = tmp_path / "dsh"
-    r = run("prepare", cwd=repo, env={"DSH_HOME": str(home), "PATH": os.environ["PATH"]})
+def test_prepare_defaults_to_the_users_data_directory(run, repo, tmp_path):
+    data = tmp_path / "data"
+    r = run("prepare", cwd=repo, env={"XDG_DATA_HOME": str(data), "PATH": os.environ["PATH"]})
     assert r.returncode == 0, r.stderr
-    assert r.stdout.strip() == str(home / "artifacts" / dsh_key(repo))
-    assert (home / "artifacts" / dsh_key(repo)).is_dir()
-    assert not (home / "sessions").exists()  # a sibling of sessions/, never inside it
+    assert r.stdout.strip() == str(data / "agent-artifacts" / key_of(repo))
+    assert (data / "agent-artifacts" / key_of(repo)).is_dir()
     assert not (repo / ".artifacts").exists()
     assert git("status", "--porcelain", cwd=repo) == ""
 
 
-def test_prepare_blank_dsh_home_falls_back_to_home_dot_dsh(run, repo, tmp_path):
-    r = run("prepare", cwd=repo, env={"DSH_HOME": "  ", "HOME": str(tmp_path), "PATH": os.environ["PATH"]})
+def test_prepare_without_a_data_directory_uses_dot_local_share(run, repo, tmp_path):
+    r = run("prepare", cwd=repo, env={"XDG_DATA_HOME": "", "HOME": str(tmp_path), "PATH": os.environ["PATH"]})
     assert r.returncode == 0, r.stderr
-    assert r.stdout.strip() == str(tmp_path / ".dsh" / "artifacts" / dsh_key(repo))
+    assert r.stdout.strip() == str(tmp_path / ".local" / "share" / "agent-artifacts" / key_of(repo))
 
 
 def test_prepare_env_root_wins_and_worktree_shares_project(run, repo, tmp_path):
     wt = tmp_path / "wt"
     git("worktree", "add", "-q", "-b", "feat", str(wt), cwd=repo)
     root = tmp_path / "elsewhere"
-    env = {"AGENT_ARTIFACTS_DIR": str(root), "DSH_HOME": str(tmp_path / "unused"),
+    env = {"AGENT_ARTIFACTS_DIR": str(root), "XDG_DATA_HOME": str(tmp_path / "unused"),
            "PATH": os.environ["PATH"]}
     r = run("prepare", cwd=wt, env=env)
     assert r.returncode == 0, r.stderr
-    assert r.stdout.strip() == str(root / dsh_key(repo))  # the main checkout's key, not wt's
-    assert run("prepare", cwd=repo, env=env).stdout.strip() == str(root / dsh_key(repo))
+    assert r.stdout.strip() == str(root / key_of(repo))  # the main checkout's key, not wt's
+    assert run("prepare", cwd=repo, env=env).stdout.strip() == str(root / key_of(repo))
     assert not (tmp_path / "unused").exists()
 
 
 def test_prepare_outside_git_keys_the_dir_itself(run, tmp_path):
     proj = tmp_path / "notes"
     proj.mkdir()
-    r = run("prepare", cwd=proj, env={"DSH_HOME": str(tmp_path / "c"), "PATH": os.environ["PATH"]})
+    r = run("prepare", cwd=proj, env={"XDG_DATA_HOME": str(tmp_path / "c"), "PATH": os.environ["PATH"]})
     assert r.returncode == 0, r.stderr
-    assert r.stdout.strip() == str(tmp_path / "c" / "artifacts" / dsh_key(proj))
+    assert r.stdout.strip() == str(tmp_path / "c" / "agent-artifacts" / key_of(proj))
 
 
 @pytest.mark.parametrize("path, key", [
     ("/srv/d/GitRepos", "--srv-d-GitRepos--"),
-    ("/srv/d/GitRepos/", "--srv-d-GitRepos---"),           # dsh keeps a trailing separator's dash
+    ("/srv/d/GitRepos/", "--srv-d-GitRepos---"),           # a trailing separator keeps its dash
     ("//srv//x", "--srv-x--"),                               # a separator run collapses to one dash
     ("C:\\Users\\d", "--C-Users-d--"),                       # drive and backslash separators too
-    ("/x y/caf\u00e9~", "--x~0020y-caf~00E9~007E--"),         # unsafe code units escape like dsh ids
+    ("/x y/caf\u00e9~", "--x~0020y-caf~00E9~007E--"),         # every other character is escaped
     ("/", "--root--"),
     ("/" + "a" * 300, "--" + "a" * 251 + "--"),              # bounded for filesystem name limits
 ])
-def test_project_key_matches_dsh(path, key):
+def test_project_key(path, key):
     assert artifactctl.project_key(path) == key
 
 
@@ -344,9 +343,9 @@ def test_open_missing_file(run, tmp_path):
     assert r.returncode == 2
 
 
-# ── sandbox: form submission never fires in dsh's allow-scripts-only frame ──
+# ── sandbox: form submission never fires in an allow-scripts-only frame ──
 
-SANDBOX_TAIL = ' — form submission never fires in the dsh preview (sandbox lacks allow-forms); ' \
+SANDBOX_TAIL = ' — form submission never fires in a sandboxed preview (it lacks allow-forms); ' \
                'use type="button" with a click handler and Enter on keydown'
 
 
@@ -620,3 +619,114 @@ def test_check_theme_skips_escaped_quote():
 
 def test_check_theme_ignores_quoted_strings():
     assert _theme_warns('.a::after{content:"#add"}') == []
+
+
+@pytest.mark.parametrize("root_css", [
+    ":root{color-scheme:light dark;--bg:light-dark(#fff,#111);--ink:light-dark(#111,#eee)}",
+    ":root { --bg: #fff; --fg: #111 }\n:root[data-theme=dark] { --bg: #111; --fg: #eee; color-scheme: dark }",
+])
+def test_check_accepts_light_dark_and_unquoted_data_theme(root_css):
+    page = (
+        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">'
+        f"<title>Budget Overview</title><style>{root_css}\nbody{{background:var(--bg);color:var(--ink)}}</style>"
+        "</head><body><p>ok</p></body></html>"
+    )
+    fails, warns = artifactctl.check_html(page, size=1024)
+    assert fails == [] and warns == [], (fails, warns)
+
+
+# ── card ─────────────────────────────────────────────────────────────────
+
+def test_card_cli_draws_three_unique_cards(run):
+    r = run("card")
+    assert r.returncode == 0, r.stderr
+    lines = r.stdout.strip().splitlines()
+    assert len(lines) == 3
+    assert len(set(lines)) == 3
+    assert all(line.startswith("- ") and "Type:" in line and "Colour:" in line for line in lines)
+
+
+def test_card_cli_custom_count_and_cap(run):
+    r = run("card", "5")
+    assert r.returncode == 0, r.stderr
+    assert len(r.stdout.strip().splitlines()) == 5
+    all_cards = artifactctl.draw_cards(100)
+    assert len(all_cards) == 25 and len(set(all_cards)) == 25
+
+
+@pytest.mark.parametrize("args", [("0",), ("-1",), ("abc",), ("2", "3")])
+def test_card_cli_invalid_count_exits_two(run, args):
+    r = run("card", *args)
+    assert r.returncode == 2
+
+
+# ── viewport-fit=cover & pinned CDN versions ─────────────────────────────
+
+def test_check_warns_missing_viewport_fit_cover():
+    page = GOOD_PAGE.replace("initial-scale=1, viewport-fit=cover", "initial-scale=1")
+    fails, warns = artifactctl.check_html(page, size=1024)
+    assert fails == []
+    assert any(w.startswith("viewport: missing viewport-fit=cover") for w in warns), warns
+
+
+@pytest.mark.parametrize("url", [
+    "https://cdn.tailwindcss.com",
+    "https://cdn.jsdelivr.net/npm/react/umd/react.production.min.js",
+    "https://cdn.jsdelivr.net/npm/react@18/umd/react.production.min.js",
+    "https://unpkg.com/@scope/pkg@latest/dist/index.js",
+    "https://cdnjs.cloudflare.com/ajax/libs/react/latest/umd/react.production.min.js",
+    "https://code.jquery.com/jquery-latest.min.js",
+])
+def test_check_warns_unpinned_cdn_urls(url):
+    fails, warns = artifactctl.check_html(GOOD_PAGE + f'<script src="{url}"></script>', size=1024)
+    assert fails == []
+    assert any(w.startswith("cdn: script ") for w in warns), warns
+
+
+@pytest.mark.parametrize("url", [
+    "https://cdn.tailwindcss.com/3.4.17",
+    "https://cdn.jsdelivr.net/npm/react@18.3.1/umd/react.production.min.js",
+    "https://unpkg.com/@scope/pkg@1.2.3/dist/index.js",
+    "https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js",
+    "https://code.jquery.com/jquery-3.7.1.min.js",
+])
+def test_check_allows_pinned_cdn_urls_without_warning(url):
+    fails, warns = artifactctl.check_html(GOOD_PAGE + f'<script src="{url}"></script>', size=1024)
+    assert fails == [] and warns == [], (fails, warns)
+
+
+# ── layout probe & offline render ────────────────────────────────────────
+
+def test_parse_layout_dom():
+    assert artifactctl.parse_layout_dom("<html><head></head></html>") == []
+    assert artifactctl.parse_layout_dom('<meta name="artifactctl-layout" content="[]">') == []
+    dom = '<meta name="artifactctl-layout" content="[&quot;layout: page overflows horizontally (500px &gt; 390px)&quot;]">'
+    assert artifactctl.parse_layout_dom(dom) == ["layout: page overflows horizontally (500px > 390px)"]
+
+
+@needs_chrome
+@pytest.mark.parametrize("extra", [[], ["--sandbox"]], ids=["plain", "sandbox"])
+def test_render_reports_horizontal_overflow(run, tmp_path, extra):
+    p = tmp_path / "wide.html"
+    p.write_text(GOOD_PAGE.replace("</body>", '<div style="width:900px">wide</div></body>'))
+    r = run("render", str(p), *extra, env=dict(os.environ))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert any(l.startswith("WARN layout: page overflows horizontally") for l in r.stdout.splitlines()), r.stdout
+
+
+@needs_chrome
+def test_render_reports_tiny_text_and_clipped_svg(run, tmp_path):
+    p = tmp_path / "bad-layout.html"
+    snippet = (
+        '<p style="font-size:6px">tiny</p>'
+        '<svg viewBox="0 0 100 50" width="100" height="50"><text x="140" y="20">clipped</text></svg>'
+    )
+    p.write_text(GOOD_PAGE.replace("</body>", snippet + "</body>"))
+    r = run("render", str(p), env=dict(os.environ))
+    assert r.returncode == 0, r.stdout + r.stderr
+    lines = r.stdout.splitlines()
+    assert any(l.startswith("WARN layout: smallest text is ") for l in lines), r.stdout
+    assert any(l.startswith("WARN layout: SVG text clipped outside bounds") and "clipped" in l for l in lines), r.stdout
+
+
