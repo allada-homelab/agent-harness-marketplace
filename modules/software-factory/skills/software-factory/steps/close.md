@@ -14,7 +14,7 @@ Without asking, for each item they named:
    trying it out. What it refuses to remove goes to the user as an ask; never force it.
 4. Take off `asks`, and release the claim. An ask without an item has neither 1 nor 2: delete its file, its lines in
    `user.md` and each `[after <key>]` there.
-5. **The gaps that the user has not answered:** each `Gap beside <key>:` line that was asked before the merge becomes an
+5. **The gaps that the user has not answered:** each `Gap beside <key>` line that was asked before the merge becomes an
    item, as `file` says, when that may go alone here. Take the line out, and name each new item in your reply, so that
    they can drop or start it. One asked at the merge or after it waits for them.
 6. **It fixed a bug: look for the same one elsewhere.** An agent that only reads (`model: "sonnet"`, no claim) gets the

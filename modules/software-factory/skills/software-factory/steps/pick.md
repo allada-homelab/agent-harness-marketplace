@@ -12,6 +12,7 @@ tells you to give it; its text for a new item comes back on top of the brief. Th
 2. Record it as `note` says, and run `software-factory items groomed <key>`.
 3. Ask the user to pick, with the lines above `--- detail ---` and the link of the item's page. Copy the acceptance
    criteria of the approach one by one; say which ones you leave out, and which questions of the brief are still open.
+   The approaches are the options of its line under "Waiting on you": `[A <name> (recommended), B <name>]`.
    A question of theirs about the brief goes to the same worker (`tell`), which knows why.
 4. Once they picked, `note` it, take the groom off the list (`software-factory workers rm <key>`), and `start` the
    worker that builds, which reads the brief by itself. For an ask without an item the pick covers the new item's text
