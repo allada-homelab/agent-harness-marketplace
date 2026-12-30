@@ -42,7 +42,7 @@ yours renews the claim; it ends after 60 minutes without one, and with your sess
 
 - **The next stage:** release, then acquire again. Acquiring what you still hold only gives it the new purpose.
 - While you check a hand-back, the purpose is `factory: checking · <title>`. While a worker's question waits for the
-  user it is `factory: question · <the question>`, with `--ttl 72h`.
+  user it is `factory: question · <the question> [<option> (recommended), <option>]`, with `--ttl 72h`.
 - An agent on no item or PR gets `task:<name>` with `factory: checking · <what>`, which you release when it is back. It
   counts toward no stage and no target.
 - When the user gives the item to another session, write to that session, then release.

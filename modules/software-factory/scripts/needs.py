@@ -1,8 +1,13 @@
-"""The end of a reply, to paste as it is printed: `### Needs you now (<n>)` holds only what waits for the user, numbered
-so that they can answer by number. First what holds up a finished pull request (PR): to merge, to deploy, to approve, a
+"""The end of a reply, to paste as it is printed. `### Needs you now (<n>): <how many decisions>` holds only what waits
+for the user, numbered so that they can answer by number. `### ⚡ Quick answers` below it has the decisions once more, one
+line each under the same number: what is decided, then `[<option> (recommended), <option>]`. First what holds up a finished pull request (PR): to merge, to deploy, to approve, a
 question about it. Then every other ask, and each teammate's PR whose drafted review is theirs to send. Last the offer
 to groom the backlog. These are the sidebar's `ready` and `asks`, and sidebar.py says how each kind is ordered.
+A step that is no decision, such as a check that only a person can clear, comes after all of these and has no line below.
 
+- The options of an ask stand in its own words, `[a (recommended), b]`: in its line of user.md, in the purpose of a
+  worker's claim, in a PR's `Asks:`. `[you]` there says that it is a step. ANSWERS has those of the asks that the scripts
+  word themselves. An ask with neither shows MISSING, for the main session to fill in.
 - Every item and PR stands there with what it is in words, also one that an ask only mentions.
 - The numbers of its merges answer to `software-factory yes`, as those of `software-factory list` do: at the commit that
   stood there. Any other number is refused there with what its row asks.
@@ -32,6 +37,12 @@ import sidebar
 import store
 
 NOTE = re.compile(r"\s*\([^()]*\d{4}-\d\d-\d\d[^()]*\)")   # the main session's own dated note in a line of user.md
+MARK = "(recommended)"
+OPTIONS = re.compile(r"\s*\[([^\[\]]*,[^\[\]]*)\](?!\()")   # but not the words of a Markdown link
+STEP = re.compile(r"\s*\[you\]")
+YES = f"yes {MARK}, no"
+ANSWERS = {"read it and approve": YES, "paused ended ": f"resume {MARK}, extend, clear", sidebar.GROOM: YES}
+MISSING = f"OPTIONS MISSING: write them here, one {MARK}"
 # The keys of the sidebar's rows about the factory itself, and what the main session does about each.
 OURS = {"PR watcher": "start it", "user.md": "mend it"}
 
@@ -59,15 +70,63 @@ def worded(text, said, repos, told=()):
     return out + text[at:]
 
 
+def called(row, said, repos):
+    """What a row is about: its item or PR with what it is, or its title."""
+    key = row["key"]
+    return (worded(key, said, repos) if names.find(key, said, repos)[1:]
+            else f"{key} {said.get(key) or NOTE.sub('', row['title'])}".strip())
+
+
+def since(row):
+    return row["age"] and f"{'since' if '-' in row['age'] else 'for'} {row['age']}"
+
+
 def line(row, said, repos):
     """A row of the sidebar as one line: what it is, what is owed, since when, its link."""
-    key, age = row["key"], row["age"]
-    its = names.find(key, said, repos)
-    what = worded(key, said, repos) if its[1:] else f"{key} {said.get(key) or NOTE.sub('', row['title'])}".strip()
-    choices = ", ".join(choice["label"] for choice in row.get("choices", ()))
-    owed = sidebar.joined(row["what"], choices and f"[{choices}]", row.get("blocked"))
-    return sidebar.joined(what, worded(owed, said, repos, its), row.get("meta"), row.get("who"), row["why"],
-                          age and f"{'since' if '-' in age else 'for'} {age}", row["url"])
+    owed = worded(sidebar.joined(row["what"], row.get("blocked")), said, repos, names.find(row["key"], said, repos))
+    return sidebar.joined(called(row, said, repos), owed, row.get("meta"), row.get("who"), row["why"], since(row),
+                          row["url"])
+
+
+def parted(what):
+    """(the words of an ask, [its options, as they are written])."""
+    found = [m for m in OPTIONS.finditer(what) if m[1].count(MARK) == 1]
+    for m in reversed(found):
+        what = what[:m.start()] + what[m.end():]
+    return STEP.sub("", what), [m[1] for m in found]
+
+
+def answers(row, merges, mine):
+    """What the user can answer to an ask, one `<option> (recommended), <option>` for each question in it; [] for a step
+    that only they can take. `merges`: whether its yes merges a PR."""
+    what, found = parted(row["what"])
+    if row.get("choices"):
+        return [", ".join(choice["label"].replace("(rec)", MARK) for choice in row["choices"])]
+    own = [YES] if merges else [said for start, said in ANSWERS.items() if what.startswith(start)]
+    asks = "asks you: " in what
+    # Any other row of a PR but a worker's question is something to clear or to look at on its page.
+    if not (own or found or asks) and (STEP.search(row["what"]) or what.startswith("nothing can start")
+                                       or row["key"] in mine and not what.startswith("answer: ")):
+        return []
+    return [*own, *(found or ([] if own and not asks else [MISSING]))]
+
+
+def ask(row, merges, said, repos):
+    """([the lines of an ask], what is decided in a few words). One without a key is called by its words up to the first
+    colon, and these are enough to say what is decided."""
+    what, _ = parted(row["what"])
+    name, its, more = called(row, said, repos), names.find(row["key"], said, repos), what.removeprefix("answer: ")
+    short = name
+    if not name:
+        short, _, what = what.partition(": ")
+        name, its, more = worded(short, said, repos), names.find(short, said, repos), ""
+    owed = sidebar.joined(worded(sidebar.joined(what, row.get("blocked")), said, repos, its), row.get("meta"),
+                          row.get("who"))
+    short = textwrap.shorten(short, 70, placeholder=" ...")
+    verb = "Merge" if merges else "Approve" if what.startswith("read it and approve") else ""
+    topic = f"{verb} {short}" if verb else ": ".join(filter(None, (
+        short, textwrap.shorten(more, 60, placeholder=" ..."))))
+    return [sidebar.joined(f"**{name}**", row["why"], since(row), row["url"]), *([f"   - {owed}"] if owed else [])], topic
 
 
 def proof(url):
@@ -79,7 +138,8 @@ def proof(url):
 
 def to_send(row):
     """A teammate's PR whose drafted review waits for the user, as an ask."""
-    how = "has comments: approve, comment, changes or skip" if row.get("drafted") else "found nothing: approve or skip"
+    how = (f"has comments [approve, comment {MARK}, changes, skip]" if row.get("drafted")
+           else f"found nothing [approve {MARK}, skip]")
     return {**row, "what": f"{row['what']}: your drafted review {how}"}
 
 
@@ -113,12 +173,19 @@ def fix_first(view, asks, lines, paused):
                    "and name no pull request")
 
 
+def to_merge(row, ready, mine):
+    """Whether a yes to this ask merges its PR. `ready`: the rows that ask for a merge or a look."""
+    return row in ready and mine.get(row["key"], {}).get("step") == "merge"
+
+
+def count(n, what):
+    return f"{n} {what}{'' if n == 1 else 's'}"
+
+
 def keep(asks, ready, mine, now):
     """Saves for `software-factory yes` which PR to merge stands at which number, and at which commit, and what each
-    other row asks, such as a question about a PR that could merge. `ready`: the rows that ask for a merge or a look.
-    With none to merge there is nothing that a yes could land, so GitHub is not asked."""
-    merges = {n: mine[r["key"]]["url"] for n, r in enumerate(asks, 1)
-              if r in ready and mine.get(r["key"], {}).get("step") == "merge"}
+    other row asks, such as a question about a PR that could merge. With none to merge there is nothing that a yes could land, so GitHub is not asked."""
+    merges = {n: mine[r["key"]]["url"] for n, r in enumerate(asks, 1) if to_merge(r, ready, mine)}
     found = []
     if merges:
         its = settings.load()
@@ -144,15 +211,19 @@ def main(argv):
     said = meanings(view, sidebar.focus_order(text, known, repos),
                     {**store.load(store.REVIEWS()).get("prs", {}), **merged, **{pr["url"]: pr for pr in mine.values()}})
 
-    def show(heading, rows, numbered=False):
-        prs = [mine.get(r["key"]) for r in rows]
-        urls = [pr["url"] for pr in prs if pr and sidebar.is_finished(pr)]
-        proofs = dict(zip(urls, evidence.each(proof, urls)))
+    def proofs(rows):
+        """{key of a row: its line `proof:`} for each finished PR among them."""
+        urls = {r["key"]: mine[r["key"]]["url"] for r in rows
+                if r["key"] in mine and sidebar.is_finished(mine[r["key"]])}
+        return dict(zip(urls, evidence.each(proof, [*urls.values()])))
+
+    def show(heading, rows):
+        proof_of = proofs(rows)
         print(f"### {heading} ({len(rows)})")
-        for n, (r, pr) in enumerate(zip(rows, prs), 1):
-            print(f"{n}." if numbered else "-", line(r, said, repos))
-            if pr and pr["url"] in proofs:
-                print(f"   {proofs[pr['url']]}")
+        for r in rows:
+            print("-", line(r, said, repos))
+            if r["key"] in proof_of:
+                print(f"   {proof_of[r['key']]}")
 
     asks = [*view["ready"], *view["asks"]]
     paused = pauses.active(pauses.load(known, repos, [pr["url"] for pr in mine.values()]), now)
@@ -160,7 +231,9 @@ def main(argv):
         print(f"FIX FIRST: {what}", file=sys.stderr)
     asks = [r for r in asks if r["key"] not in OURS]
     asks += [to_send(r) for r in view.get("reviews", ()) if r.get("drafted") or r.get("approvable")]
-    asks.sort(key=lambda r: r["what"].startswith(sidebar.GROOM))
+    can = {id(r): answers(r, to_merge(r, view["ready"], mine), mine) for r in asks}
+    # The steps last: Markdown counts a list on from its first number, so the quick answers may not skip one.
+    asks.sort(key=lambda r: (not can[id(r)], r["what"].startswith(sidebar.GROOM)))
     if asks:   # without a number of its own, those of the last list still count
         keep(asks, view["ready"], mine, now)
     if view["paused"]:
@@ -169,7 +242,17 @@ def main(argv):
         if those:
             show(heading, those)
             print()
-    if asks:
-        show("Needs you now", asks, numbered=True)
-    else:
+    if not asks:
         print("### Needs you now: nothing")
+        return
+    decisions = sum(map(bool, can.values()))
+    print(f"### Needs you now ({len(asks)}): " + ", ".join(
+        count(n, what) for n, what in ((decisions, "decision"), (len(asks) - decisions, "step")) if n))
+    proof_of, quick = proofs(asks), []
+    for n, r in enumerate(asks, 1):
+        lines, topic = ask(r, to_merge(r, view["ready"], mine), said, repos)
+        print(f"{n}.", "\n".join([*lines, *([f"   - {proof_of[r['key']]}"] if r["key"] in proof_of else [])]))
+        if can[id(r)]:
+            quick.append(f"{n}. {topic}{'' if topic.endswith('?') else ':'} {' and '.join(f'[{options}]' for options in can[id(r)])}")
+    if quick:
+        print("\n### ⚡ Quick answers", *quick, sep="\n")

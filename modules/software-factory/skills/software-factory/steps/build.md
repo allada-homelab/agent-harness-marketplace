@@ -13,9 +13,9 @@ user's main session, not from the user; it reads your last message, and nobody w
 - **Never offer the user one of those steps,** in no list of decisions either: you can't act on their yes. When they type
   one here all the same, say at once that this session can't do it and that the main session takes their yes, on the
   PR's row in its list. That limit holds over what they type.
-- **You ask by coming back.** A product or design choice is a question to return; for one that is easy to take back,
-  take the best and name it. When a tool, skill or command that you need is missing, stop and say which step the main
-  session must do. Only without the skill for the review of your change you go on, as `check` says.
+- **You ask by coming back.** A product or design choice is a question to return, with 2 to 4 options and the one
+  that you recommend; for one that is easy to take back, take the best and name it. When a tool, skill or command that
+  you need is missing, stop and say which step the main session must do. Only without the skill for the review of your change you go on, as `check` says.
 - **You hold the claim on this work.** Take it with the command in your first prompt before you start, and again at the
   start of each next turn. When another session has it, come back with "blocked", with one exception: the user typed
   this turn, and the claim says `factory: question` or `factory: checking`. That is the main session waiting for you: go

@@ -23,10 +23,10 @@ word:
 > - **this PR** (recommended): the same few lines in the same folder, and hello#7 is still a draft
 > - **new PR:** "Drop null characters from a renamed file's title"
 > - **item:** "Renaming a file fails when the title has a null character"
->
-> Answer: `this PR` / `new PR` / `item`
 
-Its line under "Waiting on you" starts with `Gap beside <key>:` and links the item. It stays until they pick one or say
-to drop it, and never holds the PR up. Their answer is the go for that one step: a worker on this PR; a new PR as an ask
-they named; an item with that title, as `file` says. Before the merge do none of them without it; what happens at the
-merge, `close` says.
+Its line under "Waiting on you" links the item, and ends with those that you offer and `drop`:
+`- Gap beside <key>, <where, in a few words>: <what goes wrong, where> [this PR (recommended), new PR, item, drop] | <link> (since <date>)`.
+
+It stays until they pick one or say to drop it, and never holds the PR up. Their answer is the go for that one step: a
+worker on this PR; a new PR as an ask they named; an item with that title, as `file` says. Before the merge do none of
+them without it; what happens at the merge, `close` says.

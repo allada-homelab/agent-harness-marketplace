@@ -112,7 +112,7 @@ line or until something else begins:
 
 | Line in the text | What it does |
 |---|---|
-| `Asks: in French too?` | It doesn't land before you have answered. "The green ones" leaves it out and says so |
+| `Asks: in French too? [no (recommended), yes]` | It doesn't land before you have answered. "The green ones" leaves it out and says so |
 | `After: hello#7` | It lands after that one, with the same yes or a later one. `After: hello#7 live` waits until that one runs |
 | `Then: make seed` | Still to do after the merge. It stays at the end of the list until you say that it is done |
 
@@ -151,7 +151,8 @@ Each stage can be left out for a group of repos, and has its own page of words, 
 - `/software-factory-sidebar` opens a pane beside the chat with everything that waits for you.
 - `software-factory evidence hello#7` says what came back on a pull request from its checks, your own review, the review
   bots that your settings name and people, what still runs, and what is left to fix.
-- `software-factory board` is all of it as a table, `software-factory needs` only what waits for you.
+- `software-factory board` is all of it as a table, `software-factory needs` only what waits for you: how many
+  decisions, and under "Quick answers" the options of each with one marked (recommended). Answer by number: "1 yes, 2 say why".
 - It never merges, deploys, asks people for a review or writes to them without your yes or a rule of yours. A guard in each
   worker refuses the plain ways to do so in your place. It can't see all of them, such as what a script file does.
 
