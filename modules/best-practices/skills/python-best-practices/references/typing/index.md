@@ -11,7 +11,7 @@ and the relevant PEPs (485, 526, 585, 604, 612, 673, 695, 696, 742, 750, 814).
 ## Applies to every project
 
 * [PY-010](PY-010--modern-typing-syntax.md) - Use modern 3.11+ syntax: `X | Y` (PEP 604), `list[str]` / `dict[str, int]` (PEP 585), `collections.abc.Callable`/`Sequence`, `Self` (PEP 673). No `Union`/`Optional`, `typing.List`, `typing.Text`; ruff `UP006`/`UP007`/`UP045`/`UP035`/`UP019` enforce it.
-* [PY-011](PY-011--pyright-default.md) - Default to `basedpyright` or `pyright` for new projects (run inside the project env via `uv run basedpyright`, never isolated `uvx`); stay on `mypy` 2.x for established codebases unless conformance gaps block you; evaluate `pyrefly` 1.0 or `ty` when mypy plugins aren't needed.
+* [PY-011](PY-011--pyright-default.md) - Default to `basedpyright` or `pyright` for new projects (run inside the project env via `uv run basedpyright`, never isolated `uvx`); stay on `mypy` 2.x for established codebases unless conformance gaps block you; evaluate `pyrefly` 1.0 when mypy plugins aren't needed; run `ty` beside basedpyright, not instead of it (PY-133).
 * [PY-012](PY-012--strict-type-checking.md) - Configure strict mode in `pyproject.toml` (`[tool.mypy] strict = true`, `[tool.pyright] typeCheckingMode = "strict"`, or basedpyright `"recommended"` per PY-092).
 * [PY-013](PY-013--protocol-vs-abc.md) - `Protocol` for structural interfaces (duck typing with type safety); `abc.ABC` only when enforced inheritance is required.
 * [PY-014](PY-014--type-checking-block.md) - Use `if TYPE_CHECKING:` for type-only imports + `from __future__ import annotations` on Python <3.14 for forward refs (on 3.14+ deferred evaluation is default — see PY-080).
@@ -35,3 +35,7 @@ and the relevant PEPs (485, 526, 585, 604, 612, 673, 695, 696, 742, 750, 814).
 * [PY-125](PY-125--dataclass-slots-kw-only.md) - Default dataclasses to `@dataclass(slots=True, kw_only=True)` (plus `frozen=True` for value objects) to save memory, reject typo'd attributes, and keep field evolution safe.
 * [PY-126](PY-126--frozendict-immutable-mappings.md) - Use builtin `frozendict` (PEP 814) for immutable, hashable mappings and shared defaults instead of mutable module-level dicts or unhashable `MappingProxyType`. _(requires python>=3.15)_
 * [PY-127](PY-127--template-strings-pep750.md) - Prefer PEP 750 template strings (`t"..."`) over f-strings for SQL, HTML, and shell libraries that accept `string.templatelib.Template`. _(requires python>=3.14)_
+
+## When: `ty`
+
+* [PY-133](PY-133--curated-ty-rules.md) - Run ty beside basedpyright and turn on eleven of its off-by-default rules as `error`, among them `division-by-zero`, `non-exhaustive-match` and `possibly-missing-attribute`; leave the `unsound-*` rules, `truthiness-test-of-none-union` and `missing-direct-dependency` off. Never `all = "error"`; for a package that cannot be installed use `allowed-unresolved-imports`, not `import-not-found = "ignore"`. _(requires ty>=1.5)_

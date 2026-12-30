@@ -1,7 +1,7 @@
 ---
 type: Best-Practice Rule
 title: Default to `pyright` (or `basedpyright`) for new projects
-description: Default to `basedpyright` or `pyright` for new projects (run inside the project env via `uv run basedpyright`, never isolated `uvx`); stay on `mypy` 2.x for established codebases unless conformance gaps block you; evaluate `pyrefly` 1.0 or `ty` when mypy plugins aren't needed.
+description: Default to `basedpyright` or `pyright` for new projects (run inside the project env via `uv run basedpyright`, never isolated `uvx`); stay on `mypy` 2.x for established codebases unless conformance gaps block you; evaluate `pyrefly` 1.0 when mypy plugins aren't needed; run `ty` beside basedpyright, not instead of it (PY-133).
 tags: [typing]
 ---
 
@@ -12,22 +12,26 @@ fork with stricter defaults). For projects already on `mypy`, stay
 unless concrete conformance gaps block you.
 
 Two fast new checkers have landed. **pyrefly** (Meta) reached a stable
-**1.0** on 2026-05-12 — 87.8% on the typing-spec conformance suite
-(pyright 97.8%, mypy 58.3%, ty 53.2%; [pyrefly's comparison, 2026-03-10](https://pyrefly.org/blog/typing-conformance-comparison/))
-and, per its README, 15× faster than mypy and pyright on PyTorch — and is
-a legitimate option to evaluate for new projects that don't need mypy
-plugins. Astral's `ty` is still in beta (0.0.x) with lower conformance and
-no plugin API: Astral closed "Reimplement popular Mypy Plugins" as not
-planned and tracks dedicated support per library instead
-([ty#291](https://github.com/astral-sh/ty/issues/291), [ty#1018](https://github.com/astral-sh/ty/issues/1018)
-for Django), so projects relying on the Django, SQLAlchemy, or attrs mypy
-plugins cannot move yet. So the recommendation
-holds — pyright/basedpyright by default, mypy for plugin-dependent stacks
-— with pyrefly now the speed-focused alternative worth a look.
+**1.0** on 2026-05-12 and is, per its README, 15× faster than mypy and
+pyright on PyTorch. It is a legitimate option to evaluate for new
+projects that don't need mypy plugins. Astral's **ty** is stable since
+[1.0](https://github.com/astral-sh/ty/releases/tag/1.0.0) (2026-12-01).
+It has no plugin API: Astral closed "Reimplement popular Mypy Plugins" as
+not planned ([ty#291](https://github.com/astral-sh/ty/issues/291)) and
+builds support per library instead. Pydantic, attrs and pytest have it.
+[Django](https://docs.astral.sh/ty/features/third-party/django/) does
+too, with `django-stubs`, but not yet for reverse relations or the field
+names in a query. SQLAlchemy has none.
+
+The recommendation holds: pyright/basedpyright by default, mypy for
+plugin-dependent stacks. Run ty beside basedpyright, not instead of it: it
+finds faults that basedpyright does not report, and its docs say that
+several checks of mypy and pyright are not in ty yet. PY-133 has the
+rules to turn on.
 
 **Why.** Two factors:
 
-1. **Typing-spec conformance.** Pyright passes 97.8% of the typing-spec conformance suite; mypy 58.3%. Concretely: recent additions like `TypeVar` defaults (PEP 696), `ParamSpec` (PEP 612), variadic generics (PEP 646) work in pyright before mypy.
+1. **Typing-spec conformance.** Pyright 1.1.414 passes 137 of the 146 files of the [typing-spec conformance suite](https://github.com/python/typing/blob/8e4590e/conformance/results/results.html), mypy 2.4.0 passes 83 (ty 1.0.0: 137, pyrefly 1.5.0: 145). Concretely: recent additions like `TypeVar` defaults (PEP 696), `ParamSpec` (PEP 612), variadic generics (PEP 646) work in pyright before mypy.
 2. **Speed.** Pyright is written in TypeScript and runs incrementally; it's notably faster than mypy on large codebases. (`mypyc`-compiled mypy 2.4 has closed some of this gap, but pyright still leads on cold runs.)
 
 Why not just always pyright? Two real constraints:
