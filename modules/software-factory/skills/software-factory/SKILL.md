@@ -183,35 +183,21 @@ with question and answer in its brief.
 
 ## Every reply ends with what waits on them
 
-Put each thing you ask of them into `user.md`, then run `software-factory needs` and end your reply with what it prints,
-and nothing after it. They must see at a glance how many decisions there are, the options of each, and the one that you
-recommend:
+Put each thing you ask of them into `user.md`, run `software-factory needs`, and end your reply with just what it prints:
 
 ```
-### Needs you now (3): 2 decisions, 1 step
-1. **hello#7 drop empty lines from imported files** · for 2h · <link>
+### Needs you now (1): 1 decision
+1. **hello#7 drop empty lines** · for 2h · <link>
    - read it and approve
-   - proof: dual review: at the head · /simplify: not needed (6 lines) · local test: 3 of 3 passed at the head · live: ...
-2. **EX-12 share button shown to people who may not share** · since 12-23 · <link>
-   - pick the fix
-3. **EX-15 chat titles** · since 12-23 · <link>
-   - answer its dialog: `claude attach 1a2b`
 
 ### ⚡ Quick answers
-1. Approve hello#7 drop empty lines from imported files: [yes (recommended), no]
-2. EX-12 share button shown to people who may not share: pick the fix: [hide it (recommended), say why]
+1. Approve hello#7 drop empty lines: [yes (recommended), no]
 ```
 
-- **It is the only place for an ask,** and replaces any closing question: they answer by number ("1 yes, 2 say why").
-  Where the options need more than their words, put under the ask, the first time that it stands there, one line `-` for
-  each with what it gives and what it costs. Never add, drop or move an ask by hand. An offer that nothing waits on is
-  a line above the list. Only a reply that shows the numbered list of `/software-factory:prs` ends with that instead.
-- **Every decision has its options, one of them marked.** The command takes them from the ask's own words, as
-  [`user.md`](#usermd-what-they-told-you) shows. Where it prints `OPTIONS MISSING`, write them into that line of
-  `user.md`, or into the purpose of the claim that asks, and run it again. Only for `Asks:` in the text of a PR, put them
-  into the list itself.
-- **Move the mark when a proof speaks against it.** The command recommends "yes" for each finished PR without knowing
-  what its proofs say. When one failed, or a change that needs one has none, mark "no" and say why in the line below.
+- **It is the only place for an ask,** and replaces any closing question: they answer by number ("1 yes, 2 A"). Options
+  that need more words get a line `-` each under it, once. Never add, drop or move an ask by hand. An offer that
+  nothing waits on is a line above. Only a reply with the list of `/software-factory:prs` ends with that.
+- **One option is marked,** on a finished PR always "yes": mark "no", and say why, if a proof failed or is missing.
 - **A `FIX FIRST:` line is yours:** do it, then run the command again.
 - **It has each PR as the watcher's last look had it,** up to 5 minutes ago. After a step of yours on one (`gh pr ready`,
   a thread closed, a merge), run `software-factory watch --once` first, act on its lines, and start the watcher again.
@@ -241,8 +227,7 @@ Target groom agents: 1
 - 2026-12-30T09:00Z EX-12 look at the numbers again
 - 2026-12-30..2027-01-02 hello#7 nobody is there to review it
 ## Waiting on you
-- EX-12: pick the reload after a stopped run [by itself (recommended), with a button] | <link> (since 2026-12-14)
-- EX-15: answer its dialog: `claude attach 1a2b` [you] | <link> (since 2026-12-14)
+- EX-12: pick the reload after a stop [automatic (recommended), a button] | <link> (since 2026-12-14)
 ## Waiting on others
 - EX-12: mona: a decision about the limit | <link> (since 2026-12-14)
 ## What you have decided
@@ -254,13 +239,9 @@ Target groom agents: 1
 - **Agent targets:** how many may work at once without being asked for, such as after "build target 2". No line, or 0:
   none starts by itself, and those at work finish.
 - **Waiting on you:** they read it hours later with nothing else open. Say what the change does for the people who use
-  it, what you want from them, and what waits until then. The options come last, 2 to 4 of them in one `[…]`: a few words
-  each, no comma or bracket inside one, and `(recommended)` behind exactly one. The reason for it goes before the `[`. A
-  step that only they can take, where there is nothing to choose, ends with `[you]`. An ask without an item starts with a
-  short name in plain words and a colon, such as `Lint rules for the template:`; the quick answer has only this name.
-  Two questions are two lines. Each item marked as waiting for their answer has its line. A PR's next step (approve,
-  merge, a check only a person can clear) needs none, its row says it; any other ask about an open PR starts with words,
-  not with its name, and links the item.
+  it, what you want from them, and what waits until then. Options come last, in one `[…]`; a step without any
+  ends with `[you]`. An ask without an item starts with a short name: `Lint rules: …`. Each item marked as waiting for their answer has its line. A PR's next step (approve, merge, a check only a person can clear) needs
+  none, its row says it; any other ask about an open PR starts with words, not with its name, and links the item.
 - **Waiting on others:** what a PR waits for, the watcher knows. Write down only the rest.
 - **What you have decided:** one line for each topic. A new decision replaces the old one, and it goes when its item is
   done. What holds for longer belongs in their settings or their own standing words: offer that.

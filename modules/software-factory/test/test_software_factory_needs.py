@@ -132,7 +132,7 @@ def test_the_list_says_how_many_decisions_there_are_and_ends_with_the_options_of
     ("which one? [A small, B whole (recommended), C none]", "[A small, B whole (recommended), C none]"),
     ("paused ended 12-23: resume, extend or clear", "[resume (recommended), extend, clear]"),
     # none, no mark, two marks, a mark with more in it, only one option, and a link
-    *((what, "[OPTIONS MISSING: write them here, one (recommended)]") for what in (
+    *((what, "[OPTIONS MISSING]") for what in (
         "give your input", "which? [a, b]", "which? [a (recommended), b (recommended)]",
         "which? [a (recommended: small), b]", "which? [a (recommended)]", "as in [a (recommended), b](https://x.example)")),
     # the questions of a PR's own text
@@ -140,11 +140,12 @@ def test_the_list_says_how_many_decisions_there_are_and_ends_with_the_options_of
     ('read it and approve; asks you: "in French too? [no (recommended), yes]"',
      "[yes (recommended), no] and [no (recommended), yes]"),
     ('read it and approve; asks you: "in French too?"',
-     "[yes (recommended), no] and [OPTIONS MISSING: write them here, one (recommended)]")])
+     "[yes (recommended), no] and [OPTIONS MISSING]")])
 def test_each_decision_has_its_options_or_says_that_they_are_missing(needs, what, options):
     needs.shows(asks=[needs.row(key="EX-9", what=what)])
-    out = needs.run()[0]
+    out, err = needs.run()
     assert out[0] == "### Needs you now (1): 1 decision" and out[-1].endswith(f" {options}")
+    assert any("no options: end its words with" in text for text in err) is ("MISSING" in options)
 
 
 @pytest.mark.parametrize("key, what", [
@@ -155,12 +156,13 @@ def test_a_step_that_is_no_decision_has_no_quick_answer(needs, key, what):
     needs.shows(asks=[needs.row(key=key, what=what)])
     out = needs.run()[0]
     assert out[0] == "### Needs you now (1): 1 step" and not any("Quick answers" in text for text in out)
+    assert key or out[1:] == ["1. **nothing can start**", "   - EX-9 (key rotation): needs input"]
 
 
 def test_a_workers_question_about_a_pull_request_is_a_decision(needs):
     needs.github(3)
     needs.shows(asks=[needs.row(key="hello#3", what="answer: blue or green?")])
-    assert needs.run()[0][-1].endswith("blue or green? [OPTIONS MISSING: write them here, one (recommended)]")
+    assert needs.run()[0][-1].endswith("blue or green? [OPTIONS MISSING]")
 
 
 def test_an_ask_without_an_item_is_called_by_its_first_words(needs):
