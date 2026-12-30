@@ -43,6 +43,10 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
    worktree creation or setup fails after stashing, `start` restores the carried
    work to main before failing.
 3. **Work and commit** in the worktree. Stage only files you changed.
+   **One step per tool call:** each check (tests, lint, build), the commit with its
+   `git add`, and the push or `pr-flow open` get a call of their own. Read the
+   result of one before you make the next. Joined with `;` or a newline, the next
+   step runs even when the check failed, and broken work gets committed or pushed.
 4. **Open** — `pr-flow open [--title <title>] --body-file <path|-> [--draft]
    [--simplify-skipped "<reason>"]`.
    With `git config pr-flow.strictOpen` on, `open` refuses until a new PR's body
