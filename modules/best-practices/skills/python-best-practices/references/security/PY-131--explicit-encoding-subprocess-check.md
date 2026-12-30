@@ -3,7 +3,7 @@ type: Best-Practice Rule
 title: Pass `encoding="utf-8"` on text I/O (<3.15) and `check=True, timeout=` on `subprocess.run`
 description: Pass `encoding="utf-8"` explicitly on text I/O when supporting Python <3.15 (`PLW1514`), and pass `check=True, timeout=...` (never `shell=True` with untrusted input) to `subprocess.run`.
 tags: [compatibility, timeouts, error-handling]
-generated: {by: "process:defect-fix", at: "2026-12-21T04:33:49.866983Z"}
+generated: {by: "agent:claude-code", at: "2026-12-30T20:33:20.373353Z"}
 verified:
   - {by: "process:defect-fix", at: "2026-12-21T04:33:49.866983Z", x-bp-against: "CPython 3.15.3 docs; LC_ALL=C run on Python 3.14.11"}
 sources:
@@ -21,7 +21,7 @@ sequence plus `check=True` and an explicit `timeout=` — never
 **Why.** Two common silent runtime bugs:
 
 1. **Locale-dependent file encoding (<3.15).** Before PEP 686 makes UTF-8 the default in Python 3.15, omitting `encoding=` uses the locale's encoding whenever UTF-8 mode is off, which is the default on Windows (the ANSI code page, such as `cp1252`) and on POSIX hosts with a non-ASCII legacy locale (`LANG=en_US.ISO-8859-1`), raising `UnicodeDecodeError` or silently corrupting non-ASCII text on another host. A minimal Linux container with no locale set does not hit this: CPython treats the legacy `C`/`POSIX` locale as a trigger for UTF-8 mode, so `LC_ALL=C` still gives `utf-8` (Python 3.14.11: `locale.getpreferredencoding()` returned `utf-8` with `sys.flags.utf8_mode` `1`).
-2. **Silent subprocess failure, hangs, and command injection.** `subprocess.run(["git", ...])` without `check=True` silently ignores non-zero exit codes; without `timeout=`, a wedged child process hangs the worker or CI job forever; `shell=True` with f-strings turns metacharacters in filenames or user arguments into arbitrary command execution (ruff `S602`/`S603`).
+2. **Silent subprocess failure, hangs, and command injection.** `subprocess.run(["git", ...])` without `check=True` silently ignores non-zero exit codes (ruff `PLW1510`); without `timeout=`, a wedged child process hangs the worker or CI job forever; `shell=True` with f-strings turns metacharacters in filenames or user arguments into arbitrary command execution (ruff `S602`).
 
 **How.**
 
@@ -46,5 +46,6 @@ commit = result.stdout.strip()
 **When NOT to apply.** Binary I/O (`"rb"` / `"wb"` / `read_bytes()`), or
 files whose format explicitly requires another encoding (e.g., UTF-16
 BOM CSVs — still pass that encoding explicitly). For `subprocess.run`,
-omit `check=True` only when you explicitly branch on `result.returncode`
-immediately afterward.
+leave out `check=True` only when you branch on `result.returncode`
+immediately afterward, and then write `check=False`, which `PLW1510`
+accepts as a decision.

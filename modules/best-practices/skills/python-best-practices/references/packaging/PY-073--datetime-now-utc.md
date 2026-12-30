@@ -1,7 +1,7 @@
 ---
 type: Best-Practice Rule
 title: Use `datetime.now(UTC)`; never `datetime.utcnow()`
-description: "`datetime.now(UTC)` / always-aware datetimes; `datetime.utcnow()` and `datetime.utcfromtimestamp()` are deprecated as of 3.12. Pair with ruff `DTZ` (opt-in per PY-021)."
+description: "`datetime.now(UTC)` / always-aware datetimes; `datetime.utcnow()` and `datetime.utcfromtimestamp()` are deprecated as of 3.12. Pair with ruff `DTZ` (in PY-094's list)."
 tags: [deprecation, compatibility]
 ---
 
@@ -81,11 +81,9 @@ def assume_utc(dt: datetime) -> datetime:
     return dt
 ```
 
-Pair with the ruff `DTZ` family (see PY-021's "consider but not
-default" list) to detect new naive constructions in CI. `DTZ` is
-opt-in because it's noisy on internal-only scripts; for any project
-that exchanges timestamps with a database or an external API,
-enable it.
+Select the ruff `DTZ` family, which is in PY-094's list, to detect new
+naive constructions in CI. Measured on ten real projects it reported
+little, and most of it was real.
 
 **When NOT to apply.** Two narrow cases:
 

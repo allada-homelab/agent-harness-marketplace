@@ -1,10 +1,10 @@
 ---
 type: Best-Practice Rule
 title: Recommended ruff rule selection + `target-version`
-description: "Recommended ruff rule selection: `E, W, F, B, I, UP, S, SIM, RUF` (an explicit `select` replaces ruff's default set). Declare `requires-python` so ruff infers `target-version`; set it explicitly under `--config ruff.toml` or when no `requires-python` exists."
+description: "Recommended ruff rule selection: start with `E, W, F, B, I, UP, S, SIM, RUF` (an explicit `select` replaces ruff's default set), then the bug finders in PY-094. Declare `requires-python` so ruff infers `target-version`; set it explicitly under `--config ruff.toml` or when no `requires-python` exists."
 tags: [linting, configuration]
 x-bp-when: ruff
-generated: {by: "process:rules-sweep", at: "2026-12-21T11:31:36.408547Z"}
+generated: {by: "agent:claude-code", at: "2026-12-30T20:33:20.373353Z"}
 verified:
   - {by: "process:rules-sweep", at: "2026-12-21T11:31:36.408547Z", x-bp-against: "ruff 0.17.8 (9c57bfb5156c), ruff 0.17.3 (live)"}
 ---
@@ -42,13 +42,16 @@ select = [
 ]
 ```
 
+PY-094 has the full recommended list: these families plus `ASYNC`, `DTZ`,
+`PLE` and single rules that find faults.
+
 **Why.** Each family catches a different class of real bug:
 
-- **`B` (bugbear)** — catches `def foo(x=[])` (mutable default arg), `except:` (bare except), `assert isinstance` discipline, and other footguns. The single highest-value family to select in full. It includes `B905`: `zip()` of two or more iterables needs an explicit `strict=True` (or `strict=False` when unequal lengths are intended), because by default `zip` silently truncates to the shortest input.
+- **`B` (bugbear)** — catches `def foo(x=[])` (mutable default arg), a call as a default that runs only once (`B008`), and other footguns. The single highest-value family to select in full. It includes `B905`: `zip()` of two or more iterables needs an explicit `strict=True` (or `strict=False` when unequal lengths are intended), because by default `zip` silently truncates to the shortest input.
 - **`I` (isort)** — sorted, grouped imports. Reduces merge conflicts in import blocks.
 - **`UP` (pyupgrade)** — `Union[X, Y]` → `X | Y`, `typing.List` → `list`, `super(MyClass, self)` → `super()`. Enforces PY-010 mechanically.
-- **`S` (bandit)** — flags `pickle.loads`, `eval`, `subprocess(shell=True)`, hardcoded passwords. Real security wins.
-- **`SIM` (simplify)** — flags `if x == True:` → `if x:`, redundant `if/else` patterns. Mostly cosmetic but reduces code volume.
+- **`S` (bandit)** — flags `pickle.loads`, `eval`, `subprocess` with `shell=True` (`S602`), hardcoded passwords. Real security wins. Ignore `S603`: it reports each call with a variable in its arguments, the safe ones included.
+- **`SIM` (simplify)** — flags redundant `if/else` patterns. Mostly cosmetic but reduces code volume.
 - **`RUF`** — ruff-specific rules including `RUF100` (unused noqa, see PY-025).
 
 `UP` rules suggest syntax for the configured Python floor, so ruff must
@@ -91,9 +94,10 @@ assumes Python 3.11. It then suggests 3.10+ syntax such as `X | None`
 
 ```toml
 [tool.ruff.lint]
-select = [...as above...]
+# select: as above
 ignore = [
   "E501",     # let formatter handle line length (ruff format wraps long lines)
+  "S603",     # reports safe subprocess calls too; S602 still finds shell=True
   "S104",     # binding to 0.0.0.0 is OK in container apps
   "SIM108",   # ternary if/else — sometimes if/else reads better
 ]
@@ -101,12 +105,11 @@ ignore = [
 
 **Families to consider but NOT enable by default:**
 
-- **`PL` (Pylint port)** — Hundreds of rules with many false positives for typical projects. Enable selectively: maybe `PLR2004` (magic value comparison) and `PLW1641` (eq without hash) but not the whole family.
-- **`ANN` (flake8-annotations)** — Requires type annotations everywhere. The right tool for this is `mypy --strict` (PY-012), not the linter.
+- **`PL` (Pylint port)** — Mostly style and size limits. Take `PLE` as a whole and the single `PLW` and `PLR` codes in PY-094, such as `PLW1510` (`subprocess.run` without `check=`). Skip `PLR2004` (magic value comparison): it reports a great deal and finds almost no faults.
+- **`ANN` (flake8-annotations)** — Requires type annotations everywhere. The right tool for this is a strict type checker (PY-012), not the linter. With one that does not report missing annotations, such as `ty`, take the six codes in PY-094.
 - **`D` (pydocstyle)** — Requires docstrings everywhere. Heavy-handed; enable only if your project genuinely requires this discipline.
 - **`COM` (commas)** — Argues with the formatter. Skip.
-- **`DTZ` (flake8-datetimez)** — Flags naive `datetime` constructions (`datetime.now()`, `datetime.utcnow()`, naive `fromtimestamp`, etc.). Pairs directly with PY-073 (timezone-aware datetimes). Enable on projects that handle timestamps across system boundaries (databases, APIs, logs); it's noisy for pure-internal scripts where every datetime is constructed from a single source. Treat as opt-in per project, not part of the default set.
-- **`TC` (flake8-type-checking, renamed from `TCH` in ruff 0.8)** — Moves type-only imports into `if TYPE_CHECKING:` blocks automatically (PY-014). Most useful on Python 3.14+ projects that don't carry `from __future__ import annotations`; when that future import *is* present it can produce false positives (ruff#15681). Considered opt-in, not part of the default set.
+- **`TC` (flake8-type-checking, renamed from `TCH` in ruff 0.8)** — Moves type-only imports into `if TYPE_CHECKING:` blocks automatically (PY-014). Most useful on Python 3.14+ projects that don't carry `from __future__ import annotations`; when that future import *is* present it can produce false positives (ruff#15681). PY-094's list has it. Ignore it for files whose annotations a framework reads at run time, such as FastAPI dependencies (PY-022).
 
 **When NOT to apply.** Existing projects with their own rule
 selection — don't reset to the recommended list and create thousands

@@ -24,7 +24,7 @@ and [PEP 440](https://peps.python.org/pep-0440/) (versioning).
 * [PY-066](PY-066--warnings-deprecationwarning-stacklevel.md) - Use `warnings.warn(..., DeprecationWarning, stacklevel=2)` for conditional/argument-level deprecations; use `@warnings.deprecated` (PY-070) for whole functions and classes.
 * [PY-070](PY-070--warnings-deprecated-decorator.md) - `@warnings.deprecated` (PEP 702, 3.13+ / `typing_extensions`) for type-checker-visible deprecations — flags call sites inline at edit time, not just at runtime. _(requires python>=3.13 or typing-extensions>=4.5)_
 * [PY-072](PY-072--pep723-inline-script-metadata.md) - Use PEP 723 inline script metadata (`# /// script` block) for standalone scripts with deps; see `UVP-024` for `uv run --script` and lock workflows.
-* [PY-073](PY-073--datetime-now-utc.md) - `datetime.now(UTC)` / always-aware datetimes; `datetime.utcnow()` and `datetime.utcfromtimestamp()` are deprecated as of 3.12. Pair with ruff `DTZ` (opt-in per PY-021).
+* [PY-073](PY-073--datetime-now-utc.md) - `datetime.now(UTC)` / always-aware datetimes; `datetime.utcnow()` and `datetime.utcfromtimestamp()` are deprecated as of 3.12. Pair with ruff `DTZ` (in PY-094's list).
 * [PY-108](PY-108--no-break-system-packages.md) - Never work around `externally-managed-environment` with `--break-system-packages` / `PIP_BREAK_SYSTEM_PACKAGES=1`; create a virtual environment instead.
 
 ## When: `packaged`
