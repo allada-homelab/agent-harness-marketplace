@@ -61,9 +61,9 @@ fi
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/verify-container-examples.XXXXXX")"
 IMAGES=()
 CONTAINERS=()
-cleanup() {
-  for c in "${CONTAINERS[@]}"; do docker rm -f "$c" >/dev/null 2>&1 || true; done
-  for i in "${IMAGES[@]}"; do docker rmi -f "$i" >/dev/null 2>&1 || true; done
+cleanup() { # ${a[@]+…}: to bash 3.2, the one of macOS, an empty array is unset
+  for c in ${CONTAINERS[@]+"${CONTAINERS[@]}"}; do docker rm -f "$c" >/dev/null 2>&1 || true; done
+  for i in ${IMAGES[@]+"${IMAGES[@]}"}; do docker rmi -f "$i" >/dev/null 2>&1 || true; done
   rm -rf "$TMP"
 }
 trap cleanup EXIT
