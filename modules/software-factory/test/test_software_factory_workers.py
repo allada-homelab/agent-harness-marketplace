@@ -167,6 +167,25 @@ def test_one_that_only_studies_its_work_reads_the_step_groom_and_gives_its_claim
                           "--result 'pass: the brief is done' --state 'NOT checked'"]
 
 
+@pytest.mark.parametrize("groom", [(), ("--groom",)])
+def test_the_effort_that_the_user_named_goes_to_claude_code(desk, groom):
+    assert desk.run("start", "EX-12", "Say hello", desk.brief, "--effort", "xhigh", *groom)[0] == 0
+    args = desk.ran("--bg")
+    assert args[args.index("--effort") + 1] == "xhigh"
+
+
+def test_a_worker_without_one_has_the_effort_of_the_users_settings(desk):
+    desk.run("start", "EX-12", "Say hello", desk.brief)
+    assert "--effort" not in desk.ran("--bg")
+
+
+def test_no_worker_starts_with_an_effort_that_claude_code_would_ignore(desk, capsys):
+    """It only warns about one it doesn't know, and the worker would run with the usual one."""
+    with pytest.raises(SystemExit):
+        desk.run("start", "EX-12", "Say hello", desk.brief, "--effort", "hihg")
+    assert "xhigh" in capsys.readouterr().err and not desk.ran("--bg")
+
+
 @pytest.mark.parametrize("draft, stage", [(True, "3 build"), (False, "5 finish")])
 def test_work_on_a_pull_request_out_of_draft_is_no_build(desk, draft, stage):
     """A target counts the builds that run: a conflict on a finished one takes no place of theirs."""

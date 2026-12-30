@@ -2,7 +2,8 @@
 
   start <key> "<title>" <brief file>   start the worker of an item (EX-12), of a pull request without one (hello#7), or
                                        of an ask with neither, under a name of its own (dark-mode). With --groom it
-                                       studies the work, changes nothing and comes back with a brief
+                                       studies the work, changes nothing and comes back with a brief. --effort <level>
+                                       holds for all its turns; without it the user's settings say how hard it thinks
   tell <key> <message file>            give it its next turn, in the same conversation
   report <key>                         print its last message; the watcher then stays silent about that turn
   ls                                   one line for each worker
@@ -394,9 +395,9 @@ def end(pids):
     return False
 
 
-def start(key, title, brief, groom=False):
+def start(key, title, brief, groom=False, effort=None):
     """Starts a worker for this item, pull request or ask, to build or finish it or only to `groom` it. Gives its name
-    and its id."""
+    and its id. Claude Code keeps the effort with the session, so `tell` wakes it with the same."""
     pauses.refuse()
     for there, said in (check.pr_flow(), check.switchboard()):   # its first two steps need them
         if not there:
@@ -433,8 +434,9 @@ def start(key, title, brief, groom=False):
     prompt = "\n\n".join((LEAD.format(key=key, title=title), first, brief))
     if not groom:
         reopen(key)
-    return key, begun(claude("--bg", "--name", NAME + key, "--model", "opus", "--settings", own_settings(), prompt,
-                             cwd=clone))
+    level = ("--effort", effort) if effort else ()
+    return key, begun(claude("--bg", "--name", NAME + key, "--model", "opus", *level, "--settings", own_settings(),
+                             prompt, cwd=clone))
 
 
 def own_settings():
@@ -492,6 +494,8 @@ def main(argv):
         if name == "start":
             c.add_argument("title")
             c.add_argument("--groom", action="store_true", help="only study it, and come back with a brief")
+            # Claude Code itself only warns about a level it doesn't know, and goes on with the usual one.
+            c.add_argument("--effort", choices=("low", "medium", "high", "xhigh", "max"), help="how hard it thinks")
         if name in ("start", "tell"):
             c.add_argument("file", type=text)
     a = p.parse_args(argv or ["ls"])
@@ -500,7 +504,7 @@ def main(argv):
         return
     key = whole(a.key)
     if a.cmd == "start":
-        name, session = start(key, a.title, a.file, a.groom)
+        name, session = start(key, a.title, a.file, a.groom, a.effort)
         print(f"worker {name} started: claude attach {session}")
         print(NOTICE % (NAME + name))
         return

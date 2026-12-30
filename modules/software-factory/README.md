@@ -147,6 +147,7 @@ the work moving until you close it; a new one goes on where it was, because all 
 
 Each stage can be left out for a group of repos, and has its own page of words, to which you add your own.
 
+- "Do EX-12 with effort xhigh" has its worker think that hard, from `low` to `max`. Else your Claude Code settings decide.
 - `/software-factory-sidebar` opens a pane beside the chat with everything that waits for you.
 - `software-factory evidence hello#7` says what came back on a pull request from its checks, your own review, the review
   bots that your settings name and people, what still runs, and what is left to fix.

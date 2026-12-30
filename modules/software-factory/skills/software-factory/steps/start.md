@@ -95,6 +95,10 @@ log into it, not even a title: give the link, and name who wrote it. For an agen
   and use an agent. `Workspace not trusted`, as in a fresh clone: ask the user to run `claude` in that folder once and
   say yes to it, then start again. Two workers on one item, from two starts at the same moment: keep the one that holds
   the claim, and `claude rm <id>` the other.
+- **A worker is Opus, and thinks as hard as the user's settings say.** When they name an effort, as in "with effort
+  xhigh", put `--effort xhigh` behind `start` (`low`, `medium`, `high`, `xhigh` or `max`). It holds for all turns of
+  that worker. When it is for several items or a set, write it under "What you have decided" in `user.md`, because some
+  of them start hours later.
 - `software-factory tell <key> <file>` gives it its next turn: the user's answer, their wishes for the draft, the names
   of red checks. The same rules hold for what you write there. It refuses while the worker is working. Release your
   claim first.
