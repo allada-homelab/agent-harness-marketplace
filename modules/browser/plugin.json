@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "browser",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Open, read, click and screenshot web pages in a real browser, from any harness. A person signs in once in a window and the agent goes on from there, and it can attach to a browser that the user opened. Runs agent-browser with a Chrome of its own.",
   "author": {
     "name": "David Allada",

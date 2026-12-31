@@ -1,6 +1,6 @@
 ---
 name: browser
-description: Open, read, click, fill and screenshot web pages in a real browser, from any harness. Use when a task needs to look at or use a web page or a local web app, see its errors, or work on a site behind a login (a person signs in once in a window, then the agent goes on).
+description: Open, read, click, fill and screenshot web pages in a real browser, from any harness. Use when a task needs to look at or use a web page or a local web app, check it for errors and phone layout, or work on a site behind a login (a person signs in once in a window, then the agent goes on).
 user-invocable: true
 tags: [browser, web]
 ---
@@ -20,6 +20,23 @@ browserctl close                        # when done
 
 The browser stays open between calls made from the same directory, starts empty,
 and forgets everything at `close` or after 30 minutes without a command.
+
+## Check a page you built or changed
+
+```bash
+browserctl check-page http://localhost:3000/cart      # a file works too: check-page dist/index.html
+```
+
+It loads the page on a desktop and on a phone and lists page errors, console
+errors, failed requests, what is too wide for the phone, and serious
+accessibility problems. It also saves a picture of each; read them, because it
+cannot see that something looks wrong. Exit code 0: nothing found, 1: problems,
+2: it could not check.
+
+Run it when the change is finished, on each page the change touches. It loads and
+does not click: try the changed control yourself, with `--observe`. For pictures
+in a pull request, run it before and after the change with `--out <folder>`, and
+attach the two you need.
 
 ## Commands
 
