@@ -1,17 +1,31 @@
 # browser
 
-One skill, `browser`, plus the `browserctl.mjs` launcher beside it. `browserctl`
-maps an *identity* (a named, persistent browser profile) and a *launch option*
-(`auto` headless, `hybrid` headed — both the skill's own Chromium; or `attach`,
-which drives a browser the user opened) onto an `agent-browser` invocation, so
-the agent never composes agent-browser flags itself and never touches your
-everyday browser profile.
+One skill, `browser`, and its launcher `browserctl`, which any agent can use to
+drive a real browser:
 
-Requires `agent-browser` on PATH and a Chrome for Testing binary (see
-`browserctl doctor`). On a fleet host both are provisioned by the dotfiles
-layer; elsewhere install agent-browser from npm and run `agent-browser install`.
-`hybrid` needs a display. On Linux hosts whose AppArmor restricts unprivileged
-user namespaces (Ubuntu 23.10+), Chrome for Testing has no usable sandbox of its
-own; `browserctl` borrows an installed google-chrome's setuid `chrome-sandbox`
-(or `CHROME_DEVEL_SANDBOX`) rather than disabling the sandbox, and `doctor`
-reports when neither exists.
+```bash
+browserctl open http://localhost:3000
+browserctl snapshot -i
+browserctl click @e3 --observe
+browserctl close
+```
+
+It runs [agent-browser](https://github.com/vercel-labs/agent-browser) with a
+Chrome of its own, so your everyday browser stays out of it. A browser starts
+empty and forgets everything, unless you name an *identity*, a login that is
+kept: you sign in once in a window, and the agent goes on from there. It can also
+attach to a browser that you opened yourself.
+
+## Install
+
+```bash
+npm install -g agent-browser && agent-browser install
+```
+
+`browserctl doctor` says what is still missing. Signing in needs a display. On
+Linux systems that restrict unprivileged user namespaces (Ubuntu 23.10 and
+newer), Chrome for Testing has no usable sandbox of its own; `browserctl` then
+borrows the setuid `chrome-sandbox` of an installed google-chrome (or
+`CHROME_DEVEL_SANDBOX`). It never asks for Chrome without its sandbox. As root or
+in a container, agent-browser starts it without one on its own accord, so there
+use it only with pages you trust.

@@ -313,15 +313,15 @@ modules:
       its upstream docs at pinned versions, or with --delta re-checks it against only what changed upstream
       since its last pin.
 - name: browser
-  version: 0.1.8
+  version: 0.2.0
   kinds:
   - skills
   harness:
   - claude
   - pi
-  description: 'Drive a browser from any harness: headless auto mode, headed hybrid mode where a human
-    logs in and the agent takes over, or attach to a browser the user opened via its debug port — through
-    agent-browser on a persistent per-identity profile.'
+  description: Open, read, click and screenshot web pages in a real browser, from any harness. A person
+    signs in once in a window and the agent goes on from there, and it can attach to a browser that the
+    user opened. Runs agent-browser with a Chrome of its own.
   skills:
   - name: browser
     path: modules/browser/skills/browser/SKILL.md
@@ -332,7 +332,7 @@ modules:
     - browser
     - web
     command: true
-    summary: Drive a browser from any harness.
+    summary: Open, read, click, fill and screenshot web pages in a real browser, from any harness.
 - name: code-review
   version: 0.2.6
   kinds:

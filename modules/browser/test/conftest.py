@@ -20,9 +20,16 @@ def sandbox(tmp_path):
         "#!/usr/bin/env python3\n"
         "import json, os, sys\n"
         "if sys.argv[1:] == ['--version']:\n"
-        "    print('agent-browser 0.45.1'); sys.exit(0)\n"
+        "    print('agent-browser', os.environ.get('FAKE_AB_VERSION', '0.45.1')); sys.exit(0)\n"
+        "if sys.argv[1:] == ['session', 'list', '--json']:\n"
+        "    print(json.dumps({'data': {'sessions': ['other', 'holder']}})); sys.exit(0)\n"
+        "if sys.argv[3:] == ['session', 'info', '--json']:\n"
+        "    print(json.dumps({'data': {'pid': int(os.environ.get('FAKE_AB_DAEMON', 1)) if sys.argv[2] == 'holder' else 2,\n"
+        "        'runtime': {'browserLaunched': 'FAKE_AB_NOT_STARTED' not in os.environ}}})); sys.exit(0)\n"
         "open(os.path.join(os.environ['HOME'], 'ab-argv.json'), 'w').write(json.dumps(sys.argv[1:]))\n"
         "open(os.path.join(os.environ['HOME'], 'ab-sandbox.txt'), 'w').write(os.environ.get('CHROME_DEVEL_SANDBOX', ''))\n"
+        "open(os.path.join(os.environ['HOME'], 'ab-env.json'), 'w').write(json.dumps(sorted(k for k in os.environ if k.startswith('AGENT_BROWSER_') or k == 'CI')))\n"
+        "sys.stderr.write(os.environ.get('FAKE_AB_STDERR', '') + 'x' * int(os.environ.get('FAKE_AB_NOISE', 0)))\n"
         "sys.exit(int(os.environ.get('FAKE_AB_EXIT', '0')))\n"
     )
     fake.chmod(0o755)
