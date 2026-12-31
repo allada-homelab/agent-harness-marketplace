@@ -1,27 +1,31 @@
-# Handoff: when the agent needs a human in the browser
+# When a person has to sign in
 
-Trigger: after navigating, the snapshot shows a password or one-time-code
-field, a "Sign in" heading or primary button, a CAPTCHA frame, or the URL is on
-an identity-provider host (`accounts.google.com`, `login.microsoftonline.com`,
-`github.com/login`, …). Snapshot content is the primary signal; the host list
-is a shortcut.
+Do this when the snapshot shows a password or one-time-code field, a "Sign in"
+button in place of the page you expected, a CAPTCHA, or the address of a sign-in
+service (`accounts.google.com`, `login.microsoftonline.com`, …).
 
-## In a chat harness (Claude Code or pi)
+1. If the user named no identity for this site, ask which one to use or how a
+   new one should be called. Nobody there to ask, or to sign in? Report that the
+   task needs a login, and stop.
+2. Close the browser you have, because a login can be open in only one, then
+   open the page in a window:
 
-1. Close the session first, so no `auto` browser is still holding the profile:
-   `browserctl close --identity <id> --session <s>`. Then reopen the same URL in
-   a window, same identity and same session name:
-   `browserctl run --identity <id> --mode hybrid --session <s> -- open <url>`
-   (the profile is shared between modes, so nothing is lost).
-2. Tell the operator, in one message: which identity, which site, what to do
-   ("sign in with the work account, finish MFA"), and that they should reply
-   `done` when the page they expect is showing. If `browserctl doctor` reports
-   display `none`, say so — there is no window to act in and the task cannot
-   continue on this host.
-3. Wait for the reply. Do not poll the browser or auto-detect completion:
-   single-sign-on bounces through several hosts and a URL alone is not proof.
-4. After `done`: `snapshot -i` in the same session and continue. Later tasks
-   can use `--mode auto` with the same identity; the login is on disk.
+   ```bash
+   browserctl close                        # with the --identity and --session you used
+   browserctl --identity work --mode hybrid open <url>
+   ```
 
-Cancel: if the operator says stop, `browserctl close --identity <id> --session
-<s>` and report.
+   Refused because there is no display? Then nobody can sign in on this
+   machine: say so and stop.
+3. Tell the user in one message which site, which account, and that they should
+   reply `done` when they see the page they expect. Then wait for the reply. Do
+   not poll the page: a sign-in goes through several addresses, and none of them
+   proves that it worked.
+4. After `done`: `browserctl --identity work --mode hybrid snapshot -i`, and go on
+   in the same window, with `--mode hybrid` on each call: without it the window
+   closes after 30 quiet minutes. The user may click there too, so take a new snapshot before each
+   action.
+5. When the task is done: `browserctl --identity work close`. The login is kept;
+   next time `browserctl --identity work open <url>` needs no window.
+
+If the user says stop, close it and report.

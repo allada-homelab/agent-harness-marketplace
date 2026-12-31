@@ -1,24 +1,36 @@
 #!/usr/bin/env node
-// browserctl — the browser skill's launcher. Maps an IDENTITY (a persistent,
-// dedicated browser profile) and a MODE (auto = headless, hybrid = headed) onto
-// one agent-browser invocation, so the agent never composes agent-browser flags
-// and never touches the user's everyday browser profile. Zero dependencies:
-// node:* only, Node >= 22. agent-browser owns the Chrome process.
-//
-//   browserctl doctor [--json]
-//   browserctl run --identity <name> [--mode auto|hybrid] [--session <id>] -- <agent-browser args...>
-//   browserctl attach --identity <name> [--session <id>] (--cdp <port|url> | --auto-connect) -- <agent-browser args...>
-//   browserctl identities
-//   browserctl export --identity <name> [--session <id>] --out <file>
-//   browserctl import --identity <name> [--session <id>] --in <file>
-//   browserctl close  --identity <name> [--session <id>]
+// browserctl — the browser skill's launcher. It puts the pinned Chrome, the tab
+// binding and, when asked, a kept login (an IDENTITY) in front of an
+// agent-browser command, so the agent never composes those flags and never
+// touches the user's everyday browser profile. Zero dependencies: node:* only,
+// Node >= 22. agent-browser owns the Chrome process. `browserctl help` lists it all.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, chmodSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
-export const AGENT_BROWSER_VERSION = "0.45.1";
+// The oldest agent-browser whose commands and flags this skill was tested with.
+const MIN_AGENT_BROWSER = "0.45.1";
+const INSTALL = "npm install -g agent-browser && agent-browser install";
+const USAGE = `browserctl: drive a real browser
+
+  browserctl [options] <command> [args]   any agent-browser command: open <url>, snapshot -i, click @e3, ...
+  browserctl close [options]              close the session's browser
+  browserctl guide [topic]                agent-browser's own guide; 'guide topics' lists the topics
+  browserctl doctor [--json]              check the installation
+  browserctl identities                   list the kept logins
+  browserctl attach (--cdp <port|url> | --auto-connect) [options] <command>      drive a browser the user opened
+  browserctl export|import --identity <name> (--out|--in) <file>                 save or load a login
+
+Options, before the command:
+  --session <name>    one browser per session; the default is named after the working directory
+  --identity <name>   use the kept login of that name; without it the browser starts empty and keeps nothing
+  --mode hybrid       open a window, so that a person can log in or click along
+
+'browserctl <command> --help' explains one command.
+`;
 const SUID_SANDBOX = "/opt/google/chrome/chrome-sandbox";
 const HOME = homedir();
 const ROOT = join(HOME, ".browserctl");
@@ -27,22 +39,31 @@ const IDENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 function die(msg, code = 2) { process.stderr.write(`browserctl: ${msg}\n`); process.exit(code); }
 
+const OWN = new Set(["doctor", "run", "attach", "identities", "export", "import", "close", "guide", "help"]);
+const TAKES_WORDS = new Set(["run", "attach", "guide"]);
+const VALUE_FLAGS = new Set(["identity", "session", "mode", "cdp", "out", "in"]);
+const ONLY_AFTER = { json: "doctor", "auto-connect": "attach", cdp: "attach", in: "import" };
+
 function parse(argv) {
-  const opts = {}; const rest = []; let passthrough = null;
+  const opts = {}; let cmd = null;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (passthrough) { passthrough.push(a); continue; }
-    if (a === "--") { passthrough = []; continue; }
+    if (a === "--") return { opts, cmd: cmd ?? "run", tail: argv.slice(i + 1) };
+    if (a === "--help" || a === "-h") return { opts, cmd: "help", tail: [] };
     if (a.startsWith("--")) {
       const k = a.slice(2);
+      if (ONLY_AFTER[k] && ONLY_AFTER[k] !== cmd) die(`${a} goes with ${ONLY_AFTER[k]} here; agent-browser's own options go after its command (see browserctl help)`);
       if (k === "json") { opts.json = true; continue; }
       if (k === "auto-connect") { opts.autoConnect = true; continue; }
+      if (!VALUE_FLAGS.has(k)) die(`unknown option ${a}${cmd ? "" : "; agent-browser's own options go after its command"} (see browserctl help)`);
       const v = argv[++i];
-      if (v === undefined) die(`--${k} needs a value`);
+      if (v === undefined) die(`${a} needs a value`);
       opts[k] = v;
-    } else rest.push(a);
+    } else if (!cmd && OWN.has(a)) cmd = a;
+    // Any other word starts an agent-browser command, which takes all that follows.
+    else return { opts, cmd: cmd ?? "run", tail: argv.slice(i) };
   }
-  return { opts, rest, passthrough: passthrough || [] };
+  return { opts, cmd, tail: [] };
 }
 
 function agentBrowserVersion() {
@@ -51,14 +72,25 @@ function agentBrowserVersion() {
   return (r.stdout.trim().split(/\s+/)[1] || "").replace(/^v/, "");
 }
 
+function byVersion(a, b) {
+  const x = a.split(".").map((n) => parseInt(n, 10) || 0), y = b.split(".").map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 4; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0);
+  return 0;
+}
+
+function agentBrowserProblem(version) {
+  if (!version) return `agent-browser is not on PATH; install it with: ${INSTALL}`;
+  if (byVersion(version, MIN_AGENT_BROWSER) < 0) return `agent-browser ${version} is too old; this skill needs ${MIN_AGENT_BROWSER} or newer: ${INSTALL}`;
+  return null;
+}
+
 function newestManagedChrome() {
   // agent-browser's own download dir, under the home directory:
   // .agent-browser/browsers/chrome-<ver>/
   const dir = join(HOME, ".agent-browser", "browsers");
   if (!existsSync(dir)) return null;
   const vers = readdirSync(dir).filter((d) => d.startsWith("chrome-")).map((d) => d.slice(7))
-    .sort((a, b) => { const x = a.split(".").map(Number), y = b.split(".").map(Number);
-      for (let i = 0; i < 4; i++) if ((x[i] || 0) !== (y[i] || 0)) return (y[i] || 0) - (x[i] || 0); return 0; });
+    .sort((a, b) => byVersion(b, a));
   const rels = process.platform === "darwin"
     ? ["Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
        "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
@@ -103,6 +135,7 @@ function chromeSandbox() {
 }
 const NO_SANDBOX = `no usable Chrome sandbox: AppArmor restricts user namespaces and there is no setuid-root ${SUID_SANDBOX} (install google-chrome, or point CHROME_DEVEL_SANDBOX at a setuid chrome-sandbox)`;
 const sandboxEnv = (sandbox) => (sandbox ? { ...process.env, CHROME_DEVEL_SANDBOX: sandbox } : process.env);
+const NO_CHROME = "no Chrome for Testing found (looked at $BROWSERCTL_CHROME, .browserctl/chrome/current under the home directory, $AGENT_BROWSER_EXECUTABLE_PATH and agent-browser's own download); install it with: agent-browser install";
 
 // A helper on disk proves nothing under no_new_privs (a systemd unit can
 // set it): the kernel ignores the setuid bit and Chrome aborts. So doctor launches
@@ -122,16 +155,19 @@ function sandboxProbe(chrome, sandbox) {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
-function doctor(opts) {
-  const problems = [];
-  const ab = agentBrowserVersion();
-  if (!ab) problems.push("agent-browser not on PATH");
-  else if (ab !== AGENT_BROWSER_VERSION) problems.push(`agent-browser ${ab} installed; this skill expects ${AGENT_BROWSER_VERSION}`);
-  const chrome = resolveChrome();
-  if (!chrome) problems.push("no Chrome for Testing: expected .browserctl/chrome/current under the home directory (dotfiles installer), $AGENT_BROWSER_EXECUTABLE_PATH, or `agent-browser install`");
+// What stops a browser from starting here, in words the user can act on.
+function setupProblems(ab, chrome) {
+  const problems = [agentBrowserProblem(ab)];
+  if (!chrome) problems.push(NO_CHROME);
   const sandbox = chromeSandbox();
   if (sandbox === null) problems.push(NO_SANDBOX);
-  else if (chrome) { const p = sandboxProbe(chrome, sandbox); if (p) problems.push(p); }
+  else if (chrome) problems.push(sandboxProbe(chrome, sandbox));
+  return problems.filter(Boolean);
+}
+
+function doctor(opts) {
+  const ab = agentBrowserVersion(), chrome = resolveChrome();
+  const problems = setupProblems(ab, chrome);
   const report = { ok: problems.length === 0, agentBrowser: ab, chrome, node: process.version, display: display(), problems };
   if (opts.json) process.stdout.write(JSON.stringify(report) + "\n");
   else {
@@ -143,7 +179,7 @@ function doctor(opts) {
 
 function identity(opts) {
   const id = opts.identity;
-  if (!id || !IDENT.test(id)) die("--identity is required and must match [A-Za-z0-9][A-Za-z0-9._-]*");
+  if (id !== undefined && !IDENT.test(id)) die("--identity must match [A-Za-z0-9][A-Za-z0-9._-]*");
   return id;
 }
 
@@ -154,39 +190,102 @@ function profileDir(id) {
   return p;
 }
 
-function sessionName(opts, id) {
+function sessionName(opts, kind) {
   if (opts.session) return opts.session;
   const h = createHash("sha1").update(process.cwd()).digest("hex").slice(0, 8);
-  return `${id}-${h}`;
+  return `${kind.replaceAll(".", "-")}-${h}`;  // an identity may have a dot, a session may not
 }
 
 // The tail is appended after the composed flags, so a passthrough copy of any of
 // these would win and repoint the launch at the user's everyday browser; --args
-// would let an agent launch Chrome with --no-sandbox against untrusted pages.
-const RESERVED = new Set(["--profile", "--executable-path", "--session", "--cdp",
-  "--auto-connect", "--headed", "--idle-timeout", "--args"]);
+// would let an agent launch Chrome with --no-sandbox against untrusted pages, and
+// a file named with --config can hold any of them. For the same reason browserctl
+// names a config file of its own, an empty one, which replaces the user's.
+const RESERVED = ["--profile", "--executable-path", "--session", "--cdp",
+  "--auto-connect", "--headed", "--idle-timeout", "--args", "--config"];
+
+const CONFIG = fileURLToPath(new URL("agent-browser.json", import.meta.url));
+
+// agent-browser reads its flags from the environment as well. Take out what is
+// reserved, what would silently pick another browser or login, and CI, which
+// makes it start Chrome without its sandbox.
+const DROPPED = [...RESERVED.map((f) => f.slice(2).toUpperCase().replaceAll("-", "_")),
+  "STATE", "RESTORE", "SESSION_NAME", "PROVIDER", "ENGINE", "IDLE_TIMEOUT_MS"].map((n) => `AGENT_BROWSER_${n}`).concat("CI");
+const agentBrowserEnv = (env) => Object.fromEntries(Object.entries(env).filter(([k]) => !DROPPED.includes(k)));
+
+function askSession(...args) {
+  try { return JSON.parse(spawnSync("agent-browser", [...args, "--json"], { encoding: "utf8" }).stdout).data; } catch { return null; }
+}
+const sessionInfo = (session) => askSession("--session", session, "session", "info");
+
+// The session whose Chrome has this login open, or null. Chrome's profile lock
+// names the Chrome process, whose parent is that session's agent-browser daemon.
+function sessionHolding(id) {
+  let pid;
+  try { pid = readlinkSync(join(PROFILES, id, "SingletonLock")).split("-").pop(); } catch { return null; }
+  const daemon = Number(spawnSync("ps", ["-o", "ppid=", "-p", pid], { encoding: "utf8" }).stdout?.trim());
+  return (askSession("session", "list")?.sessions ?? []).find((s) => sessionInfo(s)?.pid === daemon) ?? null;
+}
+
+// After a failure: say so when the cause is the setup and not the page, which is
+// why nobody has to check the setup up front.
+function explain(session, id) {
+  const version = agentBrowserVersion();
+  const holder = id ? sessionHolding(id) : null;
+  let problems = [];
+  if (agentBrowserProblem(version)) problems = [agentBrowserProblem(version)];
+  else if (holder && holder !== session) problems = [`the login "${id}" is open in session "${holder}", and only one browser can have it open: use that session, close it if it is yours, or leave --identity out`];
+  else if (!sessionInfo(session)?.runtime?.browserLaunched) problems = setupProblems(version, resolveChrome());
+  for (const p of problems) process.stderr.write(`browserctl: ${p}\n`);
+}
+
+// Run agent-browser, and end with its exit code.
+function drive(session, args, tail, env, onFailure) {
+  const taken = tail.map((a) => a.split("=")[0]).find((f) => RESERVED.includes(f));
+  if (taken) die(taken === "--session" ? "--session goes before the command: browserctl --session <name> open <url>"
+    : `${taken} is reserved by browserctl and cannot be passed on`);
+  if (tail[0] === "connect") die("to drive a browser the user opened: browserctl attach --cdp <port|url> <command>");
+  const r = spawnSync("agent-browser", ["--session", session, "--config", CONFIG, ...args, ...tail], { stdio: "inherit", env: agentBrowserEnv(env) });
+  if (r.status !== 0) onFailure();
+  process.exit(r.error ? 2 : r.status ?? 1);
+}
 
 function invoke(opts, tail) {
-  for (const a of tail) {
-    const flag = a.split("=")[0];
-    if (RESERVED.has(flag)) die(`${flag} is reserved by browserctl and cannot be passed after --`);
-  }
   const id = identity(opts);
   const mode = opts.mode || "auto";
   if (mode !== "auto" && mode !== "hybrid") die("--mode must be auto or hybrid");
   if (mode === "hybrid" && display() === "none") die("--mode hybrid opens a window and this machine has no display (DISPLAY/WAYLAND_DISPLAY unset); use --mode auto, or run on a machine with a GUI");
   const chrome = resolveChrome();
-  if (!chrome) die("no Chrome for Testing found — run `browserctl doctor`");
+  if (!chrome) die(NO_CHROME);
   const sandbox = chromeSandbox();
   if (sandbox === null) die(NO_SANDBOX);
-  const env = sandboxEnv(sandbox);
-  const args = ["--session", sessionName(opts, id), "--profile", profileDir(id), "--executable-path", chrome, "--pin-tab"];
+  const args = [];
+  // Without an identity agent-browser makes a profile for this session and drops it.
+  if (id) args.push("--profile", profileDir(id));
+  args.push("--executable-path", chrome, "--pin-tab");
   // A headed browser is exempt from agent-browser's default idle timeout; a
   // headless one is reaped after 30 min idle so orphaned daemons don't linger.
   if (mode === "hybrid") args.push("--headed"); else args.push("--idle-timeout", "30m");
-  const r = spawnSync("agent-browser", [...args, ...tail], { stdio: "inherit", env });
-  if (r.error) die(`cannot exec agent-browser: ${r.error.message}`);
-  process.exit(r.status ?? 1);
+  const session = sessionName(opts, id ?? "page");
+  drive(session, args, tail, sandboxEnv(sandbox), () => explain(session, id));
+}
+
+// agent-browser ships guides that match its version. A topic is a chapter of the
+// main guide (authentication, snapshot-refs, ...) or a guide of its own (dogfood, ...).
+function guide(topic) {
+  const ask = (...args) => spawnSync("agent-browser", ["skills", ...args], { encoding: "utf8", maxBuffer: 1 << 24 });
+  if (topic === "topics") {
+    const guides = ask("list"), core = ask("path", "core");
+    if (guides.status !== 0 || core.status !== 0) die(agentBrowserProblem(agentBrowserVersion()) ?? "agent-browser does not list its guides");
+    const chapters = readdirSync(join(core.stdout.trim(), "references")).map((f) => f.replace(/\.md$/, "")).sort();
+    process.stdout.write(`${guides.stdout}\nchapters of core: ${chapters.join(", ")}\n`);
+    return;
+  }
+  let r = topic ? ask("get", "core", "--ref", topic) : ask("get", "core");
+  if (topic && r.status !== 0) r = ask("get", topic);
+  if (r.error) die(agentBrowserProblem(null));
+  if (r.status !== 0) die(`no guide on "${topic}"; 'browserctl guide topics' lists them`);
+  process.stdout.write(`Where this guide says agent-browser, run browserctl, with --session before the command. browserctl sets and refuses: ${RESERVED.filter((f) => f !== "--session").join(" ")}.\n\n${r.stdout}`);
 }
 
 // Attach to a browser someone else owns — the user's own Chrome launched with
@@ -195,36 +294,32 @@ function invoke(opts, tail) {
 // pinned Chrome: the browser is externally owned and keeps its own profile.
 // --pin-tab binds the session to its own tab rather than adopting the active one.
 function attach(opts, tail) {
-  for (const a of tail) {
-    const flag = a.split("=")[0];
-    if (RESERVED.has(flag)) die(`${flag} is reserved by browserctl and cannot be passed after --`);
-  }
-  const id = identity(opts);
   const cdp = opts.cdp;
   const auto = opts.autoConnect;
   if (!cdp && !auto) die("attach needs --cdp <port|url> or --auto-connect");
   if (cdp && auto) die("attach takes --cdp OR --auto-connect, not both");
-  const args = ["--session", sessionName(opts, id), "--pin-tab"];
-  if (cdp) args.push("--cdp", cdp); else args.push("--auto-connect");
-  const r = spawnSync("agent-browser", [...args, ...tail], { stdio: "inherit" });
-  if (r.error) die(`cannot exec agent-browser: ${r.error.message}`);
-  process.exit(r.status ?? 1);
+  drive(sessionName(opts, "attach"), ["--pin-tab", ...(cdp ? ["--cdp", cdp] : ["--auto-connect"])], tail, process.env, () => {
+    const p = agentBrowserProblem(agentBrowserVersion());
+    if (p) process.stderr.write(`browserctl: ${p}\n`);
+  });
 }
 
-const { opts, rest, passthrough } = parse(process.argv.slice(2));
-const cmd = rest[0];
+const { opts, cmd, tail } = parse(process.argv.slice(2));
+if (tail.length && !TAKES_WORDS.has(cmd)) die(`${cmd} does not take "${tail[0]}" (see browserctl help)`);
+const needsIdentity = () => { if (!opts.identity) die(`${cmd} needs --identity <name>`); };
 switch (cmd) {
+  case "help": case null: process.stdout.write(USAGE); break;
   case "doctor": doctor(opts); break;
-  case "run": if (!passthrough.length) die("run needs `-- <agent-browser args>`"); invoke(opts, passthrough); break;
-  case "attach": if (!passthrough.length) die("attach needs `-- <agent-browser args>`"); attach(opts, passthrough); break;
+  case "guide": guide(tail[0]); break;
+  case "run": if (!tail.length) die("run needs an agent-browser command"); invoke(opts, tail); break;
+  case "attach": if (!tail.length) die("attach needs an agent-browser command"); attach(opts, tail); break;
   case "identities": {
     const names = existsSync(PROFILES)
       ? readdirSync(PROFILES).filter((n) => IDENT.test(n) && statSync(join(PROFILES, n)).isDirectory()).sort()
       : [];
     process.stdout.write(names.map((n) => n + "\n").join("")); break;
   }
-  case "export": if (!opts.out) die("export needs --out <file>"); invoke(opts, ["state", "save", opts.out]); break;
-  case "import": if (!opts.in) die("import needs --in <file>"); invoke(opts, ["state", "load", opts.in]); break;
+  case "export": needsIdentity(); if (!opts.out) die("export needs --out <file>"); invoke(opts, ["state", "save", opts.out]); break;
+  case "import": needsIdentity(); if (!opts.in) die("import needs --in <file>"); invoke(opts, ["state", "load", opts.in]); break;
   case "close": invoke(opts, ["close"]); break;
-  default: die("usage: browserctl doctor|run|attach|identities|export|import|close (see SKILL.md)");
 }
