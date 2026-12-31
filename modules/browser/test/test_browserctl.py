@@ -390,3 +390,99 @@ def test_export_needs_an_identity(sandbox, run):
     r = run(sandbox, "export", "--out", "auth.json")
     assert r.returncode == 2
     assert "--identity" in r.stderr
+
+
+# --- check-page ---
+
+
+def _page(failed=None, **changes):
+    """What agent-browser answers for a page without a fault, by command."""
+    said = {
+        "open": {"url": "http://localhost/"},
+        "eval": {"result": {"screen": 393, "page": 393, "meta": True, "wide": []}},
+        "errors": {"errors": []},
+        "console": {"messages": []},
+        "network requests": {"requests": [{"status": 200, "method": "GET", "url": "http://localhost/"}]},
+        "a11y": {"violations": []},
+    }
+    said.update(changes)
+    answers = {k: {"success": True, "result": v} for k, v in said.items()} | (failed or {})
+    return {"FAKE_AB_BATCH": json.dumps(answers)}
+
+
+def test_check_page_passes_a_page_without_a_fault(sandbox, tmp_path, run, argv):
+    home, _, _ = sandbox
+    out = tmp_path / "shots"
+    r = run(sandbox, "check-page", "http://localhost/", "--out", str(out), env=_page())
+    assert r.returncode == 0, r.stderr
+    assert "no problems on http://localhost/" in r.stdout
+    assert str(out / "desktop.png") in r.stdout and str(out / "phone.png") in r.stdout
+    steps = json.loads((home / "ab-steps.json").read_text())
+    assert ["open", "http://localhost/"] in steps
+    assert argv(sandbox)[-1] == "close"  # its browser does not stay behind
+    assert argv(sandbox)[1].startswith("check-")  # and is not the one the agent has open
+
+
+def test_check_page_lists_each_kind_of_problem_once(sandbox, run):
+    r = run(sandbox, "check-page", "http://localhost/", env=_page(
+        eval={"result": {"screen": 393, "page": 656, "meta": True, "wide": ["table.prices"]}},
+        errors={"errors": [{"text": "TypeError: x\n  at y"}] * 2},
+        console={"messages": [{"type": "error", "text": "stale"}, {"type": "log", "text": "hello"}]},
+        **{"network requests": {"requests": [
+            {"status": 404, "method": "GET", "url": "http://localhost/a.png"},
+            {"status": 404, "method": "GET", "url": "http://localhost/favicon.ico"},
+            {"error": "net::ERR_CONNECTION_REFUSED", "method": "GET", "url": "http://localhost:1/"},
+            {"error": "net::ERR_ABORTED (canceled)", "method": "GET", "url": "http://localhost/left"},
+            {"method": "POST", "url": "http://localhost/still-open"}]}},
+        a11y={"violations": [
+            {"id": "image-alt", "impact": "critical", "help": "Images need text", "nodeCount": 3, "nodes": [{"target": "img"}]},
+            {"id": "region", "impact": "moderate", "help": "Landmarks", "nodeCount": 1, "nodes": [{"target": "p"}]}]}))
+    assert r.returncode == 1, r.stderr
+    assert [line.strip() for line in r.stdout.splitlines()[:-1]] == [
+        "6 problem(s) on http://localhost/",
+        "error    TypeError: x at y",
+        "console  stale",
+        "request  404 GET http://localhost/a.png",
+        "request  net::ERR_CONNECTION_REFUSED GET http://localhost:1/",
+        "phone    656 px wide on a 393 px screen; sticking out: table.prices",
+        "a11y     Images need text (image-alt, 3x): img",
+    ]
+
+
+def test_check_page_that_cannot_load_is_not_a_pass(sandbox, run):
+    refused = {"success": False, "error": "Navigation failed: net::ERR_CONNECTION_REFUSED\nHint: --no-sandbox"}
+    r = run(sandbox, "check-page", "http://localhost/", env=_page(failed={"open": refused}))
+    assert r.returncode == 2
+    assert "could not check http://localhost/: Navigation failed" in r.stderr
+    assert "--no-sandbox" not in r.stderr
+
+
+def test_a_file_becomes_an_address(sandbox, tmp_path, run, argv):
+    home, _, _ = sandbox
+    page = tmp_path / "a page.html"
+    page.write_text("<title>x</title>")
+    assert run(sandbox, "open", "a page.html", cwd=tmp_path).returncode == 0
+    assert argv(sandbox)[-1] == page.resolve().as_uri()
+    run(sandbox, "check-page", "a page.html", cwd=tmp_path, env=_page())
+    assert ["open", page.resolve().as_uri()] in json.loads((home / "ab-steps.json").read_text())
+
+
+def test_check_page_without_a_browser_says_what_is_missing(sandbox, run, argv):
+    r = run(sandbox, "check-page", "http://localhost/", env={"FAKE_AB_NOT_STARTED": "1", "FAKE_AB_VERSION": "0.40.0"})
+    assert r.returncode == 2
+    assert "0.45.1" in r.stderr and "could not check" in r.stderr
+    assert argv(sandbox)[-1] == "close"
+
+
+def test_check_page_prints_a_bounded_list(sandbox, run):
+    errors = [{"text": f"error {i} " + "x" * 1000} for i in range(100)]
+    r = run(sandbox, "check-page", "http://localhost/", env=_page(errors={"errors": errors}))
+    assert r.returncode == 1
+    assert r.stdout.startswith("100 problem(s)") and "and 75 more" in r.stdout
+    assert len(r.stdout) < 10_000
+
+
+def test_check_page_refuses_what_it_would_ignore(sandbox, run, argv):
+    for args in ([], ["--session", "mine", "http://localhost/"], ["--mode", "hybrid", "http://localhost/"], ["http://localhost/", "http://localhost/2"]):
+        r = run(sandbox, "check-page", *args, env=_page())
+        assert r.returncode == 2 and "check-page" in r.stderr, args

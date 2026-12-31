@@ -23,8 +23,9 @@ service (`accounts.google.com`, `login.microsoftonline.com`, …).
    proves that it worked.
 4. After `done`: `browserctl --identity work --mode hybrid snapshot -i`, and go on
    in the same window, with `--mode hybrid` on each call: without it the window
-   closes after 30 quiet minutes. The user may click there too, so take a new snapshot before each
-   action.
+   closes after 30 quiet minutes. The user may click there too, so take a new
+   snapshot before each action. While the screen is locked, reading works but a
+   screenshot times out.
 5. When the task is done: `browserctl --identity work close`. The login is kept;
    next time `browserctl --identity work open <url>` needs no window.
 

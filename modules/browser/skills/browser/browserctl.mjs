@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, chmodSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 // The oldest agent-browser whose commands and flags this skill was tested with.
 const MIN_AGENT_BROWSER = "0.45.1";
@@ -18,6 +18,7 @@ const USAGE = `browserctl: drive a real browser
 
   browserctl [options] <command> [args]   any agent-browser command: open <url>, snapshot -i, click @e3, ...
   browserctl close [options]              close the session's browser
+  browserctl check-page <url|file> [--out <dir>]   errors, failed requests, phone width, accessibility, two screenshots
   browserctl guide [topic]                agent-browser's own guide; 'guide topics' lists the topics
   browserctl doctor [--json]              check the installation
   browserctl identities                   list the kept logins
@@ -39,7 +40,7 @@ const IDENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 function die(msg, code = 2) { process.stderr.write(`browserctl: ${msg}\n`); process.exit(code); }
 
-const OWN = new Set(["doctor", "run", "attach", "identities", "export", "import", "close", "guide", "help"]);
+const OWN = new Set(["doctor", "run", "attach", "identities", "export", "import", "close", "guide", "help", "check-page"]);
 const TAKES_WORDS = new Set(["run", "attach", "guide"]);
 const VALUE_FLAGS = new Set(["identity", "session", "mode", "cdp", "out", "in"]);
 const ONLY_AFTER = { json: "doctor", "auto-connect": "attach", cdp: "attach", in: "import" };
@@ -60,6 +61,7 @@ function parse(argv) {
       if (v === undefined) die(`${a} needs a value`);
       opts[k] = v;
     } else if (!cmd && OWN.has(a)) cmd = a;
+    else if (cmd === "check-page" && !opts.page) opts.page = a;
     // Any other word starts an agent-browser command, which takes all that follows.
     else return { opts, cmd: cmd ?? "run", tail: argv.slice(i) };
   }
@@ -239,18 +241,25 @@ function explain(session, id) {
   for (const p of problems) process.stderr.write(`browserctl: ${p}\n`);
 }
 
-// Run agent-browser, and end with its exit code.
+// Every call that can start or steer a browser: no config file, no flags from the environment.
+const agentBrowser = (session, args, env, io) =>
+  spawnSync("agent-browser", ["--session", session, "--config", CONFIG, ...args], { ...io, env: agentBrowserEnv(env) });
+const toUrl = (page) => (existsSync(page) ? pathToFileURL(resolve(page)).href : page);
+
+// Run an agent-browser command, and end with its exit code.
 function drive(session, args, tail, env, onFailure) {
   const taken = tail.map((a) => a.split("=")[0]).find((f) => RESERVED.includes(f));
   if (taken) die(taken === "--session" ? "--session goes before the command: browserctl --session <name> open <url>"
     : `${taken} is reserved by browserctl and cannot be passed on`);
   if (tail[0] === "connect") die("to drive a browser the user opened: browserctl attach --cdp <port|url> <command>");
-  const r = spawnSync("agent-browser", ["--session", session, "--config", CONFIG, ...args, ...tail], { stdio: "inherit", env: agentBrowserEnv(env) });
+  if (tail[0] === "open" && tail[1]) tail = tail.with(1, toUrl(tail[1]));
+  const r = agentBrowser(session, [...args, ...tail], env, { stdio: "inherit" });
   if (r.status !== 0) onFailure();
   process.exit(r.error ? 2 : r.status ?? 1);
 }
 
-function invoke(opts, tail) {
+// The browser to start: its session, and the flags and environment around the command.
+function launch(opts) {
   const id = identity(opts);
   const mode = opts.mode || "auto";
   if (mode !== "auto" && mode !== "hybrid") die("--mode must be auto or hybrid");
@@ -266,8 +275,71 @@ function invoke(opts, tail) {
   // A headed browser is exempt from agent-browser's default idle timeout; a
   // headless one is reaped after 30 min idle so orphaned daemons don't linger.
   if (mode === "hybrid") args.push("--headed"); else args.push("--idle-timeout", "30m");
-  const session = sessionName(opts, id ?? "page");
-  drive(session, args, tail, sandboxEnv(sandbox), () => explain(session, id));
+  return { session: sessionName(opts, id ?? "page"), args, env: sandboxEnv(sandbox), id };
+}
+
+function invoke(opts, tail) {
+  const { session, args, env, id } = launch(opts);
+  drive(session, args, tail, env, () => explain(session, id));
+}
+
+// Runs in the page, as a phone shows it: how wide the page is, and what sticks out.
+const PHONE_WIDTH = `(() => {
+  const over = (e) => e.getBoundingClientRect().right > screen.width + 1;
+  const name = (e) => e.tagName.toLowerCase() + (e.id ? "#" + e.id : "") + [...e.classList].slice(0, 2).map((c) => "." + c).join("");
+  const wide = [...document.body.querySelectorAll("*")].filter((e) => over(e) && !over(e.parentElement)).slice(0, 3).map(name);
+  return { screen: screen.width, page: document.documentElement.scrollWidth, meta: !!document.querySelector("meta[name=viewport]"), wide };
+})()`;
+const CUT_AT_THE_EDGE = `document.head.insertAdjacentHTML("beforeend", "<style>html { width: 100vw; overflow: clip; contain: paint }</style>")`;
+const SETTLE = ["wait", "1000"];  // for errors and requests that come after the load
+
+// Load a page on a desktop and on a phone, in a browser of its own, and report
+// what is wrong with it. Exit 0: nothing found, 1: problems, 2: could not check.
+function checkPage(opts) {
+  if (!opts.page) die("check-page needs a <url|file>");
+  if (opts.session || opts.mode) die("check-page takes no --session or --mode: it starts a browser of its own, without a window, and closes it");
+  const { session, args, env, id } = launch({ ...opts, session: `check-${process.pid}` });
+  const dir = opts.out ? resolve(opts.out) : mkdtempSync(join(tmpdir(), "browserctl-check-"));
+  mkdirSync(dir, { recursive: true });
+  const desktop = join(dir, "desktop.png"), phone = join(dir, "phone.png");
+  const steps = {
+    size: ["set", "viewport", "1280", "800"], open: ["open", toUrl(opts.page)], settle: SETTLE, a11y: ["a11y"], desktop: ["screenshot", "--full", desktop],
+    device: ["set", "device", "iPhone 16"], reload: ["reload"], settleAgain: SETTLE, width: ["eval", PHONE_WIDTH],
+    // A phone zooms out, and a full picture grows, until all fits. This one shows what is cut off.
+    narrow: ["set", "viewport", "393", "852"], cut: ["eval", CUT_AT_THE_EDGE], phone: ["screenshot", "--full", phone],
+    errors: ["errors"], console: ["console"], requests: ["network", "requests"],
+  };
+  const r = agentBrowser(session, [...args, "batch", "--json", "--bail"], env,
+    { input: JSON.stringify(Object.values(steps)), encoding: "utf8", maxBuffer: 1 << 28 });
+  let answers = [];
+  try { answers = JSON.parse(r.stdout); } catch { process.stderr.write(r.stderr ?? ""); }
+  const got = Object.fromEntries(Object.keys(steps).map((k, i) => [k, answers[i]]));
+  const failed = Object.keys(steps).find((k) => !got[k]?.success);
+  if (failed) explain(session, id);  // before the close, which ends what it looks at
+  agentBrowser(session, ["close"], env);
+  // Only the first line: the ones after it advise to switch the sandbox off.
+  if (failed) die(`could not check ${opts.page}: ${(got[failed]?.error ?? "agent-browser gave no answer").split("\n")[0]}`);
+
+  const MOST = 25;
+  const found = [];
+  // Both loads report the same thing, and a page can say anything: one short line each.
+  const add = (kind, text) => { const line = `${kind.padEnd(8)} ${String(text).replace(/\s+/g, " ").slice(0, 300)}`; if (!found.includes(line)) found.push(line); };
+  for (const e of got.errors.result.errors) add("error", e.text);
+  for (const m of got.console.result.messages) if (m.type === "error") add("console", m.text);
+  for (const q of got.requests.result.requests) {
+    // Chrome asks for the icon by itself, and a page may cancel its own requests.
+    const bad = q.status >= 400 ? q.status : q.error;
+    if (bad && !String(bad).includes("ERR_ABORTED") && !q.url.endsWith("/favicon.ico")) add("request", `${bad} ${q.method} ${q.url}`);
+  }
+  const w = got.width.result.result;
+  if (!w.meta) add("phone", "no <meta name=\"viewport\">, so a phone shows the desktop page, shrunk");
+  else if (w.page > w.screen) add("phone", `${w.page} px wide on a ${w.screen} px screen; sticking out: ${w.wide.join(", ") || "unknown"}`);
+  for (const v of got.a11y.result.violations)
+    if (v.impact === "critical" || v.impact === "serious") add("a11y", `${v.help} (${v.id}, ${v.nodeCount}x): ${v.nodes.slice(0, 2).map((n) => n.target).join(", ")}`);
+  process.stdout.write(`${found.length ? `${found.length} problem(s)` : "no problems"} on ${got.open.result.url}\n${found.slice(0, MOST).map((l) => `  ${l}\n`).join("")}`
+    + (found.length > MOST ? `  and ${found.length - MOST} more\n` : "")
+    + `screenshots: ${desktop} ${phone}\n`);
+  process.exit(found.length ? 1 : 0);
 }
 
 // agent-browser ships guides that match its version. A topic is a chapter of the
@@ -312,6 +384,7 @@ switch (cmd) {
   case "doctor": doctor(opts); break;
   case "guide": guide(tail[0]); break;
   case "run": if (!tail.length) die("run needs an agent-browser command"); invoke(opts, tail); break;
+  case "check-page": checkPage(opts); break;
   case "attach": if (!tail.length) die("attach needs an agent-browser command"); attach(opts, tail); break;
   case "identities": {
     const names = existsSync(PROFILES)

@@ -8,6 +8,7 @@ browserctl open http://localhost:3000
 browserctl snapshot -i
 browserctl click @e3 --observe
 browserctl close
+browserctl check-page http://localhost:3000   # errors, failed requests, phone width, accessibility, screenshots
 ```
 
 It runs [agent-browser](https://github.com/vercel-labs/agent-browser) with a
