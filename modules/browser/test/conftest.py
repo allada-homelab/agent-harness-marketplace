@@ -20,7 +20,7 @@ def sandbox(tmp_path):
         "#!/usr/bin/env python3\n"
         "import json, os, sys\n"
         "if sys.argv[1:] == ['--version']:\n"
-        "    print('agent-browser 0.43.0'); sys.exit(0)\n"
+        "    print('agent-browser 0.45.1'); sys.exit(0)\n"
         "open(os.path.join(os.environ['HOME'], 'ab-argv.json'), 'w').write(json.dumps(sys.argv[1:]))\n"
         "open(os.path.join(os.environ['HOME'], 'ab-sandbox.txt'), 'w').write(os.environ.get('CHROME_DEVEL_SANDBOX', ''))\n"
         "sys.exit(int(os.environ.get('FAKE_AB_EXIT', '0')))\n"

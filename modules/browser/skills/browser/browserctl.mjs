@@ -18,7 +18,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlink
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
-export const AGENT_BROWSER_VERSION = "0.43.0";
+export const AGENT_BROWSER_VERSION = "0.45.1";
 const SUID_SANDBOX = "/opt/google/chrome/chrome-sandbox";
 const HOME = homedir();
 const ROOT = join(HOME, ".browserctl");

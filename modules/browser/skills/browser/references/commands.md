@@ -1,4 +1,4 @@
-# agent-browser vocabulary used by this skill (0.43.0)
+# agent-browser vocabulary used by this skill (0.45.1)
 
 Everything below goes after `browserctl run --identity <id> --session <s> --`.
 

@@ -313,7 +313,7 @@ modules:
       its upstream docs at pinned versions, or with --delta re-checks it against only what changed upstream
       since its last pin.
 - name: browser
-  version: 0.1.7
+  version: 0.1.8
   kinds:
   - skills
   harness:

@@ -7,7 +7,7 @@ def test_doctor_ok_json(sandbox, run):
     assert r.returncode == 0, r.stderr
     d = json.loads(r.stdout)
     assert d["ok"] is True
-    assert d["agentBrowser"] == "0.43.0"
+    assert d["agentBrowser"] == "0.45.1"
     assert d["chrome"].endswith("chrome-linux64/chrome")
 
 
