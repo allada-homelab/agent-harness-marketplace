@@ -316,7 +316,7 @@ reports `teardown ok`. `teardown` run from a shell inside the worktree it would 
   checkout on a protected branch. The target is the repo the command names (`git -C`,
   `--work-tree`, a preceding `cd`/`pushd`), the session cwd only when it names none; a
   target it cannot resolve (`cd $VAR`, `--git-dir`, `GIT_DIR=`) fails open (`fetch`, `pull --ff-only`, and read-only commands are
-  allowed; a repo can opt out via `git config pr-flow.allowMainCheckout true`, and one without an `origin` remote
+  allowed; the user can opt a repo out via `git config pr-flow.allowMainCheckout true` (an agent that runs it is blocked), and one without an `origin` remote
   passes, since pr-flow works only with `origin`), bare
   `git worktree add` anywhere but in a repo without an `origin` remote, where `start` can make none,
   and shared-stack `git stash` commands (`list`, `show`,
