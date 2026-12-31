@@ -13,7 +13,7 @@ watch` returns; after a `pr-flow start` in a repo the session did not begin in, 
 repo's agent files. Neither ever blocks.
 
 A repo whose convention is to change the protected branch directly opts out with
-`git config pr-flow.allowMainCheckout true`. In a repo without an `origin` remote
+`git config pr-flow.allowMainCheckout true`, which only the user may set: an agent's own is blocked. In a repo without an `origin` remote
 that guard and both hints are off: pr-flow works only with `origin`. Runs on Claude natively and on pi through
 its hook runner (same stdin shape).
 """
@@ -28,6 +28,7 @@ MUTATING = {"commit", "checkout", "switch", "reset", "clean", "rebase", "merge",
             "restore", "am", "pull", "stash"}
 # Global flags that take a separate value; -C, -c, --git-dir and --work-tree are walked by name.
 GIT_VAL_FLAGS = {"--namespace", "--super-prefix", "--config-env"}
+OPT_OUT = "pr-flow.allowmaincheckout"  # git config keys ignore case here
 STASH_READ = ("list", "show", "create")
 # Words a shell allows before the command it runs, and wrappers that run their arguments as one.
 PREFIX_WORDS = {"if", "then", "elif", "else", "while", "until", "do", "!", "{", "time", "command", "builtin",
@@ -334,6 +335,16 @@ def _stash_allowed(rest):
     return False
 
 
+def _opts_out(rest):
+    """True for a `git config` that switches the guard off; reading, unsetting or `false` is fine."""
+    words = [t.lower() for t in rest if not t.startswith("-")]
+    if words[:1] == ["get"] or any(t.startswith(("--get", "--unset")) for t in rest) or OPT_OUT not in words:
+        return False
+    value = words[words.index(OPT_OUT) + 1:]
+    # `2>/dev/null` is a word here too
+    return bool(value) and not re.match(r"\d*[<>]", value[0]) and value[0] not in ("", "false", "no", "off", "0")
+
+
 def block(ev):
     if ev.get("tool_name") != "Bash":
         return None
@@ -344,6 +355,9 @@ def block(ev):
             return ("pr-flow: make worktrees with `pr-flow start <slug>` (`--base <branch>` for one off "
                     "another branch), not `git worktree add`: start applies the setup rules (no copied "
                     "virtualenvs, .worktreeinclude, a recorded base) that a bare add skips.")
+        if verb == "config" and _opts_out(rest):
+            return ("pr-flow: only the user switches this guard off. Work in a worktree (`pr-flow start "
+                    "<slug>`), or ask the user to run this command themselves and say why.")
         if verb == "stash" and not _stash_allowed(rest):
             return ("pr-flow: every worktree and session shares one stash stack, so this can take or drop "
                     "another session's entry. Set work aside with a WIP commit (`git add -A && git commit "
@@ -359,7 +373,7 @@ def block(ev):
                     f"other sessions and every new worktree read. Run `pr-flow start <slug>` (`--carry` "
                     f"moves uncommitted edits along) and do it in the worktree; on main, only `git fetch` "
                     f"and `git pull --ff-only`. If the user wants {branch} changed in place in this repo, "
-                    f"they opt it out with `git -C {root} config pr-flow.allowMainCheckout true`.")
+                    f"they opt it out themselves with `git -C {root} config pr-flow.allowMainCheckout true`.")
     return None
 
 

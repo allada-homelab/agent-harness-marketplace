@@ -162,6 +162,26 @@ def test_guard_silent_off_protected_branch_and_when_opted_out(repo):
     assert guard(root, "git commit -m x")[0] == 0
 
 
+@pytest.mark.parametrize("args", [
+    "pr-flow.allowMainCheckout true", "--local --bool pr-flow.allowmaincheckout 1", "set pr-flow.allowMainCheckout yes",
+    "--global --add 'pr-flow.allowMainCheckout' true",
+])
+def test_guard_blocks_an_agent_that_opts_the_repo_out(repo, args):
+    root, _ = repo
+    rc, err = guard(root, f"git config {args} && git commit -m x")
+    assert rc == 2 and "only the user" in err
+
+
+@pytest.mark.parametrize("args", [
+    "pr-flow.allowMainCheckout", "--get pr-flow.allowMainCheckout", "get pr-flow.allowMainCheckout",
+    "--unset pr-flow.allowMainCheckout true", "pr-flow.allowMainCheckout false", "pr-flow.allowMainCheckout ''",
+    "--bool pr-flow.allowMainCheckout 2>/dev/null || echo unset", "pr-flow.allowMainCheckout > /tmp/x", "user.name true",
+])
+def test_guard_allows_reading_and_clearing_the_opt_out(repo, args):
+    root, _ = repo
+    assert guard(root, f"git config {args}")[0] == 0
+
+
 @pytest.fixture
 def local_only(repo):
     root, _ = repo
