@@ -344,6 +344,9 @@ def test_archived_rule_is_hidden_and_can_come_back(tmp_path):
     rule = next(refs.rglob("PY-044--*.md"))
     before = rule.read_text()
     other = next(refs.rglob("PY-043--*.md"))
+    stub = rule.with_name("PY-998--retired.md")
+    stub.write_text("---\ntype: Best-Practice Rule\ntitle: PY-998 (retired)\ndescription: Retired; folded into another rule.\n"
+                    f"status: deprecated\nsuperseded_by: {rule.name}\n---\n\nRetired.\n")
     other.write_text(other.read_text() + f"\nSee [PY-044]({rule.name}).\n")
 
     assert run("archive", "PY-044", rules=rules).returncode == 0

@@ -156,9 +156,9 @@ modules:
     tags: []
     command: true
     summary: Use when writing, reviewing, or auditing Claude Code configuration — CLAUDE.md, AGENTS.md,
-      CLAUDE.local.md, .claude/rules, SKILL.md skills and commands, .claude/agents subagents (worktree
-      isolation, maxTurns, agent-memory), hooks ("if", async, stop_hook_active), Bash sandboxing and permissions
-      in settings.json, output styles, plugin.json and marketplace.json, or .mcp.json and MCP tool descriptions.
+      CLAUDE.local.md, .claude/rules, SKILL.md skills and commands, .claude/agents subagents, hooks (stop_hook_active,
+      onFailure) and permissions in settings.json, output styles, plugin.json and marketplace.json, or
+      .mcp.json and MCP tool descriptions.
   - name: containers-best-practices
     path: modules/best-practices/skills/containers-best-practices/SKILL.md
     harness:

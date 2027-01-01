@@ -687,8 +687,9 @@ def cmd_archive(ids: list[str], restore: bool) -> int:
     if not restore:  # a link to a moved file would be dead, so it becomes its own text
         names = "|".join(re.escape(files[i].name) for i in ids)
         link = re.compile(rf"\[([^\]]+)\]\((?:[^)\s]*/)?(?:{names})(?:#[^)\s]*)?\)")
+        successor = re.compile(rf"^superseded_by: (?:\S*/)?(?:{names})\n", re.M)  # a retired rule may have none
         for f in SKILLS.rglob("*.md"):
-            if f.name != "index.md" and (new := link.sub(r"\1", old := f.read_text())) != old:
+            if f.name != "index.md" and (new := successor.sub("", link.sub(r"\1", old := f.read_text()))) != old:
                 f.write_text(new)
                 print(f"unlinked: {f.relative_to(ROOT)}")
     print("next: rules.py render && rules.py lint")

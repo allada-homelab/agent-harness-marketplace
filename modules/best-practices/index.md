@@ -15,20 +15,20 @@ Audit a repository against every best-practices rule skill (containers, uv, Pyth
 
 # claude-code-best-practices
 
-Use when writing, reviewing, or auditing Claude Code configuration — CLAUDE.md, AGENTS.md, CLAUDE.local.md, .claude/rules, SKILL.md skills and commands, .claude/agents subagents (worktree isolation, maxTurns, agent-memory), hooks ("if", async, stop_hook_active), Bash sandboxing and permissions in settings.json, output styles, plugin.json and marketplace.json, or .mcp.json and MCP tool descriptions. Covers the CC- rule family plus a review procedure. The rule format of this library lives in meta-best-practices.
+Use when writing, reviewing, or auditing Claude Code configuration — CLAUDE.md, AGENTS.md, CLAUDE.local.md, .claude/rules, SKILL.md skills and commands, .claude/agents subagents, hooks (stop_hook_active, onFailure) and permissions in settings.json, output styles, plugin.json and marketplace.json, or .mcp.json and MCP tool descriptions. Covers the CC- rule family plus a review procedure. The rule format of this library lives in meta-best-practices.
 
 * [SKILL.md](skills/claude-code-best-practices/SKILL.md) - when to apply it and how to find rules
-* [CLAUDE.md](skills/claude-code-best-practices/references/claude-md/index.md) - 7 rules (CC-)
-* [Hooks, sandboxing, and permissions](skills/claude-code-best-practices/references/hooks/index.md) - 12 rules (CC-)
-* [All instructions](skills/claude-code-best-practices/references/instructions/index.md) - 10 rules (CC-)
-* [MCP servers](skills/claude-code-best-practices/references/mcp/index.md) - 6 rules (CC-)
-* [Choosing the mechanism](skills/claude-code-best-practices/references/mechanism/index.md) - 5 rules (CC-)
+* [CLAUDE.md](skills/claude-code-best-practices/references/claude-md/index.md) - 1 rules (CC-)
+* [Hooks, sandboxing, and permissions](skills/claude-code-best-practices/references/hooks/index.md) - 6 rules (CC-)
+* [All instructions](skills/claude-code-best-practices/references/instructions/index.md) - 1 rules (CC-)
+* [MCP servers](skills/claude-code-best-practices/references/mcp/index.md) - 4 rules (CC-)
+* [Choosing the mechanism](skills/claude-code-best-practices/references/mechanism/index.md) - 0 rules (CC-)
 * [Output styles](skills/claude-code-best-practices/references/output-styles/index.md) - 1 rules (CC-)
-* [Plugins and marketplaces](skills/claude-code-best-practices/references/plugins/index.md) - 7 rules (CC-)
+* [Plugins and marketplaces](skills/claude-code-best-practices/references/plugins/index.md) - 3 rules (CC-)
 * [API prompts](skills/claude-code-best-practices/references/prompts/index.md) - 0 rules (PROMPT-)
-* [Rule files](skills/claude-code-best-practices/references/rules/index.md) - 3 rules (CC-)
-* [Skills and commands](skills/claude-code-best-practices/references/skills/index.md) - 22 rules (CC-)
-* [Subagents](skills/claude-code-best-practices/references/subagents/index.md) - 9 rules (CC-)
+* [Rule files](skills/claude-code-best-practices/references/rules/index.md) - 0 rules (CC-)
+* [Skills and commands](skills/claude-code-best-practices/references/skills/index.md) - 7 rules (CC-)
+* [Subagents](skills/claude-code-best-practices/references/subagents/index.md) - 2 rules (CC-)
 
 # containers-best-practices
 

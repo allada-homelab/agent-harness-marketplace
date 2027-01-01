@@ -14,7 +14,7 @@ verified:
 `command`, `http` or `mcp_tool` hook meant to refuse an action) sets
 `"onFailure": "block"`. The guard script itself exits `0` (allow) or `2`
 (refuse) only on purpose; with `set -euo pipefail`
-([CC-062](CC-062--hook-output-pipefail.md)) an unexpected failure then blocks.
+(CC-062) an unexpected failure then blocks.
 
 **Why.** Without the key, a hook that cannot start (a missing script, exit
 127), times out, or exits with an unexpected code lets the action through:

@@ -120,8 +120,9 @@ A rule that is correct but not worth anyone's attention (the tool's default
 already does it, or it only pays off in a large organization) is archived, not
 retired: `tools/rules.py archive <ID>...` moves its file, unchanged, to
 `archive/<skill>/<topic>/`. That directory is outside every skill, so no index,
-search recipe or audit shows the rule. Links to it become plain IDs, and its
-number stays taken. `tools/rules.py unarchive <ID>...` moves it back. Run
+search recipe or audit shows the rule. Links to it become plain IDs, a
+retired rule that named it as `superseded_by` loses that line, and its number
+stays taken. `tools/rules.py unarchive <ID>...` moves it back. Run
 `render` and `lint` after either.
 
 To keep a rule for new code and only leave it out of audits, set
