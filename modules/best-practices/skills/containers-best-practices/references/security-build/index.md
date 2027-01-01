@@ -14,7 +14,6 @@ before claiming defaults — BuildKit features evolve.
 * [SEC-010](SEC-010--literal-digest-references.md) - Image references with `@sha256:` digest must be fully literal; don't templatize the digest in Jinja/copier (template drift makes the version+digest pair inconsistent) and don't split version + digest across separate variables. A template's version choices are each a complete literal `image:tag@sha256` string kept current by Renovate.
 * [SEC-019](SEC-019--env-files-gitignore.md) - `.env` files must be in `.gitignore` (not only `.dockerignore`) *and* must not already be git-tracked — `git rm --cached` is required to actually untrack a previously-committed `.env`.
 * [SEC-030](SEC-030--default-confinement.md) - Don't strip default confinement from containers: no `privileged: true`, `seccomp=unconfined`, `apparmor=unconfined` or `label=disable` on compose services or `docker run` (dev containers: DEVC-017).
-* [SEC-031](SEC-031--read-only-root-filesystem.md) - Run production containers with `read_only: true` (`--read-only`) plus a `tmpfs:` per writable path; a writable rootfs lets a compromised process drop tools and edit the app, but services that write at startup (nginx cache dirs) fail until each path is mounted.
 
 ## When: `dockerfile`
 
@@ -28,7 +27,6 @@ before claiming defaults — BuildKit features evolve.
 * [SEC-015](SEC-015--dockerignore-coverage.md) - `.dockerignore` must be *comprehensive*, not just present; check coverage against a baseline (VCS, secrets, per-ecosystem build dirs, tool caches, editor/OS, Docker meta), and audit any `<name>.Dockerfile.dockerignore` too — it replaces the root file.
 * [SEC-016](SEC-016--broad-copy-context.md) - Broad `COPY . .` is only safe when `.dockerignore` passes SEC-015; without comprehensive ignores, prefer narrow per-subtree copies.
 * [SEC-017](SEC-017--copy-vs-add.md) - Prefer `COPY` over `ADD`; flag only un-checksummed `ADD <url>` (silent supply chain) and implicit local tar auto-extract. `ADD --checksum=` is the recommended remote fetch; pin a remote Git build context with `?tag=…&checksum=<sha>`, and authenticate downloads with `HTTP_AUTH_TOKEN_<host>` secrets, never a token in the URL.
-* [SEC-023](SEC-023--hardened-base-images.md) - Prefer a hardened/minimal verified base (Docker Hardened Images — Apache-2.0, distroless runtime variants — Chainguard, distroless) for production runtimes.
 * [SEC-028](SEC-028--proxy-build-args.md) - Don't declare the predefined proxy `ARG`s (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, ...) in a Dockerfile — `--build-arg` alone works and stays out of `docker history` and the cache key; declaring one writes the proxy URL (often with credentials) into history.
 * [SEC-029](SEC-029--build-entitlements.md) - Don't grant builds privileged entitlements — flag `RUN --security=insecure` (equivalent to `--privileged`), `RUN --network=host`, `--allow`/`--allow-insecure-entitlement`, and compose `build.entitlements` / `build.privileged`.
 * [SEC-032](SEC-032--distroless-published-tags.md) - Name only a distroless image from the README's published table (`-debian13` suffix, tag `latest`/`nonroot`), never a deprecated image or tag, and never `:debug`/`:debug-nonroot` in a production final stage.
@@ -45,12 +43,7 @@ before claiming defaults — BuildKit features evolve.
 ## When: `ci-build`
 
 * [SEC-021](SEC-021--pin-scanner-tools.md) - Pin third-party scanner/tool images by digest and CI Actions by commit SHA — floating tags get hijacked (Trivy supply-chain compromise, CVE-2026-33634).
-* [SEC-022](SEC-022--cosign-keyless-signing.md) - Sign images with keyless cosign and verify with explicit `--certificate-identity` + `--certificate-oidc-issuer` (Docker Content Trust was removed in Engine 29; its Notary v1 service at `notary.docker.io` shut down and answers HTTP 410); verify third-party bases against the publisher's identity before adopting a new digest pin.
 * [SEC-027](SEC-027--image-scan-ci.md) - Scan the built image in CI and fail on severity (`trivy image --exit-code 1 --severity CRITICAL,HIGH --ignore-unfixed <digest>`); Trivy exits 0 on findings by default.
-
-## When: `docker-host`
-
-* [SEC-024](SEC-024--rootless-daemon.md) - Run the daemon rootless (or with userns-remap, enabled on a fresh install — it hides existing objects and blocks `--privileged` / host namespaces without `--userns=host`) on hosts that run untrusted workloads; neither replaces DOCKER-005.
 
 ## Retired (IDs never reused)
 

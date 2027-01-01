@@ -1,7 +1,7 @@
 ---
 type: Best-Practice Rule
 title: Use `include:` for modular compose stacks
-description: Use the `include:` directive (Compose ≥2.20) to compose modular sub-applications into a parent project; distinct from `extends:` (single-service) and `-f` (file-level merge). A redeclared included service silently merges — customize via a per-include override path. Remote `oci://` sources need Compose ≥2.34 (and COMPOSE-028).
+description: Use the `include:` directive (Compose ≥2.20) to compose modular sub-applications into a parent project; distinct from `extends:` (single-service) and `-f` (file-level merge). A redeclared included service silently merges — customize via a per-include override path. Remote `oci://` sources need Compose ≥2.40.2, which has the security fix.
 tags: [configuration, monorepo]
 x-bp-when: compose
 ---

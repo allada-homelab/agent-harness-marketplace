@@ -1,6 +1,6 @@
 ---
 name: containers-best-practices
-description: Use when working with Dockerfiles, compose.yml, buildx, devcontainer.json, or .dockerignore — including Python (uv/pip), Go, Node/TS/Bun/React, Rust, and polyglot builds. Covers image hardening, multi-stage builds, BuildKit cache/secret mounts, standalone Dockerfile examples, compose services, GPU/Model Runner, dev containers, and security footguns. For non-container packaging use python-, uv-, or go-best-practices.
+description: Use when working with Dockerfiles, compose.yml, buildx, devcontainer.json, or .dockerignore — including Python (uv/pip), Go, Node/TS/Bun/React, Rust, and polyglot builds. Covers image hardening, multi-stage builds, BuildKit cache/secret mounts, standalone Dockerfile examples, compose services, GPU, dev containers, and security footguns. For non-container packaging use python-, uv-, or go-best-practices.
 user-invocable: true
 ---
 
@@ -39,24 +39,24 @@ Activate when any of these are true:
 - The conversation involves Docker, container images, dev containers, or `docker-compose`.
 - The user is editing or generating a `Dockerfile`, `*.dockerfile`, `devcontainer.json`, `compose.yml`, `compose.yaml`, `docker-compose.yml`, `docker-compose.yaml`, or `.dockerignore`.
 - The user asks to scaffold a new repo that will need containers.
-- The user asks about container image hardening, buildx, build checks, GPU compose services, Docker Model Runner, or language container builds (Python/`uv`/`pip`, Go, Node.js/TypeScript/Bun/React/Next.js, Rust, polyglot).
+- The user asks about container image hardening, buildx, build checks, GPU compose services, or language container builds (Python/`uv`/`pip`, Go, Node.js/TypeScript/Bun/React/Next.js, Rust, polyglot).
 - The `best-practices-audit` skill is invoked.
 
 ## Coverage
 
 Topics this skill covers, for matching against the task at hand:
 
-- **Dockerfile authoring** — multi-stage builds, parallel BuildKit DAGs, builder `-dev`/full-image vs minimal runtime splits, layer ordering, non-root users, `COPY --chown`/`--chmod`, signal handling / PID 1 / `STOPSIGNAL`, read-only rootfs readiness, `VOLUME` pitfalls, healthchecks, `# syntax=docker/dockerfile:1` pin, HereDoc + `pipefail`, `COPY --exclude` / `--parents` / `--link`, ephemeral `--mount=from=`, `WORKDIR`, exec-form `ENTRYPOINT`/`CMD`, OS-codename + multi-arch digest pins, and production anti-patterns.
-- **BuildKit & buildx** — `RUN --mount=type=cache|secret|ssh`, named build contexts (`--build-context`), cache backends (gha / registry / inline / local), `--load` vs `--push`, `docker buildx bake`, builder drivers, `docker buildx debug build`, `docker buildx build --check` lint, reproducible builds (`SOURCE_DATE_EPOCH` + `rewrite-timestamp`), SBOM + provenance attestations and their registry-compatibility caveats.
-- **Compose** — service dependencies, `secrets:`, `develop.watch`, `configs:`, `include:`, `gpus:`, `models:` (Docker Model Runner).
-- **Dev containers** — lifecycle hook choice, named-volume strategy, package-manager caches shared host-wide (uv, Go, npm, bun, pre-commit) and what not to share (managed Python, Playwright, VS Code extensions, Claude Code installs, Terraform plugins), agentic CLI tool state (Claude / Codex / `gh`) in per-worktree volumes rather than host bind mounts, `runArgs` / capabilities / `init`, declarative `secrets` property, `devcontainer-lock.json`, `hostRequirements.gpu`, SSH agent + known_hosts + git credentials, `containerEnv` vs `remoteEnv`, editor-vs-CLI parity, Docker socket risk, base-image tag pinning.
+- **Dockerfile authoring** — multi-stage builds, parallel BuildKit DAGs, builder `-dev`/full-image vs minimal runtime splits, layer ordering, non-root users, `COPY --chown`/`--chmod`, signal handling / PID 1 / `STOPSIGNAL`, `VOLUME` pitfalls, healthchecks, `# syntax=docker/dockerfile:1` pin, `pipefail`, `COPY --exclude` / `--parents` / `--link`, ephemeral `--mount=from=`, `WORKDIR`, exec-form `ENTRYPOINT`/`CMD`, OS-codename + multi-arch digest pins, and production anti-patterns.
+- **BuildKit & buildx** — `RUN --mount=type=cache|secret|ssh`, named build contexts (`--build-context`), cache backends (gha / registry / inline / local), `--load` vs `--push`, `docker buildx bake`, builder drivers, `docker buildx build --check` lint, SBOM + provenance attestations and their registry-compatibility caveats.
+- **Compose** — service dependencies, `secrets:`, `develop.watch`, `include:`, `gpus:`.
+- **Dev containers** — lifecycle hook choice, named-volume strategy, package-manager caches shared host-wide (uv, Go, npm, bun, pre-commit) and what not to share (managed Python, Playwright, VS Code extensions, Claude Code installs, Terraform plugins), agentic CLI tool state (Claude / Codex / `gh`) in per-worktree volumes rather than host bind mounts, `runArgs` / capabilities / `init`, `devcontainer-lock.json`, `hostRequirements.gpu`, SSH agent + known_hosts + git credentials, `containerEnv` vs `remoteEnv`, editor-vs-CLI parity, Docker socket risk, base-image tag pinning.
 - **Python in containers (uv & legacy pip)** — two-pass sync, `--locked` vs `--frozen`, `UV_COMPILE_BYTECODE`, `UV_TOOL_BIN_DIR`, no `uv run` as prod PID 1, shared `base` stage, and legacy `pip` fallback (strongly recommending `uv`).
 - **Go in containers (`GOC-`)** — zero-QEMU `BUILDPLATFORM` cross-compilation, dual cache mounts, binary stripping, `distroless/static:nonroot` vs `scratch`, Go 1.25+ `GOMAXPROCS`/`GOMEMLIMIT`, private modules.
 - **Node.js, TypeScript, Bun & React (`NODE-`)** — parallel `build` + `deps-prod`, `NODE_ENV=production` timing, direct `node`/`bun` behind `tini`, `pnpm` without Corepack (Node 25+) + `pnpm deploy`, Bun cache mounts + `--compile` libc parity, React/Vite → `nginx/nginx-unprivileged`, Next.js `standalone`, Prisma/native addon ABI parity, private registry secret mounts.
 - **Rust in containers (`RUST-`)** — `cargo-chef` caching, `/app/target` cache-mount copy-out vs ephemeral CI trade-offs, `--locked` + stripping, `distroless/cc:nonroot` vs musl allocator, self-healthcheck, private Cargo auth.
 - **Reference Dockerfile examples** — 11 complete, rule-annotated, `buildx --check`-verified standalone examples under `./examples/` plus annotated `.dockerignore`.
 - **Package managers** — `apt-get update`+`install` pairing, `--no-install-recommends`, `apk --no-cache` vs `/var/cache/apk` mount, `pip --no-cache-dir` vs cache mount, APT cache mount caveats.
-- **Security & hygiene** — secret-shaped `ARG`/`ENV` detection, rootless / userns-remap daemons, `COPY .env` / `COPY .git` bans, `ADD <url>` checksum requirement, `curl | sh` checksum verification, `chmod 777` detection, `no-new-privileges`, image pinning by digest, `.dockerignore` existence *and* coverage, `.gitignore` checks for `.env`, OCI image labels, `MAINTAINER` deprecation, `EXPOSE`/`CMD` port + `0.0.0.0` binding agreement, json-file log rotation.
+- **Security & hygiene** — secret-shaped `ARG`/`ENV` detection, `COPY .env` / `COPY .git` bans, `ADD <url>` checksum requirement, `curl | sh` checksum verification, `chmod 777` detection, image pinning by digest, `.dockerignore` existence *and* coverage, `.gitignore` checks for `.env`, OCI image labels, `MAINTAINER` deprecation, `EXPOSE`/`CMD` port + `0.0.0.0` binding agreement, json-file log rotation.
 
 ## Applicability
 
@@ -98,7 +98,7 @@ Each topic's `index.md` lists its rules with a one-line summary, grouped by appl
 - [Security & build](references/security-build/index.md)
 - [Python + uv](references/uv-python/index.md) — Apply alongside the general Dockerfile rules above (especially DOCKER-001, 002, 003, 009, and SEC-010, SEC-015).
 - [Go in containers](references/go/index.md) — Apply alongside the general Dockerfile rules (DOCKER-001, 002, 005, 009, 016, 017, 035, 040, BUILDX-006).
-- [Node.js, TypeScript, Bun & React](references/node-js/index.md) — Apply alongside the general Dockerfile rules (DOCKER-001, 002, 005, 006, 009, 016, 017, 040, 043, 045, 046).
+- [Node.js, TypeScript, Bun & React](references/node-js/index.md) — Apply alongside the general Dockerfile rules (DOCKER-001, 002, 005, 006, 009, 016, 017, 040, 043, 046).
 - [Rust in containers](references/rust/index.md) — Apply alongside the general Dockerfile rules (DOCKER-001, 002, 005, 009, 016, 017, 040).
 
 ## Reference Dockerfile examples

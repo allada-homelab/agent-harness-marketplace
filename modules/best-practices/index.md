@@ -32,18 +32,18 @@ Use when writing, reviewing, or auditing Claude Code configuration — CLAUDE.md
 
 # containers-best-practices
 
-Use when working with Dockerfiles, compose.yml, buildx, devcontainer.json, or .dockerignore — including Python (uv/pip), Go, Node/TS/Bun/React, Rust, and polyglot builds. Covers image hardening, multi-stage builds, BuildKit cache/secret mounts, standalone Dockerfile examples, compose services, GPU/Model Runner, dev containers, and security footguns. For non-container packaging use python-, uv-, or go-best-practices.
+Use when working with Dockerfiles, compose.yml, buildx, devcontainer.json, or .dockerignore — including Python (uv/pip), Go, Node/TS/Bun/React, Rust, and polyglot builds. Covers image hardening, multi-stage builds, BuildKit cache/secret mounts, standalone Dockerfile examples, compose services, GPU, dev containers, and security footguns. For non-container packaging use python-, uv-, or go-best-practices.
 
 * [SKILL.md](skills/containers-best-practices/SKILL.md) - when to apply it and how to find rules
-* [Buildx & cache backends](skills/containers-best-practices/references/buildx/index.md) - 16 rules (BUILDX-)
-* [docker-compose](skills/containers-best-practices/references/compose/index.md) - 41 rules (COMPOSE-)
-* [Dev containers](skills/containers-best-practices/references/devcontainer/index.md) - 32 rules (DEVC-)
-* [Dockerfile authoring](skills/containers-best-practices/references/dockerfile/index.md) - 46 rules (DOCKER-)
+* [Buildx & cache backends](skills/containers-best-practices/references/buildx/index.md) - 14 rules (BUILDX-)
+* [docker-compose](skills/containers-best-practices/references/compose/index.md) - 35 rules (COMPOSE-)
+* [Dev containers](skills/containers-best-practices/references/devcontainer/index.md) - 30 rules (DEVC-)
+* [Dockerfile authoring](skills/containers-best-practices/references/dockerfile/index.md) - 41 rules (DOCKER-)
 * [Go in containers](skills/containers-best-practices/references/go/index.md) - 6 rules (GOC-)
 * [Node.js, TypeScript, Bun & React](skills/containers-best-practices/references/node-js/index.md) - 9 rules (NODE-)
-* [Rust in containers](skills/containers-best-practices/references/rust/index.md) - 6 rules (RUST-)
-* [Security & build](skills/containers-best-practices/references/security-build/index.md) - 25 rules (SEC-)
-* [Python + uv](skills/containers-best-practices/references/uv-python/index.md) - 16 rules (UV-)
+* [Rust in containers](skills/containers-best-practices/references/rust/index.md) - 5 rules (RUST-)
+* [Security & build](skills/containers-best-practices/references/security-build/index.md) - 21 rules (SEC-)
+* [Python + uv](skills/containers-best-practices/references/uv-python/index.md) - 15 rules (UV-)
 
 # databases-best-practices
 

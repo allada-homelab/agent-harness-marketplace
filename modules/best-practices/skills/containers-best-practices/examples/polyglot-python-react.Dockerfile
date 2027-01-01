@@ -3,7 +3,7 @@
 # Demonstrates: parallel BuildKit DAG (frontend-builder & backend-builder execute concurrently
 # with narrow subtree copies so edits to one never invalidate the other — DOCKER-043),
 # distroless uv two-pass sync (UV-001, UV-002, UV-006), zero Node/npm in final image,
-# non-root USER + tini + read-only rootfs ready (DOCKER-005, DOCKER-006, DOCKER-045),
+# non-root USER + tini + read-only rootfs ready (DOCKER-005, DOCKER-006),
 # and post-RUN OCI labels (DOCKER-023).
 #
 # Expected repo layout:
