@@ -335,3 +335,45 @@ def test_results_counts_each_rules_statuses_across_audits(tmp_path, results_dir)
     assert p.returncode == 0, p.stderr
     assert "2 audit(s) of 2 repo(s)" in p.stdout
     assert re.search(rf"^{rule}\s+2\s+1\s+0\s+0\s+1\s+0$", p.stdout, re.M)
+
+
+def test_archived_rule_is_hidden_and_can_come_back(tmp_path):
+    lib = copy_library(tmp_path / "lib")
+    rules, refs = lib / "tools" / "rules.py", lib / "skills" / SKILL / "references"
+    rule = next(refs.rglob("PY-045--*.md"))
+    before = rule.read_text()
+    other = next(refs.rglob("PY-043--*.md"))
+    other.write_text(other.read_text() + f"\nSee [PY-045]({rule.name}).\n")
+
+    assert run("archive", "PY-045", rules=rules).returncode == 0
+    assert run("render", rules=rules).returncode == 0
+    p = run("lint", rules=rules)
+    assert p.returncode == 0, p.stderr
+    kept = lib / "archive" / SKILL / "async" / rule.name
+    assert kept.read_text() == before
+    assert other.read_text().endswith("See PY-045.\n")
+    assert "PY-045" not in (refs / "async" / "index.md").read_text()
+    assert run("checklist", str(tmp_path / "cl"), SKILL, "--include-optional", rules=rules).returncode == 0
+    assert "| PY-045 |" not in (tmp_path / "cl" / SKILL / "async.md").read_text()
+
+    assert run("unarchive", "PY-045", rules=rules).returncode == 0
+    assert rule.read_text() == before and not kept.exists()
+    assert run("render", rules=rules).returncode == 0
+    assert "PY-045" in (refs / "async" / "index.md").read_text()
+
+
+def test_archived_number_is_not_reused(tmp_path):
+    lib = copy_library(tmp_path / "lib")
+    rules, refs = lib / "tools" / "rules.py", lib / "skills" / SKILL / "references"
+    last = max(int(f.name[3:6]) for f in refs.rglob("PY-*.md"))
+    assert run("archive", f"PY-{last:03d}", rules=rules).returncode == 0
+    p = run("new", SKILL, "async", "PY", "next-rule", "Next rule", rules=rules)
+    assert f"PY-{last + 1:03d}--next-rule.md" in p.stdout, p.stderr
+
+
+@pytest.mark.parametrize("command, message", [("archive", "not an active rule"), ("unarchive", "not an archived rule")])
+def test_unknown_id_moves_nothing(tmp_path, command, message):
+    lib = copy_library(tmp_path / "lib")
+    p = run(command, "PY-045", "PY-999", rules=lib / "tools" / "rules.py")
+    assert p.returncode == 1 and message in p.stderr
+    assert not (lib / "archive").exists()

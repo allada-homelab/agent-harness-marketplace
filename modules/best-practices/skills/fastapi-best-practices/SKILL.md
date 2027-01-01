@@ -26,7 +26,7 @@ Rules are [OKF v0.3](https://github.com/open-knowledge-format/open-knowledge-for
    - one tag: `grep -rlE '^tags: .*\bauth\b' references/`
    - any text: `grep -rli '<term>' references/`
 4. To audit a repository, follow [`best-practices-audit`](../best-practices-audit/SKILL.md): it writes a checklist of every rule (`tools/rules.py checklist`), marks each `pass`, `fix`, `review` or `n/a` with evidence, and is done only when `rules.py checklist --verify` exits 0.
-5. A file with `status: deprecated` is a retired ID that is never reused; follow its `superseded_by`.
+5. A file with `status: deprecated` is a retired ID that is never reused; follow its `superseded_by`. An ID with no file under `references/` is archived: ignore it.
 6. Cite rule IDs in what you tell the user.
 <!-- /finding-rules -->
 

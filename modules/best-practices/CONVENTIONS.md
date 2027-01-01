@@ -89,7 +89,7 @@ FE-040              # frontend-best-practices (reserved), a11y topic
   reuse is not — once `DOCKER-010` is published, never resurrect that
   number with a different rule.
 - `tools/rules.py new` assigns the next number (one past the highest
-  rule file for the prefix, retired ones included); `tools/rules.py
+  rule file for the prefix, retired and archived ones included); `tools/rules.py
   lint` rejects an ID used by two files anywhere in the library.
 
 ### Retiring or consolidating a rule
@@ -113,6 +113,19 @@ Retired; consolidated into [SEC-006](../security-build/SEC-006--buildkit-secret-
 
 `superseded_by` is optional (a rule retired outright has none). The
 topic index lists deprecated rules under "Retired (IDs never reused)".
+
+### Archiving a rule
+
+A rule that is correct but not worth anyone's attention (the tool's default
+already does it, or it only pays off in a large organization) is archived, not
+retired: `tools/rules.py archive <ID>...` moves its file, unchanged, to
+`archive/<skill>/<topic>/`. That directory is outside every skill, so no index,
+search recipe or audit shows the rule. Links to it become plain IDs, and its
+number stays taken. `tools/rules.py unarchive <ID>...` moves it back. Run
+`render` and `lint` after either.
+
+To keep a rule for new code and only leave it out of audits, set
+`x-bp-optional: true` instead.
 
 ## Severity scale
 
