@@ -14,14 +14,12 @@ and the relevant PEPs (485, 526, 585, 604, 612, 673, 695, 696, 742, 750, 814).
 * [PY-011](PY-011--pyright-default.md) - Default to `basedpyright` or `pyright` for new projects (run inside the project env via `uv run basedpyright`, never isolated `uvx`); stay on `mypy` 2.x for established codebases unless conformance gaps block you; evaluate `pyrefly` 1.0 when mypy plugins aren't needed; run `ty` beside basedpyright, not instead of it (PY-133).
 * [PY-012](PY-012--strict-type-checking.md) - Configure strict mode in `pyproject.toml` (`[tool.mypy] strict = true`, `[tool.pyright] typeCheckingMode = "strict"`, or basedpyright `"recommended"` per PY-092).
 * [PY-013](PY-013--protocol-vs-abc.md) - `Protocol` for structural interfaces (duck typing with type safety); `abc.ABC` only when enforced inheritance is required.
-* [PY-014](PY-014--type-checking-block.md) - Use `if TYPE_CHECKING:` for type-only imports + `from __future__ import annotations` on Python <3.14 for forward refs (on 3.14+ deferred evaluation is default — see PY-080).
+* [PY-014](PY-014--type-checking-block.md) - Use `if TYPE_CHECKING:` for type-only imports + `from __future__ import annotations` on Python <3.14 for forward refs (on 3.14+ deferred evaluation is default).
 * [PY-015](PY-015--typeddict-dataclass-pydantic.md) - `TypedDict` for JSON / API shapes (no runtime cost); `@dataclass` for internal records (see PY-125); `pydantic.BaseModel` only at system boundaries needing runtime validation.
 * [PY-016](PY-016--explicit-ignore-codes.md) - `# type: ignore[code]` and `# noqa: CODE` always with the explicit code — never bare. Bare ignores swallow future errors silently.
 * [PY-069](PY-069--typeis-over-typeguard.md) - Prefer `TypeIs` (PEP 742) over `TypeGuard` for narrowing predicates — it narrows both branches so `assert_never` works. The narrowed type must be consistent with the parameter, and the unchecked body must be tested. _(requires python>=3.13 or typing-extensions>=4.10)_
 * [PY-071](PY-071--pep695-generic-syntax.md) - Use PEP 695 inline generic syntax (`def foo[T]`, `class Foo[T]`, `type Alias = ...`) on Python 3.12+. Variance is inferred; ruff `UP040`/`UP046`/`UP047` flag legacy forms; PEP 696 defaults require 3.13. _(requires python>=3.12)_
-* [PY-080](PY-080--drop-future-annotations.md) - On Python 3.14+, drop `from __future__ import annotations` — deferred annotation evaluation (PEP 649/749) is the default. _(requires python>=3.14)_
 * [PY-081](PY-081--closed-typeddict.md) - Use `TypedDict(closed=True)` / `extra_items=` for strict JSON shapes (PEP 728, Python 3.15+). _(requires python>=3.15 or typing-extensions>=4.13)_
-* [PY-082](PY-082--typeform-type-expressions.md) - Use `TypeForm[T]` (PEP 747) for functions that accept a type expression at runtime, instead of `type[T]` or `Any`. _(requires python>=3.15 or typing-extensions>=4.13)_
 * [PY-092](PY-092--basedpyright-recommended-mode.md) - On basedpyright, start from `typeCheckingMode = "recommended"` (or `"all"`), not `"strict"` — strict leaves every basedpyright-only rule off; downgrade per rule for untyped deps.
 * [PY-093](PY-093--basedpyright-ignore-comments.md) - Under basedpyright, suppress with `# pyright: ignore[rule]`; pyright ignores the code in `# type: ignore[code]`, so it silences the whole line.
 * [PY-098](PY-098--sentinel-pep661.md) - Use `sentinel("NAME")` (PEP 661) instead of `_MISSING = object()` — readable repr, survives copy/pickle, narrows in type checkers. _(requires python>=3.15 or typing-extensions>=4.16)_
@@ -33,8 +31,6 @@ and the relevant PEPs (485, 526, 585, 604, 612, 673, 695, 696, 742, 750, 814).
 * [PY-122](PY-122--literalstring-sinks.md) - Type your own SQL and shell-command sinks as `LiteralString` (PEP 675) with values passed separately, so pyright/basedpyright reject strings built from runtime input. _(requires python>=3.11 or typing-extensions>=4.1)_
 * [PY-124](PY-124--strenum-over-str-enum.md) - Use `enum.StrEnum` instead of `class C(str, Enum)`: the mixin's `str()` and f-string give `C.X`, not the value, on 3.11+; migrating changes that output (ruff `UP042`).
 * [PY-125](PY-125--dataclass-slots-kw-only.md) - Default dataclasses to `@dataclass(slots=True, kw_only=True)` (plus `frozen=True` for value objects) to save memory, reject typo'd attributes, and keep field evolution safe.
-* [PY-126](PY-126--frozendict-immutable-mappings.md) - Use builtin `frozendict` (PEP 814) for immutable, hashable mappings and shared defaults instead of mutable module-level dicts or unhashable `MappingProxyType`. _(requires python>=3.15)_
-* [PY-127](PY-127--template-strings-pep750.md) - Prefer PEP 750 template strings (`t"..."`) over f-strings for SQL, HTML, and shell libraries that accept `string.templatelib.Template`. _(requires python>=3.14)_
 
 ## When: `ty`
 

@@ -16,7 +16,7 @@ verified:
 it executes; `PostToolUse` to format, lint, or react after an edit; `Stop`
 to gate turn completion on a verification command; `SessionStart` to inject
 dynamic session context; `PreCompact` to snapshot state before compaction.
-(See [CC-012](../mechanism/CC-012--every-time-is-hook.md) and [CC-013](../mechanism/CC-013--never-is-deny-or-hook.md) for
+(See CC-012 and CC-013 for
 when to choose a hook over prose.)
 
 **Why.** Picking the wrong event breaks the guarantee: formatting in
@@ -30,7 +30,7 @@ Source: https://code.claude.com/docs/en/hooks-guide
 Source: https://code.claude.com/docs/en/hooks-guide
 > Can block it
 
-**How.** Pair a `PreToolUse` hook with an `"if":` filter ([CC-084](CC-084--hook-if-filter-async.md))
+**How.** Pair a `PreToolUse` hook with an `"if":` filter (CC-084)
 so the script runs only on `git push`, and match branch targets strictly
 rather than using loose substring globs:
 

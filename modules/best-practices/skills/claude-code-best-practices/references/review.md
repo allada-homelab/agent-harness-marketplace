@@ -21,18 +21,16 @@ everything below that exists, in the project and in `~/.claude`:
 
 | Artifact | Where to look | Rules |
 |---|---|---|
-| Memory files | `CLAUDE.md`, `CLAUDE.local.md`, nested `**/CLAUDE.md`, `~/.claude/CLAUDE.md`, `AGENTS.md`, `.claude/AGENTS.md` | CC-019..CC-021, CC-023..CC-024, CC-081 |
-| Rules | `.claude/rules/**/*.md`, `~/.claude/rules/**/*.md` | CC-025..CC-027 |
-| Skills and commands | `.claude/skills/*/` (whole folder), `~/.claude/skills/*/`, `.claude/commands/**/*.md`, plugin `skills/` | CC-029..CC-042, CC-044..CC-050 |
-| Subagents | `.claude/agents/*.md`, `~/.claude/agents/*.md`, plugin `agents/`, `.claude/agent-memory/` | CC-051..CC-054, CC-056..CC-057, CC-083, CC-086 |
-| Hooks, sandboxing, and permissions | `hooks`, `permissions`, `sandbox`, `skillOverrides` in `.claude/settings.json`, `.claude/settings.local.json`, `~/.claude/settings.json`; plugin `hooks/hooks.json`; `hooks:` in skill or agent frontmatter | CC-058, CC-060..CC-065, CC-084..CC-085 |
+| Memory files | `CLAUDE.md`, `CLAUDE.local.md`, nested `**/CLAUDE.md`, `~/.claude/CLAUDE.md`, `AGENTS.md`, `.claude/AGENTS.md` | CC-081 |
+| Skills and commands | `.claude/skills/*/` (whole folder), `~/.claude/skills/*/`, `.claude/commands/**/*.md`, plugin `skills/` | CC-029..CC-031, CC-036, CC-046, CC-048, CC-094 |
+| Subagents | `.claude/agents/*.md`, `~/.claude/agents/*.md`, plugin `agents/`, `.claude/agent-memory/` | CC-053, CC-096 |
+| Hooks and permissions | `hooks`, `permissions`, `worktree`, MCP server lists in `.claude/settings.json`, `.claude/settings.local.json`, `~/.claude/settings.json`; plugin `hooks/hooks.json`; `hooks:` in skill or agent frontmatter | CC-058, CC-061, CC-063, CC-089..CC-091, CC-093 |
 | Output styles | `.claude/output-styles/`, `~/.claude/output-styles/` | CC-066 |
-| Plugins and marketplaces | `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, the plugin's component folders | CC-068..CC-069, CC-071, CC-073..CC-075 |
-| MCP config and servers | `.mcp.json`, `mcp.json`, custom MCP server instructions / tool descriptions | CC-076, CC-078..CC-079, CC-082 |
+| Plugins and marketplaces | `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, the plugin's component folders | CC-068, CC-071, CC-095 |
+| MCP config and servers | `.mcp.json`, `mcp.json`, custom MCP server instructions / tool descriptions | CC-079, CC-082, CC-092..CC-093 |
 
-`CC-001..CC-010` (all instructions) and `CC-012..CC-014`, `CC-016`, `CC-018`
-(choosing the mechanism) apply to every artifact (`CC-011`, `CC-015`, `CC-017`
-and `CC-043` are retired).
+`CC-010` (no secrets) applies to every artifact. An ID that is missing here is
+retired or archived: don't apply it.
 
 Skip `~/.claude/skills/synced/` (synced from claude.ai and overwritten on
 the next sync) and `~/.claude/plugins/` (the installed plugin cache). If
@@ -54,7 +52,7 @@ handful of files you did not write, review inline.
 
 For every artifact:
 
-1. **Apply its rules**, plus `CC-001..CC-010`, `CC-012..CC-014`, `CC-016`, `CC-018`.
+1. **Apply its rules**, plus `CC-010`.
 2. **Measure instead of estimating.** `wc -l` for line counts; count
    characters for `name` and `description`.
 3. **Check the mechanics:** frontmatter starts on line 1 and parses;
@@ -63,13 +61,10 @@ For every artifact:
    referenced through `${CLAUDE_SKILL_DIR}`, `${CLAUDE_PROJECT_DIR}` or
    `${CLAUDE_PLUGIN_ROOT}` — unless the skill must also load on another
    harness that lacks those variables, where skill-relative paths
-   (`./scripts/x.py`) are correct (`CC-045`).
+   (`./scripts/x.py`) are correct.
 4. **Validate plugins and skill folders** with `claude plugin validate
    <dir>`. If the command isn't available, say so once and continue.
-5. **Look across artifacts:** the same instruction duplicated in files
-   that load together; instructions that contradict each other (`CC-009`);
-   skill descriptions that overlap so much Claude can't choose (`CC-032`);
-   instructions in the wrong mechanism (`CC-012..CC-018`); MCP
+5. **Look across artifacts:** two agents with one name (`CC-096`); MCP
    scope overrides (`CC-079`).
 
 ## 3. Calibration and severity
@@ -79,8 +74,8 @@ to this bar:
 
 - **Name a concrete consequence** — the skill never auto-triggers, the
   rule loads into every session, the guardrail can be skipped, the API
-  request returns 400. Leave out style preferences and wording you would
-  merely have chosen differently.
+  request returns 400. Leave out matters of opinion: file length, tone,
+  structure, and wording you would merely have chosen differently.
 - **Prefer cutting to adding.** Recommend new content only where its
   absence has caused, or will plausibly cause, a specific failure.
 - **Don't flag a deliberate trade-off** that the artifact or its comments
@@ -89,18 +84,12 @@ to this bar:
 Severity (matches `CONVENTIONS.md`):
 
 - **high** — active security risk, real data-loss risk, silently-broken
-  behavior, or a guardrail enforced only by prose. Examples: unparseable
-  frontmatter (`CC-029`), broad `allowed-tools` in a committed skill
-  (`CC-047`), secrets in a file (`CC-010`, `CC-079`), hook shell injection
-  (`CC-061`), prose-only security prohibition (`CC-013`), `Read(./.env)`
-  relying on tool deny without `Grep`/sandbox protection (`CC-064`, `CC-085`),
-  or a side-effecting skill missing `disable-model-invocation: true` (`CC-034`).
-- **medium** — context bloat, cache busting, mis-triggering, or a likely
-  reliability/performance regression. Examples: `CLAUDE.md` over 200 lines
-  (`CC-019`), vague or overlapping skill description (`CC-032`), unscoped
-  rule that should be path-scoped (`CC-025`), missing `maxTurns` /
-  `isolation: worktree` on parallel writers (`CC-086`), or slow unfiltered
-  hooks (`CC-060`, `CC-084`).
+  behavior. Examples: unparseable frontmatter (`CC-029`), secrets in a file
+  (`CC-010`, `CC-079`), hook shell injection (`CC-061`), or a guard hook that
+  lets the call through when it crashes (`CC-089`).
+- **medium** — a likely reliability regression. Examples: a hook on the wrong
+  event (`CC-058`), an MCP description cut off at the limit (`CC-082`), or two
+  agents with the same name (`CC-096`).
 - **low** — quality-of-life, clarity, or hygiene improvement where the
   configuration still works without fixing it. List at most five.
 - **needs-judgment** — rule may or may not apply depending on context the

@@ -1,7 +1,7 @@
 ---
 type: Best-Practice Rule
 title: "`TYPE_CHECKING` block + `from __future__ import annotations`"
-description: Use `if TYPE_CHECKING:` for type-only imports + `from __future__ import annotations` on Python <3.14 for forward refs (on 3.14+ deferred evaluation is default — see PY-080).
+description: Use `if TYPE_CHECKING:` for type-only imports + `from __future__ import annotations` on Python <3.14 for forward refs (on 3.14+ deferred evaluation is default).
 tags: [typing, performance]
 ---
 

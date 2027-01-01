@@ -7,11 +7,7 @@ Covers plugins and marketplaces.
 ## When: `plugins`
 
 * [CC-068](CC-068--plugin-manifest-layout.md) - Manifest in `.claude-plugin/`; component folders at the plugin root.
-* [CC-069](CC-069--plugin-only-to-share.md) - Make a plugin only to share a setup across repositories or people.
 * [CC-071](CC-071--plugin-root-data-variables.md) - Plugin paths use the plugin-root variable; state that survives updates uses the plugin-data variable.
-* [CC-073](CC-073--plugin-validate-eval-ci.md) - CI runs `claude plugin validate --strict` and `claude plugin eval` with a `--threshold`; the eval compares against a no-plugin baseline by default. _(requires claude-code>=2.1.269)_
-* [CC-074](CC-074--plugin-runs-as-user.md) - A plugin runs as the user: minimal hooks, no needless network calls, no secrets.
-* [CC-075](CC-075--marketplace-versioned-releases.md) - Marketplaces have `marketplace.json` and versioned releases.
 * [CC-095](CC-095--declare-engines-claude-code.md) - A plugin that relies on a newer Claude Code feature declares its supported range in `plugin.json` under `engines["claude-code"]`. _(requires claude-code>=2.1.323)_
 
 ## Retired (IDs never reused)

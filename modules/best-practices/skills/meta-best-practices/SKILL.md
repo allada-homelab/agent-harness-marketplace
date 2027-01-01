@@ -352,9 +352,8 @@ unrelated prompts.
 
 1. **Lead with "Use when …".** The library's descriptions open with a
    "Use when …" trigger clause. Never write "I", "you", "This skill",
-   or "This plugin". This satisfies the third-person rule in
-   `claude-code-best-practices` (CC-032), because it addresses the
-   harness rather than the user.
+   or "This plugin": the description addresses the harness, not the
+   user.
 2. **Lead with concrete triggers.** File types, tool names, command
    names — things that literally appear in prompts or files in
    context.

@@ -28,7 +28,7 @@ Source: https://github.com/anthropics/claude-code/blob/fbe9d926ef1009f0e584ff97c
 { "name": "my-plugin", "version": "1.2.0", "engines": { "claude-code": ">=2.1.323" } }
 ```
 
-Run `claude plugin validate` in CI ([CC-073](CC-073--plugin-validate-eval-ci.md)).
+Run `claude plugin validate` in CI (CC-073).
 Observed on Claude Code 2.1.353: `">=2.1.323"` validates with no engines
 diagnostic; `"garbage"` fails with `engines.claude-code: Must be a version
 range such as ">=2.1.0"; got "garbage". It will be ignored at load time.`

@@ -1,6 +1,6 @@
 ---
 name: claude-code-best-practices
-description: Use when writing, reviewing, or auditing Claude Code configuration — CLAUDE.md, AGENTS.md, CLAUDE.local.md, .claude/rules, SKILL.md skills and commands, .claude/agents subagents (worktree isolation, maxTurns, agent-memory), hooks ("if", async, stop_hook_active), Bash sandboxing and permissions in settings.json, output styles, plugin.json and marketplace.json, or .mcp.json and MCP tool descriptions. Covers the CC- rule family plus a review procedure. The rule format of this library lives in meta-best-practices.
+description: Use when writing, reviewing, or auditing Claude Code configuration — CLAUDE.md, AGENTS.md, CLAUDE.local.md, .claude/rules, SKILL.md skills and commands, .claude/agents subagents, hooks (stop_hook_active, onFailure) and permissions in settings.json, output styles, plugin.json and marketplace.json, or .mcp.json and MCP tool descriptions. Covers the CC- rule family plus a review procedure. The rule format of this library lives in meta-best-practices.
 user-invocable: true
 argument-hint: "[paths...]"
 ---
@@ -25,10 +25,10 @@ follow [`references/review.md`](references/review.md).
 Rules are [OKF v0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md) concepts, one file each: `references/<topic>/<ID>--<slug>.md` holds YAML frontmatter (`title`, `description`, `tags`, `x-bp-when`, `x-bp-requires`), then the full **What / Why / How / When NOT to apply** entry.
 
 1. Pick topics from **Topics** below and read their `index.md`: every rule with its one-line summary, grouped by applicability tag.
-2. Read a rule's file before you apply or flag it; the summary drops the caveats. Open one by ID: `references/*/CC-019--*.md`.
+2. Read a rule's file before you apply or flag it; the summary drops the caveats. Open one by ID: `references/*/CC-081--*.md`.
 3. Search across topics from this skill's directory:
    - one applicability tag: `grep -rl '^x-bp-when: claude-md' references/`
-   - one tag: `grep -rlE '^tags: .*\bcontext-budget\b' references/`
+   - one tag: `grep -rlE '^tags: .*\bconfiguration\b' references/`
    - any text: `grep -rli '<term>' references/`
 4. To audit a repository, follow [`best-practices-audit`](../best-practices-audit/SKILL.md): it writes a checklist of every rule (`tools/rules.py checklist`), marks each `pass`, `fix`, `review` or `n/a` with evidence, and is done only when `rules.py checklist --verify` exits 0.
 5. A file with `status: deprecated` is a retired ID that is never reused; follow its `superseded_by`. An ID with no file under `references/` is archived: ignore it.
@@ -42,20 +42,21 @@ procedure, severity calibration and report format.
 
 Activate when any of these are true:
 
-- A `CLAUDE.md`, `AGENTS.md`, `.claude/rules/` file, `SKILL.md`, `.claude/agents/` file, output style, `settings.json` hook/sandbox/permission block, `.claude-plugin/plugin.json`, `marketplace.json`, or `.mcp.json` is being written, edited, or reviewed.
+- A `CLAUDE.md`, `AGENTS.md`, `.claude/rules/` file, `SKILL.md`, `.claude/agents/` file, output style, `settings.json` hook or permission block, `.claude-plugin/plugin.json`, `marketplace.json`, or `.mcp.json` is being written, edited, or reviewed.
 - The user asks whether a skill, prompt, hook, subagent, or plugin follows best practices, or invokes `/claude-code-best-practices` to review or audit their setup.
-- A skill doesn't trigger or mis-triggers, Claude ignores `CLAUDE.md`, or context cost from instructions is too high.
+- A skill, hook, permission rule, plugin path, or MCP server is silently ignored.
 - The user references a `CC-` rule ID.
 
 ## Coverage
 
 Topics this skill covers, for matching against the task at hand:
 
-- **All instructions & mechanism choice** — conciseness, rationale, positive framing, sparse emphasis, examples/templates, conflict & secret hygiene, choosing `CLAUDE.md` vs rule vs skill vs subagent vs hook vs output style vs plugin.
-- **Memory & rules** — `CLAUDE.md` line budget, index pattern, compaction preservation, `CODEOWNERS` + `/doctor prompt-audit`, `AGENTS.md` loading, `paths:`-scoped rules.
-- **Skills, subagents & output styles** — frontmatter validation, invocation flags, `context: fork`, `allowed-tools`, evals, subagent tool minimization, `memory: project`, `isolation: worktree`, `maxTurns`, `keep-coding-instructions`.
-- **Hooks, sandboxing & permissions** — lifecycle event selection, `"if":` filters & `"async": true`, untrusted stdin quoting, minimal `pipefail` output, `Stop` `stop_hook_active`, tool-boundary limits, OS Bash sandboxing, hardened `claude -p`.
-- **Plugins & MCP** — plugin layout, plugin-root / plugin-data variables, CI validation/eval, CLI-first vs MCP, `${VAR}` expansion & scope override, MCP description truncation caps.
+- **Instructions & memory** — no secrets in instruction files, when `AGENTS.md` is read.
+- **Skills, subagents & output styles** — frontmatter position and field spelling, `name` limits, `$ARGUMENTS[N]`, injected commands, `context: fork`, qualified MCP tool names, self-contained and uniquely named subagents, `keep-coding-instructions`.
+- **Hooks & permissions** — lifecycle event selection, untrusted stdin quoting, `stop_hook_active`, guard hooks that fail closed, complete permission rules, `worktree.sparsePaths`.
+- **Plugins & MCP** — plugin layout, plugin-root / plugin-data variables, `engines`, `mcpServers` key, server allowlists, `${VAR}` expansion & scope override, description truncation caps.
+
+The rules cover what is right or wrong by Claude Code's own documentation or behavior. Matters of opinion (file length, tone, how to split instructions, which mechanism to choose) have no rule: don't report them as findings.
 
 ## Applicability
 

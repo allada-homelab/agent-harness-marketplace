@@ -1,7 +1,7 @@
 ---
 type: Best-Practice Rule
 title: Use `async def` for async I/O; use `def` for blocking sync I/O and offload CPU-bound work to a process/interpreter pool
-description: Use `async def` for async I/O; use `def` for blocking sync I/O / GIL-releasing C extensions, and offload pure-Python CPU-bound work to a process or interpreter pool (`PY-040`/`PY-083`).
+description: Use `async def` for async I/O; use `def` for blocking sync I/O / GIL-releasing C extensions, and offload pure-Python CPU-bound work to a process or interpreter pool (`PY-040`).
 tags: [asyncio, concurrency, performance]
 ---
 
@@ -13,7 +13,7 @@ extension that releases the GIL, such as Pillow or NumPy) — FastAPI runs
 heavy **pure-Python CPU-bound** work, offload to a `ProcessPoolExecutor`
 ([PY-040](../../../python-best-practices/references/async/PY-040--asyncio-io-bound-only.md)),
 `InterpreterPoolExecutor` on Python 3.14+
-([PY-083](../../../python-best-practices/references/async/PY-083--interpreter-pool-executor.md)), or a
+(PY-083), or a
 worker queue (`FAPI-043`) — not just `def`.
 
 **Why.** Two distinct event-loop traps:
@@ -29,7 +29,7 @@ worker queue (`FAPI-043`) — not just `def`.
    extensions; true Python CPU parallelism needs separate processes
    ([PY-040](../../../python-best-practices/references/async/PY-040--asyncio-io-bound-only.md)) or
    subinterpreters
-   ([PY-083](../../../python-best-practices/references/async/PY-083--interpreter-pool-executor.md)).
+   (PY-083).
 
 **How.**
 

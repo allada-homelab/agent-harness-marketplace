@@ -9,7 +9,6 @@ and [ruff rules index](https://docs.astral.sh/ruff/rules/).
 ## Applies to every project
 
 * [PY-020](PY-020--ruff-lint-and-format.md) - Use `ruff` for both linting and formatting; drop `black`, `isort`, `flake8`, `pyupgrade`. Keep `mypy` / `pyright` (ruff isn't a type checker).
-* [PY-023](PY-023--line-length.md) - Line length: 88 (ruff/black default). Don't fight the default unless your team already has a different standard.
 * [PY-091](PY-091--control-flow-in-finally.md) - Never `return` / `break` / `continue` out of a `finally` block (ruff `B012`; PEP 765 makes it a `SyntaxWarning` on 3.14).
 
 ## When: `ruff`

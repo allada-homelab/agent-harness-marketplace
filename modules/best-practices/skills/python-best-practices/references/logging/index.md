@@ -23,7 +23,3 @@ and [Twelve-Factor App §11](https://12factor.net/logs).
 * [PY-056](PY-056--production-json-logging.md) - Production: JSON to stdout, no in-process rotation — let the container/systemd handle log capture and rotation. Application code uses `structlog` (`WriteLoggerFactory` or stdlib `ProcessorFormatter` with `QueueHandler`, `dict_tracebacks` before the renderer, no deprecated `AsyncBoundLogger`); library code uses stdlib `logging`.
 * [PY-076](PY-076--queue-handler-logging.md) - Wrap downstream handlers in `QueueHandler` / `QueueListener` (with `atexit.register(listener.stop)` pre-3.12) so log I/O happens off the request thread / event loop. 3.12+ resolves handlers by name in `dictConfig`.
 * [PY-105](PY-105--handlers-at-root-logger.md) - Attach handlers once, on the root (or one top-level) logger, and let children propagate; a handler on a propagating child plus one on an ancestor emits every record twice.
-
-## When: `packaged`
-
-* [PY-052](PY-052--library-nullhandler.md) - Libraries add only `logging.NullHandler()` and configure nothing else. Never call `basicConfig`, never set levels, never add handlers in library code.
