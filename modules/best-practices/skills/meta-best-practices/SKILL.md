@@ -94,6 +94,11 @@ Retired; consolidated into [PY-062](PY-062--<slug>.md). The ID is never reused.
 `superseded_by` is a path relative to the retired file (prefix
 `../<topic>/` for another topic); omit it when nothing replaces the rule.
 
+- **Correct but not worth the attention? Archive it.** `tools/rules.py archive
+  <ID>...` moves the file to `archive/`, where no index, search or audit shows
+  it; `unarchive` brings it back. For a rule that helps in new code but is not
+  worth an audit finding, set `x-bp-optional: true` instead.
+
 ## Severity (assigned by audits, not stored in the rule)
 
 The scale: **high / medium / low / needs-judgment**. Where each

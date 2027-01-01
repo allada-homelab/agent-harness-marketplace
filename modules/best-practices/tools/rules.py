@@ -15,6 +15,9 @@ profile; this script is the only thing that writes the generated parts.
   rules.py lint               check the profile; exit 1 on any error
   rules.py new <skill> <topic> <PREFIX> <slug> "<title>"
                               create the next rule in <PREFIX> as a stub
+  rules.py archive <ID>...    move rules to archive/, where no skill, index or audit shows them;
+                              links to them become plain IDs
+  rules.py unarchive <ID>...  move them back
   rules.py stamp <file>... --by <actor> [--changed] [--verified-against VERSIONS] [--source ID=URL]...
                               record OKF provenance (generated / verified / sources) with the real time
   rules.py checklist <out-dir> [<skill>...] [--include-optional] [--repo <dir>]
@@ -55,6 +58,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 SKILLS = ROOT / "skills"
+ARCHIVE = ROOT / "archive"  # <skill>/<topic>/<rule file>: kept in full, outside every skill
 ROOT_INDEX = ROOT / "index.md"
 
 RULE_TYPE = "Best-Practice Rule"
@@ -163,6 +167,11 @@ def topics() -> list[Topic]:
             t.rules.sort(key=lambda r: r.sort_key)
             out.append(t)
     return out
+
+
+def archived() -> dict[str, Path]:
+    """Archived rule files by ID."""
+    return {m.group(1): f for f in sorted(ARCHIVE.glob("*/*/*.md")) if (m := FILE_RE.match(f.name))}
 
 
 def cells(line: str) -> list[str]:
@@ -371,7 +380,8 @@ def render_guide(skill: str, skill_topics: list[Topic]) -> str:
         " checklist of every rule (`tools/rules.py checklist`), marks each `pass`, `fix`, `review` or `n/a` with"
         " evidence, and is done only when `rules.py checklist --verify` exits 0.",
     ]
-    steps += ["A file with `status: deprecated` is a retired ID that is never reused; follow its `superseded_by`.",
+    steps += ["A file with `status: deprecated` is a retired ID that is never reused; follow its `superseded_by`."
+              " An ID with no file under `references/` is archived: ignore it.",
               "Cite rule IDs in what you tell the user."]
     lines += [f"{i}. {s}" for i, s in enumerate(steps, start=4)] + [GUIDE_END]
     return "\n".join(lines)
@@ -591,6 +601,10 @@ def cmd_lint() -> int:
                         warn(where, f"{m.group(0)!r} is now in the past; re-check it and reword")
                 words[where] = (t.skill, set(re.findall(r"[a-z0-9]+", desc.lower())))
 
+    for rid, path in archived().items():
+        if rid in seen_ids:
+            err(path.relative_to(ROOT), f"rule ID {rid} is also used by {seen_ids[rid].relative_to(ROOT)}")
+
     for tag, n in sorted(tag_count.items()):
         if n == 1:
             warn("tags", f"{tag!r} is used by one rule only; reuse an existing tag or drop it")
@@ -638,8 +652,9 @@ def cmd_new(skill: str, topic: str, prefix: str, slug: str, title: str) -> int:
         sys.exit(f"prefix must be 2-7 capital letters: {prefix!r}")
     if not TAG_RE.match(slug):
         sys.exit(f"slug must be lowercase kebab-case: {slug!r}")
-    # The next number counts retired rules too: an ID is never reused.
-    nums = [int(r.id.rsplit("-", 1)[1]) for t in topics() for r in t.rules if r.id.rsplit("-", 1)[0] == prefix]
+    # The next number counts retired and archived rules too: an ID is never reused.
+    ids = [r.id for t in topics() for r in t.rules] + list(archived())
+    nums = [int(i.rsplit("-", 1)[1]) for i in ids if i.rsplit("-", 1)[0] == prefix]
     rid = f"{prefix}-{max(nums, default=0) + 1:03d}"
     d = skill_dir / "references" / topic
     d.mkdir(parents=True, exist_ok=True)
@@ -654,6 +669,29 @@ def cmd_new(skill: str, topic: str, prefix: str, slug: str, title: str) -> int:
         print(f"new topic: add a `# <Topic name>` line to {(d / 'index.md').relative_to(ROOT)} after render,")
         print(f"           and link references/{topic}/index.md from {skill}/SKILL.md")
     print("next: fill in the TODOs, then rules.py render && rules.py lint")
+    return 0
+
+
+# ---------------------------------------------------------------- archive
+
+def cmd_archive(ids: list[str], restore: bool) -> int:
+    files = archived() if restore else {r.id: r.path for t in topics() for r in t.rules}
+    if unknown := [i for i in ids if i not in files]:
+        sys.exit(f"not {'an archived' if restore else 'an active'} rule: {', '.join(unknown)}")
+    for path in (files[i] for i in ids):
+        skill, topic = path.parts[-4 + restore], path.parent.name
+        dest = (SKILLS / skill / "references" if restore else ARCHIVE / skill) / topic / path.name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        path.rename(dest)
+        print(f"moved: {dest.relative_to(ROOT)}")
+    if not restore:  # a link to a moved file would be dead, so it becomes its own text
+        names = "|".join(re.escape(files[i].name) for i in ids)
+        link = re.compile(rf"\[([^\]]+)\]\((?:[^)\s]*/)?(?:{names})(?:#[^)\s]*)?\)")
+        for f in SKILLS.rglob("*.md"):
+            if f.name != "index.md" and (new := link.sub(r"\1", old := f.read_text())) != old:
+                f.write_text(new)
+                print(f"unlinked: {f.relative_to(ROOT)}")
+    print("next: rules.py render && rules.py lint")
     return 0
 
 
@@ -1084,6 +1122,8 @@ def main(argv: list[str]) -> int:
         return cmd_pins(argv[1:])
     if argv[:1] == ["quotes"]:
         return cmd_quotes(argv[1:])
+    if argv[:1] in (["archive"], ["unarchive"]) and argv[1:]:
+        return cmd_archive(argv[1:], restore=argv[0] == "unarchive")
     if argv[:1] == ["new"] and len(argv) == 6:
         return cmd_new(*argv[1:])
     print(__doc__, file=sys.stderr)
