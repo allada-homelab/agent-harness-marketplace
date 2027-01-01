@@ -21,7 +21,6 @@ How scripts report errors and keep failures from being masked.
 ## When: `set-e`
 
 * [SH-016](SH-016--set-e-arithmetic-commands.md) - In scripts with `set -e`, increment with `i=$(( i + 1 ))` and use `(( ... ))` only as a condition, because a standalone `(( i++ ))` evaluating to 0 exits on bash 4.1+.
-* [SH-020](SH-020--set-e-optional-checks.md) - In a repository whose scripts rely on `set -e`, enable `check-set-e-suppressed` and `check-extra-masked-returns` in `.shellcheckrc` and fix flagged calls by invoking the function on its own line.
 
 ## When: `bats`
 

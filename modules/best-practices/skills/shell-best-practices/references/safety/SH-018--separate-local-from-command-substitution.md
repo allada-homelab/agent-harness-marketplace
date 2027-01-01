@@ -35,6 +35,6 @@ fetch() {
 }
 ```
 
-ShellCheck `SC2155` flags all four builtins by default (checked on v0.12.0: `local`, `export`, `readonly` and `declare` each gave SC2155 at warning severity). It does not flag `local -r x=$(cmd)`; the `check-extra-masked-returns` optional check does ([SH-020](SH-020--set-e-optional-checks.md)). `declare`/`local` are bash and ksh builtins ([SH-017](SH-017--local-function-variables.md)).
+ShellCheck `SC2155` flags all four builtins by default (checked on v0.12.0: `local`, `export`, `readonly` and `declare` each gave SC2155 at warning severity). It does not flag `local -r x=$(cmd)`; the `check-extra-masked-returns` optional check does (SH-020). `declare`/`local` are bash and ksh builtins ([SH-017](SH-017--local-function-variables.md)).
 
 **When NOT to apply.** When the failure is meant to be ignored (`local x="$(cmd)"` where an empty value is fine); then say so with `|| true` on a separate assignment so the intent is visible. Assigning a literal or a plain expansion has no status to lose.

@@ -17,7 +17,6 @@ fast and field names have changed (notably `[tool.uv.dev-dependencies]`
 * [UVP-005](UVP-005--uv-init-lib-vs-app.md) - `uv init --lib` for libraries, bare `uv init` for apps (packaged since 0.12.0); `--no-package` for a flat layout. _(requires uv>=0.12.0)_
 * [UVP-008](UVP-008--required-uv-version.md) - Pin a minimum uv version with `[tool.uv] required-version`; newer fields are dropped by old binaries with only a warning.
 * [UVP-090](UVP-090--no-credentials-in-dependency-urls.md) - Never embed credentials in git or direct-URL dependencies; use SSH, a credential helper, `.netrc` or `uv auth login`.
-* [UVP-097](UVP-097--build-constraint-dependencies.md) - Constrain isolated PEP 517 build backends (`setuptools`, `cython`, `wheel`) with `[tool.uv] build-constraint-dependencies`.
 
 ## When: `workspace`
 

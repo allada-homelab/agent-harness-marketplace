@@ -42,7 +42,7 @@ jobs:
 ```
 
 Enforce automatically with `zizmor` ([REPO-009](REPO-009--zizmor-workflow-audit.md)) and pair with
-`actions.lock` ([REPO-011](REPO-011--workflow-actions-lock.md)) to cover transitive composite
+`actions.lock` (REPO-011) to cover transitive composite
 actions.
 
 **When NOT to apply.** Local actions and reusable workflows within the

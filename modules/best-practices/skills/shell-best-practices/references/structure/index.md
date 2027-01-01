@@ -6,9 +6,7 @@ How a script is laid out, documented and split into executables and sourced libr
 
 ## Applies to every project
 
-* [SH-002](SH-002--header-comments.md) - Start every script with a purpose comment, and put a Globals/Arguments/Outputs/Returns comment above every library function and every function that is not both obvious and short.
 * [SH-003](SH-003--functions-not-aliases.md) - Define a function, never an `alias`, inside a script: non-interactive bash does not expand aliases, so the alias fails with command not found.
-* [SH-004](SH-004--main-function-layout.md) - In a script with functions, put only includes, `set` lines and constants before them, keep no executable code between functions, make `main` the last function, and end the file with `main "$@"`.
 
 ## When: `sourced`
 

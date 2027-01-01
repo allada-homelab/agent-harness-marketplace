@@ -10,7 +10,7 @@ any instruction file. Reference an environment variable or secret store
 by name instead, and back the repository with secret scanning
 ([REPO-004](../../../repo-best-practices/references/hooks-and-bots/REPO-004--repo-secret-scanning.md))
 and pre-commit/CI hygiene
-([REPO-012](../../../repo-best-practices/references/hooks-and-bots/REPO-012--push-protection-secret-scanning.md)).
+(REPO-012).
 
 **Why.** Instruction files are committed, shared, synced, and loaded into
 model context and transcripts. A secret in one leaks everywhere those go.

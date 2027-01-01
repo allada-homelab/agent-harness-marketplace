@@ -27,7 +27,6 @@ and the [uv project config docs](https://docs.astral.sh/uv/concepts/projects/con
 ## When: `private-index`
 
 * [UVP-025](UVP-025--named-uv-indexes.md) - Use named `[[tool.uv.index]]` entries, not the deprecated `index-url`/`extra-index-url`. Keep `first-index`. `default = true` drops PyPI. Credentials are never locked: use credential-free URLs and `UV_INDEX_<NAME>_*`, plus `authenticate = "always"` for indexes that forward to PyPI.
-* [UVP-085](UVP-085--keyring-index-auth.md) - Keyring index auth needs `keyring-provider = "subprocess"` and a `keyring` on PATH, installed with its plugin from public PyPI via `uv tool install`, never as a project dependency.
 * [UVP-099](UVP-099--proxy-index-for-mirrors.md) - When a repo commits `uv.lock` and resolves through an internal PyPI mirror, declare the mirror as a `proxy-index` with `proxy-for`, not a bare `UV_DEFAULT_INDEX` or `default = true` index, so the lock keeps upstream URLs. _(requires uv>=0.13.10 (preview: proxy-index))_
 
 ## When: `scripts`

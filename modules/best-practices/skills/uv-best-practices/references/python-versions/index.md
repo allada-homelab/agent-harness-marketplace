@@ -20,11 +20,6 @@ in `containers-best-practices`.
 * [UVP-067](UVP-067--managed-python-upgrade.md) - Upgrade uv first, then keep managed interpreters patched with `uv python upgrade`; venvs created with an explicit patch are not auto-upgraded. _(requires uv>=0.10.0)_
 * [UVP-094](UVP-094--group-requires-python.md) - Give a dependency group its own `requires-python` in `[tool.uv.dependency-groups]` instead of raising the project floor.
 
-## When: `ci`
-
-* [UVP-052](UVP-052--python-downloads-never.md) - `UV_PYTHON_DOWNLOADS=never` in air-gapped CI; `manual` when an explicit `uv python install` step provisions Python.
-* [UVP-093](UVP-093--python-preference-setting.md) - Make the interpreter source explicit with `python-preference` (`only-managed` / `only-system`) in CI and images.
-
 ## When: `publish`
 
 * [UVP-054](UVP-054--lowest-direct-matrix.md) - Resolution strategy for libraries: matrix-test `lowest-direct` and `highest`.

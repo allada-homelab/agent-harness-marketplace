@@ -31,4 +31,4 @@ fi
 
 Checked on bash 5.3: `i=$(( i + 1 ))`, `if (( i > 5 ))` and `(( n )) && echo x` with `n=0` all continue under `set -e`. The last works because a failing command in an `&&` list does not trigger errexit.
 
-**When NOT to apply.** A script that does not use `set -e` can use `(( i++ ))`, though `i=$(( i + 1 ))` is still the portable spelling. A `(( ))` known to be nonzero (`(( x = 5 ))`) is safe, but is easy to break in a later edit. Appending `|| true` also works when the zero result really is expected. For the wider set of `set -e` traps see [SH-020](SH-020--set-e-optional-checks.md).
+**When NOT to apply.** A script that does not use `set -e` can use `(( i++ ))`, though `i=$(( i + 1 ))` is still the portable spelling. A `(( ))` known to be nonzero (`(( x = 5 ))`) is safe, but is easy to break in a later edit. Appending `|| true` also works when the zero result really is expected. For the wider set of `set -e` traps see SH-020.

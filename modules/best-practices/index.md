@@ -135,34 +135,34 @@ Use when building, packaging, debugging or modifying a QNAP QPKG for QTS 5.x/6.x
 
 # repo-best-practices
 
-Use when editing repository hygiene, Git config, and CI plumbing — .pre-commit-config.yaml hooks, .github/dependabot.yml or Renovate config, GitHub Actions workflows (.github/workflows/*.yml, SHA pinning, OIDC, permissions, concurrency, timeout-minutes, runs-on, zizmor, actions.lock / gh-actions-lock), CodeQL, secret scanning push protection (gitleaks), Repository Rulesets, CODEOWNERS, .gitignore/.env hygiene, .gitattributes/.editorconfig, or justfile task-runner recipes. Covers the REPO- rule family. Language-agnostic repo plumbing; language rules live in the language skills.
+Use when editing repository hygiene, Git config, and CI plumbing — .pre-commit-config.yaml hooks, .github/dependabot.yml or Renovate config, GitHub Actions workflows (.github/workflows/*.yml, SHA pinning, permissions, concurrency, timeout-minutes, zizmor), secret scanning (gitleaks), Repository Rulesets, CODEOWNERS, .gitignore/.env hygiene, .gitattributes/.editorconfig, or justfile task-runner recipes. Covers the REPO- rule family. Language-agnostic repo plumbing; language rules live in the language skills.
 
 * [SKILL.md](skills/repo-best-practices/SKILL.md) - when to apply it and how to find rules
-* [GitHub Actions](skills/repo-best-practices/references/github-actions/index.md) - 14 rules (REPO-)
-* [Hooks, bots and review routing](skills/repo-best-practices/references/hooks-and-bots/index.md) - 9 rules (REPO-)
+* [GitHub Actions](skills/repo-best-practices/references/github-actions/index.md) - 9 rules (REPO-)
+* [Hooks, bots and review routing](skills/repo-best-practices/references/hooks-and-bots/index.md) - 8 rules (REPO-)
 
 # shell-best-practices
 
-Use when writing, reviewing or linting shell scripts — `.sh` and `.bash` files, files with a `#!/bin/sh` or `#!/usr/bin/env bash` shebang, sourced shell libraries, `.bats` tests, `.shellcheckrc`, ShellCheck directives, shfmt and `.editorconfig` shell settings — or when asked about quoting, `"$@"`, arrays, `[[ ]]`, `set -e`, `PIPESTATUS`, `local`, `eval`, `command -v`, portability between bash and POSIX sh, or bats-core tests. Covers the SH- rule family. Dockerfile `RUN` lines live in containers-best-practices, GitHub Actions `run:` steps in repo-best-practices.
+Use when writing, reviewing or linting shell scripts — `.sh` and `.bash` files, files with a `#!/bin/sh` or `#!/usr/bin/env bash` shebang, sourced shell libraries, `.bats` tests, `.shellcheckrc`, ShellCheck directives — or when asked about quoting, `"$@"`, arrays, `[[ ]]`, `set -e`, `PIPESTATUS`, `local`, `eval`, `command -v`, portability between bash and POSIX sh, or bats-core tests. Covers the SH- rule family. Dockerfile `RUN` lines live in containers-best-practices, GitHub Actions `run:` steps in repo-best-practices.
 
 * [SKILL.md](skills/shell-best-practices/SKILL.md) - when to apply it and how to find rules
 * [Portability](skills/shell-best-practices/references/portability/index.md) - 5 rules (SH-)
 * [Quoting and expansion](skills/shell-best-practices/references/quoting/index.md) - 5 rules (SH-)
-* [Error handling](skills/shell-best-practices/references/safety/index.md) - 13 rules (SH-)
+* [Error handling](skills/shell-best-practices/references/safety/index.md) - 12 rules (SH-)
 * [Security](skills/shell-best-practices/references/security/index.md) - 3 rules (SH-)
-* [Structure](skills/shell-best-practices/references/structure/index.md) - 7 rules (SH-)
-* [Tooling](skills/shell-best-practices/references/tooling/index.md) - 10 rules (SH-)
+* [Structure](skills/shell-best-practices/references/structure/index.md) - 5 rules (SH-)
+* [Tooling](skills/shell-best-practices/references/tooling/index.md) - 9 rules (SH-)
 
 # uv-best-practices
 
-Use when working with uv, Astral's Python package and project manager — `uv sync` / `add` / `lock` / `run` / `tool` / `build` / `publish` / `audit` / `export` / `version`, `uvx`, `uv.lock`, `.python-version`, PEP 723 inline scripts, or a `pyproject.toml` with `[tool.uv]` or `[dependency-groups]`. Covers workspaces, named private indexes, keyring/TLS auth, release cooldowns (`exclude-newer`), `UV_MALWARE_CHECK`, `no-build`, `build-constraint-dependencies`, `pylock.toml`, OIDC trusted publishing, `uv_build`, CI caching, and migrating from pip, Poetry, PDM, or Hatch (`UVP-*`). For uv inside a Dockerfile, use containers-best-practices.
+Use when working with uv, Astral's Python package and project manager — `uv sync` / `add` / `lock` / `run` / `tool` / `build` / `publish` / `audit` / `export` / `version`, `uvx`, `uv.lock`, `.python-version`, PEP 723 inline scripts, or a `pyproject.toml` with `[tool.uv]` or `[dependency-groups]`. Covers workspaces, named private indexes, TLS, release cooldowns (`exclude-newer`), `UV_MALWARE_CHECK`, `no-build`, `pylock.toml`, OIDC trusted publishing, `uv_build`, CI caching, and migrating from pip, Poetry, PDM, or Hatch (`UVP-*`). For uv inside a Dockerfile, use containers-best-practices.
 
 * [SKILL.md](skills/uv-best-practices/SKILL.md) - when to apply it and how to find rules
 * [CI integration](skills/uv-best-practices/references/ci/index.md) - 9 rules (UVP-)
-* [Environments & sync](skills/uv-best-practices/references/environments/index.md) - 16 rules (UVP-)
+* [Environments & sync](skills/uv-best-practices/references/environments/index.md) - 15 rules (UVP-)
 * [Lockfile](skills/uv-best-practices/references/lockfile/index.md) - 11 rules (UVP-)
-* [Migration](skills/uv-best-practices/references/migration/index.md) - 3 rules (UVP-)
+* [Migration](skills/uv-best-practices/references/migration/index.md) - 2 rules (UVP-)
 * [Building & publishing](skills/uv-best-practices/references/packaging/index.md) - 6 rules (UVP-)
-* [Project shape](skills/uv-best-practices/references/project-shape/index.md) - 15 rules (UVP-)
-* [Python versions](skills/uv-best-practices/references/python-versions/index.md) - 8 rules (UVP-)
+* [Project shape](skills/uv-best-practices/references/project-shape/index.md) - 14 rules (UVP-)
+* [Python versions](skills/uv-best-practices/references/python-versions/index.md) - 6 rules (UVP-)
 * [Tools](skills/uv-best-practices/references/tools/index.md) - 6 rules (UVP-)

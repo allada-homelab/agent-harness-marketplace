@@ -2,7 +2,7 @@
 type: Best-Practice Rule
 title: Sourced libraries use `.sh` and are not executable
 description: Give a shell file that is only sourced a `.sh` extension and commit it as mode 100644, not 100755; executables take no extension or `.sh`.
-tags: [layout, portability]
+tags: [portability]
 x-bp-when: sourced
 generated: {by: "process:rules-sweep", at: "2026-12-21T10:20:11.556110Z"}
 verified:

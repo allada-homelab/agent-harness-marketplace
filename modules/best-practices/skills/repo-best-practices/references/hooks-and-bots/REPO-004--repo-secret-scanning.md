@@ -18,7 +18,7 @@ keys or private keys; rotating a leaked credential after it hits a remote
 `pre-commit run --all-files` on a clean CI checkout scans zero commits and
 silently passes even when a secret was committed with `--no-verify`. Pair
 this client/CI check with server-side GitHub push protection
-([REPO-012](REPO-012--push-protection-secret-scanning.md)).
+(REPO-012).
 Source: https://github.com/gitleaks/gitleaks/blob/v8.30.1/README.md
 
 > Gitleaks is a tool for **detecting** secrets like passwords, API keys, and tokens in git repos, files, and whatever else you wanna throw at it via `stdin`.
