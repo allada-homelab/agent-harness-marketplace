@@ -3,7 +3,7 @@
 # Demonstrates: Node builder → unprivileged Nginx runtime (~20 MB, UID 101, port 8080 — NODE-006),
 # public `VITE_*` ARG placed AFTER `npm ci` (never secrets!), SPA `try_files`, immutable asset
 # caching + no-cache `index.html`, local `/__healthz` (COMPOSE-014), read-only rootfs `/tmp`
-# temp paths (DOCKER-045, SEC-031), `STOPSIGNAL SIGQUIT` (DOCKER-046), and post-RUN OCI labels.
+# temp paths, `STOPSIGNAL SIGQUIT` (DOCKER-046), and post-RUN OCI labels.
 
 # ---- Builder stage: install & bundle static assets ----
 FROM node:24-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4 AS builder
@@ -28,7 +28,7 @@ RUN npm run build
 # ---- Final minimal runtime stage: unprivileged Nginx (UID 101:101, port 8080) ----
 FROM nginx/nginx-unprivileged:1.30-alpine@sha256:b21a4fb0c5ab736b3f6f6f268d1b99880a1e5b3d45bab58791280ec317aaa25d AS final
 
-# Inline SPA server config (DOCKER-014, DOCKER-045, COMPOSE-014, NODE-006)
+# Inline SPA server config (COMPOSE-014, NODE-006)
 # The base image's `/etc/nginx/nginx.conf` already places pid and temp paths under `/tmp`,
 # so `--read-only --tmpfs /tmp` works out of the box without duplicating temp directives here.
 COPY --chown=101:101 <<'EOF' /etc/nginx/conf.d/default.conf

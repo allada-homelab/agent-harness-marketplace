@@ -10,7 +10,6 @@ alongside the general Dockerfile rules (especially DOCKER-001, 002, 005, 009,
 ## When: `rust`
 
 * [RUST-001](RUST-001--cargo-chef-caching.md) - Use `cargo-chef` (pinned `lukemathwalker/cargo-chef` base) to cache Rust dependencies (`prepare` → `cook`) separately from source edits.
-* [RUST-002](RUST-002--cargo-target-cache-mount.md) - Cache-mount Cargo's registry and git directories (`$CARGO_HOME/registry` and `$CARGO_HOME/git`); when also mounting `/app/target` (persistent builders), share the identical mount across `cook` and `build` and copy the binary out inside the same `RUN`; on ephemeral CI with `type=gha,mode=max`, omit the `/app/target` cache mount so `cargo chef cook` persists as a Docker layer.
 * [RUST-003](RUST-003--cargo-locked-strip.md) - Always pass `--locked` to `cargo build --release --locked` and strip release binaries (`strip = true` in `[profile.release]`).
 * [RUST-004](RUST-004--rust-distroless-cc.md) - Run default glibc Rust binaries on `gcr.io/distroless/cc-debian13:nonroot` (never `distroless/static`/`scratch`); pair static `musl` builds with `mimalloc` or `tikv-jemallocator`.
 * [RUST-005](RUST-005--healthcheck-binary-flag.md) - Use a self-contained `--healthcheck` binary flag on distroless/scratch Rust services instead of installing `curl` or a shell.

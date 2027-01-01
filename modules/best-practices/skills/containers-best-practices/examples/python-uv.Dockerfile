@@ -3,8 +3,8 @@
 # Demonstrates: shared base stage (UV-014), distroless uv copy (UV-001),
 # two-pass bind-mount sync + cache mount (UV-002, DOCKER-009, DOCKER-017, DOCKER-035),
 # non-editable venv-only runtime (UV-006), COPY --link --chown (DOCKER-016, DOCKER-040),
-# tini PID 1 + non-root USER (DOCKER-005, DOCKER-006, UV-013), read-only rootfs ready
-# (DOCKER-045), zero-dep HEALTHCHECK (DOCKER-007), and post-RUN OCI labels (DOCKER-023).
+# tini PID 1 + non-root USER (DOCKER-005, DOCKER-006, UV-013), read-only rootfs ready,
+# zero-dep HEALTHCHECK (DOCKER-007), and post-RUN OCI labels (DOCKER-023).
 
 # Shared pinned base so builder and final have identical /usr/local/bin/python3 (UV-014, DOCKER-047)
 FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS base
@@ -54,7 +54,7 @@ RUN groupadd --system --gid 10001 app \
 # Copy ONLY the pre-built venv — no uv, no source tree, zero chown layer duplication (UV-006, DOCKER-016, DOCKER-040)
 COPY --from=builder --link --chown=10001:10001 /app/.venv /app/.venv
 
-# Put venv on PATH; pre-compiled .pyc + PYTHONDONTWRITEBYTECODE=1 keeps rootfs read-only ready (UV-013, DOCKER-045)
+# Put venv on PATH; pre-compiled .pyc + PYTHONDONTWRITEBYTECODE=1 keeps rootfs read-only ready (UV-013)
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1

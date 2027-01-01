@@ -17,9 +17,7 @@ and [bake reference](https://docs.docker.com/build/bake/).
 ## When: `dockerfile`
 
 * [BUILDX-004](BUILDX-004--bake-multi-target.md) - Use `docker buildx bake` for multi-target / declarative builds — replaces long CLI commands, reads `compose.yaml` directly, builds all targets in parallel.
-* [BUILDX-007](BUILDX-007--buildx-debug.md) - Use `docker buildx debug build` (still experimental) — or `docker buildx dap build` (out of experimental since buildx v0.33.0) for editor integration — for interactive step-through of failing builds; replaces the `RUN sleep 999` + `docker exec` hack. _(requires buildx>=0.12 (preview))_
 * [BUILDX-009](BUILDX-009--bake-matrix-targets.md) - Use `bake` matrix targets + composable HCL attributes for multi-variant builds.
-* [BUILDX-011](BUILDX-011--build-policy-rego.md) - Gate build inputs (digest-pinned images, approved sources) with a `Dockerfile.rego` build policy; in CI load it with `--policy reset=true,filename=Dockerfile.rego` so a missing policy fails (`strict=true` didn't, live). _(requires buildx>=0.31 (preview), buildkit>=0.27)_
 * [BUILDX-016](BUILDX-016--named-build-contexts.md) - Use named build contexts (`--build-context common=libs/common` or Compose `additional_contexts`) to pull sibling monorepo dirs without widening `.` to the whole repo root.
 
 ## When: `ci-build`

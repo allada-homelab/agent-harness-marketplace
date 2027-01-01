@@ -49,7 +49,7 @@ Always redeclare `ARG TARGETARCH` (and `ARG TARGETOS` when cross-compiling) insi
 | **`npm`** | `/root/.npm` | `npm-${TARGETARCH:-amd64}` | Never set `NODE_ENV=production` during dev-dep install (NODE-002); keep default `sharing=shared` so sibling stages run concurrently. |
 | **`pnpm`** | `/pnpm/store` | `pnpm-${TARGETARCH:-amd64}` | Set `ENV pnpm_config_store_dir=/pnpm/store` (pnpm ≥11) and `npm_config_store_dir=/pnpm/store` (pnpm ≤10) so pnpm actually uses the mount (NODE-004). |
 | **`bun`** | `/root/.bun/install/cache` | `bun-${TARGETARCH:-amd64}` | `--mount` must immediately follow `RUN`; keep default `sharing=shared` when sibling stages share the cache (NODE-005). |
-| **Cargo** | `/usr/local/cargo/registry`, `/usr/local/cargo/git`, optionally `/app/target` | `cargo-reg-${TARGETARCH:-amd64}`, `cargo-git-...`, `cargo-target-...` | Copy binary out of `/app/target` inside the **same `RUN`**; omit `/app/target` cache mount on ephemeral GHA runners using `type=gha,mode=max` (RUST-002). |
+| **Cargo** | `/usr/local/cargo/registry`, `/usr/local/cargo/git`, optionally `/app/target` | `cargo-reg-${TARGETARCH:-amd64}`, `cargo-git-...`, `cargo-target-...` | Copy binary out of `/app/target` inside the **same `RUN`**; omit `/app/target` cache mount on ephemeral GHA runners using `type=gha,mode=max`. |
 
 ---
 
@@ -110,7 +110,7 @@ example, changing only runtime metadata:
 - **OCI labels (`DOCKER-023`):** Every example declares `ARG IMAGE_SOURCE`,
   `ARG IMAGE_REVISION`, `ARG IMAGE_VERSION` and `LABEL org.opencontainers.image.*`
   **after the final `RUN`**, so per-commit SHAs never invalidate build layers.
-- **Reproducible timestamps (`DOCKER-030`):** Pass `--build-arg SOURCE_DATE_EPOCH=$(git log -1 --pretty=%ct)`
+- **Reproducible timestamps:** Pass `--build-arg SOURCE_DATE_EPOCH=$(git log -1 --pretty=%ct)`
   and `--output type=image,...,rewrite-timestamp=true` when publishing releases.
 - **SBOM scanning on distroless/scratch (`BUILDX-008`):** Add
   `ARG BUILDKIT_SBOM_SCAN_STAGE=true` to `builder` stages when generating

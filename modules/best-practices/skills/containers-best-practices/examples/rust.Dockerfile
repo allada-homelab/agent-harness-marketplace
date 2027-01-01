@@ -1,11 +1,11 @@
 # syntax=docker/dockerfile:1
 # Rust production service with cargo-chef + BuildKit cache mounts + distroless/cc:nonroot
 # Demonstrates: pinned `lukemathwalker/cargo-chef` base (RUST-001), dual cargo + target
-# cache mounts with mandatory in-RUN binary copy-out (RUST-002), `--locked` builds (RUST-003),
+# cache mounts with mandatory in-RUN binary copy-out, `--locked` builds (RUST-003),
 # `distroless/cc-debian13:nonroot` for glibc Rust binaries (RUST-004), self-contained
 # `--healthcheck` (RUST-005), and post-RUN OCI labels (DOCKER-023).
 #
-# Note on ephemeral CI runners (RUST-002, DOCKER-009):
+# Note on ephemeral CI runners (DOCKER-009):
 #   BuildKit `--cache-to type=gha,mode=max` does NOT export `--mount=type=cache` volumes.
 #   On ephemeral GitHub Actions runners without `buildkit-cache-dance`, omit the
 #   `target=/app/target` cache mount below so `cargo chef cook` commits compiled deps
@@ -30,14 +30,14 @@ FROM chef AS builder
 ARG TARGETARCH
 COPY --from=planner /app/recipe.json recipe.json
 
-# Pass 1: compile third-party crates only (RUST-001, RUST-002)
+# Pass 1: compile third-party crates only (RUST-001)
 RUN --mount=type=cache,id=cargo-reg-${TARGETARCH:-amd64},target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=cargo-git-${TARGETARCH:-amd64},target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=cargo-target-${TARGETARCH:-amd64},target=/app/target,sharing=locked \
     cargo chef cook --release --recipe-path recipe.json
 
 # Pass 2: build application binary with the EXACT SAME cache mounts and copy binary OUT
-# before the RUN ends (cache mounts vanish after RUN — RUST-002, RUST-003).
+# before the RUN ends (cache mounts vanish after RUN — RUST-003).
 COPY Cargo.toml Cargo.lock ./
 COPY src/ ./src/
 RUN --mount=type=cache,id=cargo-reg-${TARGETARCH:-amd64},target=/usr/local/cargo/registry,sharing=locked \
