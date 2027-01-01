@@ -133,11 +133,12 @@ def flagged(tmp_path_factory):
 
 
 def test_optional_rule_is_left_out_by_default(flagged, tmp_path):
-    rules, _ = flagged
+    rules, rule = flagged
+    n = sum("\nx-bp-optional: true\n" in f.read_text() for f in rule.parents[1].rglob("PY-*.md"))
     p = run("checklist", str(tmp_path / "cl"), SKILL, rules=rules)
     assert p.returncode == 0, p.stderr
     assert "| PY-030 |" not in (tmp_path / "cl" / SKILL / "testing.md").read_text()
-    assert "1 rule(s) marked `x-bp-optional: true` are left out" in (tmp_path / "cl" / "00-overview.md").read_text()
+    assert f"{n} rule(s) marked `x-bp-optional: true` are left out" in (tmp_path / "cl" / "00-overview.md").read_text()
 
 
 def test_include_optional_keeps_the_rule(flagged, tmp_path):
@@ -340,26 +341,26 @@ def test_results_counts_each_rules_statuses_across_audits(tmp_path, results_dir)
 def test_archived_rule_is_hidden_and_can_come_back(tmp_path):
     lib = copy_library(tmp_path / "lib")
     rules, refs = lib / "tools" / "rules.py", lib / "skills" / SKILL / "references"
-    rule = next(refs.rglob("PY-045--*.md"))
+    rule = next(refs.rglob("PY-044--*.md"))
     before = rule.read_text()
     other = next(refs.rglob("PY-043--*.md"))
-    other.write_text(other.read_text() + f"\nSee [PY-045]({rule.name}).\n")
+    other.write_text(other.read_text() + f"\nSee [PY-044]({rule.name}).\n")
 
-    assert run("archive", "PY-045", rules=rules).returncode == 0
+    assert run("archive", "PY-044", rules=rules).returncode == 0
     assert run("render", rules=rules).returncode == 0
     p = run("lint", rules=rules)
     assert p.returncode == 0, p.stderr
     kept = lib / "archive" / SKILL / "async" / rule.name
     assert kept.read_text() == before
-    assert other.read_text().endswith("See PY-045.\n")
-    assert "PY-045" not in (refs / "async" / "index.md").read_text()
+    assert other.read_text().endswith("See PY-044.\n")
+    assert "PY-044" not in (refs / "async" / "index.md").read_text()
     assert run("checklist", str(tmp_path / "cl"), SKILL, "--include-optional", rules=rules).returncode == 0
-    assert "| PY-045 |" not in (tmp_path / "cl" / SKILL / "async.md").read_text()
+    assert "| PY-044 |" not in (tmp_path / "cl" / SKILL / "async.md").read_text()
 
-    assert run("unarchive", "PY-045", rules=rules).returncode == 0
+    assert run("unarchive", "PY-044", rules=rules).returncode == 0
     assert rule.read_text() == before and not kept.exists()
     assert run("render", rules=rules).returncode == 0
-    assert "PY-045" in (refs / "async" / "index.md").read_text()
+    assert "PY-044" in (refs / "async" / "index.md").read_text()
 
 
 def test_archived_number_is_not_reused(tmp_path):
@@ -374,6 +375,6 @@ def test_archived_number_is_not_reused(tmp_path):
 @pytest.mark.parametrize("command, message", [("archive", "not an active rule"), ("unarchive", "not an archived rule")])
 def test_unknown_id_moves_nothing(tmp_path, command, message):
     lib = copy_library(tmp_path / "lib")
-    p = run(command, "PY-045", "PY-999", rules=lib / "tools" / "rules.py")
+    p = run(command, "PY-044", "PY-999", rules=lib / "tools" / "rules.py")
     assert p.returncode == 1 and message in p.stderr
     assert not (lib / "archive").exists()

@@ -4,6 +4,7 @@ title: Mark overriding methods with `@override`
 description: Mark every overriding method with `@override` (PEP 698) so a renamed or removed base method becomes a type error; basedpyright `reportImplicitOverride` flags unmarked overrides.
 tags: [typing]
 x-bp-requires: python>=3.12 or typing-extensions>=4.4
+x-bp-optional: true
 ---
 
 **What.** Every method that overrides a base-class method carries

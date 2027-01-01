@@ -9,7 +9,7 @@ and [background tasks](https://fastapi.tiangolo.com/tutorial/background-tasks/).
 
 ## Applies to every project
 
-* [FAPI-040](FAPI-040--async-vs-sync-handlers.md) - Use `async def` for async I/O; use `def` for blocking sync I/O / GIL-releasing C extensions, and offload pure-Python CPU-bound work to a process or interpreter pool (`PY-040`/`PY-083`).
+* [FAPI-040](FAPI-040--async-vs-sync-handlers.md) - Use `async def` for async I/O; use `def` for blocking sync I/O / GIL-releasing C extensions, and offload pure-Python CPU-bound work to a process or interpreter pool (`PY-040`).
 * [FAPI-041](FAPI-041--http-status-constants.md) - Use `status.HTTP_*` constants and semantic codes (`201` create, `204` delete).
 * [FAPI-042](FAPI-042--keyset-pagination.md) - Use bounded `limit + 1` cursor (keyset) pagination for large collections; offset only for small bounded sets.
 * [FAPI-043](FAPI-043--background-tasks-limits.md) - Use `BackgroundTasks` only for fire-and-forget work (never pass the request DB session into a background task); escalate durable jobs to a queue.

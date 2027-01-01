@@ -1,7 +1,7 @@
 ---
 type: Best-Practice Rule
 title: "`asyncio` for I/O-bound concurrency only"
-description: "`asyncio` for I/O-bound concurrency only; CPU-bound work goes to `ProcessPoolExecutor` or `concurrent.futures.InterpreterPoolExecutor` (PY-083) managed inside app lifespan, not at import time."
+description: "`asyncio` for I/O-bound concurrency only; CPU-bound work goes to `ProcessPoolExecutor` or `concurrent.futures.InterpreterPoolExecutor` managed inside app lifespan, not at import time."
 tags: [asyncio, concurrency]
 x-bp-when: asyncio
 ---

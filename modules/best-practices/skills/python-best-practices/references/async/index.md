@@ -14,18 +14,15 @@ and [CPython issue #117379](https://github.com/python/cpython/issues/117379)
 
 ## Applies to every project
 
-* [PY-079](PY-079--free-threaded-gil-audit.md) - Audit `sys._is_gil_enabled()` across your full dependency graph before adopting free-threaded Python (PEP 703 / 779, stable ABI on 3.15+) in production.
-* [PY-083](PY-083--interpreter-pool-executor.md) - On Python 3.14+, use `concurrent.futures.InterpreterPoolExecutor` for CPU-bound work needing process-like isolation at thread-like cost. _(requires python>=3.14)_
 * [PY-129](PY-129--httpx-timeouts-and-pools.md) - Always set explicit timeouts on outbound HTTP/network calls and reuse a pooled `httpx.AsyncClient` / `Client` across requests.
 
 ## When: `asyncio`
 
-* [PY-040](PY-040--asyncio-io-bound-only.md) - `asyncio` for I/O-bound concurrency only; CPU-bound work goes to `ProcessPoolExecutor` or `concurrent.futures.InterpreterPoolExecutor` (PY-083) managed inside app lifespan, not at import time.
+* [PY-040](PY-040--asyncio-io-bound-only.md) - `asyncio` for I/O-bound concurrency only; CPU-bound work goes to `ProcessPoolExecutor` or `concurrent.futures.InterpreterPoolExecutor` managed inside app lifespan, not at import time.
 * [PY-041](PY-041--blocking-io-in-async.md) - Never call blocking I/O inside async (`requests`, `time.sleep`, sync DB drivers — see `FAPI-040`/`FAPI-070`); in dev, enable debug mode (`PYTHONASYNCIODEBUG=1` / `python -X dev`) with the `asyncio` logger at `DEBUG` to catch slow callbacks.
 * [PY-042](PY-042--asyncio-run-top-level.md) - Call `asyncio.run()` once, at the top level; never nest it. Use `asyncio.Runner` for several top-level calls sharing one loop, and `asyncio.get_running_loop()` (PY-084) inside coroutines.
 * [PY-043](PY-043--taskgroup-over-gather.md) - Prefer `asyncio.TaskGroup` (3.11+) over `asyncio.gather`, which does not cancel siblings on failure; bound fan-out with a semaphore (PY-128) and re-raise `CancelledError`.
 * [PY-044](PY-044--aclosing-async-generators.md) - Wrap async generators in `contextlib.aclosing()` when iteration may break early — don't rely on GC to call `aclose()`.
-* [PY-045](PY-045--anyio-runtime-agnostic.md) - Library code that must work on asyncio *and* Trio uses `anyio`; applications that own their runtime use `asyncio` directly.
 * [PY-067](PY-067--strong-refs-create-task.md) - Keep a strong reference (`set[asyncio.Task[object]]`) to fire-and-forget `asyncio.create_task` and `asyncio.shield()` tasks, retrieving exceptions in the done-callback; prefer `TaskGroup` or durable queues (`FAPI-043`).
 * [PY-068](PY-068--asyncio-timeout-over-wait-for.md) - Prefer `async with asyncio.timeout(N):` (3.11+) for block-level timeouts (`wait_for` uses it internally since 3.12) and catch `TimeoutError` outside the block. `asyncio.wait(timeout=)` and `as_completed(timeout=)` leave unfinished tasks running, so cancel them yourself.
 * [PY-084](PY-084--get-running-loop.md) - Use `asyncio.get_running_loop()`, never `asyncio.get_event_loop()` — the latter raises `RuntimeError` on 3.14+ with no running loop.
