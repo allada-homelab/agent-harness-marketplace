@@ -1,6 +1,6 @@
 ---
 name: repo-best-practices
-description: Use when editing repository hygiene, Git config, and CI plumbing — .pre-commit-config.yaml hooks, .github/dependabot.yml or Renovate config, GitHub Actions workflows (.github/workflows/*.yml, SHA pinning, OIDC, permissions, concurrency, timeout-minutes, runs-on, zizmor, actions.lock / gh-actions-lock), CodeQL, secret scanning push protection (gitleaks), Repository Rulesets, CODEOWNERS, .gitignore/.env hygiene, .gitattributes/.editorconfig, or justfile task-runner recipes. Covers the REPO- rule family. Language-agnostic repo plumbing; language rules live in the language skills.
+description: Use when editing repository hygiene, Git config, and CI plumbing — .pre-commit-config.yaml hooks, .github/dependabot.yml or Renovate config, GitHub Actions workflows (.github/workflows/*.yml, SHA pinning, permissions, concurrency, timeout-minutes, zizmor), secret scanning (gitleaks), Repository Rulesets, CODEOWNERS, .gitignore/.env hygiene, .gitattributes/.editorconfig, or justfile task-runner recipes. Covers the REPO- rule family. Language-agnostic repo plumbing; language rules live in the language skills.
 user-invocable: true
 ---
 
@@ -36,15 +36,15 @@ Delegate Python, uv and container specifics to
 Activate when any of these are true:
 
 - Editing or reviewing `.pre-commit-config.yaml`, `.github/dependabot.yml`, Renovate config, `.github/CODEOWNERS`, `.gitignore`, `.gitattributes`, `.editorconfig`, a `justfile`, or any `.github/workflows/*.yml`.
-- Asking about pre-commit hooks, Dependabot or Renovate (cooldowns, ecosystems, no auto-merge), secret scanning (gitleaks, push protection), CodeQL, workflow dependency lockfiles (`actions.lock` / `gh-actions-lock`), keeping local checks and CI in sync, code-owner review, Repository Rulesets, zizmor, SHA pinning, expression injection, `pull_request_target`, OIDC publishing, build provenance attestations, `runs-on`, `concurrency`, `timeout-minutes`, or `permissions:` / `GITHUB_TOKEN` scopes.
+- Asking about pre-commit hooks, Dependabot or Renovate (cooldowns, ecosystems, no auto-merge), secret scanning (gitleaks), keeping local checks and CI in sync, code-owner review, Repository Rulesets, zizmor, SHA pinning, expression injection, `pull_request_target`, `concurrency`, `timeout-minutes`, or `permissions:` / `GITHUB_TOKEN` scopes.
 - Referencing a `REPO-` rule ID.
 
 ## Coverage
 
 Topics this skill covers:
 
-- **Hooks, bots & repo hygiene** — first-class `.pre-commit-config.yaml` and `repo: meta` drift checks, single dependency bot (Dependabot or Renovate) with cooldown, local + CI secret scanning (gitleaks) and GitHub push protection, `justfile`/CI parity tests, `CODEOWNERS` with `.github/` ownership, `.env*` `.gitignore` discipline, `.gitattributes` and `.editorconfig`.
-- **GitHub Actions & repository security** — full 40-char SHA pinning for third-party actions and reusable workflows, `zizmor` static analysis + SARIF, least-privilege `permissions: {}`, `persist-credentials: false`, safe `env:` passing against expression injection, `pull_request_target`/`workflow_run` checkout hygiene, OIDC federation + protected Environments, `actions.lock` workflow lockfiles, CodeQL default setup, Repository Rulesets, versioned `runs-on` images, `concurrency` cancellation, `timeout-minutes`, and SLSA build provenance attestations.
+- **Hooks, bots & repo hygiene** — first-class `.pre-commit-config.yaml` and `repo: meta` drift checks, single dependency bot (Dependabot or Renovate) with cooldown, local + CI secret scanning (gitleaks), `justfile`/CI parity tests, `CODEOWNERS` with `.github/` ownership, `.env*` `.gitignore` discipline, `.gitattributes` and `.editorconfig`.
+- **GitHub Actions & repository security** — full 40-char SHA pinning for third-party actions and reusable workflows, `zizmor` static analysis + SARIF, least-privilege `permissions: {}`, `persist-credentials: false`, safe `env:` passing against expression injection, `pull_request_target`/`workflow_run` checkout hygiene, Repository Rulesets, `concurrency` cancellation, and `timeout-minutes`.
 
 ## Applicability
 

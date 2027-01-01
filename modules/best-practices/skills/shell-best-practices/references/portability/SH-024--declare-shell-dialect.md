@@ -2,7 +2,7 @@
 type: Best-Practice Rule
 title: "Declare every shell file's dialect: a shebang with options set in the body, or a `# shellcheck shell=` directive plus a shfmt `language_dialect` for sourced files"
 description: Start every script with a shebang naming its shell and set options with `set` in the body; give shebang-less sourced files `# shellcheck shell=` plus a matching shfmt `language_dialect`.
-tags: [portability, shellcheck, shfmt]
+tags: [portability, shellcheck]
 generated: {by: "process:rules-sweep", at: "2026-12-21T10:20:41.472741Z"}
 verified:
   - {by: "process:rules-sweep", at: "2026-12-21T10:20:41.472741Z", x-bp-against: "shellcheck v0.12.0 (5e068a5700cf); shfmt v3.15.0 (967d10da4ad3); google-shellguide gh-pages (c0dac57f2c52); debian:stable-slim"}
@@ -64,7 +64,7 @@ log() { printf '%s\n' "$*" >&2; }
 language_dialect = posix
 ```
 
-See [SH-035](../tooling/SH-035--shfmt-via-editorconfig.md) for the rest of the
+See SH-035 for the rest of the
 shfmt setup. Observed on ShellCheck v0.12.0 and shfmt v3.15.0: a shebang-less
 `lib.sh` using `[[ ]]` gives only `SC2148`; with `# shellcheck shell=sh` it
 gives `SC3010`, yet shfmt still parses it as bash until the `.editorconfig`

@@ -9,7 +9,6 @@ The ShellCheck, shfmt and bats setup that enforces the rest.
 * [SH-031](SH-031--shellcheck-in-ci.md) - Run one pinned ShellCheck release in CI over every script found by extension and by shebang (ShellCheck has no `-r`), at default severity, and let its non-zero exit fail the build.
 * [SH-032](SH-032--root-shellcheckrc.md) - Put project-wide ShellCheck `disable=`, `enable=`, `source-path=` and `external-sources=` in a committed root `.shellcheckrc`, not in `SHELLCHECK_OPTS` or `~/.shellcheckrc`, and never `enable=all`.
 * [SH-034](SH-034--narrow-shellcheck-disables.md) - Put each `# shellcheck disable=SCnnnn` directly above the one command it targets with its reason beside it, and file-wide directives right after the shebang; a directive covers only the first command of `a; b`.
-* [SH-035](SH-035--shfmt-via-editorconfig.md) - Put shfmt settings (2-space, `case_indent`, `binary_next_line`) in `.editorconfig` with a `[[shell]]` section, and run `shfmt -d .` with no printer or parser flags, because any such flag silently drops the EditorConfig. _(requires shfmt>=3.15)_
 
 ## When: `sourced`
 

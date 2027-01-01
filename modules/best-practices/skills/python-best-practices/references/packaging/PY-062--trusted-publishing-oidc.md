@@ -94,7 +94,7 @@ your PyPI and TestPyPI account settings. A token left in place is
 still a working credential.
 
 **How.** End-to-end shape (with TestPyPI pre-flight per PY-064, pinned runner
-per [REPO-016](../../../repo-best-practices/references/github-actions/REPO-016--pinned-runner-image.md),
+per REPO-016,
 and SHA-pinned actions per [REPO-019](../../../repo-best-practices/references/github-actions/REPO-019--action-commit-sha-pinning.md)):
 
 ```yaml

@@ -29,7 +29,3 @@ the [just manual](https://github.com/casey/just/blob/1.58.0/README.md), and
 ## When: `just`
 
 * [REPO-007](REPO-007--justfile-ci-parity.md) - Make every CI step call a `just` recipe, have `just check` run them all, and enforce parity plus `just --list` help text with a test.
-
-## When: `github-hosted`
-
-* [REPO-012](REPO-012--push-protection-secret-scanning.md) - Turn on GitHub secret scanning push protection for server-side blocking of commits containing secrets.

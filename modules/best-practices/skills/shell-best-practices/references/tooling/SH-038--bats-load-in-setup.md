@@ -80,7 +80,7 @@ setup_file() {
 
 A script under test that must not run its `main` when sourced follows
 [SH-001](../structure/SH-001--sourced-libraries-not-executable.md) and
-[SH-004](../structure/SH-004--main-function-layout.md). Other file-scope
+SH-004. Other file-scope
 commands are the subject of
 [SH-005](../structure/SH-005--bats-no-file-scope-commands.md); libraries that
 come from the system rather than the repository use

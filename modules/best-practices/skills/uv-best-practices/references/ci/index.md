@@ -15,7 +15,7 @@ For container builds specifically, also see
 ## When: `ci`
 
 * [UVP-028](UVP-028--uv-audit-ci.md) - Run `uv audit --locked --preview-features audit-command` in CI (with SARIF upload on `always()`, `--script` for PEP 723 scripts, and centralized ignores in `[tool.uv.audit]`). _(requires uv>=0.11.3 (preview: audit-command))_
-* [UVP-030](UVP-030--setup-uv-sha-pin.md) - Pin `astral-sh/setup-uv` to a full 40-char commit SHA with the version tag in a comment, paired with `version:` and pinned runners (`REPO-016`/`REPO-019`).
+* [UVP-030](UVP-030--setup-uv-sha-pin.md) - Pin `astral-sh/setup-uv` to a full 40-char commit SHA with the version tag in a comment, paired with `version:`.
 * [UVP-031](UVP-031--setup-uv-caching.md) - Let `setup-uv` handle caching (`prune-cache: false` default since v9; enable pruning only when hitting cache-size caps or on manual/GitLab caches), and never cache `.venv` across runs.
 * [UVP-032](UVP-032--locked-sync-in-ci.md) - `uv sync --locked` in CI; bare `uv sync` silently re-resolves.
 * [UVP-033](UVP-033--uv-link-mode-copy.md) - Set `UV_LINK_MODE=copy` for cross-filesystem caches (GitLab CI, BuildKit cache mounts, dev container cache volumes); never `symlink`.

@@ -59,4 +59,4 @@ jobs:
 under `pull_request_target` or `workflow_run`. If a maintainer workflow
 genuinely needs to run privileged tests on an external PR, gate it behind a
 manual maintainer approval step or protected GitHub Environment
-([REPO-022](REPO-022--oidc-federation-environments.md)) after inspecting the exact commit SHA.
+(REPO-022) after inspecting the exact commit SHA.

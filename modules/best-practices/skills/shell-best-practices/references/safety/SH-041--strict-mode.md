@@ -62,7 +62,7 @@ to know:
   running; see [SH-018](SH-018--separate-local-from-command-substitution.md).
   Arithmetic commands and ShellCheck's opt-in `set -e` checks are in
   [SH-016](SH-016--set-e-arithmetic-commands.md) and
-  [SH-020](SH-020--set-e-optional-checks.md).
+  SH-020.
 
 **How.**
 

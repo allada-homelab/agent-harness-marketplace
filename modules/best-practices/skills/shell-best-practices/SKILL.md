@@ -1,13 +1,13 @@
 ---
 name: shell-best-practices
-description: Use when writing, reviewing or linting shell scripts — `.sh` and `.bash` files, files with a `#!/bin/sh` or `#!/usr/bin/env bash` shebang, sourced shell libraries, `.bats` tests, `.shellcheckrc`, ShellCheck directives, shfmt and `.editorconfig` shell settings — or when asked about quoting, `"$@"`, arrays, `[[ ]]`, `set -e`, `PIPESTATUS`, `local`, `eval`, `command -v`, portability between bash and POSIX sh, or bats-core tests. Covers the SH- rule family. Dockerfile `RUN` lines live in containers-best-practices, GitHub Actions `run:` steps in repo-best-practices.
+description: Use when writing, reviewing or linting shell scripts — `.sh` and `.bash` files, files with a `#!/bin/sh` or `#!/usr/bin/env bash` shebang, sourced shell libraries, `.bats` tests, `.shellcheckrc`, ShellCheck directives — or when asked about quoting, `"$@"`, arrays, `[[ ]]`, `set -e`, `PIPESTATUS`, `local`, `eval`, `command -v`, portability between bash and POSIX sh, or bats-core tests. Covers the SH- rule family. Dockerfile `RUN` lines live in containers-best-practices, GitHub Actions `run:` steps in repo-best-practices.
 user-invocable: true
 ---
 
 # Shell best practices
 
 A curated rule set for shell scripts in bash and POSIX sh, their tests in
-bats-core, and the ShellCheck and shfmt gates around them. Each rule has a
+bats-core, and the ShellCheck gate around them. Each rule has a
 stable ID and a one-line summary. Full **What / Why / How / When NOT to
 apply** entries live in `./references/`.
 
@@ -37,19 +37,19 @@ Activate when any of these are true:
 
 - A `.sh`, `.bash` or `.bats` file, or a file with a shell shebang, is in context.
 - The user writes or reviews a shell script, an install or entrypoint script, a git hook, or a script sourced by others.
-- The user mentions ShellCheck, `.shellcheckrc`, an `SC` code, shfmt, bats, `set -e`, quoting, word splitting or POSIX portability.
+- The user mentions ShellCheck, `.shellcheckrc`, an `SC` code, bats, `set -e`, quoting, word splitting or POSIX portability.
 - The user references an `SH-` rule ID.
 
 ## Coverage
 
 Topics this skill covers, for matching against the task at hand:
 
-- **Structure** — sourced libraries vs executables, header comments, functions over aliases, the `main "$@"` layout, and bats file scope and helper globals.
+- **Structure** — sourced libraries vs executables, functions over aliases, and bats file scope and helper globals.
 - **Quoting and expansion** — quoted expansions, `"$@"`, `[[ ]]` in bash, arrays for argument lists, `while IFS= read -r`.
 - **Error handling** — errors to stderr, numeric comparisons, pipes into loops, strict mode (`set -euo pipefail`) and where `-e` is ignored, cleanup in an EXIT trap, `set -e` and arithmetic, `local`, masked return codes, `PIPESTATUS`, and bats failure assertions, background children and scratch files.
 - **Portability** — declaring the dialect, `$(( ))` over `expr`, `command -v`, old bash in bats, `bats_load_library`.
 - **Security** — option-safe globs (`./*`, `--`), avoiding `eval`, and `mktemp` for temporary files.
-- **Tooling** — pinned ShellCheck in CI, a root `.shellcheckrc`, following sourced files, narrow `disable` directives, shfmt through `.editorconfig`, and bats piping, assertions, loading, minimum versions and discovery.
+- **Tooling** — pinned ShellCheck in CI, a root `.shellcheckrc`, following sourced files, narrow `disable` directives, and bats piping, assertions, loading, minimum versions and discovery.
 
 ## Applicability
 
