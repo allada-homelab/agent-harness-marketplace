@@ -98,3 +98,5 @@ rebuilt here from scratch on 2026-09-06 with the layout above.
 
 [MIT](LICENSE), except for folders with a license file of their own, such as
 [`modules/feature-dev/`](modules/feature-dev/LICENSE).
+
+Sandbox test line.
