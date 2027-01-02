@@ -14,6 +14,8 @@ non-refusal run prints a final stdout line `pr-flow: <verb> <verdict>
 [<url-or-path>]` (including non-zero verdicts 10–19); a refusal exits 2 with
 `pr-flow: <reason>` on stderr. Act on the verdict.
 
+**First command rule:** run `pr-flow start <slug>` by itself in one tool call. Never join a check to a commit, push, `pr-flow open`, or another step with `;` or a newline; use a separate tool call for each step from the start onward.
+
 ## Procedure
 
 1. **Read first, on main.** Investigation, planning, and questions need no
