@@ -401,13 +401,16 @@ def final_report(conn, session_id: int, limit: int = FINAL_REPORT_CHARS):
     """(message id, text) of the last assistant text and (call id, arguments) of the last
     final-report call — the report, uncapped by the per-unit limits. Either may be None.
     `limit` is the view's cap; `read` shows the whole report."""
+    # Keep the SQL length argument below 2**31: SQLite 3.45's substr() returns
+    # an empty string for larger lengths, which used to erase WHOLE reports.
     final_text = conn.execute(
-        "SELECT id, substr(text, 1, ?) FROM messages WHERE session_id = ? AND role = 'assistant'"
+        "SELECT id, substr(text, 1, min(?, length(text))) FROM messages"
+        " WHERE session_id = ? AND role = 'assistant'"
         " AND trim(coalesce(text, '')) != '' ORDER BY ord DESC, id DESC LIMIT 1",
         (limit + 1, session_id),
     ).fetchone()
     final_call = conn.execute(
-        "SELECT t.id, substr(t.arguments, 1, ?) FROM tool_calls t"
+        "SELECT t.id, substr(t.arguments, 1, min(?, length(t.arguments))) FROM tool_calls t"
         " JOIN messages m ON m.id = t.message_id WHERE m.session_id = ? AND t.name IN (%s)"
         " ORDER BY m.ord DESC, t.id DESC LIMIT 1" % ",".join("?" for _ in FINAL_REPORT_TOOLS),
         (limit + 1, session_id, *FINAL_REPORT_TOOLS),
@@ -418,15 +421,19 @@ def final_report(conn, session_id: int, limit: int = FINAL_REPORT_CHARS):
 def build_units(conn, session, *, assistant_chars, args_chars, result_chars, user_chars):
     """One Unit per message, in ord order; returns (units, stripped block count)."""
     session_id, harness = session[0], session[1]
+    # As in final_report, keep SQLite 3.45's substr() length below 2**31 even
+    # when a caller asks for an effectively uncapped view.
     cap = max(assistant_chars, result_chars) + 1
     messages = conn.execute(
-        "SELECT id, ord, role, CASE WHEN role = 'user' THEN text ELSE substr(text, 1, ?) END"
+        "SELECT id, ord, role, CASE WHEN role = 'user' THEN text"
+        " ELSE substr(text, 1, min(?, length(text))) END"
         " FROM messages WHERE session_id = ? ORDER BY ord, id",
         (cap, session_id),
     ).fetchall()
     calls: dict[int, list] = {}
     for call_id, message_id, name, arguments, is_error in conn.execute(
-        "SELECT t.id, t.message_id, t.name, substr(t.arguments, 1, ?), t.is_error"
+        "SELECT t.id, t.message_id, t.name,"
+        " substr(t.arguments, 1, min(?, length(t.arguments))), t.is_error"
         " FROM tool_calls t JOIN messages m ON m.id = t.message_id WHERE m.session_id = ?"
         " ORDER BY t.id",
         (args_chars + 1, session_id),

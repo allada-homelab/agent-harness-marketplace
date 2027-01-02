@@ -634,6 +634,32 @@ def test_view_budget_always_keeps_the_final_report(index, tmp_path, capsys):
     assert "[%d] CALL SubagentHandback" % ord_ in out and "REPORT-END" in out
 
 
+def test_build_units_huge_caps_keep_message_text(index):
+    s = index.session("huge-message")
+    index.assistant(s, "m" * 9000)
+    index.assistant(s, "last")
+    session = rv.resolve_session(index.conn, "huge-message")
+    units, _ = rv.build_units(
+        index.conn, session, assistant_chars=rv.WHOLE, args_chars=rv.WHOLE,
+        result_chars=rv.WHOLE, user_chars=rv.WHOLE,
+    )
+    assert "m" * 9000 in "\n".join(unit.text for unit in units)
+
+
+def test_build_units_huge_caps_keep_call_text(index):
+    s = index.session("huge-call")
+    index.call(s, "Bash", json.dumps({"command": "echo " + "z" * 9000}), result="r" * 9000)
+    index.assistant(s, "last")
+    session = rv.resolve_session(index.conn, "huge-call")
+    units, _ = rv.build_units(
+        index.conn, session, assistant_chars=rv.WHOLE, args_chars=rv.WHOLE,
+        result_chars=rv.WHOLE, user_chars=rv.WHOLE,
+    )
+    text = "\n".join(unit.text for unit in units)
+    assert "z" * 9000 in text
+    assert "r" * 9000 in text
+
+
 # ----------------------------------------------------------------------- grep
 
 

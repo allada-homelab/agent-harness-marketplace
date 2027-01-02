@@ -4,7 +4,7 @@
 # is for. `tags` are for client-side exclusion. Regenerate: bin/render.py --write
 modules:
 - name: agent-transcripts
-  version: 0.36.2
+  version: 0.36.3
   kinds:
   - skills
   harness:
